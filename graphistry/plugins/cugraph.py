@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
 
 import numpy as np
 import pandas as pd
@@ -12,6 +12,10 @@ from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
 from graphistry.plugins_types.cugraph_types import CuGraphKind
 from graphistry.util import setup_logger
+
+if TYPE_CHECKING:
+    import cugraph
+
 logger = setup_logger(__name__)
 
 #import logging
@@ -446,7 +450,7 @@ def to_cugraph(self: Plottable,
 def _to_cugraph_undirected_with_multiplicity(
     self: Plottable,
     kind: CuGraphKind = 'Graph',
-) -> Any:  # hygiene-ok: explicit-any -- cuGraph is optional and imported at runtime
+) -> 'cugraph.Graph':
     """Build an undirected PageRank graph with edge counts and simple loops."""
     import cudf
     import cugraph
@@ -478,13 +482,21 @@ def _to_cugraph_undirected_with_multiplicity(
     pairs = pairs.groupby([low, high]).size().rename(weight).reset_index()
     if is_dask:
         pairs = pairs.compute()
-    pairs[weight] = pairs[weight].where(pairs[low] != pairs[high], 1)
+    pairs = pairs.assign(**{weight: pairs[weight].where(pairs[low] != pairs[high], 1)})
     pairs = pairs.rename(columns={low: source, high: destination})
 
     G = cugraph.Graph(directed=False)
     G.from_cudf_edgelist(pairs, source=source, destination=destination, edge_attr=weight)
     if self._node is not None and self._nodes is not None:
-        nodes = self._nodes if isinstance(self._nodes, cudf.DataFrame) else cudf.from_pandas(self._nodes)
+        nodes = self._nodes
+        try:
+            import dask_cudf
+            if isinstance(nodes, dask_cudf.DataFrame):
+                nodes = nodes.compute()
+        except ImportError:
+            pass
+        if isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
         G.add_nodes_from(nodes[self._node])
     return G
 
