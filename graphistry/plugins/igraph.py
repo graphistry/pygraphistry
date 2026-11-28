@@ -725,6 +725,7 @@ def _graphblas_pagerank(
         )
         weighted_rank = gb.Vector(gb.dtypes.FP64, n)
         candidate = gb.Vector(gb.dtypes.FP64, n)
+        teleport = gb.Vector(gb.dtypes.FP64, n)
         delta = gb.Vector(gb.dtypes.FP64, n)
         abs_delta = gb.Vector(gb.dtypes.FP64, n)
         dangling_sum = gb.Scalar(gb.dtypes.FP64)
@@ -738,9 +739,10 @@ def _graphblas_pagerank(
                 dangling_mass = 0.0
             teleport_mass = 1.0 - damping + damping * dangling_mass
             weighted_rank << rank * inverse
-            candidate << damping * incoming.mxv(
-                weighted_rank, semiring=gb.semiring.plus_times
-            ) + teleport_mass * uniform
+            candidate << incoming.mxv(weighted_rank, semiring=gb.semiring.plus_times)
+            candidate << damping * candidate
+            teleport << teleport_mass * uniform
+            candidate << candidate + teleport
             delta << candidate - rank
             abs_delta << delta.apply(gb.unary.abs)
             delta_norm << abs_delta.reduce(gb.monoid.plus)
