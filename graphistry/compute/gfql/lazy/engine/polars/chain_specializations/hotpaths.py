@@ -18,7 +18,7 @@ from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
 from graphistry.compute.gfql.lazy.engine.polars.hop_eager import ensure_nodes_polars
-from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import id_set, is_in_ids
 from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 from .admission import polars_seeded_lane_admits
 
@@ -114,6 +114,64 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Plottabl
         nodes = gf._nodes.join(endpoints, on=ncol, how="semi")
     nodes = nodes.unique(subset=[ncol], maintain_order=True)  # one row per node id, as the full chain and pandas collapse duplicate node rows
     return gf.nodes(nodes, ncol).edges(_restore_edge_dtypes(edges, scol, dcol, restore), scol, dcol)
+
+
+def _undirected_seeded_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
+    """Serve a named, filtered undirected one-hop chain with one direct Polars edge scan.
+
+    The admitted shape has a filtered first node, an unfiltered final node, and no edge or
+    endpoint predicates. Its result is the input edge rows touching a matching node on either
+    endpoint, with node rows and aliases derived from those surviving edges. Lazy frames decline
+    here so the existing chain remains the fallback for uneager inputs.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
+
+    n0, e1, n2 = ops
+    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)
+    gf = ensure_nodes_polars(g)
+    nodes_df, edges_df = gf._nodes, gf._edges
+    ncol, scol, dcol = gf._node, gf._source, gf._destination
+    if not all((nodes_df is not None, edges_df is not None, ncol, scol, dcol)):
+        return None
+    if not isinstance(nodes_df, pl.DataFrame) or not isinstance(edges_df, pl.DataFrame):
+        return None
+    if n0._name == ncol or n2._name == ncol or n0._name == n2._name:
+        return None
+    if e1._name in (scol, dcol, gf._edge):
+        return None
+    if n0._name in nodes_df.columns or n2._name in nodes_df.columns or e1._name in edges_df.columns:
+        return None
+
+    gf, restore = _align_edge_endpoints(gf, ncol, scol, dcol)
+    nodes_df, edges_df = gf._nodes, gf._edges
+    assert isinstance(nodes_df, pl.DataFrame) and isinstance(edges_df, pl.DataFrame)
+    seed_ids = filter_by_dict_polars(nodes_df, n0.filter_dict).get_column(ncol).drop_nulls().unique()
+    node_ids = nodes_df.get_column(ncol).drop_nulls().unique()
+
+    # The general hop drops edges whose endpoints are absent from the node table.
+    edges = drop_null_endpoint_edges(edges_df, scol, dcol)
+    edges = edges.filter(is_in_ids(pl.col(scol), node_ids) & is_in_ids(pl.col(dcol), node_ids))
+    edges = edges.filter(is_in_ids(pl.col(scol), seed_ids) | is_in_ids(pl.col(dcol), seed_ids))
+    if e1._name in edges.columns:
+        edges = edges.drop(e1._name)
+    edges = edges.with_columns(pl.lit(True).alias(e1._name))
+
+    endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+    connected_seeds = seed_ids.filter(seed_ids.is_in(id_set(endpoints)))
+    reached_ids = pl.concat([
+        edges.filter(is_in_ids(pl.col(scol), seed_ids)).select(pl.col(dcol).alias(ncol)),
+        edges.filter(is_in_ids(pl.col(dcol), seed_ids)).select(pl.col(scol).alias(ncol)),
+    ]).get_column(ncol).drop_nulls().unique()
+    out_nodes = nodes_df.filter(is_in_ids(pl.col(ncol), endpoints)).unique(subset=[ncol], maintain_order=True)
+    for alias in (n0._name, n2._name):
+        if alias in out_nodes.columns:
+            out_nodes = out_nodes.drop(alias)
+    out_nodes = out_nodes.with_columns([
+        is_in_ids(pl.col(ncol), connected_seeds).alias(n0._name),
+        is_in_ids(pl.col(ncol), reached_ids).alias(n2._name),
+    ])
+    return gf.nodes(out_nodes, ncol).edges(_restore_edge_dtypes(edges, scol, dcol, restore), scol, dcol)
 
 
 def _seeded_typed_return_dst_polars(
