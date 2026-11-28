@@ -253,13 +253,6 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
     oracle = graphistry.nodes(_labels_frame("pandas", kind), "id")
     actual_graph = graphistry.nodes(_labels_frame(engine, kind), "id")
 
-    if engine == "polars-gpu" and kind == "null_dtype":
-        # cuDF Polars cannot scan a Null-typed source column. Preserve the honest
-        # GPU decline instead of allowing a silent CPU fallback for labels projection.
-        with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
-            actual_graph.gfql(LABEL_QUERIES[0], engine=engine)
-        return
-
     def normalized(nodes):
         frame = nodes.to_pandas() if hasattr(nodes, "to_pandas") else nodes
         def scalar(value):
@@ -292,6 +285,12 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
         pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
 
     alias_query = "MATCH (a), (b) WHERE a.id = 1 AND b.id = 2 RETURN labels(a) AS a_labels, labels(b) AS b_labels"
+    if engine == "polars-gpu" and kind == "null_dtype":
+        # This Cartesian plan scans the Null-typed source column. cuDF Polars must
+        # decline explicitly rather than silently retrying the query on CPU.
+        with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
+            actual_graph.gfql(alias_query, engine=engine)
+        return
     expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
     actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
     pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
