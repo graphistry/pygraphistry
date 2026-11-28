@@ -520,7 +520,7 @@ class Test_cugraph_compute(NoAuthTestCase):
         )
         g = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
         gpu = compute_cugraph(g, "pagerank", directed=False)
-        gpu_scores = gpu._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+        gpu_scores = gpu._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
         igraph_scores = pd.Series({
             "a": 0.3601351351351351,
             "b": 0.48648648648648646,
