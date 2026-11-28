@@ -9,7 +9,9 @@ the lowering's ambient state is discoverable rather than inlined across the exec
 polars-lowering contextvars SHOULD be added here.
 """
 import contextvars
-from typing import FrozenSet, Optional
+from typing import FrozenSet, Mapping, Optional
+
+from typing_extensions import Literal
 
 #: Table schema (column name -> polars dtype) of the frame being lowered — lets float-operand
 #: inference run for the NaN guard without a scan.
@@ -24,6 +26,14 @@ NODE_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("gfql_
 #: relationship columns must not be interpreted as nodes merely because they exist.
 NODE_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
     "gfql_polars_node_aliases", default=frozenset()
+)
+
+#: How a dotted property read of a projected value column lowers: the pandas type error, null, or a decline.
+ValueColumnRead = Literal["type_error", "null", "decline"]
+
+#: Non-alias, non-internal value columns of the row table -> how a dotted read of each lowers.
+VALUE_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, ValueColumnRead]]]" = contextvars.ContextVar(
+    "gfql_polars_value_columns", default=None
 )
 
 #: Caller's declaration that every FLOAT COLUMN of the frame being lowered is already NaN-free, so

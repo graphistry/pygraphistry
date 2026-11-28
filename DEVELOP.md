@@ -1,6 +1,6 @@
 # Development Setup
 
-Who this is for: people and coding agents alike. It is the reference for setup, test commands, CI and release, not the place to start a contribution: a person starts at [CONTRIBUTING.md](CONTRIBUTING.md), an agent at `.agents/skills/contribute/SKILL.md` and [AGENTS.md](AGENTS.md). See also [ARCHITECTURE.md](ARCHITECTURE.md).
+Who this is for: people and coding agents alike. It is the reference for setup, test commands, CI and release, not the place to start a contribution: a person starts at [CONTRIBUTING.md](CONTRIBUTING.md), an agent at `.agents/skills/contribute/SKILL.md` and [AGENTS.md](https://github.com/graphistry/pygraphistry/blob/develop/AGENTS.md). See also [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Development is setup for local native and containerized Python coding & testing, and with automatic GitHub Actions for CI + CD. The server tests are like the local ones, except against a wider test matrix of environments.
 
@@ -128,6 +128,9 @@ python bin/ci/ci_cypher_surface_guard.py --write-baseline
 ```
 
 Then commit both code changes and baseline update together.
+
+The Cypher-surface and GPU-gate audits also run from `./bin/lint.sh` by default;
+set `LINT_QUICK_GUARDS=0` to skip only those two quick checks.
 
 ### Type Hygiene Guard
 
