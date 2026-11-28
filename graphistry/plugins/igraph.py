@@ -669,7 +669,7 @@ def _graphblas_pagerank(
     import numpy as np
 
     try:
-        import graphblas as gb
+        import graphblas as gb  # type: ignore[import-not-found]
     except ImportError:
         return None
     if n == 0:
