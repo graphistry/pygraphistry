@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.exceptions import GFQLUnsupportedError, GFQLValidationError
+from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError
 
 pl = pytest.importorskip("polars")
 
@@ -184,6 +184,65 @@ def _labels_frame(engine, kind):
             pl.Series("label__Foo", [None, None, None], dtype=pl.Null)
         )
     return polars_frame
+
+
+def _labels_interaction_graph(engine):
+    nodes = pd.DataFrame({
+        "id": [1, 2],
+        "name": ["a", "b"],
+        "flag": [True, False],
+        "label__A": [True, False],
+        "label__B": [False, True],
+    })
+    if engine == "cudf":
+        import cudf
+
+        nodes = cudf.from_pandas(nodes)
+    elif engine in {"polars", "polars-gpu"}:
+        nodes = pl.from_pandas(nodes)
+    return graphistry.nodes(nodes, "id")
+
+
+def _normalized_label_rows(nodes):
+    frame = _to_pandas(nodes).reset_index(drop=True).copy()
+    for column in frame.columns:
+        frame[column] = frame[column].map(lambda value: repr(value) if not isinstance(value, str) else value)
+    return frame.astype(str).sort_values(list(frame.columns)).reset_index(drop=True)
+
+
+def test_labels_after_renamed_with_alias_keeps_shared_validation_contract(engine):
+    # The Cypher compiler currently rejects renamed aliases before engine dispatch.
+    query = "MATCH (n) WITH n AS alias RETURN labels(alias) AS labels"
+    with pytest.raises(GFQLValidationError, match="Unknown Cypher alias 'alias'"):
+        _labels_interaction_graph(engine).gfql(query, engine=engine)
+
+
+def test_labels_does_not_treat_shadowed_node_alias_as_entity(engine):
+    query = "MATCH (n) WITH n.flag AS n RETURN labels(n) AS labels"
+    with pytest.raises((GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError, NotImplementedError)):
+        _labels_interaction_graph(engine).gfql(query, engine=engine)
+
+
+def test_unwind_keeps_node_alias_for_labels_projection(engine):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    graph = _labels_interaction_graph(engine)
+    query = "MATCH (n) UNWIND [1, 2] AS k RETURN n.id AS id, labels(n) AS labels, k ORDER BY id, k"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine=engine)._nodes
+    pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
+
+
+def test_cartesian_node_aliases_both_project_labels(engine):
+    graph = _labels_interaction_graph(engine)
+    query = "MATCH (a), (b) RETURN labels(a) AS a_labels, labels(b) AS b_labels"
+    if engine == "polars-gpu":
+        with pytest.raises(NotImplementedError):
+            graph.gfql(query, engine=engine)
+        return
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine=engine)._nodes
+    pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
 
 
 @pytest.mark.parametrize("kind", ["zero_labels", "null_flag_cell", "null_dtype", "quote_label"])
