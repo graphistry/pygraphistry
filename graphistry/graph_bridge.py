@@ -53,7 +53,9 @@ def _has_engine_param(fn: Callable[..., object]) -> bool:
         return False
 
 
-def bridge_polars_graph(compute_engine: Engine = Engine.PANDAS) -> Callable[[_AnalyticT], _AnalyticT]:
+def bridge_polars_graph(
+    compute_engine: Engine = Engine.PANDAS, *, native_polars: bool = False
+) -> Callable[[_AnalyticT], _AnalyticT]:
     """Decorate a Plottable analytic that has no Polars implementation.
 
     Non-Polars graphs pass through untouched. For a graph bound to Polars frames
@@ -66,6 +68,9 @@ def bridge_polars_graph(compute_engine: Engine = Engine.PANDAS) -> Callable[[_An
 
     Node id, source, destination and edge id columns keep their input Polars dtype.
     This matches the GFQL ``call()`` contract for analytics under Polars.
+
+    ``native_polars=True`` is for adapters that implement their own Polars path. It
+    passes Polars frames through and only normalizes the returned frames to eager Polars.
     """
     def decorate(fn: _AnalyticT) -> _AnalyticT:
         has_engine = _has_engine_param(fn)
@@ -88,6 +93,21 @@ def bridge_polars_graph(compute_engine: Engine = Engine.PANDAS) -> Callable[[_An
                 target, restore = compute_engine, True
             else:
                 return fn(g, *args, **kwargs)  # dask etc.: the analytic reports its own support
+            if native_polars and requested_value in (EngineAbstract.AUTO.value, Engine.POLARS.value):
+                out = fn(g, *args, **kwargs)
+                if not restore or not hasattr(out, "_nodes"):
+                    return out
+                result = graph_frames_to_engine(cast("Plottable", out), Engine.POLARS)  # hygiene-ok: explicit-cast -- native analytic returns a Plottable
+                if result._nodes is not None and is_polars_df(g._nodes):
+                    result = result.nodes(_restore_binding_dtypes(result._nodes, g._nodes, [result._node]), result._node)
+                if result._edges is not None and is_polars_df(g._edges):
+                    result = result.edges(
+                        _restore_binding_dtypes(
+                            result._edges, g._edges, [result._source, result._destination, result._edge]
+                        ),
+                        result._source, result._destination, edge=result._edge,
+                    )
+                return result
             if has_engine and requested_value not in (EngineAbstract.AUTO.value, target.value):
                 if bound is not None:
                     bound.arguments["engine"] = target.value

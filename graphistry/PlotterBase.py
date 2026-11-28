@@ -2609,8 +2609,8 @@ class PlotterBase(Plottable):
     from_gexf = from_gexf
     to_gexf = to_gexf
     to_igraph = to_igraph
-    compute_igraph = bridge_polars_graph(Engine.PANDAS)(compute_igraph)
-    layout_igraph = bridge_polars_graph(Engine.PANDAS)(layout_igraph)
+    compute_igraph = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_igraph)
+    layout_igraph = bridge_polars_graph(Engine.PANDAS, native_polars=True)(layout_igraph)
 
 
     def pandas2igraph(self, edges: pd.DataFrame, directed: bool = True) -> Any:
