@@ -506,6 +506,10 @@ def _igraph_graph_for_algorithm(
     edges = _eager_algorithm_frame(working._edges)
     if nodes is None or edges is None or working._node is None:
         raise ValueError("igraph algorithms require bound node and edge tables")
+    if nodes is not working._nodes or edges is not working._edges:
+        working = working.nodes(nodes, working._node).edges(
+            edges, working._source, working._destination, edge=working._edge
+        )
     node_series = nodes[working._node]
     node_values = np.asarray(_column_numpy(node_series))
     if len(node_values) != len(nodes):
