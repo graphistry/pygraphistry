@@ -204,17 +204,24 @@ def _labels_interaction_graph(engine):
 
 
 def _normalized_label_rows(nodes):
-    frame = _to_pandas(nodes).reset_index(drop=True).copy()
+    frame = nodes.to_pandas() if hasattr(nodes, "to_pandas") else nodes
+    frame = frame.reset_index(drop=True).copy()
     for column in frame.columns:
         frame[column] = frame[column].map(lambda value: repr(value) if not isinstance(value, str) else value)
     return frame.astype(str).sort_values(list(frame.columns)).reset_index(drop=True)
 
 
 def test_labels_after_renamed_with_alias_keeps_shared_validation_contract(engine):
-    # The Cypher compiler currently rejects renamed aliases before engine dispatch.
+    # The current compiler does not carry entity-valued WITH aliases through RETURN.
+    # Pandas/cuDF surface the unsupported row expression as a typed call error; native
+    # Polars declines the row SELECT. Every engine must reject instead of inventing labels.
     query = "MATCH (n) WITH n AS alias RETURN labels(alias) AS labels"
-    with pytest.raises(GFQLValidationError, match="Unknown Cypher alias 'alias'"):
+    with pytest.raises((GFQLCallExecutionError, NotImplementedError)) as exc_info:
         _labels_interaction_graph(engine).gfql(query, engine=engine)
+    if isinstance(exc_info.value, GFQLCallExecutionError):
+        assert "labels(alias)" in str(exc_info.value)
+    else:
+        assert "row op 'select'" in str(exc_info.value)
 
 
 def test_labels_does_not_treat_shadowed_node_alias_as_entity(engine):
@@ -236,10 +243,6 @@ def test_unwind_keeps_node_alias_for_labels_projection(engine):
 def test_cartesian_node_aliases_both_project_labels(engine):
     graph = _labels_interaction_graph(engine)
     query = "MATCH (a), (b) RETURN labels(a) AS a_labels, labels(b) AS b_labels"
-    if engine == "polars-gpu":
-        with pytest.raises(NotImplementedError):
-            graph.gfql(query, engine=engine)
-        return
     expected = graph.gfql(query, engine="pandas")._nodes
     actual = graph.gfql(query, engine=engine)._nodes
     pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
@@ -282,13 +285,9 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
         pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
 
     alias_query = "MATCH (a), (b) WHERE a.id = 1 AND b.id = 2 RETURN labels(a) AS a_labels, labels(b) AS b_labels"
-    if engine == "polars-gpu":
-        with pytest.raises(NotImplementedError):
-            actual_graph.gfql(alias_query, engine=engine)
-    else:
-        expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
-        actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
-        pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
+    expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
+    actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
+    pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
 
 
 SUPPORTED = [
