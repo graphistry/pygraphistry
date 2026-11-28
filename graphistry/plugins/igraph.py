@@ -1,5 +1,5 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
 from graphistry.Engine import Engine, EngineAbstract, is_polars_df, is_polars_series, resolve_engine
 from graphistry.Plottable import Plottable
@@ -641,7 +641,10 @@ def _scipy_pagerank(
     non_dangling = out_degree > 0
     inverse = np.zeros(n, dtype=np.float64)
     inverse[non_dangling] = 1.0 / out_degree[non_dangling]
-    damping = float(params.get("damping", 0.85))
+    damping_value = params.get("damping", 0.85)
+    if not isinstance(damping_value, (int, float)):
+        return None
+    damping = float(damping_value)
     rank = np.full(n, 1.0 / n, dtype=np.float64)
     for _ in range(max_iter):
         dangling = float(rank[~non_dangling].sum())
@@ -654,7 +657,7 @@ def _scipy_pagerank(
 
 
 def _attach_pagerank_result(
-    working: Plottable, values: "np.ndarray", row_vids: Sequence[int], out_col: str,
+    working: Plottable, values: "np.ndarray", row_vids: Iterable[int], out_col: str,
     original_nodes: Optional["DataFrameT"], original_edges: Optional["DataFrameT"],
 ) -> Plottable:
     row_values = [values[int(vid)] for vid in row_vids]
@@ -763,7 +766,8 @@ def compute_pagerank(
 
     if backend == "graphblas":
         try:
-            import graphblas  # noqa: F401
+            from importlib import import_module
+            import_module("graphblas")
         except ImportError as exc:
             raise ImportError("backend='graphblas' requires python-graphblas") from exc
         raise NotImplementedError("GraphBLAS PageRank support is being added on the WS2 backend branch")

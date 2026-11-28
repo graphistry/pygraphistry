@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union, Protocol, overload
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple, Union, Protocol, overload
 from typing_extensions import Literal, runtime_checkable
 import pandas as pd
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
     from graphistry.compute.gfql.hop_limits import HopLimits
     import polars as pl
+    import numpy as np
     try:
         from umap import UMAP
     except:
@@ -704,6 +705,18 @@ class Plottable(Protocol):
     
     def compute_igraph(self,
         alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None, use_vids: bool = False, params: dict = {}, stringify_rich_types: bool = True
+    ) -> 'Plottable':
+        ...
+
+    def compute_pagerank(
+        self,
+        out_col: str = "pagerank",
+        directed: bool = True,
+        damping: float = 0.85,
+        max_iter: int = 100,
+        tol: float = 1e-6,
+        weights: Optional[Union[str, Sequence[float], "np.ndarray", pd.Series]] = None,
+        backend: str = "auto",
     ) -> 'Plottable':
         ...
     
