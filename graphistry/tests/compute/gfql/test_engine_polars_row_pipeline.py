@@ -253,6 +253,13 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
     oracle = graphistry.nodes(_labels_frame("pandas", kind), "id")
     actual_graph = graphistry.nodes(_labels_frame(engine, kind), "id")
 
+    if engine == "polars-gpu" and kind == "null_dtype":
+        # cuDF Polars cannot scan a Null-typed source column. Preserve the honest
+        # GPU decline instead of allowing a silent CPU fallback for labels projection.
+        with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
+            actual_graph.gfql(LABEL_QUERIES[0], engine=engine)
+        return
+
     def normalized(nodes):
         frame = nodes.to_pandas() if hasattr(nodes, "to_pandas") else nodes
         def scalar(value):
