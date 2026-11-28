@@ -694,10 +694,16 @@ def _graphblas_pagerank(
             dtype=gb.dtypes.FP64,
             dup_op=gb.binary.plus,
         )
-        incoming = adjacency.T.new()
+        incoming = adjacency.T.new() if directed else adjacency
         out_degree = np.bincount(sources, weights=values, minlength=n)
         non_dangling = np.flatnonzero(out_degree)
         dangling = np.flatnonzero(out_degree == 0)
+        dangling_mask = gb.Vector.from_coo(
+            dangling,
+            np.ones(len(dangling)),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
         inverse = gb.Vector.from_coo(
             non_dangling,
             1.0 / out_degree[non_dangling],
@@ -720,16 +726,24 @@ def _graphblas_pagerank(
         weighted_rank = gb.Vector(gb.dtypes.FP64, n)
         candidate = gb.Vector(gb.dtypes.FP64, n)
         delta = gb.Vector(gb.dtypes.FP64, n)
+        abs_delta = gb.Vector(gb.dtypes.FP64, n)
+        dangling_sum = gb.Scalar(gb.dtypes.FP64)
         delta_norm = gb.Scalar(gb.dtypes.FP64)
         for _ in range(max_iter):
-            dangling_value = rank[dangling].reduce(gb.monoid.plus).value if len(dangling) else 0.0
-            teleport_mass = 1.0 - damping + damping * float(dangling_value or 0.0)
+            if len(dangling):
+                dangling_sum << rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)
+                dangling_value = dangling_sum.value
+                dangling_mass = 0.0 if dangling_value is None else float(dangling_value)
+            else:
+                dangling_mass = 0.0
+            teleport_mass = 1.0 - damping + damping * dangling_mass
             weighted_rank << rank * inverse
             candidate << damping * incoming.mxv(
                 weighted_rank, semiring=gb.semiring.plus_times
             ) + teleport_mass * uniform
             delta << candidate - rank
-            delta_norm << delta.apply(gb.unary.abs).reduce(gb.monoid.plus)
+            abs_delta << delta.apply(gb.unary.abs)
+            delta_norm << abs_delta.reduce(gb.monoid.plus)
             if float(delta_norm.value or 0.0) <= tol:
                 rank << candidate
                 break

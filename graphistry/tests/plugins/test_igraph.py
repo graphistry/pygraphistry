@@ -471,18 +471,56 @@ class Test_from_igraph(NoAuthTestCase):
         pytest.importorskip("graphblas")
         nodes = pd.DataFrame({"id": ["a", "b", "c", "isolate"]})
         edges = pd.DataFrame({
-            "s": ["a", "a", "b", "c"],
-            "d": ["b", "b", "c", "a"],
-            "weight": [1.0, 2.0, 0.75, 1.5],
+            "s": ["a", "a", "b", "c", "b"],
+            "d": ["b", "b", "c", "a", "b"],
+            "weight": [1.0, 2.0, 0.75, 1.5, 0.5],
         })
         graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
         for directed in (True, False):
             with self.subTest(directed=directed):
-                expected = graph.compute_pagerank(backend="igraph", directed=directed, weights="weight")
+                expected = {
+                    backend: graph.compute_pagerank(
+                        backend=backend, directed=directed, weights="weight"
+                    )._nodes.set_index("id")["pagerank"]
+                    for backend in ("igraph", "scipy")
+                }
                 out = graph.compute_pagerank(backend="graphblas", directed=directed, weights="weight")
                 got = out._nodes.set_index("id")["pagerank"]
-                want = expected._nodes.set_index("id")["pagerank"]
-                pd.testing.assert_series_equal(got, want, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6)
+                for backend, want in expected.items():
+                    with self.subTest(reference=backend):
+                        pd.testing.assert_series_equal(
+                            got,
+                            want,
+                            check_names=False,
+                            check_dtype=False,
+                            atol=1e-6,
+                            rtol=1e-6,
+                        )
+
+    def test_pagerank_cypher_rejects_unknown_nested_and_invalid_options(self):
+        nodes_df = pd.DataFrame({"id": ["a", "b"]})
+        edges_df = pd.DataFrame({"s": ["a"], "d": ["b"]})
+        g = graphistry.nodes(nodes_df, "id").edges(edges_df, "s", "d")
+        bad_options = [
+            "{backend: 'scipy', dampng: 0.2}",
+            "{params: {backend: 'scipy'}}",
+            "{max_iter: 0}",
+            "{damping: 2}",
+            "{damping: true}",
+            "{tol: -1}",
+            "{tol: 1e999}",
+        ]
+        for options in bad_options:
+            for procedure in ["graphistry.pagerank", "graphistry.pagerank.write"]:
+                with self.subTest(options=options, procedure=procedure):
+                    query = (
+                        f"CALL {procedure}({options}) YIELD nodeId, pagerank RETURN nodeId, pagerank"
+                        if procedure == "graphistry.pagerank"
+                        else f"CALL {procedure}({options})"
+                    )
+                    with pytest.raises(GFQLValidationError) as error:
+                        g.gfql(query)
+                    assert error.value.code == ErrorCode.E108
 
     def _attr_graph(self, attr, n, id_dtype):
         ids = list(range(10, 10 + 10 * n, 10)) if id_dtype == "int64" else [f"n{i}" for i in range(n)]
