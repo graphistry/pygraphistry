@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from typing import Iterable, Iterator, List, Tuple
 
-ROUTES = ("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-seeded", "polars-plain", "index-hop", "indexed-kernel", "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit", "bindings-skip-traversal")
+ROUTES = ("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-seeded", "polars-plain", "polars-undirected-seeded", "index-hop", "indexed-kernel", "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit", "bindings-skip-traversal")
 
 
 def _none(*a, **k):
@@ -18,6 +18,7 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     import graphistry.compute.gfql.index.or_bindings as or_bindings
     import graphistry.compute.gfql.limit_bindings as limit_bindings
     import graphistry.compute.gfql.lazy.engine.polars.chain as pchain
+    import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as polars_hotpaths
     routes = set(routes)
     unknown = routes - set(ROUTES)
     assert not unknown, f"unknown route(s) {sorted(unknown)}; known: {ROUTES}"
@@ -34,6 +35,8 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         out.append((pchain, "_try_seeded_chain_polars"))
     if "polars-plain" in routes:
         out.append((pchain, "polars_plain_single_hop_admits"))
+    if "polars-undirected-seeded" in routes:
+        out.append((polars_hotpaths, "_undirected_seeded_single_hop_polars"))
     if "index-hop" in routes:
         out += [(index_pkg, "maybe_index_hop"), (index_api, "maybe_index_hop")]
     if "indexed-kernel" in routes or "polars-bindings-select" in routes:
