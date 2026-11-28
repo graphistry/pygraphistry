@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 import math
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, TypeVar, Union
 
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
@@ -75,6 +75,7 @@ WhereRowsParserBundle = Tuple[
 WhereRowsParsedExpr = Tuple["ExprNode", WhereRowsCapabilityFn, WhereRowsCollectIdentifiersFn]
 ValidatorResult = Union[bool, str]
 ParamValidator = Callable[[object], ValidatorResult]
+_T = TypeVar("_T")
 
 
 def _is_pagerank_real(value: Union[int, float]) -> ValidatorResult:
@@ -105,6 +106,15 @@ def _is_positive_pagerank_real(value: Union[int, float]) -> ValidatorResult:
     if valid is not True:
         return valid
     return True if float(value) > 0.0 else "must be positive"
+
+
+def _format_invalid_param_value(value: _T) -> str:
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 4096:
+        return f"int: <{value.bit_length()} bits>"
+    try:
+        return f"{type(value).__name__}: {value}"
+    except (OverflowError, ValueError):
+        return f"{type(value).__name__}: <value cannot be rendered>"
 
 
 @lru_cache(maxsize=1)
@@ -1395,7 +1405,7 @@ def validate_call_params(function: str, params: Dict[str, object]) -> Dict[str, 
                     ErrorCode.E201,
                     message,
                     field=f"params.{param_name}",
-                    value=f"{type(param_value).__name__}: {param_value}",
+                    value=_format_invalid_param_value(param_value),
                     suggestion="Check the parameter type requirements"
                 )
 

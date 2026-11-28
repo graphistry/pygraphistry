@@ -1229,9 +1229,27 @@ def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monk
 
 def test_pagerank_validator_rejects_integer_float_overflow():
     from graphistry.compute.gfql.call.validation import validate_call_params
+    from graphistry.compute.gfql.call.executor import execute_call
+    from graphistry.Engine import Engine
 
+    g = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
     for field in ("damping", "tol"):
-        for value in (10 ** 400, -(10 ** 400)):
+        for value in (10 ** 400, -(10 ** 400), 10 ** 4300, -(10 ** 4300)):
             with pytest.raises(GFQLValidationError) as error:
                 validate_call_params("compute_pagerank", {field: value})
             assert error.value.code == ErrorCode.E201
+            with pytest.raises(GFQLValidationError) as error:
+                execute_call(g, "compute_pagerank", {field: value}, Engine.PANDAS)
+            assert error.value.code == ErrorCode.E201
+
+
+def test_compute_pagerank_rejects_unrepresentable_numeric_values():
+    g = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    for field in ("damping", "tol"):
+        for value in (10 ** 400, -(10 ** 400)):
+            with pytest.raises(ValueError):
+                g.compute_pagerank(**{field: value})

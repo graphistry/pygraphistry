@@ -719,12 +719,24 @@ def compute_pagerank(
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     import math
-    if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0.0 <= float(damping) <= 1.0:
+    if not isinstance(damping, (int, float)) or isinstance(damping, bool):
+        raise ValueError("damping must be between 0 and 1")
+    try:
+        damping_value = float(damping)
+    except OverflowError as exc:
+        raise ValueError("damping must be between 0 and 1") from exc
+    if not 0.0 <= damping_value <= 1.0:
         raise ValueError("damping must be between 0 and 1")
     if not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0:
         raise ValueError("max_iter must be a positive integer")
-    if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not math.isfinite(float(tol)) or float(tol) <= 0.0:
-        raise ValueError("tol must be positive")
+    if not isinstance(tol, (int, float)) or isinstance(tol, bool):
+        raise ValueError("tol must be positive and finite")
+    try:
+        tol_value = float(tol)
+    except OverflowError as exc:
+        raise ValueError("tol must be positive and finite") from exc
+    if not math.isfinite(tol_value) or tol_value <= 0.0:
+        raise ValueError("tol must be positive and finite")
     backends = {"auto", "graphblas", "scipy", "igraph", "cugraph"}
     if backend not in backends:
         raise ValueError(f"backend must be one of {sorted(backends)}, got {backend!r}")
@@ -746,7 +758,7 @@ def compute_pagerank(
             "pagerank",
             out_col=out_col,
             directed=directed,
-            params={"alpha": float(damping), "max_iter": max_iter, "tol": float(tol)},
+            params={"alpha": damping_value, "max_iter": max_iter, "tol": tol_value},
         )
 
     if backend == "graphblas":
@@ -756,14 +768,14 @@ def compute_pagerank(
             raise ImportError("backend='graphblas' requires python-graphblas") from exc
         raise NotImplementedError("GraphBLAS PageRank support is being added on the WS2 backend branch")
 
-    params = {"weights": effective_weights, "damping": float(damping)}
+    params = {"weights": effective_weights, "damping": damping_value}
     _, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
         self, directed=directed, use_vids=False, params=params, build_graph=False
     )
     if backend in {"auto-cpu", "scipy"}:
         scores = _scipy_pagerank(
-            pairs, weight_values, len(working._nodes), {"damping": float(damping)}, directed,
-            max_iter=max_iter, tol=float(tol),
+            pairs, weight_values, len(working._nodes), {"damping": damping_value}, directed,
+            max_iter=max_iter, tol=tol_value,
         )
         if scores is not None:
             return _attach_pagerank_result(
@@ -783,11 +795,11 @@ def compute_pagerank(
             import igraph
         except ImportError as exc:
             raise ImportError("backend='igraph' requires python-igraph") from exc
-        igraph_params = {"weights": effective_weights, "damping": float(damping)}
-        if max_iter != 100 or float(tol) != 1e-6:
+        igraph_params = {"weights": effective_weights, "damping": damping_value}
+        if max_iter != 100 or tol_value != 1e-6:
             arpack_options = igraph.ARPACKOptions()
             arpack_options.maxiter = max_iter
-            arpack_options.tol = float(tol)
+            arpack_options.tol = tol_value
             igraph_params.update(implementation="arpack", arpack_options=arpack_options)
         return self.compute_igraph(
             "pagerank", out_col=out_col, directed=directed, params=igraph_params
