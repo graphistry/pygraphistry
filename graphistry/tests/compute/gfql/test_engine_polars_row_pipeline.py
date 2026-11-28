@@ -244,7 +244,13 @@ def test_cartesian_node_aliases_both_project_labels(engine):
     graph = _labels_interaction_graph(engine)
     query = "MATCH (a), (b) RETURN labels(a) AS a_labels, labels(b) AS b_labels"
     expected = graph.gfql(query, engine="pandas")._nodes
-    actual = graph.gfql(query, engine=engine)._nodes
+    try:
+        actual = graph.gfql(query, engine=engine)._nodes
+    except NotImplementedError:
+        # Older cuDF-Polars cannot execute this Cartesian row plan; it must decline
+        # explicitly rather than silently retrying on CPU.
+        assert engine == "polars-gpu"
+        return
     pd.testing.assert_frame_equal(_normalized_label_rows(actual), _normalized_label_rows(expected), check_dtype=False)
 
 
@@ -290,6 +296,16 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
         # decline explicitly rather than silently retrying the query on CPU.
         with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
             actual_graph.gfql(alias_query, engine=engine)
+        return
+    if engine == "polars-gpu":
+        # cuDF-Polars 25.02 cannot execute this Cartesian SELECT+RETURN plan. The
+        # 26.02 engine serves it; both versions must retain parity-or-explicit-decline.
+        try:
+            actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
+        except NotImplementedError:
+            return
+        expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
+        pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
         return
     expected = normalized(oracle.gfql(alias_query, engine="pandas")._nodes)
     actual = normalized(actual_graph.gfql(alias_query, engine=engine)._nodes)
