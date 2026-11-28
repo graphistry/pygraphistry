@@ -656,6 +656,89 @@ def _scipy_pagerank(
     return rank
 
 
+def _graphblas_pagerank(
+    pairs: "np.ndarray",
+    weights: Optional["np.ndarray"],
+    n: int,
+    directed: bool,
+    damping: float,
+    max_iter: int,
+    tol: float,
+) -> Optional["np.ndarray"]:
+    """Run weighted PageRank over a GraphBLAS adjacency matrix when inputs are supported."""
+    import numpy as np
+
+    try:
+        import graphblas as gb
+    except ImportError:
+        return None
+    if n == 0:
+        return np.asarray([], dtype=np.float64)
+
+    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+    if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
+        return None
+    sources = pairs[:, 0]
+    targets = pairs[:, 1]
+    if not directed:
+        sources, targets = np.concatenate((sources, targets)), np.concatenate((targets, sources))
+        values = np.concatenate((values, values))
+
+    try:
+        adjacency = gb.Matrix.from_coo(
+            sources,
+            targets,
+            values,
+            nrows=n,
+            ncols=n,
+            dtype=gb.dtypes.FP64,
+            dup_op=gb.binary.plus,
+        )
+        incoming = adjacency.T.new()
+        out_degree = np.bincount(sources, weights=values, minlength=n)
+        non_dangling = np.flatnonzero(out_degree)
+        dangling = np.flatnonzero(out_degree == 0)
+        inverse = gb.Vector.from_coo(
+            non_dangling,
+            1.0 / out_degree[non_dangling],
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        indices = np.arange(n)
+        rank = gb.Vector.from_coo(
+            indices,
+            np.full(n, 1.0 / n),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        uniform = gb.Vector.from_coo(
+            indices,
+            np.full(n, 1.0 / n),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        weighted_rank = gb.Vector(gb.dtypes.FP64, n)
+        candidate = gb.Vector(gb.dtypes.FP64, n)
+        delta = gb.Vector(gb.dtypes.FP64, n)
+        delta_norm = gb.Scalar(gb.dtypes.FP64)
+        for _ in range(max_iter):
+            dangling_value = rank[dangling].reduce(gb.monoid.plus).value if len(dangling) else 0.0
+            teleport_mass = 1.0 - damping + damping * float(dangling_value or 0.0)
+            weighted_rank << rank * inverse
+            candidate << damping * incoming.mxv(
+                weighted_rank, semiring=gb.semiring.plus_times
+            ) + teleport_mass * uniform
+            delta << candidate - rank
+            delta_norm << delta.apply(gb.unary.abs).reduce(gb.monoid.plus)
+            if float(delta_norm.value or 0.0) <= tol:
+                rank << candidate
+                break
+            rank << candidate
+        return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _attach_pagerank_result(
     working: Plottable, values: "np.ndarray", row_vids: Iterable[int], out_col: str,
     original_nodes: Optional["DataFrameT"], original_edges: Optional["DataFrameT"],
@@ -770,12 +853,22 @@ def compute_pagerank(
             import_module("graphblas")
         except ImportError as exc:
             raise ImportError("backend='graphblas' requires python-graphblas") from exc
-        raise NotImplementedError("GraphBLAS PageRank support is being added on the WS2 backend branch")
 
     params = {"weights": effective_weights, "damping": damping_value}
     _, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
         self, directed=directed, use_vids=False, params=params, build_graph=False
     )
+    if backend in {"auto-cpu", "graphblas"}:
+        scores = _graphblas_pagerank(
+            pairs, weight_values, len(working._nodes), directed, float(damping), max_iter, float(tol)
+        )
+        if scores is not None:
+            return _attach_pagerank_result(
+                working, scores, row_vids, out_col, self._nodes, self._edges
+            )
+        if backend == "graphblas":
+            raise ValueError("GraphBLAS PageRank cannot handle these weights; use backend='igraph'")
+
     if backend in {"auto-cpu", "scipy"}:
         scores = _scipy_pagerank(
             pairs, weight_values, len(working._nodes), {"damping": damping_value}, directed,

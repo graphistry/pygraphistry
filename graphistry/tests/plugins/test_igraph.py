@@ -434,6 +434,44 @@ class Test_from_igraph(NoAuthTestCase):
                     with pytest.raises(GFQLValidationError) as error:
                         g.gfql(query)
                     assert error.value.code == ErrorCode.E108
+    def test_compute_pagerank_auto_prefers_graphblas(self):
+        import numpy as np
+        from unittest.mock import patch
+        import graphistry.plugins.igraph as igraph_plugin
+
+        nodes = pd.DataFrame({"id": ["a", "b", "c"]})
+        edges = pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        expected = np.asarray([0.25, 0.35, 0.4])
+
+        def graphblas_result(*args, **kwargs):
+            return expected
+
+        def scipy_must_not_run(*args, **kwargs):
+            raise AssertionError("auto should try GraphBLAS before SciPy")
+
+        with patch.object(igraph_plugin, "_graphblas_pagerank", graphblas_result), patch.object(
+            igraph_plugin, "_scipy_pagerank", scipy_must_not_run
+        ):
+            out = graph.compute_pagerank(backend="auto")
+        assert out._nodes["pagerank"].tolist() == pytest.approx(expected)
+
+    def test_compute_pagerank_graphblas_matches_igraph(self):
+        pytest.importorskip("graphblas")
+        nodes = pd.DataFrame({"id": ["a", "b", "c", "isolate"]})
+        edges = pd.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "c", "a"],
+            "weight": [1.0, 2.0, 0.75, 1.5],
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        for directed in (True, False):
+            with self.subTest(directed=directed):
+                expected = graph.compute_pagerank(backend="igraph", directed=directed, weights="weight")
+                out = graph.compute_pagerank(backend="graphblas", directed=directed, weights="weight")
+                got = out._nodes.set_index("id")["pagerank"]
+                want = expected._nodes.set_index("id")["pagerank"]
+                pd.testing.assert_series_equal(got, want, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6)
 
     def _attr_graph(self, attr, n, id_dtype):
         ids = list(range(10, 10 + 10 * n, 10)) if id_dtype == "int64" else [f"n{i}" for i in range(n)]
