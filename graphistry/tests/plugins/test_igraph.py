@@ -456,6 +456,17 @@ class Test_from_igraph(NoAuthTestCase):
             out = graph.compute_pagerank(backend="auto")
         assert out._nodes["pagerank"].tolist() == pytest.approx(expected)
 
+    def test_compute_pagerank_graphblas_reports_missing_optional_dependency(self):
+        import sys
+        from unittest.mock import patch
+
+        nodes = pd.DataFrame({"id": ["a", "b"]})
+        edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        with patch.dict(sys.modules, {"graphblas": None}):
+            with self.assertRaisesRegex(ImportError, "backend='graphblas' requires python-graphblas"):
+                graph.compute_pagerank(backend="graphblas")
+
     def test_compute_pagerank_graphblas_matches_igraph(self):
         pytest.importorskip("graphblas")
         nodes = pd.DataFrame({"id": ["a", "b", "c", "isolate"]})
