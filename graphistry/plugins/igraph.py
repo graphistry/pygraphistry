@@ -426,6 +426,207 @@ def to_igraph(
     return ig
 
 
+def _eager_algorithm_frame(frame: Any) -> Any:
+    """Collect Polars LazyFrames without converting their columns to pandas."""
+    if frame is not None and not isinstance(frame, pd.DataFrame) and hasattr(frame, "collect"):
+        return frame.collect()
+    return frame
+
+
+def _arrow_array(series: Any) -> Any:
+    """Get a combined Arrow array from a pandas/Polars/Arrow column."""
+    import pyarrow as pa
+
+    if isinstance(series, (pa.Array, pa.ChunkedArray)):
+        values = series
+    elif hasattr(series, "to_arrow"):
+        values = series.to_arrow()
+    else:
+        values = pa.array(series, from_pandas=True)
+    return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
+
+
+def _column_numpy(series: Any) -> Any:
+    if hasattr(series, "to_numpy"):
+        try:
+            return series.to_numpy(allow_copy=True)
+        except TypeError:
+            return series.to_numpy()
+    return series
+
+
+def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
+    """Vectorized dense remap for one endpoint column, with a pandas fallback for exotic IDs."""
+    import numpy as np
+    import pyarrow.compute as pc
+
+    try:
+        node_array = _arrow_array(node_series)
+        endpoint_array = _arrow_array(endpoint_series)
+        if endpoint_array.null_count:
+            raise ValueError("igraph cannot preserve null edge endpoint IDs")
+        if node_array.null_count:
+            raise ValueError("igraph cannot preserve null node IDs")
+        if pc.count_distinct(node_array).as_py() != len(node_array):
+            raise ValueError("duplicate node IDs")
+        indices = pc.index_in(endpoint_array, value_set=node_array)
+        if indices.null_count:
+            raise ValueError("unknown endpoint IDs")
+        return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
+    except ValueError:
+        raise
+    except Exception:
+        # Preserve support for pandas object IDs which Arrow cannot represent. This still
+        # performs one vectorized index lookup, never a Python loop per edge.
+        nodes = _column_numpy(node_series)
+        endpoints = _column_numpy(endpoint_series)
+        node_index = pd.Index(nodes)
+        if not node_index.is_unique:
+            raise ValueError("duplicate node IDs")
+        if bool(pd.isna(nodes).any()):
+            raise ValueError("null node IDs")
+        if bool(pd.isna(endpoints).any()):
+            raise ValueError("null edge endpoint IDs")
+        result = node_index.get_indexer(endpoints)
+        if bool((result < 0).any()):
+            raise ValueError("unknown endpoint IDs")
+        return np.asarray(result, dtype=np.int64)
+
+
+def _igraph_graph_for_algorithm(
+    g: Plottable, directed: bool, use_vids: bool, params: Dict[str, Any], *, build_graph: bool = True
+) -> tuple[Any, Plottable, Any, Any, Any]:
+    """Build dense edge inputs, optionally construct igraph, and retain row -> VID order."""
+    if build_graph:
+        import igraph
+    import numpy as np
+
+    working = g.bind().materialize_nodes()
+    nodes = _eager_algorithm_frame(working._nodes)
+    edges = _eager_algorithm_frame(working._edges)
+    if nodes is None or edges is None or working._node is None:
+        raise ValueError("igraph algorithms require bound node and edge tables")
+    node_series = nodes[working._node]
+    node_values = np.asarray(_column_numpy(node_series))
+    if len(node_values) != len(nodes):
+        raise ValueError("invalid node ID column")
+    if bool(pd.isna(node_values).any()):
+        raise ValueError("igraph cannot preserve null node IDs")
+    if not pd.Index(node_values).is_unique:
+        raise ValueError("duplicate node IDs are not supported by igraph")
+
+    if use_vids:
+        if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
+            raise ValueError("use_vids=True requires dense non-negative integer node IDs")
+        row_vids = node_values.astype(np.int64, copy=False)
+        if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
+            raise ValueError("use_vids=True requires node IDs from 0 through N-1")
+        if len(np.unique(row_vids)) != len(row_vids):
+            raise ValueError("use_vids=True requires unique node IDs")
+        src = np.asarray(_column_numpy(edges[working._source]))
+        dst = np.asarray(_column_numpy(edges[working._destination]))
+        if bool(pd.isna(src).any()) or bool(pd.isna(dst).any()):
+            raise ValueError("igraph cannot preserve null edge endpoint IDs")
+        try:
+            src = src.astype(np.int64, copy=False)
+            dst = dst.astype(np.int64, copy=False)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ValueError("use_vids=True requires dense non-negative integer endpoint IDs") from e
+        if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
+            raise ValueError("edge endpoint ID is not present in node IDs")
+        pairs = np.empty((len(src), 2), dtype=np.int64)
+        pairs[:, 0], pairs[:, 1] = src, dst
+    else:
+        src = _dense_endpoint_ids(node_series, edges[working._source])
+        dst = _dense_endpoint_ids(node_series, edges[working._destination])
+        row_vids = np.arange(len(node_values), dtype=np.int64)
+        pairs = np.empty((len(src), 2), dtype=np.int64)
+        pairs[:, 0], pairs[:, 1] = src, dst
+
+    weight_name = params.get("weights")
+    weight_values = None
+    if isinstance(weight_name, str):
+        if weight_name not in edges.columns:
+            raise ValueError(f"weight column {weight_name!r} is missing")
+        weight_values = _column_numpy(edges[weight_name])
+    elif weight_name is not None:
+        weight_values = np.asarray(weight_name)
+        if len(weight_values) != len(edges):
+            raise ValueError("PageRank weights must have one value per edge")
+    ig = igraph.Graph(n=len(node_values), edges=pairs, directed=directed) if build_graph else None
+    if ig is not None and isinstance(weight_name, str):
+        ig.es[weight_name] = weight_values.tolist()
+    if ig is not None:
+        for param_name in ("layers", "types"):
+            attr_name = params.get(param_name)
+            if isinstance(attr_name, str) and attr_name in nodes.columns:
+                ig.vs[attr_name] = _column_numpy(nodes[attr_name]).tolist()
+    return ig, working, row_vids, pairs, weight_values
+
+
+def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Any]) -> Plottable:
+    nodes = _eager_algorithm_frame(g._nodes)
+    if isinstance(nodes, pd.DataFrame):
+        updated = nodes.assign(**{name: list(values) for name, values in columns.items()})
+    elif hasattr(nodes, "with_columns"):
+        import polars as pl
+        updated = nodes.with_columns([pl.Series(name, values) for name, values in columns.items()])
+    else:
+        raise TypeError(f"unsupported node frame for igraph result: {type(nodes)}")
+    return g.nodes(updated, g._node)
+
+
+def _attach_igraph_node_values(g: Plottable, values: Any, out_col: str) -> Plottable:
+    return _attach_igraph_node_columns(g, {out_col: values})
+
+
+def _scipy_pagerank(
+    pairs: Any, weights: Any, n: int, params: Dict[str, Any], graph_directed: bool
+) -> Optional[Any]:
+    """Optional SciPy CSR power iteration for the default PRPACK-style PageRank contract."""
+    import numpy as np
+
+    supported = {"weights", "damping", "directed", "implementation"}
+    if set(params) - supported or params.get("implementation", "prpack") != "prpack":
+        return None
+    try:
+        from scipy.sparse import coo_matrix
+    except ImportError:
+        return None
+    if n == 0:
+        return np.asarray([], dtype=np.float64)
+    source = pairs[:, 0]
+    target = pairs[:, 1]
+    try:
+        values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not np.isfinite(values).all() or (values < 0).any():
+        return None
+    if not graph_directed or not bool(params.get("directed", True)):
+        rows = np.concatenate((source, target))
+        cols = np.concatenate((target, source))
+        values = np.concatenate((values, values))
+    else:
+        rows, cols = source, target
+    adjacency = coo_matrix((values, (rows, cols)), shape=(n, n), dtype=np.float64).tocsr()
+    incoming = adjacency.transpose().tocsr()
+    out_degree = np.asarray(adjacency.sum(axis=1)).reshape(-1)
+    non_dangling = out_degree > 0
+    inverse = np.zeros(n, dtype=np.float64)
+    inverse[non_dangling] = 1.0 / out_degree[non_dangling]
+    damping = float(params.get("damping", 0.85))
+    rank = np.full(n, 1.0 / n, dtype=np.float64)
+    for _ in range(100):
+        dangling = float(rank[~non_dangling].sum())
+        candidate = damping * (incoming @ (rank * inverse))
+        candidate += (1.0 - damping + damping * dangling) / n
+        if np.abs(candidate - rank).sum() <= 1e-6:
+            return candidate
+        rank = candidate
+    return rank
+
+
 compute_algs: List[str] = [
     'articulation_points',
     'authority_score',
@@ -557,47 +758,59 @@ def compute_igraph(
     original_nodes = self._nodes
     original_edges = self._edges
 
-    try:
+    graph_result_methods = {"spanning_tree", "gomory_hu_tree"}
+    if alg in graph_result_methods:
         ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
-        out = getattr(ig, alg)(**params)
-    except NotImplementedError as e:
-        if directed is None:
+        try:
+            out = getattr(ig, alg)(**params)
+        except NotImplementedError:
+            if directed is not None:
+                raise
             ig = self.to_igraph(directed=False, use_vids=use_vids)
             out = getattr(ig, alg)(**params)
-        else:
-            raise e
+        return restore_engine(from_igraph(self, out), original_nodes, original_edges)
+
+    try:
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
+            self, directed=True if directed is None else directed, use_vids=use_vids, params=params
+        )
+        out = getattr(ig, alg)(**params)
+    except NotImplementedError:
+        if directed is not None:
+            raise
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        out = getattr(ig, alg)(**params)
+
+    if isinstance(out, igraph.Graph):
+        # Keep uncommon graph-returning methods fully compatible, including their attributes.
+        full_ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
+        full_out = getattr(full_ig, alg)(**params)
+        return restore_engine(from_igraph(self, full_out), original_nodes, original_edges)
 
     if isinstance(out, igraph.clustering.VertexClustering):
-        clustering = out.membership
+        result_values = out.membership
     elif isinstance(out, igraph.clustering.VertexDendrogram):
-        clustering = out.as_clustering().membership
-    elif isinstance(out, igraph.Graph):
-        return restore_engine(from_igraph(self, out), original_nodes, original_edges)
+        result_values = out.as_clustering().membership
     elif isinstance(out, list) and self._nodes is None:
         raise ValueError("No g._nodes table found; use .bind(), .nodes(), .materialize_nodes()")
     elif alg == 'articulation_points':
-        assert isinstance(out, list)  # List[int]
-        membership = [0] * len(ig.vs)
+        result_values = [0] * len(ig.vs)
         for i in out:
-            membership[i] = 1
-        clustering = membership
-    elif isinstance(out, list) and len(out) == len(self._nodes):
+            result_values[i] = 1
+    elif isinstance(out, list) and len(out) == len(working._nodes):
         if stringify_rich_types and len(out) > 0 and all((isinstance(c, igraph.Graph) for c in out)):
-            #ex: k_core
-            clustering = [str(c) for c in out]
+            result_values = [str(c) for c in out]
         else:
-            clustering = out
+            result_values = out
     else:
-        if isinstance(out, list) and len(out) > 0:
-            xtra = f" (element 0 type: {type(out[0])})"
-        else:
-            xtra = ""
-
+        xtra = f" (element 0 type: {type(out[0])})" if isinstance(out, list) and out else ""
         raise RuntimeError(f'Unexpected output type "{type(out)}"{xtra}; should be VertexClustering, VertexDendrogram, Graph, or list_<|V|>')
 
-    ig.vs[out_col] = clustering
-
-    return restore_engine(self.from_igraph(ig), original_nodes, original_edges)
+    # The explicit use_vids=True mode indexes results by the caller's dense node IDs;
+    # default mode maps VID order directly to materialized node-row order.
+    result_in_row_order = [result_values[int(vid)] for vid in row_vids]
+    enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
+    return restore_engine(enriched, original_nodes, original_edges)
 
 
 layout_algs: List[str] = [
@@ -707,17 +920,20 @@ def layout_igraph(
     original_edges = self._edges
 
     try:
-        ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
-        layout_df = pd.DataFrame([x for x in ig.layout(layout, **params)])
-    except NotImplementedError as e:
-        if directed is None:
-            ig = self.to_igraph(directed=False, use_vids=use_vids)
-            layout_df = pd.DataFrame([x for x in ig.layout(layout, **params)])
-        else:
-            raise e
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
+            self, directed=True if directed is None else directed, use_vids=use_vids, params=params
+        )
+        coordinates = ig.layout(layout, **params).coords
+    except NotImplementedError:
+        if directed is not None:
+            raise
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        coordinates = ig.layout(layout, **params).coords
 
-    g2 = self.from_igraph(ig)
-    g2 = g2.nodes(g2._nodes.assign(**{x_out_col: layout_df[0], y_out_col: layout_df[1]}))
+    coordinates = [coordinates[int(vid)] for vid in row_vids]
+    x_values = [point[0] for point in coordinates]
+    y_values = [point[1] for point in coordinates]
+    g2 = _attach_igraph_node_columns(working, {x_out_col: x_values, y_out_col: y_values})
     if bind_position:
         g2 = g2.bind(point_x=x_out_col, point_y=y_out_col)
     if play is not None:

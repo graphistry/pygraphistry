@@ -9,11 +9,13 @@ import pandas as pd
 import pytest
 
 from graphistry.compute.ast import call, let
+from graphistry.Engine import Engine
 from graphistry.compute.calls import hypergraph
 from graphistry.tests.test_compute import CGFull
 from graphistry.compute.gfql.lazy import call_mode, set_call_mode
+from graphistry.compute.gfql.call.executor import execute_call
 
-pytest.importorskip("polars")
+pl = pytest.importorskip("polars")
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +59,37 @@ def test_call_mode_python_override_beats_env(monkeypatch):
 def test_set_call_mode_invalid_raises():
     with pytest.raises(ValueError):
         set_call_mode("nope")
+
+
+def test_compute_igraph_is_native_under_polars_strict_mode(monkeypatch):
+    pytest.importorskip("igraph")
+    from graphistry.compute.gfql.call import executor as _ex
+
+    graph = CGFull().nodes(pl.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d"
+    )
+    set_call_mode("strict")
+    monkeypatch.setattr(
+        _ex, "_bridge_graph_for_offengine_call",
+        lambda *args, **kwargs: pytest.fail("compute_igraph attempted an off-engine frame bridge"),
+    )
+
+    result = execute_call(graph, "compute_igraph", {"alg": "pagerank"}, Engine.POLARS)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert "pagerank" in result._nodes.columns
+
+
+def test_compute_igraph_pandas_input_still_declines_under_polars_strict_mode():
+    pytest.importorskip("igraph")
+    graph = CGFull().nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d"
+    )
+    set_call_mode("strict")
+
+    with pytest.raises(NotImplementedError, match="call_mode='strict'"):
+        execute_call(graph, "compute_igraph", {"alg": "pagerank"}, Engine.POLARS)
 
 
 # --------------------------------------------------------------------------- fixtures / helpers

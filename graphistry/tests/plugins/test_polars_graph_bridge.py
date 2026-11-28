@@ -174,6 +174,93 @@ def test_compute_igraph_rejects_null_structural_ids(null_location: str) -> None:
         graph.compute_igraph("pagerank")
 
 
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_vector_result_skips_from_igraph(monkeypatch: Any) -> None:
+    nodes = pl.DataFrame({"id": ["a", "b", "c"], "keep": [4, 5, 6]})
+    edges = pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"], "extra": [7, 8, 9]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    monkeypatch.setattr(graph, "from_igraph", lambda *a, **k: pytest.fail("vector result exported igraph"))
+
+    out = graph.compute_igraph("pagerank")
+
+    assert isinstance(out._nodes, pl.DataFrame) and isinstance(out._edges, pl.DataFrame)
+    assert out._nodes.drop("pagerank").equals(nodes)
+    assert out._edges.equals(edges)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_rejects_duplicate_node_ids_and_unknown_endpoints() -> None:
+    duplicate_nodes = pl.DataFrame({"id": ["a", "a"]})
+    duplicate_graph = graphistry.nodes(duplicate_nodes, "id").edges(pl.DataFrame({"s": ["a"], "d": ["a"]}), "s", "d")
+    with pytest.raises(ValueError, match="duplicate node IDs"):
+        duplicate_graph.compute_igraph("pagerank")
+
+    unknown_graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pl.DataFrame({"s": ["a"], "d": ["missing"]}), "s", "d"
+    )
+    with pytest.raises(ValueError, match="unknown endpoint IDs"):
+        unknown_graph.compute_igraph("pagerank")
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_use_vids_attaches_results_in_node_row_order() -> None:
+    nodes = pl.DataFrame({"id": [2, 0, 1]})
+    edges = pl.DataFrame({"s": [0, 1], "d": [1, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    out = graph.compute_igraph("articulation_points", directed=False, use_vids=True)
+
+    assert out._nodes["id"].to_list() == [2, 0, 1]
+    assert out._nodes["articulation_points"].to_list() == [0, 0, 1]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("directed", [True, False])
+def test_compute_igraph_scipy_pagerank_matches_igraph(directed: bool) -> None:
+    from graphistry.plugins.igraph import _igraph_graph_for_algorithm, _scipy_pagerank
+
+    nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
+    edges = pl.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "a", "c"], "w": [1.0, 2.0, 1.0, 1.5, 2.0]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    ig = graph.to_igraph(directed=directed)
+    expected = dict(zip(ig.vs["name"], ig.pagerank(directed=True, weights="w")))
+
+    _, working, row_vids, pairs, weights = _igraph_graph_for_algorithm(
+        graph, directed=directed, use_vids=False, params={"weights": "w"}, build_graph=False
+    )
+    values = _scipy_pagerank(pairs, weights, len(row_vids), {"weights": "w"}, graph_directed=directed)
+    assert values is not None
+    got = dict(zip(working._nodes["id"].to_list(), [values[int(vid)] for vid in row_vids]))
+    assert got.keys() == expected.keys()
+    for node, value in expected.items():
+        assert got[node] == pytest.approx(value, abs=1e-6)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_pagerank_falls_back_when_scipy_is_unavailable(monkeypatch: Any) -> None:
+    import builtins
+    import sys
+    import numpy as np
+    from graphistry.plugins.igraph import _scipy_pagerank
+
+    original_import = builtins.__import__
+    def no_scipy(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "scipy.sparse":
+            raise ImportError("SciPy disabled for optional-dependency check")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    assert _scipy_pagerank(np.asarray([[0, 1]], dtype=np.int64), None, 2, {}, True) is None
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}), "id").edges(
+        pl.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0]}), "s", "d"
+    )
+
+    out = graph.compute_igraph("pagerank")
+
+    assert out._nodes["pagerank"].to_list() == pytest.approx([1 / 3, 1 / 3, 1 / 3])
+
+
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("method, arg", [("compute_cugraph", "pagerank"), ("layout_cugraph", "force_atlas2")])
