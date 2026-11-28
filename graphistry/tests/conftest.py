@@ -6,7 +6,7 @@ general path — is replayed through the other routes. Failures that appear only
 mode are the cases where that route and the rest disagree.
 
 Routes: polars-point-rows, point-rows, polars-single-node, native-fast (pandas/cuDF chain fast path), polars-seeded (polars seeded lane),
-polars-plain (polars plain single-hop branches), index-hop (hop() index path),
+polars-plain (polars plain single-hop branches), polars-undirected-seeded (filtered undirected Polars hop), index-hop (hop() index path),
 indexed-kernel (indexed connected-bindings kernel), cypher-fast (the four Cypher lanes).
 
 A test that asserts a route SERVES (trace, latency, served-by spy) is an engagement pin, not

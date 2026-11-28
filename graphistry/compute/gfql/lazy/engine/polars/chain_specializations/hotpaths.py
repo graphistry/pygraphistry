@@ -149,10 +149,12 @@ def _undirected_seeded_single_hop_polars(g: Plottable, ops: Sequence[ASTObject])
     seed_ids = filter_by_dict_polars(nodes_df, n0.filter_dict).get_column(ncol).drop_nulls().unique()
     node_ids = nodes_df.get_column(ncol).drop_nulls().unique()
 
-    # The general hop drops edges whose endpoints are absent from the node table.
+    # Restrict to seed-touching edges before checking closure against the full node table.
     edges = drop_null_endpoint_edges(edges_df, scol, dcol)
+    src_is_seed = is_in_ids(pl.col(scol), seed_ids)
+    dst_is_seed = is_in_ids(pl.col(dcol), seed_ids)
+    edges = edges.filter(src_is_seed | dst_is_seed)
     edges = edges.filter(is_in_ids(pl.col(scol), node_ids) & is_in_ids(pl.col(dcol), node_ids))
-    edges = edges.filter(is_in_ids(pl.col(scol), seed_ids) | is_in_ids(pl.col(dcol), seed_ids))
     if e1._name in edges.columns:
         edges = edges.drop(e1._name)
     edges = edges.with_columns(pl.lit(True).alias(e1._name))
@@ -160,8 +162,8 @@ def _undirected_seeded_single_hop_polars(g: Plottable, ops: Sequence[ASTObject])
     endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
     connected_seeds = seed_ids.filter(seed_ids.is_in(id_set(endpoints)))
     reached_ids = pl.concat([
-        edges.filter(is_in_ids(pl.col(scol), seed_ids)).select(pl.col(dcol).alias(ncol)),
-        edges.filter(is_in_ids(pl.col(dcol), seed_ids)).select(pl.col(scol).alias(ncol)),
+        edges.filter(src_is_seed).select(pl.col(dcol).alias(ncol)),
+        edges.filter(dst_is_seed).select(pl.col(scol).alias(ncol)),
     ]).get_column(ncol).drop_nulls().unique()
     out_nodes = nodes_df.filter(is_in_ids(pl.col(ncol), endpoints)).unique(subset=[ncol], maintain_order=True)
     for alias in (n0._name, n2._name):

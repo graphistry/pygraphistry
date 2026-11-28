@@ -71,11 +71,15 @@ def test_edge_and_destination_filter_shapes_decline_and_match_reference(engine, 
     assert _rows(actual) == _rows(reference)
 
 
-@pytest.mark.route_engaged("polars-plain")
+@pytest.mark.route_engaged("polars-undirected-seeded")
 def test_gfql_explain_and_plain_route_engage_for_single_pass(monkeypatch):
     graph = _graph("polars")
     report = graph.gfql_explain(QUERY, engine="polars", index_policy="off")
     assert report["engine"] == "polars" and report["error"] is None
+    assert any(
+        step.get("seam") == "polars_undirected_seeded_hop" and step.get("served") is True
+        for step in report["steps"]
+    )
 
     called = []
     original = hot._undirected_seeded_single_hop_polars
