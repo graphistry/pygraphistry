@@ -54,8 +54,16 @@ def test_compute_igraph_on_polars_matches_pandas(lazy: bool, alg: str) -> None:
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
-def test_layout_igraph_on_polars_matches_pandas(lazy: bool) -> None:
+def test_layout_igraph_on_polars_matches_pandas(lazy: bool, monkeypatch: Any) -> None:
     g_pd, g_pl = _graphs(lazy)
+    from graphistry.Engine import Engine
+    from graphistry import graph_bridge
+    original_graph_frames_to_engine = graph_bridge.graph_frames_to_engine
+    def forbid_pandas_bridge(frame: Any, engine: Engine, **kwargs: Any) -> Any:
+        if engine == Engine.PANDAS:
+            pytest.fail("native igraph layout bridged full Polars frames to pandas")
+        return original_graph_frames_to_engine(frame, engine, **kwargs)
+    monkeypatch.setattr(graph_bridge, "graph_frames_to_engine", forbid_pandas_bridge)
     out = g_pl.layout_igraph("circle")
     _assert_matches_pandas(out, g_pd.layout_igraph("circle"))
     assert out._point_x == "x" and out._point_y == "y"
@@ -176,10 +184,19 @@ def test_compute_igraph_rejects_null_structural_ids(null_location: str) -> None:
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 def test_compute_igraph_vector_result_skips_from_igraph(monkeypatch: Any) -> None:
+    from graphistry.Engine import Engine
+    from graphistry import graph_bridge
+
     nodes = pl.DataFrame({"id": ["a", "b", "c"], "keep": [4, 5, 6]})
     edges = pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"], "extra": [7, 8, 9]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     monkeypatch.setattr(graph, "from_igraph", lambda *a, **k: pytest.fail("vector result exported igraph"))
+    original_graph_frames_to_engine = graph_bridge.graph_frames_to_engine
+    def forbid_pandas_bridge(frame: Any, engine: Engine, **kwargs: Any) -> Any:
+        if engine == Engine.PANDAS:
+            pytest.fail("native igraph result bridged full Polars frames to pandas")
+        return original_graph_frames_to_engine(frame, engine, **kwargs)
+    monkeypatch.setattr(graph_bridge, "graph_frames_to_engine", forbid_pandas_bridge)
 
     out = graph.compute_igraph("pagerank")
 
