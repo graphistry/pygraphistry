@@ -1109,18 +1109,6 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 "include_zero_hop_seed or *_query — require engine='pandas'."
             )
     plain_shape = polars_plain_single_hop_admits(ops, start_nodes)
-    if plain_shape == "undirected-seeded":
-        from .chain_specializations.hotpaths import _undirected_seeded_single_hop_polars
-        from graphistry.compute.gfql.index.api import record_fast_path_decision
-        direct = _undirected_seeded_single_hop_polars(self, ops)
-        record_fast_path_decision(
-            path="polars_undirected_seeded_hop",
-            engine="polars",
-            served=direct is not None,
-            reason="served by one-pass seeded undirected edge scan" if direct is not None else "shape declined to plain chain",
-        )
-        if direct is not None:
-            return direct
     if plain_shape == "seeded-index":
         indexed = _plain_seeded_index_hop_polars(self, ops)
         if indexed is not None:
@@ -1130,7 +1118,9 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         if seeded is not None:
             return seeded
     if plain_shape is not None:
-        return _plain_single_hop_polars(self, ops)
+        direct = _plain_single_hop_polars(self, ops)
+        if direct is not None:
+            return direct
 
     if start_nodes is not None:
         from graphistry.Engine import Engine, df_to_engine
