@@ -132,9 +132,11 @@ def _undirected_seeded_single_hop_polars(g: Plottable, ops: Sequence[ASTObject])
     gf = ensure_nodes_polars(g)
     nodes_df, edges_df = gf._nodes, gf._edges
     ncol, scol, dcol = gf._node, gf._source, gf._destination
-    if not all((nodes_df is not None, edges_df is not None, ncol, scol, dcol)):
+    if nodes_df is None or edges_df is None or ncol is None or scol is None or dcol is None:
         return None
     if not isinstance(nodes_df, pl.DataFrame) or not isinstance(edges_df, pl.DataFrame):
+        return None
+    if n0._name is None or n2._name is None or e1._name is None:
         return None
     if n0._name == ncol or n2._name == ncol or n0._name == n2._name:
         return None
