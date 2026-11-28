@@ -91,6 +91,7 @@ class Test_from_igraph(NoAuthTestCase):
                 _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
 
     def test_dense_endpoint_ids_propagates_operational_arrow_errors(self):
+        import pyarrow as pa
         import pyarrow.compute as pc
 
         for error_type in (pa.ArrowMemoryError, pa.ArrowCancelled, pa.ArrowCapacityError):
@@ -98,6 +99,7 @@ class Test_from_igraph(NoAuthTestCase):
                 with patch.object(pc, "index_in", side_effect=error_type("sentinel")):
                     with pytest.raises(error_type, match="sentinel"):
                         _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
+
     def test_minimal_edges(self):
         ig = igraph.Graph(edges)
         g = graphistry.from_igraph(ig, load_nodes=False)
@@ -1223,3 +1225,13 @@ def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monk
     assert calls == [True, False]
     assert out._nodes.set_index("id")["x"].to_dict() == {"a": 20, "b": 10}
     assert out._nodes.set_index("id")["y"].to_dict() == {"a": 21, "b": 11}
+
+
+def test_pagerank_validator_rejects_integer_float_overflow():
+    from graphistry.compute.gfql.call.validation import validate_call_params
+
+    for field in ("damping", "tol"):
+        for value in (10 ** 400, -(10 ** 400)):
+            with pytest.raises(GFQLValidationError) as error:
+                validate_call_params("compute_pagerank", {field: value})
+            assert error.value.code == ErrorCode.E201

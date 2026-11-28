@@ -80,7 +80,11 @@ ParamValidator = Callable[[object], ValidatorResult]
 def _is_pagerank_real(value: Union[int, float]) -> ValidatorResult:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "must be a finite number"
-    if not math.isfinite(float(value)):
+    try:
+        finite = math.isfinite(float(value))
+    except OverflowError:
+        return "must be a finite number"
+    if not finite:
         return "must be a finite number"
     return True
 
