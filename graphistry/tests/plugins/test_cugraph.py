@@ -515,7 +515,9 @@ class Test_cugraph_compute(NoAuthTestCase):
             "s": ["a", "a", "b", "c"],
             "d": ["b", "b", "a", "b"],
         }), npartitions=2)
-        nodes = cudf.DataFrame({"n": ["a", "b", "c"]})
+        nodes = dask_cudf.from_cudf(
+            cudf.DataFrame({"n": ["a", "b", "c"]}), npartitions=2
+        )
         g = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
         gpu = compute_cugraph(g, "pagerank", directed=False)
         gpu_scores = gpu._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
