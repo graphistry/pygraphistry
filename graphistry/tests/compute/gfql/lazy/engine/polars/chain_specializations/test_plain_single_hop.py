@@ -1,4 +1,5 @@
 """General single-pass Polars execution for simple filtered and named one-hop chains."""
+import importlib.util
 import pandas as pd
 import pytest
 
@@ -22,8 +23,22 @@ EDGES = pd.DataFrame({
 
 def _graph(engine):
     nodes, edges = NODES, EDGES
-    if engine == "polars":
+    if engine in ("polars", "polars-gpu"):
+        if engine == "polars-gpu":
+            cudf = pytest.importorskip("cudf")
+            if importlib.util.find_spec("cudf_polars") is None:
+                pytest.skip("cudf-polars is unavailable")
+            try:
+                cudf.from_pandas(NODES.iloc[:1])
+            except Exception as error:
+                pytest.skip(f"cuDF GPU unavailable: {error}")
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    elif engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        try:
+            nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+        except Exception as error:
+            pytest.skip(f"cuDF GPU unavailable: {error}")
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
@@ -68,6 +83,16 @@ def test_general_single_pass_matches_pandas_for_direction_alias_and_filter_matri
     reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
     actual = hot._plain_single_hop_polars(_graph("polars"), ops)
     assert actual is not None
+    assert _signature(actual) == _signature(reference)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+@pytest.mark.parametrize("aliases,filters", [(7, 7), (0, 1), (3, 2), (4, 4)])
+def test_four_engine_generalized_one_hop_parity(engine, direction, aliases, filters):
+    ops = _ops(direction, aliases, filters)
+    reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
+    actual = _graph(engine).gfql(ops, engine=engine, index_policy="off")
     assert _signature(actual) == _signature(reference)
 
 
