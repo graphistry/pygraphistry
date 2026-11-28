@@ -1109,6 +1109,11 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 "include_zero_hop_seed or *_query — require engine='pandas'."
             )
     plain_shape = polars_plain_single_hop_admits(ops, start_nodes)
+    if plain_shape == "undirected-seeded":
+        from .chain_specializations.hotpaths import _undirected_seeded_single_hop_polars
+        direct = _undirected_seeded_single_hop_polars(self, ops)
+        if direct is not None:
+            return direct
     if plain_shape == "seeded-index":
         indexed = _plain_seeded_index_hop_polars(self, ops)
         if indexed is not None:

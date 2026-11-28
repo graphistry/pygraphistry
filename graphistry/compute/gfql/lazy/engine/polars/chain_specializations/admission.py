@@ -8,7 +8,7 @@ from graphistry.compute.typing import DataFrameT
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge
 
 
-PolarsPlainSingleHopShape = Literal["seeded-index", "skip-combine"]
+PolarsPlainSingleHopShape = Literal["seeded-index", "skip-combine", "undirected-seeded"]
 
 
 def _plain_node(op: ASTObject) -> bool:
@@ -29,14 +29,26 @@ def polars_plain_single_hop_admits(ops: Sequence[ASTObject], start_nodes: Option
     ``"seeded-index"`` consults the resident-index hop first (seed filter, directed).
     A simple destination node filter is also an index candidate: the indexed hop can
     apply it as a node segment or canonical residual predicate. ``"skip-combine"``
-    serves the remaining plain single hops without forward/backward/combine; ``None``
-    means the full chain runs. A filtered undirected hop still takes the full chain.
+    serves the remaining plain single hops without forward/backward/combine. The narrow
+    ``"undirected-seeded"`` shape is a named chain with one filtered first node and an
+    unfiltered last node, served by one single-pass undirected edge scan. ``None`` means the
+    full chain runs.
     """
     if start_nodes is not None or len(ops) != 3:
         return None
     n0, e1, n2 = ops
     if not (_plain_node(n0) and _plain_edge(e1) and _plain_node(n2)):
-        return None
+        if not (
+            isinstance(n0, ASTNode) and n0.query is None and bool(n0.filter_dict) and n0._name is not None
+            and isinstance(e1, ASTEdge) and e1.is_simple_single_hop() and e1.direction == "undirected"
+            and e1._name is not None and e1.edge_match is None
+            and e1.source_node_match is None and e1.destination_node_match is None
+            and e1.source_node_query is None and e1.destination_node_query is None and e1.edge_query is None
+            and not e1.include_zero_hop_seed and not e1.prune_to_endpoints
+            and isinstance(n2, ASTNode) and n2.query is None and not n2.filter_dict and n2._name is not None
+        ):
+            return None
+        return "undirected-seeded"
     assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)
     directed = e1.direction in ("forward", "reverse")
     if n0.filter_dict and directed:
