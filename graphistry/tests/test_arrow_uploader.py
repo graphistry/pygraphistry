@@ -320,7 +320,7 @@ class TestArrowUploader_Comms(unittest.TestCase):
         au.login(username="u", password="p", org_name="mock-org")
 
         assert client.session.org_name == "mock-org"
-        assert PyGraphistry.org_name() == "mock-org"
+        assert PyGraphistry.org_name() is None
 
     @mock.patch('graphistry.arrow_uploader.ArrowUploader._switch_org')
     @mock.patch('requests.get')

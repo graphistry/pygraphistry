@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **Authentication isolation**: credential-refresh callbacks now clear when credential storage is disabled or a login attempt fails, and login organization state stays within its client session.
+
 ### Docs
 
 - **Untrusted-text screen**: move the contribution-screen procedure and helper to `.agents/skills/screen-untrusted/`; require AI reviewers to read the natural-language text, and report screen scope, evidence, findings, and non-findings. Add benign prose coverage to the helper tests.

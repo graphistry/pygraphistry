@@ -136,6 +136,7 @@ class GraphistryClient(AuthManagerProtocol):
 
         self.session.api_key = None
         self.session._is_authenticated = False
+        self.relogin = GraphistryClient.not_implemented_thunk
 
 
 
@@ -157,11 +158,7 @@ class GraphistryClient(AuthManagerProtocol):
         if not org_name:
             org_name = self.org_name()
 
-        if self.session.store_token_creds_in_memory:
-            def relogin():
-                return self.login(username, password, None, fail_silent)
-            self.relogin = relogin
-
+        self.relogin = GraphistryClient.not_implemented_thunk
         self.session._is_authenticated = False
         token = (
             ArrowUploader(
@@ -179,6 +176,10 @@ class GraphistryClient(AuthManagerProtocol):
 
         self.api_token(token)
         self.session._is_authenticated = True
+        if self.session.store_token_creds_in_memory:
+            def relogin():
+                return self.login(username, password, None, fail_silent)
+            self.relogin = relogin
 
         return token
 
@@ -186,13 +187,7 @@ class GraphistryClient(AuthManagerProtocol):
         """Authenticate with personal key/secret and set token for reuse (api=3). The token is refreshed on plot() calls.
         By default, must be reinvoked within 24hr."""
 
-        if self.session.store_token_creds_in_memory:
-            def relogin():
-                return self.pkey_login(
-                    personal_key_id, personal_key_secret, org_name if org_name else self.org_name(), fail_silent
-                )
-            self.relogin = relogin
-
+        self.relogin = GraphistryClient.not_implemented_thunk
         self.session._is_authenticated = False
         token = (
             ArrowUploader(
@@ -207,6 +202,12 @@ class GraphistryClient(AuthManagerProtocol):
         )
         self.api_token(token)
         self.session._is_authenticated = True
+        if self.session.store_token_creds_in_memory:
+            def relogin():
+                return self.pkey_login(
+                    personal_key_id, personal_key_secret, org_name if org_name else self.org_name(), fail_silent
+                )
+            self.relogin = relogin
 
         return token
 
@@ -227,11 +228,7 @@ class GraphistryClient(AuthManagerProtocol):
         SSO Login logic.
 
         """
-        if self.session.store_token_creds_in_memory:
-            self.relogin = lambda: self.sso_login(
-                org_name, idp_name, sso_timeout, sso_opt_into_type
-            )
-
+        self.relogin = GraphistryClient.not_implemented_thunk
         self.session._is_authenticated = False
         arrow_uploader = ArrowUploader(
             client_session=self.session,
@@ -247,6 +244,10 @@ class GraphistryClient(AuthManagerProtocol):
                 raise ValueError("ArrowUploader.sso_login returned no token")
             self.api_token(token)
             self.session._is_authenticated = True
+            if self.session.store_token_creds_in_memory:
+                self.relogin = lambda: self.sso_login(
+                    org_name, idp_name, sso_timeout, sso_opt_into_type
+                )
             self._maybe_switch_org(org_name or self.session.org_name)
             arrow_uploader.token = None  # type: ignore[assignment, unused-ignore]
             return token
@@ -471,6 +472,8 @@ class GraphistryClient(AuthManagerProtocol):
         # setter
         v = bool(strtobool(value)) if isinstance(value, str) else value
         self.session.store_token_creds_in_memory = v
+        if not v:
+            self.relogin = GraphistryClient.not_implemented_thunk
         return v
 
     def client_protocol_hostname(self, value: Optional[str] = None) -> str:
@@ -612,7 +615,14 @@ class GraphistryClient(AuthManagerProtocol):
         """Authentication and server selection.
 
         Provide username/password, JWT token, or personal key ID/secret for
-        authentication.
+        authentication. A complete username/password pair takes precedence over
+        personal-key credentials. A complete personal-key pair is used when no
+        password is supplied, including when a username is also supplied. A
+        token does not select the token-only path when password or personal-key
+        credentials are present; in those credential branches, a supplied token
+        replaces the login token after login succeeds. Partial credentials are
+        validated in branch order, so a password without a username raises the
+        missing-username error before a personal-key pair is considered.
 
         :param key: Legacy api=1 API key (deprecated, ignored). Use
             personal_key_id/personal_key_secret for the current key/value
@@ -725,6 +735,8 @@ class GraphistryClient(AuthManagerProtocol):
 
         self.session = ClientSession()  # Reset Session
         self._config = self.session.as_proxy()  # Update config proxy to point to new session
+        # Drop callbacks from the prior session before validation or setup can fail.
+        self.__reset_token_creds_in_memory()
         
         self.api_version(api)
         # self.api_token_refresh_ms(token_refresh_ms)
@@ -736,9 +748,6 @@ class GraphistryClient(AuthManagerProtocol):
         self.certificate_validation(certificate_validation)
         self.store_token_creds_in_memory(store_token_creds_in_memory)
         self.set_bolt_driver(bolt)
-        # Reset token creds
-        self.__reset_token_creds_in_memory()
-
         has_personal_key = personal_key_id is not None and personal_key_secret is not None
 
         if not (username is None) and not (password is None):
