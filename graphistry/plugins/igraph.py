@@ -739,7 +739,7 @@ def _graphblas_pagerank(
                 dangling_mass = 0.0
             teleport_mass = 1.0 - damping + damping * dangling_mass
             weighted_rank << rank * inverse
-            candidate << incoming.mxv(weighted_rank, semiring=gb.semiring.plus_times)
+            candidate << incoming.mxv(weighted_rank, op=gb.semiring.plus_times)
             candidate << damping * candidate
             teleport << teleport_mass * uniform
             candidate << candidate + teleport
