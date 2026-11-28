@@ -495,6 +495,12 @@ def _normalize_call_params(
             return dict(validate_call_params(definition.call_function, raw_options))
         except GFQLTypeError as exc:
             raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
+    if definition.backend == "pagerank":
+        assert definition.call_function is not None
+        try:
+            return dict(validate_call_params(definition.call_function, raw_options))
+        except GFQLTypeError as exc:
+            raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if definition.backend == "igraph":
         reserved_keys = _IGRAPH_RESERVED_KEYS
     elif definition.backend == "networkx":
@@ -530,12 +536,6 @@ def _normalize_call_params(
         algorithm_params.update(extra_params)
 
     call_params: Dict[str, Any] = dict(top_level_params)
-    if definition.backend == "pagerank":
-        assert definition.call_function is not None
-        try:
-            return dict(validate_call_params(definition.call_function, call_params))
-        except GFQLTypeError as exc:
-            raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if algorithm_params:
         call_params["params"] = algorithm_params
     call_params["alg"] = definition.algorithm

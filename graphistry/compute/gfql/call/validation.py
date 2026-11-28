@@ -1,6 +1,7 @@
 """GFQL call safelist and parameter validators."""
 
 from functools import lru_cache
+import math
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
@@ -74,6 +75,32 @@ WhereRowsParserBundle = Tuple[
 WhereRowsParsedExpr = Tuple["ExprNode", WhereRowsCapabilityFn, WhereRowsCollectIdentifiersFn]
 ValidatorResult = Union[bool, str]
 ParamValidator = Callable[[object], ValidatorResult]
+
+
+def _is_pagerank_real(value: Union[int, float]) -> ValidatorResult:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "must be a finite number"
+    if not math.isfinite(float(value)):
+        return "must be a finite number"
+    return True
+
+
+def _is_pagerank_damping(value: Union[int, float]) -> ValidatorResult:
+    valid = _is_pagerank_real(value)
+    if valid is not True:
+        return valid
+    return True if 0.0 <= float(value) <= 1.0 else "must be between 0 and 1"
+
+
+def _is_positive_pagerank_int(value: int) -> ValidatorResult:
+    return True if isinstance(value, int) and not isinstance(value, bool) and value > 0 else "must be a positive integer"
+
+
+def _is_positive_pagerank_real(value: Union[int, float]) -> ValidatorResult:
+    valid = _is_pagerank_real(value)
+    if valid is not True:
+        return valid
+    return True if float(value) > 0.0 else "must be positive"
 
 
 @lru_cache(maxsize=1)
@@ -794,9 +821,9 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         param_validators={
             'out_col': is_non_empty_string,
             'directed': is_bool,
-            'damping': is_int_or_float,
-            'max_iter': is_int,
-            'tol': is_int_or_float,
+            'damping': _is_pagerank_damping,
+            'max_iter': _is_positive_pagerank_int,
+            'tol': _is_positive_pagerank_real,
             'weights': lambda v: v is None or is_string(v) or is_list(v),
             'backend': lambda v: is_string(v) and v in {'auto', 'graphblas', 'scipy', 'igraph', 'cugraph'},
         },
