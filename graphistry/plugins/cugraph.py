@@ -443,6 +443,52 @@ def to_cugraph(self: Plottable,
     return G
 
 
+def _to_cugraph_undirected_with_multiplicity(
+    self: Plottable,
+    kind: CuGraphKind = 'Graph',
+) -> Any:  # hygiene-ok: explicit-any -- cuGraph is optional and imported at runtime
+    """Build an undirected PageRank graph with edge counts and simple loops."""
+    import cudf
+    import cugraph
+
+    if kind != 'Graph':
+        raise ValueError('Multiplicity-weighted PageRank requires kind="Graph"')
+
+    source, destination = self._source, self._destination
+    edge_columns = self._edges[[source, destination]]
+    try:
+        import dask_cudf
+        is_dask = isinstance(edge_columns, dask_cudf.DataFrame)
+    except ImportError:
+        is_dask = False
+    edges = edge_columns if is_dask else df_to_gdf(edge_columns)
+    low, high = '__graphistry_multiplicity_low__', '__graphistry_multiplicity_high__'
+    weight = '__graphistry_multiplicity_weight__'
+    while low in edges.columns or high in edges.columns or weight in edges.columns:
+        low += '_'
+        high += '_'
+        weight += '_'
+
+    pairs = edges.assign(
+        **{
+            low: edges[source].where(edges[source] <= edges[destination], edges[destination]),
+            high: edges[destination].where(edges[source] <= edges[destination], edges[source]),
+        }
+    )[[low, high]]
+    pairs = pairs.groupby([low, high]).size().rename(weight).reset_index()
+    if is_dask:
+        pairs = pairs.compute()
+    pairs[weight] = pairs[weight].where(pairs[low] != pairs[high], 1)
+    pairs = pairs.rename(columns={low: source, high: destination})
+
+    G = cugraph.Graph(directed=False)
+    G.from_cudf_edgelist(pairs, source=source, destination=destination, edge_attr=weight)
+    if self._node is not None and self._nodes is not None:
+        nodes = self._nodes if isinstance(self._nodes, cudf.DataFrame) else cudf.from_pandas(self._nodes)
+        G.add_nodes_from(nodes[self._node])
+    return G
+
+
 #'vertex' +
 node_compute_algs_to_attr : Dict[str, Union[str, List[str]]] = {
     'betweenness_centrality': 'betweenness_centrality',
@@ -567,7 +613,10 @@ def compute_cugraph_core(
         params.pop('weights', None)
 
     if G is None:
-        G = to_cugraph(self, kind=kind, directed=directed)
+        if alg == 'pagerank' and not directed and self._edge_weight is None:
+            G = _to_cugraph_undirected_with_multiplicity(self, kind=kind)
+        else:
+            G = to_cugraph(self, kind=kind, directed=directed)
 
     if alg in node_compute_algs_to_attr:
         out = getattr(cugraph, alg)(G, **params)
