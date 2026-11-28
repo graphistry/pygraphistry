@@ -1675,16 +1675,16 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     """Shared body of ``select_polars`` / ``with_columns_polars``; None if any item isn't
     lowerable (honest NIE, no pandas bridge)."""
     table = _active_table(g)
-    node_aliases = _declared_node_aliases(g)
+    context_node_aliases = _declared_node_aliases(g)
     exprs = _lower_with_schema(
         table, lambda: lower_select_items(items, list(table.columns)),
-        node_id=_active_node_id(g), node_aliases=node_aliases, g=g,
+        node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
     )
     if exprs is None:
         return None
     out = None if extend else _lower_with_schema(
         table, lambda: _project_eager_columns(table, items, exprs),
-        node_id=_active_node_id(g), node_aliases=node_aliases, g=g,
+        node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
     )
     if out is None:
         out = table.with_columns(exprs) if extend else _project_preserving_height(table, exprs)
