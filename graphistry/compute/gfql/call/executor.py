@@ -151,9 +151,11 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
             f"This should not happen if safelist is properly configured."
         )
 
-    # Keep native Polars igraph calls on their Arrow path.
-    if engine == Engine.POLARS and _active_frames_are_polars(g) and function == "compute_igraph":
-        return g.compute_igraph(**validated_params)
+    # Keep native Polars graph analytics on their Arrow paths.
+    if engine == Engine.POLARS and _active_frames_are_polars(g) and function in {"compute_igraph", "compute_pagerank"}:
+        if function == "compute_igraph":
+            return g.compute_igraph(**validated_params)
+        return g.compute_pagerank(**validated_params)
 
     # Off-engine analytic (no native polars impl — the row-pipeline + native-degree paths
     # above already returned for the native ops). Under a polars engine, bridge to pandas/cuDF

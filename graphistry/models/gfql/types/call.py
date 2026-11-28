@@ -35,6 +35,7 @@ CallMethodName = Literal[
     'collapse',
     'compute_cugraph',
     'compute_igraph',
+    'compute_pagerank',
     'circle_layout',
     'description',
     'drop_nodes',
@@ -209,6 +210,17 @@ class ComputeIgraphParams(TypedDict, total=False):
     directed: bool
     use_vids: bool
     params: Dict[str, Any]
+
+
+class ComputePagerankParams(TypedDict, total=False):
+    """Backend-neutral PageRank options."""
+    out_col: str
+    directed: bool
+    damping: float
+    max_iter: int
+    tol: float
+    weights: Optional[Union[str, List[float]]]
+    backend: Literal['auto', 'graphblas', 'scipy', 'igraph', 'cugraph']
 
 
 class EncodePointColorParams(TypedDict, total=False):
@@ -622,6 +634,11 @@ def call(function: Literal['compute_cugraph'], params: ComputeCugraphParams = ..
 
 @overload
 def call(function: Literal['compute_igraph'], params: ComputeIgraphParams = ...) -> 'ASTCall':
+    ...
+
+
+@overload
+def call(function: Literal['compute_pagerank'], params: ComputePagerankParams = ...) -> 'ASTCall':
     ...
 
 @overload

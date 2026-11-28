@@ -480,6 +480,32 @@ class Test_curaph_usage(NoAuthTestCase):
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
 
+    def test_compute_pagerank_backend_cugraph(self):
+        import cudf
+
+        edges = cudf.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "c", "a"],
+            "w": [1.0, 2.0, 1.0, 1.5],
+        })
+        nodes = cudf.DataFrame({"n": ["a", "b", "c"]})
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+        expected = graph.bind(edge_weight="w").compute_cugraph(
+            "pagerank", directed=False, params={"alpha": 0.85, "max_iter": 100, "tol": 1e-6}
+        )
+        out = graph.compute_pagerank(backend="cugraph", directed=False, weights="w")
+
+        got_values = out._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+        expected_values = expected._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+        pd.testing.assert_series_equal(
+            got_values,
+            expected_values,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-7,
+            rtol=1e-7,
+        )
+
     def test_graph_return_endpoint_column_collision(self):
         import cudf
 

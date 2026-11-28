@@ -399,6 +399,15 @@ class Test_from_igraph(NoAuthTestCase):
         out = g.gfql("CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank")
         assert out._nodes.set_index("nodeId")["pagerank"].to_dict() == pytest.approx(expected)
 
+        backend_expected = g.compute_pagerank(backend="scipy")._nodes.set_index("id")["pagerank"].to_dict()
+        backend_out = g.gfql(
+            "CALL graphistry.pagerank({backend: 'scipy'}) YIELD nodeId, pagerank RETURN nodeId, pagerank"
+        )
+        assert backend_out._nodes.set_index("nodeId")["pagerank"].to_dict() == pytest.approx(backend_expected)
+
+        backend_written = g.gfql("CALL graphistry.pagerank.write({backend: 'scipy', out_col: 'pr'})")
+        assert backend_written._nodes.set_index("id")["pr"].to_dict() == pytest.approx(backend_expected)
+
     def _attr_graph(self, attr, n, id_dtype):
         ids = list(range(10, 10 + 10 * n, 10)) if id_dtype == "int64" else [f"n{i}" for i in range(n)]
         nodes_df = pd.DataFrame({

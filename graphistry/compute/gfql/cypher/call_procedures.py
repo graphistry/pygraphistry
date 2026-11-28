@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 
-from graphistry.Engine import EngineAbstract, resolve_engine
+from graphistry.Engine import Engine, EngineAbstract, graph_frames_to_engine, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.gfql.call.validation import validate_call_params
@@ -47,11 +47,12 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "index", "pagerank"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
+_PAGERANK_RESERVED_KEYS = frozenset({"out_col", "directed", "damping", "max_iter", "tol", "weights", "backend"})
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,15 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             backend="degree",
             result_kind="graph",
             row_kind="degree",
+        )
+    if call.procedure in {"graphistry.pagerank", "graphistry.pagerank.write"}:
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="pagerank",
+            algorithm="pagerank",
+            call_function="compute_pagerank",
+            result_kind="graph" if call.procedure.endswith(".write") else "rows",
+            row_kind="node",
         )
 
     parts = call.procedure.split(".")
@@ -386,6 +396,9 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "networkx":
         return networkx_source_value_columns(definition.algorithm)
 
+    if definition.backend == "pagerank":
+        return ("pagerank",)
+
     assert definition.backend == "cugraph"
     assert definition.algorithm is not None
 
@@ -486,6 +499,8 @@ def _normalize_call_params(
         reserved_keys = _IGRAPH_RESERVED_KEYS
     elif definition.backend == "networkx":
         reserved_keys = _NETWORKX_RESERVED_KEYS
+    elif definition.backend == "pagerank":
+        reserved_keys = _PAGERANK_RESERVED_KEYS
     else:
         reserved_keys = _CUGRAPH_RESERVED_KEYS
 
@@ -515,6 +530,12 @@ def _normalize_call_params(
         algorithm_params.update(extra_params)
 
     call_params: Dict[str, Any] = dict(top_level_params)
+    if definition.backend == "pagerank":
+        assert definition.call_function is not None
+        try:
+            return dict(validate_call_params(definition.call_function, call_params))
+        except GFQLTypeError as exc:
+            raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if algorithm_params:
         call_params["params"] = algorithm_params
     call_params["alg"] = definition.algorithm
@@ -674,7 +695,11 @@ def _degree_rows(base_graph: Plottable) -> DataFrameT:
 
 
 
-def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
+def _execute_backend_call(
+    base_graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    engine: Union[EngineAbstract, str] = EngineAbstract.AUTO,
+) -> Plottable:
     if compiled_call.backend == "degree":
         return _materialized_graph(base_graph).get_degrees()
 
@@ -689,6 +714,23 @@ def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherPr
                 compiled_call,
                 dependency="python-igraph",
                 suggestion="Install python-igraph or use graphistry.cugraph.* procedures.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_pagerank":
+        try:
+            requested_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
+            pagerank_graph = base_graph
+            restore_polars = requested_engine == EngineAbstract.POLARS_GPU
+            if restore_polars:
+                pagerank_graph = graph_frames_to_engine(base_graph, Engine.CUDF)
+            computed = pagerank_graph.compute_pagerank(**dict(compiled_call.call_params))
+            return graph_frames_to_engine(computed, Engine.POLARS) if restore_polars else computed
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="SciPy, python-igraph, or RAPIDS cuGraph",
+                suggestion="Install SciPy or python-igraph for CPU PageRank, or cuGraph/cuDF for GPU PageRank.",
                 exc=exc,
             )
 
@@ -787,7 +829,7 @@ def execute_cypher_call(
             policy=policy, context=context,
         )
     if compiled_call.result_kind == "graph":
-        result_graph = _execute_backend_call(base_graph, compiled_call)
+        result_graph = _execute_backend_call(base_graph, compiled_call, engine)
         definition = _definition_from_compiled_call(compiled_call)
         effect = schema_effect_for_procedure_output(
             backend=compiled_call.backend,
@@ -807,7 +849,7 @@ def execute_cypher_call(
         else:
             default_rows = _networkx_node_rows(base_graph, compiled_call)
     else:
-        computed = _execute_backend_call(base_graph, compiled_call)
+        computed = _execute_backend_call(base_graph, compiled_call, engine)
         value_columns = _normalized_value_columns(
             _definition_from_compiled_call(compiled_call),
             compiled_call.call_params,

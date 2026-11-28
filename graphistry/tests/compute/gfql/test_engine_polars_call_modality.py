@@ -81,6 +81,25 @@ def test_compute_igraph_is_native_under_polars_strict_mode(monkeypatch):
     assert "pagerank" in result._nodes.columns
 
 
+def test_compute_pagerank_is_native_under_polars_strict_mode(monkeypatch):
+    pytest.importorskip("igraph")
+    from graphistry.compute.gfql.call import executor as _ex
+
+    graph = CGFull().nodes(pl.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d"
+    )
+    set_call_mode("strict")
+    monkeypatch.setattr(
+        _ex, "_bridge_graph_for_offengine_call",
+        lambda *args, **kwargs: pytest.fail("compute_pagerank attempted an off-engine frame bridge"),
+    )
+
+    result = execute_call(graph, "compute_pagerank", {"backend": "scipy"}, Engine.POLARS)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert "pagerank" in result._nodes.columns
+
+
 def test_compute_igraph_pandas_input_still_declines_under_polars_strict_mode():
     pytest.importorskip("igraph")
     graph = CGFull().nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(

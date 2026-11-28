@@ -789,6 +789,21 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
     ),
 
+    'compute_pagerank': _safelist_entry(
+        {'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'backend'},
+        param_validators={
+            'out_col': is_non_empty_string,
+            'directed': is_bool,
+            'damping': is_int_or_float,
+            'max_iter': is_int,
+            'tol': is_int_or_float,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'backend': lambda v: is_string(v) and v in {'auto', 'graphblas', 'scipy', 'igraph', 'cugraph'},
+        },
+        description='Run backend-neutral PageRank',
+        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', 'pagerank')]),
+    ),
+
     # Layout operations
     'layout_cugraph': _safelist_entry(
         {'layout', 'params', 'kind', 'directed', 'G', 'bind_position', 'x_out_col', 'y_out_col', 'play'},
