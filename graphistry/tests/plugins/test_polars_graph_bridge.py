@@ -142,6 +142,68 @@ def test_compute_igraph_keeps_polars_inputs_native(materialized: bool, monkeypat
 
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("materialized", [True, False], ids=["bound-nodes", "edges-only"])
+def test_compute_pagerank_keeps_polars_inputs_native(materialized: bool, monkeypatch: Any) -> None:
+    from graphistry.Engine import Engine
+    from graphistry import graph_bridge
+    from graphistry.Plottable import Plottable
+
+    graph = graphistry.edges(pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d")
+    if materialized:
+        graph = graph.nodes(pl.DataFrame({"id": ["a", "b", "c"]}), "id")
+
+    compute_mixin = importlib.import_module("graphistry.compute.ComputeMixin")
+    original_df_to_engine = compute_mixin.df_to_engine
+
+    def forbid_crossing(frame: Any, engine: Any, *args: Any, **kwargs: Any) -> Any:
+        source_is_polars = "polars" in type(frame).__module__
+        if source_is_polars and engine == Engine.PANDAS:
+            pytest.fail("PageRank preparation converted a Polars frame to pandas")
+        if not source_is_polars and engine == Engine.POLARS:
+            pytest.fail("PageRank preparation converted a pandas frame to Polars")
+        return original_df_to_engine(frame, engine, *args, **kwargs)
+
+    monkeypatch.setattr(compute_mixin, "df_to_engine", forbid_crossing)
+
+    original_frames_to_engine = graph_bridge.graph_frames_to_engine
+
+    def forbid_result_crossing(frame: Any, engine: Engine, **kwargs: Any) -> Any:
+        graph_frames = frame if isinstance(frame, Plottable) else None
+        if graph_frames is not None:
+            for candidate in (graph_frames._nodes, graph_frames._edges):
+                if candidate is None:
+                    continue
+                is_polars = "polars" in type(candidate).__module__
+                if is_polars and engine == Engine.PANDAS:
+                    pytest.fail("PageRank result attachment converted a Polars frame to pandas")
+                if not is_polars and engine == Engine.POLARS:
+                    pytest.fail("PageRank result attachment converted a pandas frame to Polars")
+        return original_frames_to_engine(frame, engine, **kwargs)
+
+    monkeypatch.setattr(graph_bridge, "graph_frames_to_engine", forbid_result_crossing)
+
+    igraph_module = importlib.import_module("graphistry.plugins.igraph")
+    original_prepare = igraph_module._igraph_graph_for_algorithm
+    prepared_types = []
+
+    def record_prepared(*args: Any, **kwargs: Any) -> Any:
+        result = original_prepare(*args, **kwargs)
+        working = result[1]
+        prepared_types.append((type(working._nodes).__module__, type(working._edges).__module__))
+        return result
+
+    monkeypatch.setattr(igraph_module, "_igraph_graph_for_algorithm", record_prepared)
+
+    pytest.importorskip("scipy")
+    out = graph.compute_pagerank(backend="scipy")
+
+    assert prepared_types
+    assert all("polars" in nodes_type and "polars" in edges_type for nodes_type, edges_type in prepared_types)
+    assert "polars" in type(out._nodes).__module__
+    assert "polars" in type(out._edges).__module__
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("dtype,big", [(pl.Int64, 2**53 + 1), (pl.UInt64, 2**63 + 1)])
 def test_compute_igraph_nullable_large_edge_ids_are_exact(dtype: Any, big: int) -> None:
     nodes = pl.DataFrame({"id": [1, 2], "value": pl.Series("value", [big, None], dtype=dtype)})
