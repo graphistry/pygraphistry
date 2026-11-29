@@ -45,7 +45,7 @@ def _is_string_dtype_safe(dtype: Any) -> bool:
 
 def _pandas_eq_scalar(series: SeriesT, value: Any) -> SeriesT:  # hygiene-ok: explicit-any -- filter scalars are heterogeneous by contract
     """``series == value``, except a string ``value`` on a pandas object column only compares
-    string cells (#2365).
+    string cells.
 
     Native object equality calls each cell's ``__eq__``: a numpy array cell raises (or, with
     one element, matches by truthiness) and other cells may warn. Only a string can equal a
