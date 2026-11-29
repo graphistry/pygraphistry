@@ -1,13 +1,17 @@
 """Shared host-side node remapping and sparse edge builders for CPU plugins."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Tuple, cast
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
 from graphistry.Plottable import Plottable
@@ -46,7 +50,7 @@ def dense_endpoint_ids(
         indices = pc.index_in(endpoint_array, value_set=node_array)
         if indices.null_count:
             raise ValueError("unknown endpoint IDs")
-        return cast(NDArray[Any], np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64))
+        return cast("NDArray[Any]", np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64))
     except (
         pa.ArrowInvalid,
         pa.ArrowNotImplementedError,
@@ -67,7 +71,7 @@ def dense_endpoint_ids(
         result = node_index.get_indexer(endpoints)
         if bool((result < 0).any()):
             raise ValueError("unknown endpoint IDs")
-        return cast(NDArray[Any], np.asarray(result, dtype=np.int64))
+        return cast("NDArray[Any]", np.asarray(result, dtype=np.int64))
 
 
 def prepare_dense_graph_input(
@@ -168,7 +172,7 @@ def prepare_dense_graph_input(
             raise ValueError(f"weight column {weight_name!r} is missing")
         weight_values = series_to_numpy(edges[weight_name])
     elif weight_name is not None:
-        weight_values = cast(NDArray[Any], np.asarray(weight_name))
+        weight_values = cast("NDArray[Any]", np.asarray(weight_name))
         if len(weight_values) != len(edges):
             raise ValueError("weights must have one value per edge")
     return DenseGraphInput(working, row_vids, pairs, weight_values)
@@ -179,7 +183,7 @@ def edge_multiplicity(pairs: NDArray[Any]) -> Tuple[NDArray[Any], NDArray[Any]]:
     if pairs.ndim != 2 or pairs.shape[1] != 2:
         raise ValueError("edge pairs must have shape (E, 2)")
     unique, counts = np.unique(np.asarray(pairs, dtype=np.int64), axis=0, return_counts=True)
-    return cast(NDArray[Any], np.ascontiguousarray(unique)), counts.astype(np.int64, copy=False)
+    return cast("NDArray[Any]", np.ascontiguousarray(unique)), counts.astype(np.int64, copy=False)
 
 
 def simple_undirected_pairs(pairs: NDArray[Any]) -> NDArray[Any]:
@@ -188,7 +192,7 @@ def simple_undirected_pairs(pairs: NDArray[Any]) -> NDArray[Any]:
         raise ValueError("edge pairs must have shape (E, 2)")
     pairs = np.asarray(pairs, dtype=np.int64)
     canonical = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
-    return cast(NDArray[Any], np.ascontiguousarray(np.unique(canonical, axis=0)))
+    return cast("NDArray[Any]", np.ascontiguousarray(np.unique(canonical, axis=0)))
 
 
 def to_coo(pairs: NDArray[Any], node_count: int, weights: Optional[NDArray[Any]] = None) -> Any:
