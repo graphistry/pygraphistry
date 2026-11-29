@@ -36,6 +36,7 @@ Say each step to the person as you do it.
 ## What to paste in the pull request
 
 - the issue (`Closes #...`), the base (`develop`), the AI-assistance line;
+- for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
 - the commands you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`);
 - the engines you ran, and for the GPU ones either the output or "no GPU: maintainers please cover";
