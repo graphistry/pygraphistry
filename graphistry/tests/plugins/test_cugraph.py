@@ -1247,3 +1247,100 @@ class Test_cugraph_layouts(NoAuthTestCase):
         assert 'x' in g2._nodes
         assert 'y' in g2._nodes
         assert len(g2._nodes.dropna()) == len(g.materialize_nodes()._nodes)
+
+
+def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
+    """Exercise graph construction on CPU with the dataframe and graph APIs stubbed."""
+    from types import SimpleNamespace
+    import sys
+    import graphistry.plugins.cugraph as cugraph_plugin
+
+    class FakeGraph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(self, frame, source, destination, edge_attr):
+            self.frame = frame.copy()
+            self.source = source
+            self.destination = destination
+            self.edge_attr = edge_attr
+
+        def add_nodes_from(self, values):
+            self.nodes = list(values)
+
+    fake_cugraph = SimpleNamespace(
+        Graph=FakeGraph,
+        pagerank=lambda graph, **params: pd.DataFrame({
+            "vertex": ["a", "b", "c"], "pagerank": [0.2, 0.3, 0.5],
+        }),
+    )
+    fake_cudf = SimpleNamespace(from_pandas=lambda frame: frame.copy())
+    fake_dask_cudf = SimpleNamespace(DataFrame=type("DaskDataFrame", (), {}))
+    monkeypatch.setitem(sys.modules, "cugraph", fake_cugraph)
+    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    monkeypatch.setitem(sys.modules, "dask_cudf", fake_dask_cudf)
+    monkeypatch.setattr(cugraph_plugin, "df_to_gdf", lambda frame: frame.copy())
+
+    nodes_df = pd.DataFrame({"n": ["a", "b", "c"]})
+    undirected_edges = pd.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "a", "c", "c"]})
+    directed_edges = pd.DataFrame({"s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"]})
+    undirected = graphistry.nodes(nodes_df, "n").edges(undirected_edges, "s", "d")
+    directed = graphistry.nodes(nodes_df, "n").edges(directed_edges, "s", "d")
+
+    ug = cugraph_plugin._to_cugraph_undirected_with_multiplicity(undirected)
+    dg = cugraph_plugin._to_cugraph_directed_with_multiplicity(directed)
+    assert ug.directed is False
+    assert ug.frame.set_index(["s", "d"])[ug.edge_attr].to_dict() == {("a", "b"): 3, ("c", "c"): 1}
+    assert dg.directed is True
+    assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
+    assert ug.nodes == ["a", "b", "c"] and dg.nodes == ["a", "b", "c"]
+
+    monkeypatch.setattr(type(undirected), "materialize_nodes", lambda self, engine="auto", reuse=True: self)
+    out = cugraph_plugin.compute_cugraph_core(undirected, "pagerank", params={}, directed=False)
+    assert out._nodes.set_index("n")["pagerank"].to_dict() == {"a": 0.2, "b": 0.3, "c": 0.5}
+
+    with pytest.raises(ValueError, match='kind="Graph"'):
+        cugraph_plugin._to_cugraph_directed_with_multiplicity(directed, kind="DiGraph")
+    with pytest.raises(ValueError, match='kind="Graph"'):
+        cugraph_plugin._to_cugraph_undirected_with_multiplicity(undirected, kind="DiGraph")
+
+    class FakeDaskFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return FakeDaskFrame
+
+        def compute(self):
+            return pd.DataFrame(self)
+
+    class FakeDaskGraph:
+        _source = "s"
+        _destination = "d"
+        _node = "n"
+
+        def __init__(self, frame):
+            self._edges = FakeDaskFrame(frame)
+            self._nodes = FakeDaskFrame(nodes_df)
+
+    monkeypatch.setattr(pd.DataFrame, "compute", lambda self: self, raising=False)
+    dask_cugraph = SimpleNamespace(DataFrame=FakeDaskFrame)
+    monkeypatch.setitem(sys.modules, "dask_cudf", dask_cugraph)
+    fake_dask = FakeDaskGraph(directed_edges)
+    assert cugraph_plugin._to_cugraph_directed_with_multiplicity(fake_dask).frame.shape[0] == 3
+    assert cugraph_plugin._to_cugraph_undirected_with_multiplicity(fake_dask).frame.shape[0] == 2
+
+    monkeypatch.setitem(sys.modules, "dask_cudf", None)
+    fallback = cugraph_plugin._to_cugraph_directed_with_multiplicity(directed)
+    assert fallback.frame.shape[0] == 3
+
+    reserved = graphistry.edges(
+        pd.DataFrame({
+            "__graphistry_multiplicity_low__": ["a"],
+            "__graphistry_multiplicity_high__": ["b"],
+        }),
+        "__graphistry_multiplicity_low__",
+        "__graphistry_multiplicity_high__",
+    )
+    assert cugraph_plugin._to_cugraph_undirected_with_multiplicity(reserved).frame.shape[0] == 1
+
+    directed_out = cugraph_plugin.compute_cugraph_core(directed, "pagerank", params={}, directed=True)
+    assert directed_out._nodes["pagerank"].tolist() == [0.2, 0.3, 0.5]
