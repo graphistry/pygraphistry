@@ -142,6 +142,68 @@ def test_compute_igraph_keeps_polars_inputs_native(materialized: bool, monkeypat
 
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("materialized", [True, False], ids=["bound-nodes", "edges-only"])
+def test_compute_pagerank_keeps_polars_inputs_native(materialized: bool, monkeypatch: Any) -> None:
+    from graphistry.Engine import Engine
+    from graphistry import graph_bridge
+    from graphistry.Plottable import Plottable
+
+    graph = graphistry.edges(pl.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d")
+    if materialized:
+        graph = graph.nodes(pl.DataFrame({"id": ["a", "b", "c"]}), "id")
+
+    compute_mixin = importlib.import_module("graphistry.compute.ComputeMixin")
+    original_df_to_engine = compute_mixin.df_to_engine
+
+    def forbid_crossing(frame: Any, engine: Any, *args: Any, **kwargs: Any) -> Any:
+        source_is_polars = "polars" in type(frame).__module__
+        if source_is_polars and engine == Engine.PANDAS:
+            pytest.fail("PageRank preparation converted a Polars frame to pandas")
+        if not source_is_polars and engine == Engine.POLARS:
+            pytest.fail("PageRank preparation converted a pandas frame to Polars")
+        return original_df_to_engine(frame, engine, *args, **kwargs)
+
+    monkeypatch.setattr(compute_mixin, "df_to_engine", forbid_crossing)
+
+    original_frames_to_engine = graph_bridge.graph_frames_to_engine
+
+    def forbid_result_crossing(frame: Any, engine: Engine, **kwargs: Any) -> Any:
+        graph_frames = frame if isinstance(frame, Plottable) else None
+        if graph_frames is not None:
+            for candidate in (graph_frames._nodes, graph_frames._edges):
+                if candidate is None:
+                    continue
+                is_polars = "polars" in type(candidate).__module__
+                if is_polars and engine == Engine.PANDAS:
+                    pytest.fail("PageRank result attachment converted a Polars frame to pandas")
+                if not is_polars and engine == Engine.POLARS:
+                    pytest.fail("PageRank result attachment converted a pandas frame to Polars")
+        return original_frames_to_engine(frame, engine, **kwargs)
+
+    monkeypatch.setattr(graph_bridge, "graph_frames_to_engine", forbid_result_crossing)
+
+    igraph_module = importlib.import_module("graphistry.plugins.igraph")
+    original_prepare = igraph_module._igraph_graph_for_algorithm
+    prepared_types = []
+
+    def record_prepared(*args: Any, **kwargs: Any) -> Any:
+        result = original_prepare(*args, **kwargs)
+        working = result[1]
+        prepared_types.append((type(working._nodes).__module__, type(working._edges).__module__))
+        return result
+
+    monkeypatch.setattr(igraph_module, "_igraph_graph_for_algorithm", record_prepared)
+
+    pytest.importorskip("scipy")
+    out = graph.compute_pagerank(backend="scipy")
+
+    assert prepared_types
+    assert all("polars" in nodes_type and "polars" in edges_type for nodes_type, edges_type in prepared_types)
+    assert "polars" in type(out._nodes).__module__
+    assert "polars" in type(out._edges).__module__
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("dtype,big", [(pl.Int64, 2**53 + 1), (pl.UInt64, 2**63 + 1)])
 def test_compute_igraph_nullable_large_edge_ids_are_exact(dtype: Any, big: int) -> None:
     nodes = pl.DataFrame({"id": [1, 2], "value": pl.Series("value", [big, None], dtype=dtype)})
@@ -291,6 +353,79 @@ def test_compute_igraph_use_vids_attaches_results_in_node_row_order() -> None:
 
     assert out._nodes["id"].to_list() == [2, 0, 1]
     assert out._nodes["articulation_points"].to_list() == [0, 0, 1]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("directed", [True, False])
+def test_compute_igraph_scipy_pagerank_matches_igraph(directed: bool) -> None:
+    pytest.importorskip("scipy")
+    from graphistry.plugins.igraph import _igraph_graph_for_algorithm, _scipy_pagerank
+
+    nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
+    edges = pl.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "a", "c"], "w": [1.0, 2.0, 1.0, 1.5, 2.0]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    ig = graph.to_igraph(directed=directed)
+    expected = dict(zip(ig.vs["name"], ig.pagerank(directed=True, weights="w")))
+
+    _, working, row_vids, pairs, weights = _igraph_graph_for_algorithm(
+        graph, directed=directed, use_vids=False, params={"weights": "w"}, build_graph=False
+    )
+    values = _scipy_pagerank(pairs, weights, len(row_vids), {"weights": "w"}, graph_directed=directed)
+    assert values is not None
+    got = dict(zip(working._nodes["id"].to_list(), [values[int(vid)] for vid in row_vids]))
+    assert got.keys() == expected.keys()
+    for node, value in expected.items():
+        assert got[node] == pytest.approx(value, abs=1e-6)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("backend", ["auto", "scipy", "igraph"])
+@pytest.mark.parametrize("directed", [True, False])
+def test_compute_pagerank_backends_match_igraph(backend: str, directed: bool) -> None:
+    if backend == "scipy":
+        pytest.importorskip("scipy")
+    nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
+    edges = pl.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "a", "c"], "w": [1.0, 2.0, 1.0, 1.5, 2.0]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    expected = graph.compute_igraph(
+        "pagerank", directed=directed, params={"weights": "w"}
+    )._nodes.to_pandas().set_index("id")["pagerank"].to_dict()
+    out = graph.compute_pagerank(backend=backend, directed=directed, weights="w")
+
+    assert isinstance(out._nodes, pl.DataFrame)
+    got = out._nodes.to_pandas().set_index("id")["pagerank"].to_dict()
+    assert got == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_pagerank_falls_back_when_scipy_is_unavailable(monkeypatch: Any) -> None:
+    import builtins
+    import sys
+    import numpy as np
+    from graphistry.plugins.igraph import _scipy_pagerank
+
+    original_import = builtins.__import__
+    def no_scipy(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "scipy.sparse":
+            raise ImportError("SciPy disabled for optional-dependency check")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    assert _scipy_pagerank(np.asarray([[0, 1]], dtype=np.int64), None, 2, {}, True) is None
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2]}), "id").edges(
+        pl.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0]}), "s", "d"
+    )
+
+    out = graph.compute_igraph("pagerank")
+
+    assert out._nodes["pagerank"].to_list() == pytest.approx([1 / 3, 1 / 3, 1 / 3])
+
+    auto_out = graph.compute_pagerank()
+    assert auto_out._nodes["pagerank"].to_list() == pytest.approx([1 / 3, 1 / 3, 1 / 3])
+    with pytest.raises(ImportError, match="backend='scipy' requires SciPy"):
+        graph.compute_pagerank(backend="scipy")
 
 
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")

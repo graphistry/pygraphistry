@@ -5,6 +5,7 @@ from unittest.mock import patch
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
 from graphistry.plugins.igraph import SRC_IGRAPH, DST_IGRAPH, _dense_endpoint_ids, compute_algs, compute_igraph, layout_algs, layout_igraph
+from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 
 try:
     import igraph
@@ -90,6 +91,7 @@ class Test_from_igraph(NoAuthTestCase):
                 _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
 
     def test_dense_endpoint_ids_propagates_operational_arrow_errors(self):
+        import pyarrow as pa
         import pyarrow.compute as pc
 
         for error_type in (pa.ArrowMemoryError, pa.ArrowCancelled, pa.ArrowCapacityError):
@@ -398,6 +400,107 @@ class Test_from_igraph(NoAuthTestCase):
 
         out = g.gfql("CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank")
         assert out._nodes.set_index("nodeId")["pagerank"].to_dict() == pytest.approx(expected)
+
+    def test_pagerank_cypher_dispatches_scipy_backend(self):
+        pytest.importorskip("scipy")
+        nodes_df = pd.DataFrame({"id": ["a", "b", "c", "d"], "name": ["A", "B", "C", "D"]})
+        edges_df = pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "c"]})
+        g = graphistry.nodes(nodes_df, "id").edges(edges_df, "s", "d")
+        backend_expected = g.compute_pagerank(backend="scipy")._nodes.set_index("id")["pagerank"].to_dict()
+        backend_out = g.gfql(
+            "CALL graphistry.pagerank({backend: 'scipy'}) YIELD nodeId, pagerank RETURN nodeId, pagerank"
+        )
+        assert backend_out._nodes.set_index("nodeId")["pagerank"].to_dict() == pytest.approx(backend_expected)
+
+        backend_written = g.gfql("CALL graphistry.pagerank.write({backend: 'scipy', out_col: 'pr'})")
+        assert backend_written._nodes.set_index("id")["pr"].to_dict() == pytest.approx(backend_expected)
+
+    def test_pagerank_cypher_rejects_unknown_nested_and_invalid_options(self):
+        nodes_df = pd.DataFrame({"id": ["a", "b"]})
+        edges_df = pd.DataFrame({"s": ["a"], "d": ["b"]})
+        g = graphistry.nodes(nodes_df, "id").edges(edges_df, "s", "d")
+        bad_options = [
+            "{backend: 'scipy', dampng: 0.2}",
+            "{params: {backend: 'scipy'}}",
+            "{max_iter: 0}",
+            "{damping: 2}",
+            "{damping: true}",
+            "{tol: -1}",
+            "{tol: 1e999}",
+        ]
+        for options in bad_options:
+            for procedure in ["graphistry.pagerank", "graphistry.pagerank.write"]:
+                with self.subTest(options=options, procedure=procedure):
+                    query = (
+                        f"CALL {procedure}({options}) YIELD nodeId, pagerank RETURN nodeId, pagerank"
+                        if procedure == "graphistry.pagerank"
+                        else f"CALL {procedure}({options})"
+                    )
+                    with pytest.raises(GFQLValidationError) as error:
+                        g.gfql(query)
+                    assert error.value.code == ErrorCode.E108
+    def test_compute_pagerank_auto_prefers_graphblas(self):
+        import numpy as np
+        from unittest.mock import patch
+        import graphistry.plugins.igraph as igraph_plugin
+
+        nodes = pd.DataFrame({"id": ["a", "b", "c"]})
+        edges = pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        expected = np.asarray([0.25, 0.35, 0.4])
+
+        def graphblas_result(*args, **kwargs):
+            return expected
+
+        def scipy_must_not_run(*args, **kwargs):
+            raise AssertionError("auto should try GraphBLAS before SciPy")
+
+        with patch.object(igraph_plugin, "_graphblas_pagerank", graphblas_result), patch.object(
+            igraph_plugin, "_scipy_pagerank", scipy_must_not_run
+        ):
+            out = graph.compute_pagerank(backend="auto")
+        assert out._nodes["pagerank"].tolist() == pytest.approx(expected)
+
+    def test_compute_pagerank_graphblas_reports_missing_optional_dependency(self):
+        import sys
+        from unittest.mock import patch
+
+        nodes = pd.DataFrame({"id": ["a", "b"]})
+        edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        with patch.dict(sys.modules, {"graphblas": None}):
+            with self.assertRaisesRegex(ImportError, "backend='graphblas' requires python-graphblas"):
+                graph.compute_pagerank(backend="graphblas")
+
+    def test_compute_pagerank_graphblas_matches_igraph(self):
+        pytest.importorskip("graphblas")
+        nodes = pd.DataFrame({"id": ["a", "b", "c", "isolate"]})
+        edges = pd.DataFrame({
+            "s": ["a", "a", "b", "c", "b"],
+            "d": ["b", "b", "c", "a", "b"],
+            "weight": [1.0, 2.0, 0.75, 1.5, 0.5],
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        for directed in (True, False):
+            with self.subTest(directed=directed):
+                expected = {
+                    backend: graph.compute_pagerank(
+                        backend=backend, directed=directed, weights="weight"
+                    )._nodes.set_index("id")["pagerank"]
+                    for backend in ("igraph", "scipy")
+                }
+                out = graph.compute_pagerank(backend="graphblas", directed=directed, weights="weight")
+                got = out._nodes.set_index("id")["pagerank"]
+                for backend, want in expected.items():
+                    with self.subTest(reference=backend):
+                        pd.testing.assert_series_equal(
+                            got,
+                            want,
+                            check_names=False,
+                            check_dtype=False,
+                            atol=1e-6,
+                            rtol=1e-6,
+                        )
 
     def _attr_graph(self, attr, n, id_dtype):
         ids = list(range(10, 10 + 10 * n, 10)) if id_dtype == "int64" else [f"n{i}" for i in range(n)]
@@ -1189,3 +1292,238 @@ def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monk
     assert calls == [True, False]
     assert out._nodes.set_index("id")["x"].to_dict() == {"a": 20, "b": 10}
     assert out._nodes.set_index("id")["y"].to_dict() == {"a": 21, "b": 11}
+
+
+def test_pagerank_validator_rejects_integer_float_overflow():
+    from graphistry.compute.gfql.call.validation import validate_call_params
+    from graphistry.compute.gfql.call.executor import execute_call
+    from graphistry.Engine import Engine
+
+    g = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    for field in ("damping", "tol"):
+        for value in (10 ** 400, -(10 ** 400), 10 ** 4300, -(10 ** 4300)):
+            with pytest.raises(GFQLValidationError) as error:
+                validate_call_params("compute_pagerank", {field: value})
+            assert error.value.code == ErrorCode.E201
+            with pytest.raises(GFQLValidationError) as error:
+                execute_call(g, "compute_pagerank", {field: value}, Engine.PANDAS)
+            assert error.value.code == ErrorCode.E201
+
+
+def test_compute_pagerank_rejects_unrepresentable_numeric_values():
+    g = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    for field in ("damping", "tol"):
+        for value in (10 ** 400, -(10 ** 400)):
+            with pytest.raises(ValueError):
+                g.compute_pagerank(**{field: value})
+
+
+def test_graphblas_pagerank_vector_path_without_optional_dependency(monkeypatch):
+    import sys
+    import numpy as np
+    from types import SimpleNamespace
+    from graphistry.plugins.igraph import _graphblas_pagerank
+
+    class Vector:
+        def __init__(self, dtype, size):
+            self.values = np.zeros(size, dtype=np.float64)
+
+        @classmethod
+        def from_coo(cls, indices, values, size, dtype):
+            result = cls(dtype, size)
+            np.add.at(result.values, indices, values)
+            return result
+
+        def __lshift__(self, other):
+            self.values = np.asarray(getattr(other, "values", other), dtype=np.float64).copy()
+            return self
+
+        def __mul__(self, other):
+            return VectorValue(self.values * getattr(other, "values", other))
+
+        __rmul__ = __mul__
+
+        def __add__(self, other):
+            return VectorValue(self.values + other.values)
+
+        def __sub__(self, other):
+            return VectorValue(self.values - other.values)
+
+        def ewise_mult(self, other, op):
+            return VectorValue(self.values * other.values)
+
+        def apply(self, op):
+            return VectorValue(np.abs(self.values))
+
+        def reduce(self, op):
+            return ScalarValue(float(self.values.sum()))
+
+        def to_dense(self, fill_value):
+            return self.values
+
+    class VectorValue:
+        def __init__(self, values):
+            self.values = np.asarray(values, dtype=np.float64)
+
+        def reduce(self, op):
+            return ScalarValue(float(self.values.sum()))
+
+    class ScalarValue:
+        def __init__(self, value):
+            self.value = value
+
+    class Scalar:
+        def __init__(self, dtype):
+            self.value = None
+
+        def __lshift__(self, other):
+            self.value = other.value
+            return self
+
+    class Matrix:
+        def __init__(self, values):
+            self.values = values
+
+        @classmethod
+        def from_coo(cls, rows, cols, values, nrows, ncols, dtype, dup_op):
+            matrix = np.zeros((nrows, ncols), dtype=np.float64)
+            np.add.at(matrix, (rows, cols), values)
+            return cls(matrix)
+
+        @property
+        def T(self):
+            return Matrix(self.values.T)
+
+        def new(self):
+            return self
+
+        def mxv(self, vector, op):
+            return VectorValue(self.values @ vector.values)
+
+    fake_graphblas = SimpleNamespace(
+        Matrix=Matrix,
+        Vector=Vector,
+        Scalar=Scalar,
+        dtypes=SimpleNamespace(FP64=object()),
+        binary=SimpleNamespace(plus=object(), times=object()),
+        monoid=SimpleNamespace(plus=object()),
+        semiring=SimpleNamespace(plus_times=object()),
+        unary=SimpleNamespace(abs=object()),
+    )
+    monkeypatch.setitem(sys.modules, "graphblas", fake_graphblas)
+    pairs = np.asarray([[0, 1], [1, 0]], dtype=np.int64)
+    scores = _graphblas_pagerank(pairs, None, 3, True, 0.85, 30, 1e-10)
+    assert scores is not None
+    assert np.isclose(scores.sum(), 1.0)
+    assert scores[2] > 0.0
+    assert _graphblas_pagerank(pairs, np.asarray([np.nan, 1.0]), 3, True, 0.85, 5, 1e-6) is None
+    assert _graphblas_pagerank(pairs, None, 0, True, 0.85, 5, 1e-6).size == 0
+
+    undirected = _graphblas_pagerank(pairs[:1], None, 2, False, 0.85, 5, 1e-6)
+    assert undirected is not None and np.isclose(undirected.sum(), 1.0)
+
+    monkeypatch.setitem(sys.modules, "graphblas", None)
+    assert _graphblas_pagerank(pairs, None, 3, True, 0.85, 5, 1e-6) is None
+
+
+def test_scipy_pagerank_csr_supported_and_declined_inputs(monkeypatch):
+    import numpy as np
+    import sys
+    from types import ModuleType
+    from graphistry.plugins.igraph import _scipy_pagerank
+
+    class SparseMatrix:
+        def __init__(self, values):
+            self.values = values
+
+        def tocsr(self):
+            return self
+
+        def transpose(self):
+            return SparseMatrix(self.values.T)
+
+        def sum(self, axis):
+            return self.values.sum(axis=axis)
+
+        def __matmul__(self, vector):
+            return self.values @ vector
+
+    def coo_matrix(data, shape, dtype):
+        values, (rows, cols) = data
+        matrix = np.zeros(shape, dtype=np.float64)
+        np.add.at(matrix, (rows, cols), values)
+        return SparseMatrix(matrix)
+
+    sparse = ModuleType("scipy.sparse")
+    sparse.__dict__["coo_matrix"] = coo_matrix
+    scipy = ModuleType("scipy")
+    scipy.__dict__["sparse"] = sparse
+    monkeypatch.setitem(sys.modules, "scipy", scipy)
+    monkeypatch.setitem(sys.modules, "scipy.sparse", sparse)
+
+    pairs = np.asarray([[0, 1], [1, 0]], dtype=np.int64)
+    assert _scipy_pagerank(pairs, None, 2, {"unsupported": True}, True) is None
+    assert _scipy_pagerank(pairs, None, 0, {}, True).size == 0
+    assert _scipy_pagerank(pairs, ["bad", "weight"], 2, {}, True) is None
+    assert _scipy_pagerank(pairs, [-1.0, 1.0], 2, {}, True) is None
+    assert _scipy_pagerank(pairs, None, 2, {"damping": "bad"}, True) is None
+    undirected = _scipy_pagerank(pairs[:1], None, 2, {}, False, max_iter=1)
+    assert undirected is not None and np.isclose(undirected.sum(), 1.0)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"out_col": ""},
+        {"directed": 1},
+        {"damping": True},
+        {"damping": 1.1},
+        {"max_iter": 0},
+        {"max_iter": True},
+        {"tol": True},
+        {"tol": float("inf")},
+        {"backend": "unknown"},
+    ],
+)
+def test_compute_pagerank_rejects_invalid_options(params):
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    with pytest.raises(ValueError):
+        graph.compute_pagerank(**params)
+
+
+def test_cugraph_pagerank_input_weight_adaptation_and_dispatch(monkeypatch):
+    import sys
+    from types import ModuleType
+    from graphistry.plugins.igraph import _cugraph_pagerank_input
+
+    weight_col = "__graphistry_compute_pagerank_weights__"
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"], "w": [2.0], weight_col: [9.0]}),
+        "s", "d",
+    )
+    assert _cugraph_pagerank_input(graph, None) is graph
+    assert _cugraph_pagerank_input(graph, "w")._edge_weight == "w"
+    with pytest.raises(ValueError):
+        _cugraph_pagerank_input(graph, "missing")
+    with pytest.raises(ValueError):
+        _cugraph_pagerank_input(graph, [1.0, 2.0])
+    with pytest.raises(ValueError):
+        _cugraph_pagerank_input(graph, 1)
+    adapted = _cugraph_pagerank_input(graph, [3.0])
+    assert adapted._edge_weight == weight_col + "_"
+    assert adapted._edges[weight_col + "_"].tolist() == [3.0]
+
+    monkeypatch.setitem(sys.modules, "cugraph", ModuleType("cugraph"))
+    captured = {}
+    monkeypatch.setattr(
+        graph, "compute_cugraph", lambda *args, **kwargs: captured.update(kwargs) or "result"
+    )
+    result = graph.compute_pagerank(backend="cugraph", weights=[3.0], max_iter=7)
+    assert result == "result"
+    assert captured["params"] == {"alpha": 0.85, "max_iter": 7, "tol": 1e-6}

@@ -196,6 +196,11 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             },
             confidence="declared",
         )
+    if function == "compute_pagerank":
+        return SchemaEffect(
+            adds_node_properties={str(params.get("out_col", "pagerank")): _FLOAT64},
+            confidence="declared",
+        )
     return None
 
 
@@ -214,6 +219,12 @@ def schema_effect_for_procedure_output(
                 "degree_in": _INT32,
                 "degree_out": _INT32,
             },
+            confidence="declared",
+        )
+    if backend == "pagerank":
+        out_col = value_columns[0] if value_columns else "pagerank"
+        return SchemaEffect(
+            adds_node_properties={out_col: _FLOAT64},
             confidence="declared",
         )
     if not value_columns:

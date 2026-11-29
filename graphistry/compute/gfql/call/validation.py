@@ -1,7 +1,8 @@
 """GFQL call safelist and parameter validators."""
 
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
+import math
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, TypeVar, Union
 
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
@@ -74,6 +75,46 @@ WhereRowsParserBundle = Tuple[
 WhereRowsParsedExpr = Tuple["ExprNode", WhereRowsCapabilityFn, WhereRowsCollectIdentifiersFn]
 ValidatorResult = Union[bool, str]
 ParamValidator = Callable[[object], ValidatorResult]
+_T = TypeVar("_T")
+
+
+def _is_pagerank_real(value: Union[int, float]) -> ValidatorResult:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "must be a finite number"
+    try:
+        finite = math.isfinite(float(value))
+    except OverflowError:
+        return "must be a finite number"
+    if not finite:
+        return "must be a finite number"
+    return True
+
+
+def _is_pagerank_damping(value: Union[int, float]) -> ValidatorResult:
+    valid = _is_pagerank_real(value)
+    if valid is not True:
+        return valid
+    return True if 0.0 <= float(value) <= 1.0 else "must be between 0 and 1"
+
+
+def _is_positive_pagerank_int(value: int) -> ValidatorResult:
+    return True if isinstance(value, int) and not isinstance(value, bool) and value > 0 else "must be a positive integer"
+
+
+def _is_positive_pagerank_real(value: Union[int, float]) -> ValidatorResult:
+    valid = _is_pagerank_real(value)
+    if valid is not True:
+        return valid
+    return True if float(value) > 0.0 else "must be positive"
+
+
+def _format_invalid_param_value(value: _T) -> str:
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 4096:
+        return f"int: <{value.bit_length()} bits>"
+    try:
+        return f"{type(value).__name__}: {value}"
+    except (OverflowError, ValueError):
+        return f"{type(value).__name__}: <value cannot be rendered>"
 
 
 @lru_cache(maxsize=1)
@@ -789,6 +830,21 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
     ),
 
+    'compute_pagerank': _safelist_entry(
+        {'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'backend'},
+        param_validators={
+            'out_col': is_non_empty_string,
+            'directed': is_bool,
+            'damping': _is_pagerank_damping,
+            'max_iter': _is_positive_pagerank_int,
+            'tol': _is_positive_pagerank_real,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'backend': lambda v: is_string(v) and v in {'auto', 'graphblas', 'scipy', 'igraph', 'cugraph'},
+        },
+        description='Run backend-neutral PageRank',
+        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', 'pagerank')]),
+    ),
+
     # Layout operations
     'layout_cugraph': _safelist_entry(
         {'layout', 'params', 'kind', 'directed', 'G', 'bind_position', 'x_out_col', 'y_out_col', 'play'},
@@ -1349,7 +1405,7 @@ def validate_call_params(function: str, params: Dict[str, object]) -> Dict[str, 
                     ErrorCode.E201,
                     message,
                     field=f"params.{param_name}",
-                    value=f"{type(param_value).__name__}: {param_value}",
+                    value=_format_invalid_param_value(param_value),
                     suggestion="Check the parameter type requirements"
                 )
 

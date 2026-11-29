@@ -1,7 +1,7 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
-from graphistry.Engine import is_polars_df, is_polars_series
+from graphistry.Engine import Engine, EngineAbstract, is_polars_df, is_polars_series, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
@@ -599,6 +599,325 @@ def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Sequence[object
 def _attach_igraph_node_values(g: Plottable, values: Sequence[object], out_col: str) -> Plottable:
     return _attach_igraph_node_columns(g, {out_col: values})
 
+
+def _scipy_pagerank(
+    pairs: "np.ndarray",
+    weights: Optional["np.ndarray"],
+    n: int,
+    params: Mapping[str, object],
+    graph_directed: bool,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+) -> Optional["np.ndarray"]:
+    """Optional SciPy CSR power iteration for the default PRPACK-style PageRank contract."""
+    import numpy as np
+
+    supported = {"weights", "damping", "directed", "implementation"}
+    if set(params) - supported or params.get("implementation", "prpack") != "prpack":
+        return None
+    try:
+        from scipy.sparse import coo_matrix
+    except ImportError:
+        return None
+    if n == 0:
+        return np.asarray([], dtype=np.float64)
+    source = pairs[:, 0]
+    target = pairs[:, 1]
+    try:
+        values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not np.isfinite(values).all() or (values < 0).any():
+        return None
+    if not graph_directed or not bool(params.get("directed", True)):
+        rows = np.concatenate((source, target))
+        cols = np.concatenate((target, source))
+        values = np.concatenate((values, values))
+    else:
+        rows, cols = source, target
+    adjacency = coo_matrix((values, (rows, cols)), shape=(n, n), dtype=np.float64).tocsr()
+    incoming = adjacency.transpose().tocsr()
+    out_degree = np.asarray(adjacency.sum(axis=1)).reshape(-1)
+    non_dangling = out_degree > 0
+    inverse = np.zeros(n, dtype=np.float64)
+    inverse[non_dangling] = 1.0 / out_degree[non_dangling]
+    damping_value = params.get("damping", 0.85)
+    if not isinstance(damping_value, (int, float)):
+        return None
+    damping = float(damping_value)
+    rank = np.full(n, 1.0 / n, dtype=np.float64)
+    for _ in range(max_iter):
+        dangling = float(rank[~non_dangling].sum())
+        candidate = damping * (incoming @ (rank * inverse))
+        candidate += (1.0 - damping + damping * dangling) / n
+        if np.abs(candidate - rank).sum() <= tol:
+            return candidate
+        rank = candidate
+    return rank
+
+
+def _graphblas_pagerank(
+    pairs: "np.ndarray",
+    weights: Optional["np.ndarray"],
+    n: int,
+    directed: bool,
+    damping: float,
+    max_iter: int,
+    tol: float,
+) -> Optional["np.ndarray"]:
+    """Run weighted PageRank over a GraphBLAS adjacency matrix when inputs are supported."""
+    import numpy as np
+
+    try:
+        import graphblas as gb  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    if n == 0:
+        return np.asarray([], dtype=np.float64)
+
+    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+    if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
+        return None
+    sources = pairs[:, 0]
+    targets = pairs[:, 1]
+    if not directed:
+        sources, targets = np.concatenate((sources, targets)), np.concatenate((targets, sources))
+        values = np.concatenate((values, values))
+
+    try:
+        adjacency = gb.Matrix.from_coo(
+            sources,
+            targets,
+            values,
+            nrows=n,
+            ncols=n,
+            dtype=gb.dtypes.FP64,
+            dup_op=gb.binary.plus,
+        )
+        incoming = adjacency.T.new() if directed else adjacency
+        out_degree = np.bincount(sources, weights=values, minlength=n)
+        non_dangling = np.flatnonzero(out_degree)
+        dangling = np.flatnonzero(out_degree == 0)
+        dangling_mask = gb.Vector.from_coo(
+            dangling,
+            np.ones(len(dangling)),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        inverse = gb.Vector.from_coo(
+            non_dangling,
+            1.0 / out_degree[non_dangling],
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        indices = np.arange(n)
+        rank = gb.Vector.from_coo(
+            indices,
+            np.full(n, 1.0 / n),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        uniform = gb.Vector.from_coo(
+            indices,
+            np.full(n, 1.0 / n),
+            size=n,
+            dtype=gb.dtypes.FP64,
+        )
+        weighted_rank = gb.Vector(gb.dtypes.FP64, n)
+        candidate = gb.Vector(gb.dtypes.FP64, n)
+        teleport = gb.Vector(gb.dtypes.FP64, n)
+        delta = gb.Vector(gb.dtypes.FP64, n)
+        abs_delta = gb.Vector(gb.dtypes.FP64, n)
+        dangling_sum = gb.Scalar(gb.dtypes.FP64)
+        delta_norm = gb.Scalar(gb.dtypes.FP64)
+        for _ in range(max_iter):
+            if len(dangling):
+                dangling_sum << rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)  # pyright: ignore[reportUnusedExpression]
+                dangling_value = dangling_sum.value
+                dangling_mass = 0.0 if dangling_value is None else float(dangling_value)
+            else:
+                dangling_mass = 0.0
+            teleport_mass = 1.0 - damping + damping * dangling_mass
+            weighted_rank << rank * inverse  # pyright: ignore[reportUnusedExpression]
+            candidate << incoming.mxv(weighted_rank, op=gb.semiring.plus_times)  # pyright: ignore[reportUnusedExpression]
+            candidate << damping * candidate  # pyright: ignore[reportUnusedExpression]
+            teleport << teleport_mass * uniform  # pyright: ignore[reportUnusedExpression]
+            candidate << candidate + teleport  # pyright: ignore[reportUnusedExpression]
+            delta << candidate - rank  # pyright: ignore[reportUnusedExpression]
+            abs_delta << delta.apply(gb.unary.abs)  # pyright: ignore[reportUnusedExpression]
+            delta_norm << abs_delta.reduce(gb.monoid.plus)  # pyright: ignore[reportUnusedExpression]
+            if float(delta_norm.value or 0.0) <= tol:
+                rank << candidate  # pyright: ignore[reportUnusedExpression]
+                break
+            rank << candidate  # pyright: ignore[reportUnusedExpression]
+        return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _attach_pagerank_result(
+    working: Plottable, values: "np.ndarray", row_vids: Iterable[int], out_col: str,
+    original_nodes: Optional["DataFrameT"], original_edges: Optional["DataFrameT"],
+) -> Plottable:
+    row_values = [values[int(vid)] for vid in row_vids]
+    result = _attach_igraph_node_values(working, row_values, out_col)
+    return restore_engine(result, original_nodes, original_edges)
+
+
+def _cugraph_pagerank_input(
+    g: Plottable,
+    weights: Optional[Union[str, Sequence[float], "np.ndarray", pd.Series]],
+) -> Plottable:
+    if weights is None:
+        return g
+    if isinstance(weights, str):
+        if g._edges is None or weights not in g._edges.columns:
+            raise ValueError(f"PageRank weight column {weights!r} is missing")
+        return g.bind(edge_weight=weights)
+    try:
+        weight_count = len(weights)
+    except TypeError as exc:
+        raise ValueError("PageRank weights must be a column name or a per-edge sequence") from exc
+    if g._edges is None or weight_count != len(g._edges):
+        raise ValueError("PageRank weights must have one value per edge")
+
+    weight_col = "__graphistry_compute_pagerank_weights__"
+    while weight_col in g._edges.columns:
+        weight_col += "_"
+    if isinstance(g._edges, pd.DataFrame):
+        edges = g._edges.assign(**{weight_col: list(weights)})
+    elif is_polars_df(g._edges):
+        import polars as pl
+        edges = g._edges.with_columns(pl.Series(weight_col, weights))
+    else:
+        try:
+            import cudf
+        except ImportError as exc:
+            raise ValueError("Array PageRank weights are unsupported for this frame engine") from exc
+        if isinstance(g._edges, cudf.DataFrame):
+            edges = g._edges.assign(**{weight_col: cudf.Series(weights)})
+        else:
+            raise ValueError("Array PageRank weights are unsupported for this frame engine")
+    return g.edges(edges, g._source, g._destination, edge=g._edge).bind(edge_weight=weight_col)
+
+
+def compute_pagerank(
+    self: Plottable,
+    out_col: str = "pagerank",
+    directed: bool = True,
+    damping: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+    weights: Optional[Union[str, Sequence[float], "np.ndarray", pd.Series]] = None,
+    backend: str = "auto",
+) -> Plottable:
+    """Compute PageRank with a backend-neutral output column.
+
+    CPU ``auto`` prefers SciPy CSR and falls back to igraph. cuDF inputs use
+    cuGraph. ``compute_igraph('pagerank')`` remains strictly igraph-backed.
+    """
+    if not isinstance(out_col, str) or not out_col:
+        raise ValueError("out_col must be a non-empty string")
+    if not isinstance(directed, bool):
+        raise ValueError("directed must be a bool")
+    import math
+    if not isinstance(damping, (int, float)) or isinstance(damping, bool):
+        raise ValueError("damping must be between 0 and 1")
+    try:
+        damping_value = float(damping)
+    except OverflowError as exc:
+        raise ValueError("damping must be between 0 and 1") from exc
+    if not 0.0 <= damping_value <= 1.0:
+        raise ValueError("damping must be between 0 and 1")
+    if not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0:
+        raise ValueError("max_iter must be a positive integer")
+    if not isinstance(tol, (int, float)) or isinstance(tol, bool):
+        raise ValueError("tol must be positive and finite")
+    try:
+        tol_value = float(tol)
+    except OverflowError as exc:
+        raise ValueError("tol must be positive and finite") from exc
+    if not math.isfinite(tol_value) or tol_value <= 0.0:
+        raise ValueError("tol must be positive and finite")
+    backends = {"auto", "graphblas", "scipy", "igraph", "cugraph"}
+    if backend not in backends:
+        raise ValueError(f"backend must be one of {sorted(backends)}, got {backend!r}")
+
+    resolved_engine = resolve_engine(EngineAbstract.AUTO, self)
+    effective_weights = weights if weights is not None else self._edge_weight
+    if backend == "auto" and resolved_engine == Engine.CUDF:
+        backend = "cugraph"
+    elif backend == "auto":
+        backend = "auto-cpu"
+
+    if backend == "cugraph":
+        try:
+            import cugraph  # noqa: F401
+        except ImportError as exc:
+            raise ImportError("backend='cugraph' requires RAPIDS cuGraph and cuDF") from exc
+        cugraph_graph = _cugraph_pagerank_input(self, effective_weights)
+        return cugraph_graph.compute_cugraph(
+            "pagerank",
+            out_col=out_col,
+            directed=directed,
+            params={"alpha": damping_value, "max_iter": max_iter, "tol": tol_value},
+        )
+
+    if backend == "graphblas":
+        try:
+            from importlib import import_module
+            import_module("graphblas")
+        except ImportError as exc:
+            raise ImportError("backend='graphblas' requires python-graphblas") from exc
+
+    params = {"weights": effective_weights, "damping": damping_value}
+    _, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
+        self, directed=directed, use_vids=False, params=params, build_graph=False
+    )
+    if backend in {"auto-cpu", "graphblas"}:
+        scores = _graphblas_pagerank(
+            pairs, weight_values, len(working._nodes), directed, float(damping), max_iter, float(tol)
+        )
+        if scores is not None:
+            return _attach_pagerank_result(
+                working, scores, row_vids, out_col, self._nodes, self._edges
+            )
+        if backend == "graphblas":
+            raise ValueError("GraphBLAS PageRank cannot handle these weights; use backend='igraph'")
+
+    if backend in {"auto-cpu", "scipy"}:
+        scores = _scipy_pagerank(
+            pairs, weight_values, len(working._nodes), {"damping": damping_value}, directed,
+            max_iter=max_iter, tol=tol_value,
+        )
+        if scores is not None:
+            return _attach_pagerank_result(
+                working, scores, row_vids, out_col, self._nodes, self._edges
+            )
+        if backend == "scipy":
+            try:
+                import scipy  # noqa: F401
+            except ImportError as exc:
+                raise ImportError("backend='scipy' requires SciPy") from exc
+            raise ValueError("SciPy PageRank cannot handle these weights; use backend='igraph'")
+
+    if backend == "scipy":
+        raise ValueError("SciPy PageRank cannot handle these weights; use backend='igraph'")
+    if backend in {"igraph", "auto-cpu"}:
+        try:
+            import igraph
+        except ImportError as exc:
+            raise ImportError("backend='igraph' requires python-igraph") from exc
+        igraph_params = {"weights": effective_weights, "damping": damping_value}
+        if max_iter != 100 or tol_value != 1e-6:
+            arpack_options = igraph.ARPACKOptions()
+            arpack_options.maxiter = max_iter
+            arpack_options.tol = tol_value
+            igraph_params.update(implementation="arpack", arpack_options=arpack_options)
+        return self.compute_igraph(
+            "pagerank", out_col=out_col, directed=directed, params=igraph_params
+        )
+    raise AssertionError(f"Unhandled PageRank backend: {backend}")
 
 
 def _call_igraph_method(
