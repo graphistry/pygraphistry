@@ -872,7 +872,7 @@ def test_size_list_runs_natively_on_polars():
 
 # ---- cross-surface call() consistency (silent-bridge class); shared constant so the ledger
 # derives the exercised call()-safelist from the SAME list the test runs on (no drift) ----
-_CALL_CONSISTENCY_FNS = ["get_degrees", "hypergraph", "limit", "create_index", "drop_index"]
+_CALL_CONSISTENCY_FNS = ["get_degrees", "hypergraph", "limit", "create_index", "drop_index", "compute_pagerank"]
 _CALL_CONSISTENCY_PARAMS = {"limit": {"value": 2}, "create_index": {"kind": "edge_out_adj"}}
 
 

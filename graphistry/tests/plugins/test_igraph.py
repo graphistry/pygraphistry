@@ -401,6 +401,11 @@ class Test_from_igraph(NoAuthTestCase):
         out = g.gfql("CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank")
         assert out._nodes.set_index("nodeId")["pagerank"].to_dict() == pytest.approx(expected)
 
+    def test_pagerank_cypher_dispatches_scipy_backend(self):
+        pytest.importorskip("scipy")
+        nodes_df = pd.DataFrame({"id": ["a", "b", "c", "d"], "name": ["A", "B", "C", "D"]})
+        edges_df = pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "c"]})
+        g = graphistry.nodes(nodes_df, "id").edges(edges_df, "s", "d")
         backend_expected = g.compute_pagerank(backend="scipy")._nodes.set_index("id")["pagerank"].to_dict()
         backend_out = g.gfql(
             "CALL graphistry.pagerank({backend: 'scipy'}) YIELD nodeId, pagerank RETURN nodeId, pagerank"

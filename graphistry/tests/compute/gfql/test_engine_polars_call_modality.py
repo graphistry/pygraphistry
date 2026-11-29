@@ -82,6 +82,7 @@ def test_compute_igraph_is_native_under_polars_strict_mode(monkeypatch):
 
 
 def test_compute_pagerank_is_native_under_polars_strict_mode(monkeypatch):
+    pytest.importorskip("scipy")
     pytest.importorskip("igraph")
     from graphistry.compute.gfql.call import executor as _ex
 

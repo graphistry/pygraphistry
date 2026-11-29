@@ -358,6 +358,7 @@ def test_compute_igraph_use_vids_attaches_results_in_node_row_order() -> None:
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("directed", [True, False])
 def test_compute_igraph_scipy_pagerank_matches_igraph(directed: bool) -> None:
+    pytest.importorskip("scipy")
     from graphistry.plugins.igraph import _igraph_graph_for_algorithm, _scipy_pagerank
 
     nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
@@ -381,6 +382,8 @@ def test_compute_igraph_scipy_pagerank_matches_igraph(directed: bool) -> None:
 @pytest.mark.parametrize("backend", ["auto", "scipy", "igraph"])
 @pytest.mark.parametrize("directed", [True, False])
 def test_compute_pagerank_backends_match_igraph(backend: str, directed: bool) -> None:
+    if backend == "scipy":
+        pytest.importorskip("scipy")
     nodes = pl.DataFrame({"id": ["a", "b", "c", "d"]})
     edges = pl.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "c", "a", "c"], "w": [1.0, 2.0, 1.0, 1.5, 2.0]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
