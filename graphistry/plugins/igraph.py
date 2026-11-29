@@ -456,7 +456,7 @@ def _column_numpy(series: Any) -> Any:
 
 
 def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
-    """Vectorized dense remap for one endpoint column, with a pandas fallback for exotic IDs."""
+    """Map one endpoint column to dense IDs, with a pandas fallback for exotic IDs."""
     import numpy as np
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -482,8 +482,7 @@ def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
         NotImplementedError,
         OverflowError,
     ):
-        # Preserve support for pandas object IDs which Arrow cannot represent. This still
-        # performs one vectorized index lookup, never a Python loop per edge.
+        # Use pandas lookup for object IDs Arrow cannot represent.
         nodes = _column_numpy(node_series)
         endpoints = _column_numpy(endpoint_series)
         node_index = pd.Index(nodes)
@@ -747,7 +746,7 @@ def compute_igraph(
         out = getattr(ig, alg)(**params)
 
     if isinstance(out, igraph.Graph):
-        # Keep uncommon graph-returning methods fully compatible, including their attributes.
+        # Preserve graph attributes for graph-returning methods.
         full_ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
         full_out = getattr(full_ig, alg)(**params)
         return restore_engine(from_igraph(self, full_out), original_nodes, original_edges)
@@ -771,8 +770,7 @@ def compute_igraph(
         xtra = f" (element 0 type: {type(out[0])})" if isinstance(out, list) and out else ""
         raise RuntimeError(f'Unexpected output type "{type(out)}"{xtra}; should be VertexClustering, VertexDendrogram, Graph, or list_<|V|>')
 
-    # The explicit use_vids=True mode indexes results by the caller's dense node IDs;
-    # default mode maps VID order directly to materialized node-row order.
+    # Map explicit dense VIDs or default row-order VIDs back to node rows.
     result_in_row_order = [result_values[int(vid)] for vid in row_vids]
     enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
     return restore_engine(enriched, original_nodes, original_edges)
