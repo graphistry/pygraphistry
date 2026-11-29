@@ -732,24 +732,24 @@ def _graphblas_pagerank(
         delta_norm = gb.Scalar(gb.dtypes.FP64)
         for _ in range(max_iter):
             if len(dangling):
-                dangling_sum << rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)
+                dangling_sum << rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)  # pyright: ignore[reportUnusedExpression]
                 dangling_value = dangling_sum.value
                 dangling_mass = 0.0 if dangling_value is None else float(dangling_value)
             else:
                 dangling_mass = 0.0
             teleport_mass = 1.0 - damping + damping * dangling_mass
-            weighted_rank << rank * inverse
-            candidate << incoming.mxv(weighted_rank, op=gb.semiring.plus_times)
-            candidate << damping * candidate
-            teleport << teleport_mass * uniform
-            candidate << candidate + teleport
-            delta << candidate - rank
-            abs_delta << delta.apply(gb.unary.abs)
-            delta_norm << abs_delta.reduce(gb.monoid.plus)
+            weighted_rank << rank * inverse  # pyright: ignore[reportUnusedExpression]
+            candidate << incoming.mxv(weighted_rank, op=gb.semiring.plus_times)  # pyright: ignore[reportUnusedExpression]
+            candidate << damping * candidate  # pyright: ignore[reportUnusedExpression]
+            teleport << teleport_mass * uniform  # pyright: ignore[reportUnusedExpression]
+            candidate << candidate + teleport  # pyright: ignore[reportUnusedExpression]
+            delta << candidate - rank  # pyright: ignore[reportUnusedExpression]
+            abs_delta << delta.apply(gb.unary.abs)  # pyright: ignore[reportUnusedExpression]
+            delta_norm << abs_delta.reduce(gb.monoid.plus)  # pyright: ignore[reportUnusedExpression]
             if float(delta_norm.value or 0.0) <= tol:
-                rank << candidate
+                rank << candidate  # pyright: ignore[reportUnusedExpression]
                 break
-            rank << candidate
+            rank << candidate  # pyright: ignore[reportUnusedExpression]
         return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
     except (TypeError, ValueError, OverflowError):
         return None
