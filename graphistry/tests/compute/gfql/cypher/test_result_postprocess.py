@@ -214,6 +214,16 @@ def test_render_entity_text_polars_unsupported_dtype_declines_explicitly() -> No
         render_entity_text(g, "n", table="nodes")
 
 
+@pytest.mark.parametrize("values", [["alice", "42", "bob"], ["alice", "True", "bob"]])
+def test_render_entity_text_polars_mixed_literal_looking_string_declines(values: list[str]) -> None:
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.cypher.result_postprocess import render_entity_text
+
+    g = graphistry.nodes(pl.DataFrame({"n.id": ["a", "b", "c"], "n.name": values}))
+    with pytest.raises(NotImplementedError, match="literal-looking string"):
+        render_entity_text(g, "n", table="nodes")
+
+
 def test_render_entity_text_polars_misaligned_presence_raises() -> None:
     pl = pytest.importorskip("polars")
     from graphistry.compute.gfql.cypher.result_postprocess import render_entity_text

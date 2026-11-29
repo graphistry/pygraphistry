@@ -190,6 +190,9 @@ def render_entity_text(
     (``(:A {prop:1})``); the whitespace is insignificant Cypher, so the TCK
     harness normalizes it rather than us changing this convention across ~350
     tests (see tck-gfql#193 / CHANGELOG).
+
+    Returns a Series matching the result's frame engine (a Polars ``Series``
+    for Polars results, and a pandas/cuDF ``Series`` otherwise).
     """
     rows_df = cast(DataFrameT, result._nodes)
     if rows_df is None:
