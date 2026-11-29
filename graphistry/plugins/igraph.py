@@ -474,8 +474,6 @@ def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
         if indices.null_count:
             raise ValueError("unknown endpoint IDs")
         return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
-    except ValueError:
-        raise
     except (
         pa.ArrowInvalid,
         pa.ArrowNotImplementedError,
