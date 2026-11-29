@@ -35,12 +35,15 @@ Say each step to the person as you do it.
 
 ## What to paste in the pull request
 
+Especially when a pull request is written or assisted by a coding agent, make the description self-contained so a reviewer can see what was tested without digging through logs:
+
 - the issue (`Closes #...`), the base (`develop`), the AI-assistance line;
 - for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
-- the commands you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
-- the test that failed before and passes after (`path::test_name`);
-- the engines you ran, and for the GPU ones either the output or "no GPU: maintainers please cover";
-- the benchmark table, or "n/a" with the reason.
+- the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
+- the test that failed before and passes after (`path::test_name`) with brief before-state proof;
+- a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and for GPU engines either the output or `"no GPU: maintainers please cover"`;
+- for GFQL changes, conformance (`tck-gfql`) status: xfail-flip count (`0` or exact flipped scenarios) and whether any new TCK scenario is missing;
+- the performance/hot-path assessment: before-and-after benchmark table, or `"n/a"` with the reason (never cite private repository names or internal paths in public pull request text);
 - any useful nits you encountered but did not include; share them separately as a patch, note, or draft pull request rather than expanding the change unnecessarily.
 
 ## Changes that need a stated reason

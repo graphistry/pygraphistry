@@ -17,7 +17,7 @@ Own implementation, your plan.md, verification, and evidence. Follow [plan](../p
 
 ## Verify and report
 
-Test actual behavior with meaningful positive/failure cases; do not mock away the claimed boundary. Run required checks for changed scope, confirm test discovery, and fix underlying defects. Reuse unchanged accepted evidence with a reason; broaden testing only for a concrete risk or required gate.
+Test actual behavior with meaningful positive/failure cases; do not mock away the claimed boundary. Run required checks for changed scope, confirm test discovery, and fix underlying defects. Reuse unchanged accepted evidence with a reason; broaden testing only for a concrete risk or required gate. When opening or updating a PR, fill the full `.github/pull_request_template.md` evidence block (exact commands/test files, red-first proof, cross-engine/cross-platform matrix, conformance/`tck-gfql` xfail flips and missing-case check, performance assessment, concrete GFQL query example when applicable, and AI assistance), keeping private repo names and internal paths out of public PR text.
 
 During active work, send a brief heartbeat every 2–3 minutes by default: plan step, progress/handle, and blocker/change. Substantive updates replace heartbeats. Continue without waiting for ACK; never ACK an ACK.
 

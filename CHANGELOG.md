@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **PR-description and review-verification evidence guidance**: update `.agents/skills/{contribute,review,plan,hybrid-agent-worker,hybrid-agent-planner}/SKILL.md`, `.github/pull_request_template.md`, and `CONTRIBUTING.md` so PR descriptions (especially agent-generated ones) record exact test commands/red-first proof, cross-engine/cross-platform matrices, `tck-gfql` xfail-flip and missing-case checks, and performance assessments, and reviews explicitly state what the reviewer independently tested or audited.
+
 - **GFQL PR query-example guideline**: require a short concrete query example of the impacted shape in both the PR description and `CHANGELOG.md` for GFQL query changes across `.agents/skills/contribute/SKILL.md`, `.agents/skills/review/SKILL.md`, `.github/pull_request_template.md`, and `CONTRIBUTING.md`.
 
 - **GFQL contribution policy & Discord links**: document GFQL's public open-source contribution model (BSD-3, no CLA required for ordinary public contributions), SQLite/LLVM-style split between public development/testing and separately maintained private performance and evaluation infrastructure, and planned optional collaborator program in `CONTRIBUTING.md` (linked from the GFQL docs index); update community Slack invite links in `README.md`, `FUNDING.md`, and Sphinx docs to Discord.

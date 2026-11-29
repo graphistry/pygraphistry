@@ -276,7 +276,12 @@ python -m pytest -q [targeted_test]
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
   `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. For a GFQL
   query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
-  example showing the impacted shape (Cypher or chain syntax). Docs edits
+  example showing the impacted shape (Cypher or chain syntax). Check that the PR description itself
+  (especially when agent-generated) records concrete testing evidence: exact commands/test files,
+  red-first before-state proof, cross-engine/cross-platform matrix (`pandas`, `Polars`, `cuDF`,
+  `polars-gpu`, Python/RAPIDS versions), conformance (`tck-gfql`) xfail-flip count and missing-case
+  check, performance/hot-path assessment (or explicit `n/a` reason), and AI assistance, without leaking
+  private repo names or internal paths. Docs edits
   are minimal, plain English (ASD-STE100: short sentences, one meaning per word, no internal jargon or
   issue chatter), and a stale sentence is deleted rather than hedged.
 - **An identity claim is a measurement.** "Same answers", "value-identical", "cost only" needs an A/B
@@ -414,6 +419,7 @@ When acting on a requested planner decision, drain the latest planner answer fir
 
 Write `plans/<task>/final-report.md` with:
 - summary (waves run, convergence status, budget spent, overrides)
+- **What the reviewer tested / verified**: exact commands, engines/versions, adversarial harnesses or replays run, artifacts audited, and what was inspected statically only (also include a concise "What I tested / verified" summary in any drafted or posted PR review comment)
 - per-wave table (new findings + advance signal)
 - resolution matrix (status of non-rejected findings)
 - sections: `Blockers`, `Important`, `Suggestions`, `Rejected/False Positives`, `Methodology`
