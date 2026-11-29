@@ -1161,3 +1161,31 @@ class Test_igraph_layouts(NoAuthTestCase):
             logger.debug('2._edges: %s', g2._edges)
             assert len(g2._nodes) == len(g._nodes)
             assert g2._edges.equals(g._edges)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    import graphistry.plugins.igraph as igraph_plugin
+
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    calls = []
+
+    class FakeIgraph:
+        def layout(self, layout, **params):
+            return SimpleNamespace(coords=[[10, 11], [20, 21]])
+
+    def graph_for_layout(g, directed, use_vids, params, **kwargs):
+        calls.append(directed)
+        if directed:
+            raise NotImplementedError("layout requires undirected input")
+        return FakeIgraph(), g, np.asarray([1, 0]), np.empty((0, 2), dtype=np.int64), None
+
+    monkeypatch.setattr(igraph_plugin, "_igraph_graph_for_algorithm", graph_for_layout)
+    out = igraph_plugin.layout_igraph(graph, "fake")
+    assert calls == [True, False]
+    assert out._nodes.set_index("id")["x"].to_dict() == {"a": 20, "b": 10}
+    assert out._nodes.set_index("id")["y"].to_dict() == {"a": 21, "b": 11}
