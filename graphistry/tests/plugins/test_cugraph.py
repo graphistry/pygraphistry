@@ -1358,3 +1358,29 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
 
     directed_out = cugraph_plugin.compute_cugraph_core(directed, "pagerank", params={}, directed=True)
     assert directed_out._nodes["pagerank"].tolist() == [0.2, 0.3, 0.5]
+
+
+@pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
+def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
+    """Verify the simple-graph builder with real cuDF/cuGraph, not only doubles."""
+    cudf = pytest.importorskip("cudf")
+    cugraph_plugin = pytest.importorskip("graphistry.plugins.cugraph")
+
+    g = graphistry.edges(
+        cudf.DataFrame({"s": [0, 0, 1, 2, 2], "d": [1, 1, 0, 2, 2]}),
+        "s",
+        "d",
+    )
+    directed = cugraph_plugin.to_cugraph_simple_graph(g)
+    directed_rows = directed.view_edge_list().to_pandas()
+    assert directed_rows.set_index(["s", "d"])[
+        "__graphistry_simple_multiplicity__"
+    ].to_dict() == {(0, 1): 2, (1, 0): 1, (2, 2): 2}
+
+    undirected = cugraph_plugin.to_cugraph_simple_graph(
+        g, directed=False, self_loops="single"
+    )
+    undirected_rows = undirected.view_edge_list().to_pandas()
+    assert undirected_rows.set_index(["s", "d"])[
+        "__graphistry_simple_multiplicity__"
+    ].to_dict() == {(0, 1): 3, (2, 2): 1}
