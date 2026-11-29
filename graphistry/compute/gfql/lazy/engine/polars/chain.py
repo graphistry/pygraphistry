@@ -94,6 +94,11 @@ def _align_edge_endpoints(g, node_col, src, dst):
     return aligned, (sdt, ddt)
 
 
+def _is_str_dtype(dtype: "pl.DataType") -> bool:
+    import polars as pl
+    return dtype == pl.String or isinstance(dtype, (pl.Categorical, pl.Enum))
+
+
 def _string_vs_nonstring_endpoints(g: Plottable) -> List[Tuple[str, "pl.DataType"]]:
     """Endpoint ``(column, dtype)`` pairs that are string while the node id is not, or the reverse.
     polars cannot join (or ``is_in``) keys across that divergence; numeric/null mismatches are
@@ -102,16 +107,13 @@ def _string_vs_nonstring_endpoints(g: Plottable) -> List[Tuple[str, "pl.DataType
         return []
     import polars as pl
 
-    def _is_str(dtype: "pl.DataType") -> bool:
-        return dtype == pl.String or isinstance(dtype, (pl.Categorical, pl.Enum))
-
     edge_schema = g._edges.collect_schema()
     ndt = g._nodes.collect_schema().get(g._node)
     if ndt is None or ndt == pl.Null:
         return []
     return [
         (col, edge_schema[col]) for col in dict.fromkeys([g._source, g._destination])
-        if col in edge_schema and edge_schema[col] != pl.Null and _is_str(edge_schema[col]) != _is_str(ndt)
+        if col in edge_schema and edge_schema[col] != pl.Null and _is_str_dtype(edge_schema[col]) != _is_str_dtype(ndt)
     ]
 
 
@@ -135,8 +137,9 @@ def _validate_rows_endpoint_dtypes(g: Plottable, ops: Sequence[ASTObject]) -> No
         return
     from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
     ndt = g._nodes.collect_schema()[g._node]
+    cast_target = "String" if _is_str_dtype(ndt) else str(ndt)
     described = ", ".join(f'"{col}" ({dt})' for col, dt in bad)
-    casts = ", ".join(f'pl.col("{col}").cast(pl.{ndt})' for col, _ in bad)
+    casts = ", ".join(f'pl.col("{col}").cast(pl.{cast_target})' for col, _ in bad)
     raise GFQLSchemaError(
         ErrorCode.E302,
         f'Type mismatch: edge endpoint column(s) {described} cannot join node id column '

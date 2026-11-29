@@ -271,6 +271,21 @@ def test_rows_endpoint_dtype_check_ignores_node_only_queries():
     assert out["n.val"].tolist() == [10, 20]
 
 
+@pytest.mark.parametrize("node_dtype", [pl.Categorical, pl.Enum(["1", "2"])], ids=["categorical", "enum"])
+def test_rows_categorical_and_enum_node_id_suggest_string_cast(node_dtype):
+    """Categorical/Enum node ids suggest casting numeric endpoints to pl.String rather than dumping enum reprs."""
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    nodes = pl.DataFrame({"id": pl.Series(["1", "2"], dtype=node_dtype), "name": ["a", "b"]})
+    edges = pl.DataFrame({"s": [1], "d": [2]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with pytest.raises(GFQLSchemaError) as exc_info:
+        g.gfql("MATCH (p {name: 'a'})-[]->(q) RETURN q.id", engine="polars")
+    err = exc_info.value
+    assert err.code == ErrorCode.E302
+    assert "cast(pl.String)" in str(err)
+    assert "cast(pl.Categorical" not in str(err) and "cast(pl.Enum" not in str(err)
+
+
 def test_chain_otel_decorator_on_public_chain():
     """The gfql.chain OTel span must wrap the public chain(), not the fast-path probe."""
     from graphistry.compute.chain import chain as _chain, _try_chain_fast_path
