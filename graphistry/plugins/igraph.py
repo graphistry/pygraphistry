@@ -506,8 +506,6 @@ def _igraph_graph_for_algorithm(
     g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
 ) -> Tuple[Optional["igraph.Graph"], Plottable, "np.ndarray", "np.ndarray", Optional["np.ndarray"]]:
     """Build dense edge inputs, optionally construct igraph, and retain row -> VID order."""
-    if build_graph:
-        import igraph
     import numpy as np
 
     working = g.bind()
@@ -571,7 +569,10 @@ def _igraph_graph_for_algorithm(
         weight_values = np.asarray(weight_name)
         if len(weight_values) != len(edges):
             raise ValueError("PageRank weights must have one value per edge")
-    ig = igraph.Graph(n=len(node_values), edges=pairs, directed=directed) if build_graph else None
+    ig = None
+    if build_graph:
+        import igraph
+        ig = igraph.Graph(n=len(node_values), edges=pairs, directed=directed)
     if ig is not None and isinstance(weight_name, str):
         assert weight_values is not None
         ig.es[weight_name] = weight_values.tolist()
