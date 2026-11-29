@@ -565,6 +565,7 @@ def _igraph_graph_for_algorithm(
             raise ValueError("PageRank weights must have one value per edge")
     ig = igraph.Graph(n=len(node_values), edges=pairs, directed=directed) if build_graph else None
     if ig is not None and isinstance(weight_name, str):
+        assert weight_values is not None
         ig.es[weight_name] = weight_values.tolist()
     if ig is not None:
         for param_name in ("layers", "types"):
