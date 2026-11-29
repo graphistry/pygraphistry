@@ -8,7 +8,8 @@ from __future__ import annotations
 from enum import Enum
 import functools
 import inspect
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, TypeVar, cast
+from typing_extensions import TypeGuard
 
 from graphistry.Engine import Engine, EngineAbstract, graph_frames_to_engine, is_polars_df
 
