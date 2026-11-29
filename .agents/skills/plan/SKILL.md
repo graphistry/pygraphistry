@@ -24,6 +24,7 @@ A plan that touches a PR from a fork or a non-member starts with the mandatory [
 3. Fill Context sections
 4. Mark Step 1 `🔄`
 5. For multiple checkouts, record the absolute plan path, each worktree root, and base/head SHAs. Link existing handoff plans and preserve completed work; append to shared plans without overwriting concurrent updates.
+6. When a plan delivers or reviews a PR, record required PR-description evidence upfront (exact test commands and red-first proof, cross-engine/cross-platform matrix, conformance/`tck-gfql` xfail flips and missing-case check, performance assessment, concrete GFQL query example when applicable, AI assistance) and record what the reviewer independently tested or audited.
 
 ⚠️ **gitignore**: `plans/` is local only — never commit unless user explicitly requests (`git add -f`).
 
