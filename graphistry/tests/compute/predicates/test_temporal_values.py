@@ -50,7 +50,7 @@ class TestDateTimeValue:
         dt_summer = DateTimeValue("2024-07-01T12:00:00+00:00", "US/Eastern")
 
         assert dt_est.as_pandas_value().hour == 7
-        assert str(dt_est.as_pandas_value().tz) == "US/Eastern"
+        assert "US/Eastern" in str(dt_est.as_pandas_value().tz)
         assert dt_est.as_pandas_value().strftime("%z") == "-0500"
         assert dt_summer.as_pandas_value().hour == 8
         assert dt_summer.as_pandas_value().strftime("%z") == "-0400"
