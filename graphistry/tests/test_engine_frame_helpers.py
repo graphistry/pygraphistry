@@ -10,8 +10,10 @@ import pytest
 import os
 
 from graphistry.Engine import (
+    assign_columns,
     assign_constant_columns,
     drop_columns,
+    ensure_eager_df,
     frame_filter,
     is_series_like,
     null_column,
@@ -20,6 +22,8 @@ from graphistry.Engine import (
     series_filter,
     series_not_null_mask,
     series_to_pylist,
+    series_to_arrow,
+    series_to_numpy,
 )
 
 try:
@@ -237,6 +241,56 @@ def test_null_column_cudf_preserves_dtype() -> None:
 def test_drop_columns_polars() -> None:
     df = pl.DataFrame({"a": [1], "b": [2], "c": [3]})
     assert list(drop_columns(df, ["b", "c"]).columns) == ["a"]
+
+
+def test_shared_series_and_column_helpers_across_pandas_and_polars() -> None:
+    pdf = pd.DataFrame({"a": [1, 2]})
+    assert series_to_numpy(pdf["a"]).tolist() == [1, 2]
+    assert series_to_arrow(pdf["a"]).to_pylist() == [1, 2]
+    assert assign_columns(pdf, {"b": [3, 4]})["b"].tolist() == [3, 4]
+
+    if _HAS_POLARS:
+        pldf = pl.DataFrame({"a": [1, 2]})
+        assert series_to_numpy(pldf["a"]).tolist() == [1, 2]
+        assert series_to_arrow(pldf["a"]).to_pylist() == [1, 2]
+        assert assign_columns(pldf, {"b": [3, 4]})["b"].to_list() == [3, 4]
+        assert ensure_eager_df(pldf.lazy()).equals(pldf)
+
+
+def test_cudf_series_numpy_falls_back_to_arrow_when_unavailable() -> None:
+    import pyarrow as pa
+    from graphistry.Engine import series_to_numpy
+
+    class ArrowOnlySeries:
+        def to_numpy(self):
+            raise NotImplementedError
+
+        def to_arrow(self):
+            return pa.array([3, 5])
+
+    ArrowOnlySeries.__module__ = "cudf.core.series"
+    assert series_to_numpy(ArrowOnlySeries()).tolist() == [3, 5]
+
+
+def test_resolve_engine_skips_pyspark_import_for_non_spark_frames(monkeypatch) -> None:
+    import builtins
+    from graphistry.Engine import Engine, EngineAbstract, resolve_engine
+    from graphistry.utils import lazy_import
+
+    imported = []
+    original_import = builtins.__import__
+
+    def tracking_import(name, *args, **kwargs):
+        if name.startswith("pyspark"):
+            imported.append(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", tracking_import)
+    monkeypatch.setattr(lazy_import, "lazy_cudf_import", lambda: (False, None, None))
+    frame = type("CudfLikeFrame", (), {"__module__": "cudf.core.dataframe"})()
+
+    assert resolve_engine(EngineAbstract.AUTO, frame) == Engine.PANDAS
+    assert imported == []
 
 
 @polars_only
