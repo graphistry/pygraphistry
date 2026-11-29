@@ -1,0 +1,153 @@
+"""Regression coverage for edge alias metadata in connected OPTIONAL MATCH (#2445)."""
+
+import math
+
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.exceptions import GFQLUnsupportedError
+
+
+_ENGINES = ["pandas", "cudf", "polars", "polars-gpu"]
+
+
+def _graph(*, engine="pandas", edge_id=None):
+    if engine in {"polars", "polars-gpu"}:
+        pytest.importorskip("polars", reason=f"{engine} engine lane requires Polars")
+    if engine in {"cudf", "polars-gpu"}:
+        pytest.importorskip("cudf", reason=f"{engine} engine lane requires a GPU box")
+    if engine == "polars-gpu":
+        import importlib.util
+        if importlib.util.find_spec("cudf_polars") is None:
+            pytest.skip("polars-gpu engine lane requires cudf_polars")
+    nodes = pd.DataFrame({
+        "id": [1, 2, 3],
+        "name": ["seed", "matched", "unmatched"],
+        "node_only": ["n1", "n2", "n3"],
+        "kind": ["NODE1", "NODE2", "NODE3"],
+        "weight": [100, 200, 300],
+    })
+    edges = pd.DataFrame({
+        "src": [1],
+        "dst": [2],
+        "kind": ["LIKES"],
+        "weight": [7],
+        "edge_only": ["e1"],
+    })
+    if edge_id is not None:
+        edges[edge_id] = [700]
+    if engine == "cudf":
+        import cudf
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge_id)
+
+
+def _is_null(value):
+    return value is None or (isinstance(value, float) and math.isnan(value))
+
+
+def _optional_rows(projection, *, engine="pandas", edge_id=None):
+    query = (
+        "MATCH (n) OPTIONAL MATCH (n)-[e]->(m) "
+        f"RETURN n.id AS nid, {projection}"
+    )
+    graph = _graph(engine=engine, edge_id=edge_id)
+    result = graph.gfql(query, engine=engine)._nodes
+    if hasattr(result, "to_pandas"):
+        result = result.to_pandas()
+    return result.to_dict("records")
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("edge_id", [None, "eid"])
+def test_optional_match_properties_are_edge_scoped(engine, edge_id):
+    if engine in {"polars", "polars-gpu"}:
+        graph = _graph(engine=engine, edge_id=edge_id)
+        query = (
+            "MATCH (n) OPTIONAL MATCH (n)-[e]->(m) "
+            "RETURN n.id AS nid, properties(e) AS props"
+        )
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)):
+            graph.gfql(query, engine=engine)
+        return
+    rows = _optional_rows("properties(e) AS props", engine=engine, edge_id=edge_id)
+    by_node = {row["nid"]: row for row in rows}
+
+    assert set(by_node) == {1, 2, 3}
+    matched = by_node[1]["props"]
+    assert "kind" in matched and "edge_only" in matched
+    assert "kind: 'LIKES'" in matched and "weight: 7" in matched
+    if edge_id is not None:
+        assert "eid" in matched
+    assert "node_only" not in matched
+    assert "src" not in matched and "dst" not in matched
+    for node_id in (2, 3):
+        assert _is_null(by_node[node_id]["props"])
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("edge_id", [None, "eid"])
+def test_optional_match_keys_are_edge_scoped(engine, edge_id):
+    if engine in {"polars", "polars-gpu"}:
+        graph = _graph(engine=engine, edge_id=edge_id)
+        query = (
+            "MATCH (n) OPTIONAL MATCH (n)-[e]->(m) "
+            "RETURN n.id AS nid, keys(e) AS ekeys"
+        )
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)) as exc_info:
+            graph.gfql(query, engine=engine)
+        assert "Only simple aliases" not in str(exc_info.value)
+        return
+    rows = _optional_rows("keys(e) AS ekeys", engine=engine, edge_id=edge_id)
+    by_node = {row["nid"]: row for row in rows}
+
+    assert set(by_node) == {1, 2, 3}
+    assert set(by_node[1]["ekeys"]) == {"kind", "weight", "edge_only"}
+    for node_id in (2, 3):
+        assert _is_null(by_node[node_id]["ekeys"])
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("edge_id", [None, "eid"])
+def test_regular_match_entity_properties_and_keys_keep_edge_scope(engine, edge_id):
+    graph = _graph(engine=engine, edge_id=edge_id)
+    query = "MATCH (n)-[e]->(m) RETURN properties(e) AS props, keys(e) AS ekeys"
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises((NotImplementedError, GFQLUnsupportedError)) as exc_info:
+            graph.gfql(query, engine=engine)
+        assert "Only simple aliases" not in str(exc_info.value)
+        return
+    result = graph.gfql(query, engine=engine)._nodes
+    if hasattr(result, "to_pandas"):
+        result = result.to_pandas()
+    row = result.to_dict("records")[0]
+    assert "kind" in row["props"] and "edge_only" in row["props"]
+    assert "kind: 'LIKES'" in row["props"] and "weight: 7" in row["props"]
+    assert "node_only" not in row["props"]
+    assert set(row["ekeys"]) == {"kind", "weight", "edge_only"}
+
+
+def test_multiple_optional_arms_preserve_node_and_edge_alias_metadata():
+    graph = _graph()
+    graph._edges = pd.DataFrame({
+        "src": [1, 2],
+        "dst": [2, 3],
+        "kind": ["LIKES", "FOLLOWS"],
+        "edge_only": ["e1", "e2"],
+    })
+    result = graph.gfql(
+        "MATCH (n) OPTIONAL MATCH (n)-[e]->(m) "
+        "OPTIONAL MATCH (m)-[f]->(z) "
+        "RETURN n.id AS nid, properties(e) AS eprops, keys(e) AS ekeys, "
+        "properties(f) AS fprops, keys(f) AS fkeys, properties(n) AS nprops",
+        engine="pandas",
+    )._nodes.to_dict("records")
+    by_node = {row["nid"]: row for row in result}
+    assert set(by_node[1]["ekeys"]) == {"kind", "edge_only"}
+    assert set(by_node[1]["fkeys"]) == {"kind", "edge_only"}
+    assert "node_only" not in by_node[1]["eprops"]
+    assert "node_only" in by_node[1]["nprops"]
+    assert _is_null(by_node[2]["fprops"])
+    assert _is_null(by_node[3]["eprops"])
+    assert _is_null(by_node[3]["fkeys"])
