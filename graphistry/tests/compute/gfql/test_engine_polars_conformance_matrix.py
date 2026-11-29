@@ -536,9 +536,16 @@ def test_search_any_cudf_regex_guards():
     dft = cudf.DataFrame({"t": cudf.to_datetime(stamps)})
     if int(cudf.__version__.split(".", 1)[0]) >= 26:
         pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
-        expected = search_any_mask(pandas_df, "2024", columns=["t"])
-        got = search_any_mask(dft, "2024", columns=["t"])
-        assert got.to_pandas().tolist() == expected.tolist()
+        for term, expected_values in (
+            ("2024", [True, True]),
+            # Date searches use the inspector's rendered timestamp, not ISO input syntax.
+            ("Jan 3 2024", [False, True]),
+            ("2025", [False, False]),
+        ):
+            expected = search_any_mask(pandas_df, term, columns=["t"])
+            got = search_any_mask(dft, term, columns=["t"])
+            assert expected.tolist() == expected_values
+            assert got.to_pandas().tolist() == expected_values
     else:
         with pytest.raises(NotImplementedError):
             search_any_mask(dft, "2024", columns=["t"])

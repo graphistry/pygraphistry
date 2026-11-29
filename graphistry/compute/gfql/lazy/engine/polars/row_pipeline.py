@@ -1942,7 +1942,7 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
             # and pandas already did (an all-None pandas object column arrives here typed
             # `String`). Both would otherwise raise -- `sum`/`mean` are unsupported on `str`.
             if is_all_null is not None and is_all_null(expr):
-                if gpu and numeric_agg_all_null_value(func) is None:
+                if gpu and numeric_agg_all_null_value(func) is None:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
                     return pl.lit(None, dtype=pl.Float64).alias(alias)
                 return polars_all_null_agg_literal(func, alias)
             # Raise, don't return None: None is an NIE-decline that falls back to the pandas
@@ -1985,7 +1985,7 @@ def _group_by_decline(cause: Optional[NotImplementedError] = None) -> None:
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError
 
-    if active_target() == ExecutionTarget.GPU:
+    if active_target() == ExecutionTarget.GPU:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
         raise GFQLUnsupportedError(
             ErrorCode.E110,
             "The requested GPU backend cannot execute this aggregation",
@@ -2103,7 +2103,7 @@ def group_by_polars(
             name for name, dtype in table.schema.items()
             if _dtype_is_stringlike(dtype) and dtype != pl.String
         ]
-        if categorical_columns:
+        if categorical_columns:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
             table = table.with_columns(
                 [pl.col(name).cast(pl.String).alias(name) for name in categorical_columns]
             )
