@@ -7,7 +7,7 @@ import warnings
 from graphistry.constants import NODE
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
-from graphistry.Engine import EngineAbstract
+from graphistry.Engine import EngineAbstract, is_dask_cudf_df
 from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
 from graphistry.plugins_types.cugraph_types import CuGraphKind
@@ -447,97 +447,69 @@ def to_cugraph(self: Plottable,
     return G
 
 
-def _to_cugraph_undirected_with_multiplicity(
+def to_cugraph_simple_graph(
     self: Plottable,
+    directed: bool = True,
     kind: CuGraphKind = 'Graph',
+    multiplicity: str = 'weight',
+    self_loops: str = 'preserve',
+    check_inputs: bool = True,
+    include_nodes: bool = True,
 ) -> 'cugraph.Graph':
-    """Build an undirected PageRank graph with edge counts and simple loops."""
+    """Build a simple cuGraph graph, optionally retaining parallel-edge counts."""
     import cudf
     import cugraph
 
-    if kind != 'Graph':
-        raise ValueError('Multiplicity-weighted PageRank requires kind="Graph"')
+    if check_inputs and kind != 'Graph':
+        raise ValueError('Simple graph conversion requires kind="Graph"')
+    if check_inputs and multiplicity not in ('weight', 'drop'):
+        raise ValueError('multiplicity must be "weight" or "drop"')
+    if check_inputs and self_loops not in ('preserve', 'single', 'drop'):
+        raise ValueError('self_loops must be "preserve", "single", or "drop"')
 
     source, destination = self._source, self._destination
     edge_columns = self._edges[[source, destination]]
-    try:
-        import dask_cudf
-        is_dask = isinstance(edge_columns, dask_cudf.DataFrame)
-    except ImportError:
-        is_dask = False
+    is_dask = is_dask_cudf_df(edge_columns)
     edges = edge_columns if is_dask else df_to_gdf(edge_columns)
-    low, high = '__graphistry_multiplicity_low__', '__graphistry_multiplicity_high__'
-    weight = '__graphistry_multiplicity_weight__'
-    while low in edges.columns or high in edges.columns or weight in edges.columns:
-        low += '_'
-        high += '_'
-        weight += '_'
-
-    pairs = edges.assign(
-        **{
+    if not directed:
+        low, high = '__graphistry_simple_low__', '__graphistry_simple_high__'
+        while low in edges.columns or high in edges.columns:
+            low += '_'
+            high += '_'
+        edges = edges.assign(**{
             low: edges[source].where(edges[source] <= edges[destination], edges[destination]),
             high: edges[destination].where(edges[source] <= edges[destination], edges[source]),
-        }
-    )[[low, high]]
-    pairs = pairs.groupby([low, high]).size().rename(weight).reset_index()
+        })[[low, high]].rename(columns={low: source, high: destination})
+    if self_loops == 'drop':
+        edges = edges[edges[source] != edges[destination]]
+
+    if multiplicity == 'weight':
+        weight = '__graphistry_simple_multiplicity__'
+        while weight in edges.columns:
+            weight += '_'
+        pairs = edges.groupby([source, destination]).size().rename(weight).reset_index()
+    else:
+        pairs = edges.drop_duplicates(subset=[source, destination])
+        weight = None
     if is_dask:
         pairs = pairs.compute()
-    pairs = pairs.assign(**{weight: pairs[weight].where(pairs[low] != pairs[high], 1)})
-    pairs = pairs.rename(columns={low: source, high: destination})
+    if weight is not None and self_loops == 'single':
+        pairs = pairs.assign(**{
+            weight: pairs[weight].where(pairs[source] != pairs[destination], 1),
+        })
 
-    G = cugraph.Graph(directed=False)
-    G.from_cudf_edgelist(pairs, source=source, destination=destination, edge_attr=weight)
-    if self._node is not None and self._nodes is not None:
+    graph_cls = getattr(cugraph, kind)
+    G = graph_cls(directed=directed)
+    G.from_cudf_edgelist(
+        pairs,
+        source=source,
+        destination=destination,
+        **({'edge_attr': weight} if weight is not None else {}),
+    )
+    if include_nodes and self._node is not None and self._nodes is not None:
         nodes = self._nodes
-        try:
-            import dask_cudf
-            if isinstance(nodes, dask_cudf.DataFrame):
-                nodes = nodes.compute()
-        except ImportError:
-            pass
-        if isinstance(nodes, pd.DataFrame):
-            nodes = cudf.from_pandas(nodes)
-        G.add_nodes_from(nodes[self._node])
-    return G
-
-
-def _to_cugraph_directed_with_multiplicity(
-    self: Plottable,
-    kind: CuGraphKind = 'Graph',
-) -> 'cugraph.Graph':
-    """Build a directed PageRank graph with ordered-edge counts as weights."""
-    import cudf
-    import cugraph
-
-    if kind != 'Graph':
-        raise ValueError('Multiplicity-weighted PageRank requires kind="Graph"')
-
-    source, destination = self._source, self._destination
-    edge_columns = self._edges[[source, destination]]
-    try:
-        import dask_cudf
-        is_dask = isinstance(edge_columns, dask_cudf.DataFrame)
-    except ImportError:
-        is_dask = False
-    edges = edge_columns if is_dask else df_to_gdf(edge_columns)
-    weight = '__graphistry_multiplicity_weight__'
-    while weight in edges.columns:
-        weight += '_'
-
-    pairs = edges.groupby([source, destination]).size().rename(weight).reset_index()
-    if is_dask:
-        pairs = pairs.compute()
-
-    G = cugraph.Graph(directed=True)
-    G.from_cudf_edgelist(pairs, source=source, destination=destination, edge_attr=weight)
-    if self._node is not None and self._nodes is not None:
-        nodes = self._nodes
-        try:
-            import dask_cudf
-            if isinstance(nodes, dask_cudf.DataFrame):
-                nodes = nodes.compute()
-        except ImportError:
-            pass
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
         if isinstance(nodes, pd.DataFrame):
             nodes = cudf.from_pandas(nodes)
         G.add_nodes_from(nodes[self._node])
@@ -669,10 +641,7 @@ def compute_cugraph_core(
 
     if G is None:
         if alg == 'pagerank' and self._edge_weight is None:
-            if directed:
-                G = _to_cugraph_directed_with_multiplicity(self, kind=kind)
-            else:
-                G = _to_cugraph_undirected_with_multiplicity(self, kind=kind)
+            G = to_cugraph_simple_graph(self, directed=directed, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)
 
