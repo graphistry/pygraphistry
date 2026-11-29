@@ -1,6 +1,7 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
+from graphistry.Engine import is_polars_df, is_polars_series
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
@@ -8,8 +9,9 @@ logger = setup_logger(__name__)
 if TYPE_CHECKING:
     import igraph
     import numpy as np
+    import pyarrow as pa
     from pandas.api.extensions import ExtensionDtype
-    from graphistry.compute.typing import DataFrameT
+    from graphistry.compute.typing import DataFrameT, SeriesT
 
 
 def ensure_pandas(df: Any) -> pd.DataFrame:
@@ -426,28 +428,30 @@ def to_igraph(
     return ig
 
 
-def _eager_algorithm_frame(frame: Any) -> Any:
+def _eager_algorithm_frame(frame: "DataFrameT") -> "DataFrameT":
     """Collect Polars LazyFrames without converting their columns to pandas."""
-    if frame is not None and not isinstance(frame, pd.DataFrame) and hasattr(frame, "collect"):
-        return frame.collect()
+    if is_polars_df(frame):
+        import polars as pl
+        if isinstance(frame, pl.LazyFrame):
+            return frame.collect()
     return frame
 
 
-def _arrow_array(series: Any) -> Any:
+def _arrow_array(series: "SeriesT") -> Union["pa.Array", "pa.ChunkedArray"]:
     """Get a combined Arrow array from a pandas/Polars/Arrow column."""
     import pyarrow as pa
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         values = series
-    elif hasattr(series, "to_arrow"):
+    elif is_polars_series(series):
         values = series.to_arrow()
     else:
         values = pa.array(series, from_pandas=True)
     return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
 
 
-def _column_numpy(series: Any) -> Any:
-    if hasattr(series, "to_numpy"):
+def _column_numpy(series: "SeriesT") -> "np.ndarray":
+    if isinstance(series, pd.Series) or is_polars_series(series):
         try:
             return series.to_numpy(allow_copy=True)
         except TypeError:
@@ -455,7 +459,7 @@ def _column_numpy(series: Any) -> Any:
     return series
 
 
-def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
+def _dense_endpoint_ids(node_series: "SeriesT", endpoint_series: "SeriesT") -> "np.ndarray":
     """Map one endpoint column to dense IDs, with a pandas fallback for exotic IDs."""
     import numpy as np
     import pyarrow as pa
@@ -499,8 +503,8 @@ def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
 
 
 def _igraph_graph_for_algorithm(
-    g: Plottable, directed: bool, use_vids: bool, params: Dict[str, Any], *, build_graph: bool = True
-) -> Tuple[Any, Plottable, Any, Any, Any]:
+    g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
+) -> Tuple[Optional["igraph.Graph"], Plottable, "np.ndarray", "np.ndarray", Optional["np.ndarray"]]:
     """Build dense edge inputs, optionally construct igraph, and retain row -> VID order."""
     if build_graph:
         import igraph
@@ -574,11 +578,11 @@ def _igraph_graph_for_algorithm(
     return ig, working, row_vids, pairs, weight_values
 
 
-def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Any]) -> Plottable:
+def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Sequence[object]]) -> Plottable:
     nodes = _eager_algorithm_frame(g._nodes)
     if isinstance(nodes, pd.DataFrame):
         updated = nodes.assign(**{name: list(values) for name, values in columns.items()})
-    elif hasattr(nodes, "with_columns"):
+    elif is_polars_df(nodes):
         import polars as pl
         updated = nodes.with_columns([pl.Series(name, values) for name, values in columns.items()])
     else:
@@ -586,9 +590,17 @@ def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Any]) -> Plotta
     return g.nodes(updated, g._node)
 
 
-def _attach_igraph_node_values(g: Plottable, values: Any, out_col: str) -> Plottable:
+def _attach_igraph_node_values(g: Plottable, values: Sequence[object], out_col: str) -> Plottable:
     return _attach_igraph_node_columns(g, {out_col: values})
 
+
+
+def _call_igraph_method(
+    graph: "igraph.Graph", method_name: str, params: Mapping[str, object]
+) -> Union[List[object], "igraph.Graph", "igraph.clustering.VertexClustering", "igraph.clustering.VertexDendrogram"]:
+    from operator import methodcaller
+
+    return methodcaller(method_name, **params)(graph)
 
 
 compute_algs: List[str] = [
@@ -726,29 +738,31 @@ def compute_igraph(
     if alg in graph_result_methods:
         ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
         try:
-            out = getattr(ig, alg)(**params)
+            out = _call_igraph_method(ig, alg, params)
         except NotImplementedError:
             if directed is not None:
                 raise
             ig = self.to_igraph(directed=False, use_vids=use_vids)
-            out = getattr(ig, alg)(**params)
+            out = _call_igraph_method(ig, alg, params)
         return restore_engine(from_igraph(self, out), original_nodes, original_edges)
 
     try:
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
             self, directed=True if directed is None else directed, use_vids=use_vids, params=params
         )
-        out = getattr(ig, alg)(**params)
+        assert ig is not None
+        out = _call_igraph_method(ig, alg, params)
     except NotImplementedError:
         if directed is not None:
             raise
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
-        out = getattr(ig, alg)(**params)
+        assert ig is not None
+        out = _call_igraph_method(ig, alg, params)
 
     if isinstance(out, igraph.Graph):
         # Preserve graph attributes for graph-returning methods.
         full_ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
-        full_out = getattr(full_ig, alg)(**params)
+        full_out = _call_igraph_method(full_ig, alg, params)
         return restore_engine(from_igraph(self, full_out), original_nodes, original_edges)
 
     if isinstance(out, igraph.clustering.VertexClustering):
@@ -758,8 +772,12 @@ def compute_igraph(
     elif isinstance(out, list) and self._nodes is None:
         raise ValueError("No g._nodes table found; use .bind(), .nodes(), .materialize_nodes()")
     elif alg == 'articulation_points':
+        if not isinstance(out, list):
+            raise RuntimeError(f'Unexpected articulation point output type "{type(out)}"')
         result_values = [0] * len(ig.vs)
         for i in out:
+            if not isinstance(i, int):
+                raise RuntimeError(f'Unexpected articulation point value type "{type(i)}"')
             result_values[i] = 1
     elif isinstance(out, list) and len(out) == len(working._nodes):
         if stringify_rich_types and len(out) > 0 and all((isinstance(c, igraph.Graph) for c in out)):
@@ -886,11 +904,13 @@ def layout_igraph(
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
             self, directed=True if directed is None else directed, use_vids=use_vids, params=params
         )
+        assert ig is not None
         coordinates = ig.layout(layout, **params).coords
     except NotImplementedError:
         if directed is not None:
             raise
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        assert ig is not None
         coordinates = ig.layout(layout, **params).coords
 
     coordinates = [coordinates[int(vid)] for vid in row_vids]
