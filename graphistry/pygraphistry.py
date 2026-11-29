@@ -107,6 +107,14 @@ class GraphistryClient(AuthManagerProtocol):
     def __init__(self) -> None:
         self.session = ClientSession()
         self._config = self.session.as_proxy()
+        self._pending_sso_relogin: Optional[
+            Tuple[
+                Optional[str],
+                Optional[str],
+                Optional[int],
+                Optional[Literal["display", "browser"]],
+            ]
+        ] = None
 
     # NOTE: For backwards compatibility
     # NOTE: GAK uses _is_authenticated and _config["api_token"]
@@ -137,6 +145,7 @@ class GraphistryClient(AuthManagerProtocol):
         self.session.api_key = None
         self.session._is_authenticated = False
         self.relogin = GraphistryClient.not_implemented_thunk
+        self._pending_sso_relogin = None
 
     def _clear_auth_state(self) -> None:
         """Clear credentials and organization state before a new login attempt."""
@@ -146,12 +155,22 @@ class GraphistryClient(AuthManagerProtocol):
         self.session.sso_state = None
         self.session._is_authenticated = False
         self.relogin = GraphistryClient.not_implemented_thunk
+        self._pending_sso_relogin = None
 
 
 
     @staticmethod
     def not_implemented_thunk() -> str:
         raise Exception("Must call login() first")
+
+    _pending_sso_relogin: Optional[
+        Tuple[
+            Optional[str],
+            Optional[str],
+            Optional[int],
+            Optional[Literal["display", "browser"]],
+        ]
+    ] = None
 
     relogin: Callable[[], str] = not_implemented_thunk  # Will be updated after class initialization
 
@@ -221,7 +240,13 @@ class GraphistryClient(AuthManagerProtocol):
 
         return token
 
-    def sso_login(self, org_name: Optional[str] = None, idp_name: Optional[str] = None, sso_timeout: int = SSO_GET_TOKEN_ELAPSE_SECONDS, sso_opt_into_type: Optional[Literal["display", "browser"]] = None) -> str:
+    def sso_login(
+        self,
+        org_name: Optional[str] = None,
+        idp_name: Optional[str] = None,
+        sso_timeout: Optional[int] = SSO_GET_TOKEN_ELAPSE_SECONDS,
+        sso_opt_into_type: Optional[Literal["display", "browser"]] = None,
+    ) -> str:
         """Authenticate with SSO and set token for reuse (api=3).
 
         :param org_name: Set login organization's name(slug). Defaults to user's personal organization.
@@ -267,8 +292,12 @@ class GraphistryClient(AuthManagerProtocol):
         except (Exception, TokenExpireException) as e:  # required to log on
             auth_url = None
             if arrow_uploader is not None:
-                logger.debug(f"@sso_login - arrow_uploader.sso_state: {arrow_uploader.sso_state}")
-                self.sso_state(arrow_uploader.sso_state)
+                sso_state = getattr(  # hygiene-ok: dynamic-attr -- support uploader implementations without optional state
+                    arrow_uploader, "sso_state", None
+                )
+                logger.debug(f"@sso_login - arrow_uploader.sso_state: {sso_state}")
+                if sso_state is not None:
+                    self.sso_state(sso_state)
                 auth_url = arrow_uploader.sso_auth_url
 
             if auth_url:
@@ -282,6 +311,18 @@ class GraphistryClient(AuthManagerProtocol):
                         self.relogin = lambda: self.sso_login(
                             org_name, idp_name, sso_timeout, sso_opt_into_type
                         )
+                        self._pending_sso_relogin = None
+                    else:
+                        self.relogin = GraphistryClient.not_implemented_thunk
+                        if self.session.store_token_creds_in_memory:
+                            self._pending_sso_relogin = (
+                                org_name,
+                                idp_name,
+                                sso_timeout,
+                                sso_opt_into_type,
+                            )
+                        else:
+                            self._pending_sso_relogin = None
                     return auth_url
                 except Exception:
                     self._clear_auth_state()
@@ -336,9 +377,13 @@ class GraphistryClient(AuthManagerProtocol):
                         if elapsed_time % 10 == 1:
                             count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
                             print(count_down)
-                            from IPython.core.display import HTML
-                            from IPython.display import display
-                            display(HTML(f'<strong>{count_down}</strong>'))
+                            if in_ipython() or in_databricks() or sso_opt_into_type == 'display':
+                                try:
+                                    from IPython.core.display import HTML
+                                    from IPython.display import display
+                                    display(HTML(f'<strong>{count_down}</strong>'))
+                                except Exception:
+                                    logger.debug("Unable to display SSO countdown", exc_info=True)
                         time.sleep(1)
                         elapsed_time = elapsed_time + 1
                         if elapsed_time > sso_timeout:
@@ -348,8 +393,6 @@ class GraphistryClient(AuthManagerProtocol):
                 except SsoRetrieveTokenTimeoutException as toe:
                     logger.debug(toe, exc_info=1)
                     break
-                except Exception:
-                    token = None
             if token:
                 # set org_name to sso org
                 self.session.org_name = org_name
@@ -380,9 +423,19 @@ class GraphistryClient(AuthManagerProtocol):
     def sso_get_token(self) -> Optional[str]:
         """ Get authentication token in SSO non-blocking mode"""
         token, org_name = self._sso_get_token()
-        # set org_name to sso org
-        self.session.org_name = org_name
-        self._maybe_switch_org(org_name)
+        if token:
+            self.session.org_name = org_name
+            self.session.sso_state = None
+            pending = self._pending_sso_relogin
+            self._pending_sso_relogin = None
+            if pending is not None and self.session.store_token_creds_in_memory:
+                pending_org, pending_idp, pending_timeout, pending_display = pending
+                self.relogin = lambda: self.sso_login(
+                    pending_org, pending_idp, pending_timeout, pending_display
+                )
+            self._maybe_switch_org(org_name)
+        else:
+            self.relogin = GraphistryClient.not_implemented_thunk
         return token
 
     def _sso_get_token(self) -> Tuple[Optional[str], Optional[str]]:
@@ -393,32 +446,28 @@ class GraphistryClient(AuthManagerProtocol):
             raise SsoStateInvalidException("[SSO] Invalid SSO state: NoneType encountered")
 
         # print("_sso_get_token : {}".format(state))
-        arrow_uploader = ArrowUploader(
-            client_session=self.session,
-            server_base_path=self.protocol()
-            + "://"                   
-            + self.server(),  
-            certificate_validation=self.certificate_validation(),
-        ).sso_get_token(state)
+        try:
+            arrow_uploader = ArrowUploader(
+                client_session=self.session,
+                server_base_path=self.protocol()
+                + "://"
+                + self.server(),
+                certificate_validation=self.certificate_validation(),
+            ).sso_get_token(state)
+        except requests.exceptions.Timeout:
+            return None, None
 
         try:
-            try:
-                token = arrow_uploader.token
-                org_name = arrow_uploader.org_name
-            except Exception:
-                pass
-            logger.debug("jwt token :{}".format(token))
-            # print("jwt token :{}".format(token))
-            self.api_token(token or self.session.api_token)
-            # print("api_token() : {}".format(self.api_token()))
-            self.session._is_authenticated = True
-            token = self.api_token()
-            # print("api_token() : {}".format(token))
-            return token, org_name
-        except:
-            # raise
-            pass
-        return None, None
+            token = arrow_uploader.token
+        except Exception:
+            return None, None
+        if not token or not str(token).strip():
+            return None, None
+        org_name = arrow_uploader.org_name
+        logger.debug("jwt token :{}".format(token))
+        self.api_token(token)
+        self.session._is_authenticated = True
+        return self.api_token(), org_name
 
     def refresh(self, token: Optional[str] = None, fail_silent: bool = False) -> Optional[str]:
         """Use self or provided JWT token to get a fresher one. Always save new token."""
@@ -499,6 +548,7 @@ class GraphistryClient(AuthManagerProtocol):
         self.session.store_token_creds_in_memory = v
         if not v:
             self.relogin = GraphistryClient.not_implemented_thunk
+            self._pending_sso_relogin = None
         return v
 
     def client_protocol_hostname(self, value: Optional[str] = None) -> str:
@@ -633,7 +683,7 @@ class GraphistryClient(AuthManagerProtocol):
         org_name: Optional[str] = None,
         idp_name: Optional[str] = None,
         is_sso_login: Optional[bool] = False,
-        sso_timeout: int = SSO_GET_TOKEN_ELAPSE_SECONDS,
+        sso_timeout: Optional[int] = SSO_GET_TOKEN_ELAPSE_SECONDS,
         sso_opt_into_type: Optional[Literal["display", "browser"]] = None,
         verify_token: Optional[bool] = None,
     ) -> "GraphistryClient":

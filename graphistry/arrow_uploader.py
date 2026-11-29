@@ -102,6 +102,7 @@ class ArrowUploader:
         self.__org_name = org_name or self._client_session.org_name
 
         self.sso_auth_url: Optional[str] = None
+        self.sso_state: Optional[str] = None
 
         logger.debug("2. @ArrowUploader.__init__: After set self.org_name: %s, self.__org_name : %s", self.org_name, self.__org_name)
     
@@ -389,6 +390,8 @@ class ArrowUploader:
         elif org_name is not None and idp_name is not None:
             print("Login to {} idp {} SSO".format(org_name, idp_name))
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
+        else:
+            raise ValueError("idp_name requires org_name for SSO login")
         
         # print("url : {}".format(url))
         out = requests.post(
