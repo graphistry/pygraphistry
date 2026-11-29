@@ -208,6 +208,7 @@ def _build_projection_plan(
             node = _parse_row_expr(
                 item.expression.text,
                 params=params,
+                alias_targets=alias_targets,
                 field=f"{clause.kind}.items",
                 line=item.span.line,
                 column=item.span.column,

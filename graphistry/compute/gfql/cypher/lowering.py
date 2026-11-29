@@ -1605,7 +1605,8 @@ def _expr_match_alias_usage(
             return
         if isinstance(node_in, FunctionCall):
             child_aggregate = inside_aggregate or node_in.name in _CYPHER_AGGREGATES
-            for arg in node_in.args:
+            args = node_in.args[:1] if node_in.name in {"__node_keys__", "__edge_keys__"} else node_in.args
+            for arg in args:
                 _visit(arg, inside_aggregate=child_aggregate)
             return
         if isinstance(node_in, Wildcard):
