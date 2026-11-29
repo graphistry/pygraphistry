@@ -151,9 +151,7 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
             f"This should not happen if safelist is properly configured."
         )
 
-    # The CPU igraph adapter consumes Arrow/Polars ID columns directly and attaches
-    # its result vector to the same native node frame. It is therefore a native Polars
-    # call: strict mode must allow it, and auto mode must not round-trip full tables.
+    # Keep native Polars igraph calls on their Arrow path.
     if engine == Engine.POLARS and _active_frames_are_polars(g) and function == "compute_igraph":
         return g.compute_igraph(**validated_params)
 
