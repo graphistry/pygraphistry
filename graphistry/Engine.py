@@ -321,6 +321,11 @@ def series_to_numpy(
     return np.asarray(series)
 
 
+def is_dask_cudf_df(df: object) -> bool:
+    """Identify a dask-cuDF frame without importing its optional package."""
+    return 'dask_cudf' in str(type(df).__module__)
+
+
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
     """True if ``array`` is a CuPy array.
 
