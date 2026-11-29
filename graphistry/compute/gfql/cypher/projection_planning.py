@@ -213,7 +213,6 @@ def _build_projection_plan(
                 line=item.span.line,
                 column=item.span.column,
             )
-            entity_keys_alias = None
             ref = _qualified_ref_from_node(
                 node,
                 alias_targets=alias_targets,
@@ -231,7 +230,7 @@ def _build_projection_plan(
                     line=item.span.line,
                     column=item.span.column,
                 )
-                aliases = [entity_keys_alias] if entity_keys_alias is not None else sorted(
+                aliases = sorted(
                     _expr_match_aliases(
                         item.expression.text,
                         alias_targets=alias_targets,
