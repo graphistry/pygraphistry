@@ -1430,10 +1430,40 @@ def test_graphblas_pagerank_vector_path_without_optional_dependency(monkeypatch)
     assert _graphblas_pagerank(pairs, None, 3, True, 0.85, 5, 1e-6) is None
 
 
-def test_scipy_pagerank_csr_supported_and_declined_inputs():
-    pytest.importorskip("scipy")
+def test_scipy_pagerank_csr_supported_and_declined_inputs(monkeypatch):
     import numpy as np
+    import sys
+    from types import ModuleType
     from graphistry.plugins.igraph import _scipy_pagerank
+
+    class SparseMatrix:
+        def __init__(self, values):
+            self.values = values
+
+        def tocsr(self):
+            return self
+
+        def transpose(self):
+            return SparseMatrix(self.values.T)
+
+        def sum(self, axis):
+            return self.values.sum(axis=axis)
+
+        def __matmul__(self, vector):
+            return self.values @ vector
+
+    def coo_matrix(data, shape, dtype):
+        values, (rows, cols) = data
+        matrix = np.zeros(shape, dtype=np.float64)
+        np.add.at(matrix, (rows, cols), values)
+        return SparseMatrix(matrix)
+
+    sparse = ModuleType("scipy.sparse")
+    sparse.__dict__["coo_matrix"] = coo_matrix
+    scipy = ModuleType("scipy")
+    scipy.__dict__["sparse"] = sparse
+    monkeypatch.setitem(sys.modules, "scipy", scipy)
+    monkeypatch.setitem(sys.modules, "scipy.sparse", sparse)
 
     pairs = np.asarray([[0, 1], [1, 0]], dtype=np.int64)
     assert _scipy_pagerank(pairs, None, 2, {"unsupported": True}, True) is None
