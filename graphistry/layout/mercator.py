@@ -7,10 +7,17 @@ This module provides the mercator_layout method for Plotter objects.
 import logging
 import math
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Tuple
+from types import ModuleType
+from typing import TYPE_CHECKING, Tuple, Union
 
 if TYPE_CHECKING:
+    import cupy
+    import numpy as np
+    import numpy.typing as npt
     from graphistry.Plottable import Plottable
+
+    #: float64 degree / position array on the host (numpy) or the GPU (cupy)
+    FloatArray = Union[npt.NDArray[np.float64], cupy.ndarray]
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +25,9 @@ logger = logging.getLogger(__name__)
 WEB_MERCATOR_MAX_LAT = math.degrees(math.atan(math.sinh(math.pi)))
 
 
-def _project(xp: Any, lat_deg: Any, lon_deg: Any, R: float, lat_col: str, lon_col: str) -> Tuple[Any, Any]:
+def _project(
+    xp: ModuleType, lat_deg: 'FloatArray', lon_deg: 'FloatArray', R: float, lat_col: str, lon_col: str
+) -> Tuple['FloatArray', 'FloatArray']:
     """Validate and project float64 degree arrays with array module ``xp`` (numpy or cupy).
 
     NaN passes through as a missing position. Latitudes outside [-90, 90] and infinite
@@ -53,7 +62,7 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
     Uses GPU acceleration via CuPy if available, falls back to CPU/pandas otherwise.
 
     Latitudes beyond the Web-Mercator limit (about +-85.051129) are clamped to it, as map tiles do, so the poles project to finite positions.
-    Missing coordinates give missing positions. Non-numeric columns, latitudes outside [-90, 90] and infinite coordinates raise ``ValueError``.
+    Missing coordinates give missing positions. Non-numeric (including boolean and complex) columns, latitudes outside [-90, 90] and infinite coordinates raise ``ValueError``.
 
     Note: Graphistry automatically performs server-side geographic layout when latitude/longitude columns are detected.
     Use mercator_layout() when you need projected coordinates locally for analysis or need to export coordinates for use with other tools.
@@ -111,8 +120,14 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
         R = 6378137.0  # Standard Earth radius in meters (WGS84)
 
     for col in (lat_col, lon_col):
-        if not pd.api.types.is_numeric_dtype(g._nodes[col].dtype):
-            raise ValueError(f'Column "{col}" must be numeric degrees for mercator_layout, got dtype {g._nodes[col].dtype}')
+        dtype = g._nodes[col].dtype
+        # is_numeric_dtype admits bool and complex, which would project as 0/1 or drop the imaginary part
+        if (
+            not pd.api.types.is_numeric_dtype(dtype)
+            or pd.api.types.is_bool_dtype(dtype)
+            or pd.api.types.is_complex_dtype(dtype)
+        ):
+            raise ValueError(f'Column "{col}" must be numeric degrees for mercator_layout, got dtype {dtype}')
 
     cp = None
     if is_not_pandas:

@@ -15,7 +15,6 @@ import graphistry
 
 # Latitude at which Web Mercator becomes a square map, ~85.051129
 WEB_MERCATOR_MAX_LAT = float(np.degrees(np.arctan(np.sinh(np.pi))))
-test_cudf = os.environ.get("TEST_CUDF") == "1"
 EDGES = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0]})
 
 
@@ -80,6 +79,25 @@ def test_non_numeric_coordinates_raise_a_value_error():
         _run(["37.7", "40.7", "51.5"], ["-122.4", "-74.0", "-0.1"])
 
 
+BOOL_AND_COMPLEX_COORDS = [
+    pytest.param(np.array([True, False, True]), id="bool"),
+    pytest.param(pd.array([True, False, None], dtype="boolean"), id="nullable-boolean"),
+    pytest.param(np.array([37.7 + 1j, 40.7 + 0j, 51.5 + 2j]), id="complex"),
+]
+
+
+@pytest.mark.parametrize("bad", BOOL_AND_COMPLEX_COORDS)
+def test_bool_or_complex_latitude_raises_naming_the_column(bad):
+    with pytest.raises(ValueError, match=r'"lat".*numeric'):
+        _run(bad, [0.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("bad", BOOL_AND_COMPLEX_COORDS)
+def test_bool_or_complex_longitude_raises_naming_the_column(bad):
+    with pytest.raises(ValueError, match=r'"lon".*numeric'):
+        _run([0.0, 0.0, 0.0], bad)
+
+
 def test_valid_input_is_unchanged():
     lat = np.array([37.7749, 40.7128, -33.8688])
     lon = np.array([-122.4194, -74.0060, 151.2093])
@@ -89,7 +107,7 @@ def test_valid_input_is_unchanged():
     assert np.allclose(out._nodes["y"].to_numpy(), R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)), rtol=0, atol=1e-6)
 
 
-@pytest.mark.skipif(not test_cudf, reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
 class TestCudf:
 
     def test_cudf_poles_clamp_and_out_of_domain_raises(self):
