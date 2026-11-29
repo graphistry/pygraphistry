@@ -274,7 +274,9 @@ python -m pytest -q [targeted_test]
 - **Cypher surface.** A change reachable from a Cypher query (parser, DDL, row pipeline, WHERE/RETURN
   lowering) runs the tck subset that covers it; engine-parametrize the result pin.
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
-  `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. Docs edits
+  `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. For a GFQL
+  query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
+  example showing the impacted shape (Cypher or chain syntax). Docs edits
   are minimal, plain English (ASD-STE100: short sentences, one meaning per word, no internal jargon or
   issue chatter), and a stale sentence is deleted rather than hedged.
 - **An identity claim is a measurement.** "Same answers", "value-identical", "cost only" needs an A/B
