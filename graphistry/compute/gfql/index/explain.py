@@ -58,9 +58,6 @@ def gfql_explain(
     if selected:
         last = selected[-1]
     else:
-        # A later internal scan can be un-coverable even when an earlier requested
-        # hop already explains why its resident index was declined. Keep that useful
-        # engine-mismatch diagnosis at the report level.
         mismatches = [s for s in index_steps if s.get("decision_code") == "engine_mismatch"]
         last = mismatches[-1] if mismatches else (index_steps[-1] if index_steps else {})
     if resolved_policy == "off":
