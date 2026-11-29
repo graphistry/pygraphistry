@@ -455,7 +455,7 @@ def _apply_connected_optional_match(
        accumulated result on shared node aliases.
     3. Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     """
-    from graphistry.compute.ast import ASTCall, serialize_binding_ops
+    from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, serialize_binding_ops
 
     if base_graph._edges is None:
         base_graph = _bind_empty_edges_like_node_ids(base_graph)
@@ -687,6 +687,17 @@ def _apply_connected_optional_match(
     joined_plottable = base_graph.bind()
     joined_plottable._nodes = joined
     joined_plottable._edges = df_ctor()
+    binding_ops = [*plan.base_chain.chain]
+    for arm in plan.arms:
+        binding_ops.extend(arm.chain.chain)
+    joined_plottable._gfql_rows_node_aliases = {
+        op._name for op in binding_ops
+        if isinstance(op, ASTNode) and isinstance(op._name, str)
+    }
+    joined_plottable._gfql_rows_edge_aliases = {
+        op._name for op in binding_ops
+        if isinstance(op, ASTEdge) and isinstance(op._name, str)
+    }
 
     return _chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context)
 
