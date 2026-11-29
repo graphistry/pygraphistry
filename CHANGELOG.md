@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Authentication isolation**: credential-refresh callbacks now clear when credential storage is disabled or a login attempt fails, and login organization state stays within its client session.
+- **Authentication isolation**: Credential refresh stops using saved credentials when storage is disabled or login fails. Each client keeps organization state in its own session.
 
 ### Docs
 

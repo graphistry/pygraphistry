@@ -138,6 +138,15 @@ class GraphistryClient(AuthManagerProtocol):
         self.session._is_authenticated = False
         self.relogin = GraphistryClient.not_implemented_thunk
 
+    def _clear_auth_state(self) -> None:
+        """Clear credentials and organization state before a new login attempt."""
+        self.session.api_token = None
+        self.session.org_name = None
+        self.session._last_switched_org_token = None
+        self.session.sso_state = None
+        self.session._is_authenticated = False
+        self.relogin = GraphistryClient.not_implemented_thunk
+
 
 
     @staticmethod
@@ -155,11 +164,10 @@ class GraphistryClient(AuthManagerProtocol):
         needs to POST `/api/v2/o/<slug>/switch/` or the server continues enforcing the default org’s limits."""
         logger.debug("@PyGraphistry login : org_name :{} vs PyGraphistry.org_name() : {}".format(org_name, self.org_name()))
 
-        if not org_name:
+        if org_name is None and self.api_token() is not None:
             org_name = self.org_name()
 
-        self.relogin = GraphistryClient.not_implemented_thunk
-        self.session._is_authenticated = False
+        self._clear_auth_state()
         token = (
             ArrowUploader(
                 client_session=self.session,
@@ -187,8 +195,10 @@ class GraphistryClient(AuthManagerProtocol):
         """Authenticate with personal key/secret and set token for reuse (api=3). The token is refreshed on plot() calls.
         By default, must be reinvoked within 24hr."""
 
-        self.relogin = GraphistryClient.not_implemented_thunk
-        self.session._is_authenticated = False
+        if org_name is None and self.api_token() is not None:
+            org_name = self.org_name()
+
+        self._clear_auth_state()
         token = (
             ArrowUploader(
                 client_session=self.session,
@@ -205,7 +215,7 @@ class GraphistryClient(AuthManagerProtocol):
         if self.session.store_token_creds_in_memory:
             def relogin():
                 return self.pkey_login(
-                    personal_key_id, personal_key_secret, org_name if org_name else self.org_name(), fail_silent
+                    personal_key_id, personal_key_secret, None, fail_silent
                 )
             self.relogin = relogin
 
@@ -228,16 +238,18 @@ class GraphistryClient(AuthManagerProtocol):
         SSO Login logic.
 
         """
-        self.relogin = GraphistryClient.not_implemented_thunk
-        self.session._is_authenticated = False
-        arrow_uploader = ArrowUploader(
-            client_session=self.session,
-            server_base_path=self.protocol()
-            + "://"                   
-            + self.server(),  
-            certificate_validation=self.certificate_validation(),
-        ).sso_login(org_name, idp_name)
+        self._clear_auth_state()
+        # Keep org_name as SSO routing context while clearing prior credentials.
+        self.session.org_name = org_name
+        arrow_uploader = None
         try:
+            arrow_uploader = ArrowUploader(
+                client_session=self.session,
+                server_base_path=self.protocol()
+                + "://"
+                + self.server(),
+                certificate_validation=self.certificate_validation(),
+            ).sso_login(org_name, idp_name)
             # print(f"@sso_login - arrow_uploader.token: {arrow_uploader.token}")
             token = arrow_uploader.token
             if not token:
@@ -248,20 +260,33 @@ class GraphistryClient(AuthManagerProtocol):
                 self.relogin = lambda: self.sso_login(
                     org_name, idp_name, sso_timeout, sso_opt_into_type
                 )
-            self._maybe_switch_org(org_name or self.session.org_name)
+            self._maybe_switch_org(org_name)
             arrow_uploader.token = None  # type: ignore[assignment, unused-ignore]
             return token
 
         except (Exception, TokenExpireException) as e:  # required to log on
-
-            logger.debug(f"@sso_login - arrow_uploader.sso_state: {arrow_uploader.sso_state}")
-            self.sso_state(arrow_uploader.sso_state)
-
-            auth_url = arrow_uploader.sso_auth_url
+            auth_url = None
+            if arrow_uploader is not None:
+                logger.debug(f"@sso_login - arrow_uploader.sso_state: {arrow_uploader.sso_state}")
+                self.sso_state(arrow_uploader.sso_state)
+                auth_url = arrow_uploader.sso_auth_url
 
             if auth_url:
-                self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
-                return auth_url
+                try:
+                    self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
+                    if (
+                        self.session._is_authenticated
+                        and self.api_token() is not None
+                        and self.session.store_token_creds_in_memory
+                    ):
+                        self.relogin = lambda: self.sso_login(
+                            org_name, idp_name, sso_timeout, sso_opt_into_type
+                        )
+                    return auth_url
+                except Exception:
+                    self._clear_auth_state()
+                    raise
+            self._clear_auth_state()
             raise e
 
     def _handle_auth_url(self, auth_url: str, sso_timeout: Optional[int], sso_opt_into_type: Optional[Literal["display", "browser"]]) -> Optional[str]:
@@ -774,12 +799,17 @@ class GraphistryClient(AuthManagerProtocol):
             if not token_value:
                 raise ValueError("register(token=...) requires a non-empty token string")
 
-            self.api_token(token_value)
-
             if should_verify_token:
-                is_valid = self.verify_token(token_value, fail_silent=False)
+                try:
+                    is_valid = self.verify_token(token_value, fail_silent=False)
+                except Exception:
+                    self._clear_auth_state()
+                    raise
                 if not is_valid:
+                    self._clear_auth_state()
                     raise ValueError("Provided token failed verification")
+
+            self.api_token(token_value)
 
             if store_token_creds_in_memory is None:
                 self.store_token_creds_in_memory(False)
