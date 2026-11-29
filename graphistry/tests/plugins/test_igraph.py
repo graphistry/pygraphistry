@@ -1189,3 +1189,43 @@ def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monk
     assert calls == [True, False]
     assert out._nodes.set_index("id")["x"].to_dict() == {"a": 20, "b": 10}
     assert out._nodes.set_index("id")["y"].to_dict() == {"a": 21, "b": 11}
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
+    """Exercise cuDF's pandas-like API without requiring a GPU runtime."""
+    import pyarrow as pa
+    import graphistry.plugins.igraph as igraph_plugin
+
+    class FakeCudfSeries(pd.Series):
+        @property
+        def _constructor(self):
+            return FakeCudfSeries
+
+        def to_arrow(self):
+            return pa.array(pd.Series(self), from_pandas=True)
+
+    FakeCudfSeries.__module__ = "cudf.core.series"
+
+    class FakeCudfFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return FakeCudfFrame
+
+        @property
+        def _constructor_sliced(self):
+            return FakeCudfSeries
+
+    FakeCudfFrame.__module__ = "cudf.core.dataframe"
+    monkeypatch.setattr(igraph_plugin, "restore_engine", lambda graph, *_: graph)
+
+    nodes = FakeCudfFrame({"id": ["a", "b", "c"]})
+    edges = FakeCudfFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    computed = igraph_plugin.compute_igraph(graph, "pagerank")
+    laid_out = igraph_plugin.layout_igraph(graph, "circle")
+    assert isinstance(computed._nodes, FakeCudfFrame)
+    assert isinstance(laid_out._nodes, FakeCudfFrame)
+    assert computed._nodes["pagerank"].notna().all()
+    assert laid_out._nodes[["x", "y"]].notna().all().all()

@@ -1,7 +1,15 @@
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
-from graphistry.Engine import is_polars_df, is_polars_series
+from graphistry.Engine import (
+    assign_columns,
+    ensure_eager_df,
+    series_to_numpy,
+)
+from graphistry.plugins._cpu_graph_substrate import (
+    dense_endpoint_ids as _dense_endpoint_ids,
+    prepare_dense_graph_input,
+)
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
@@ -10,8 +18,9 @@ if TYPE_CHECKING:
     import igraph
     import numpy as np
     import pyarrow as pa
+    from numpy.typing import NDArray
     from pandas.api.extensions import ExtensionDtype
-    from graphistry.compute.typing import DataFrameT, SeriesT
+    from graphistry.compute.typing import DataFrameT
 
 
 def ensure_pandas(df: Any) -> pd.DataFrame:
@@ -61,7 +70,7 @@ def _restore_igraph_large_nullable_ints(
     return df.assign(**repairs) if repairs else df
 
 
-def _pandas_dtype(df: Optional["DataFrameT"], col: str) -> Optional[Union["np.dtype", "ExtensionDtype"]]:
+def _pandas_dtype(df: Optional["DataFrameT"], col: str) -> Optional[Union["np.dtype[Any]", "ExtensionDtype"]]:
     """Pandas dtype of df[col] for any dataframe engine, or None when the column is absent."""
     if df is None or col not in df.columns:
         return None
@@ -74,7 +83,7 @@ DST_IGRAPH = 'target'
 NODE_IGRAPH = NODE
 RENAMED_NAME_ATTR = 'graphistry.renamed_name_attr'
 
-def from_igraph(self,
+def from_igraph(self: Plottable,
     ig: Any,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
@@ -246,8 +255,8 @@ def from_igraph(self,
         # endpoint columns from get_edge_dataframe(); endpoints come first,
         # rename later occurrences so attributes stay accessible.
         if edges_df.columns.duplicated().any():
-            counts: dict = {}
-            new_cols = []
+            counts: Dict[Any, int] = {}
+            new_cols: List[str] = []
             for c in edges_df.columns:
                 n = counts.get(c, 0) + 1
                 counts[c] = n
@@ -428,151 +437,21 @@ def to_igraph(
     return ig
 
 
-def _eager_algorithm_frame(frame: "DataFrameT") -> "DataFrameT":
-    """Collect Polars LazyFrames without converting their columns to pandas."""
-    if is_polars_df(frame):
-        import polars as pl
-        if isinstance(frame, pl.LazyFrame):
-            return frame.collect()
-    return frame
-
-
-def _arrow_array(series: "SeriesT") -> Union["pa.Array", "pa.ChunkedArray"]:
-    """Get a combined Arrow array from a pandas/Polars/Arrow column."""
-    import pyarrow as pa
-
-    if isinstance(series, (pa.Array, pa.ChunkedArray)):
-        values = series
-    elif is_polars_series(series):
-        values = series.to_arrow()
-    else:
-        values = pa.array(series, from_pandas=True)
-    return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
-
-
-def _column_numpy(series: "SeriesT") -> "np.ndarray":
-    if isinstance(series, pd.Series) or is_polars_series(series):
-        try:
-            return series.to_numpy(allow_copy=True)
-        except TypeError:
-            return series.to_numpy()
-    return series
-
-
-def _dense_endpoint_ids(node_series: "SeriesT", endpoint_series: "SeriesT") -> "np.ndarray":
-    """Map one endpoint column to dense IDs, with a pandas fallback for exotic IDs."""
-    import numpy as np
-    import pyarrow as pa
-    import pyarrow.compute as pc
-
-    try:
-        node_array = _arrow_array(node_series)
-        endpoint_array = _arrow_array(endpoint_series)
-        if endpoint_array.null_count:
-            raise ValueError("igraph cannot preserve null edge endpoint IDs")
-        if node_array.null_count:
-            raise ValueError("igraph cannot preserve null node IDs")
-        if pc.count_distinct(node_array).as_py() != len(node_array):
-            raise ValueError("duplicate node IDs")
-        indices = pc.index_in(endpoint_array, value_set=node_array)
-        if indices.null_count:
-            raise ValueError("unknown endpoint IDs")
-        return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
-    except (
-        pa.ArrowInvalid,
-        pa.ArrowNotImplementedError,
-        pa.ArrowTypeError,
-        TypeError,
-        NotImplementedError,
-        OverflowError,
-    ):
-        # Use pandas lookup for object IDs Arrow cannot represent.
-        nodes = _column_numpy(node_series)
-        endpoints = _column_numpy(endpoint_series)
-        node_index = pd.Index(nodes)
-        if not node_index.is_unique:
-            raise ValueError("duplicate node IDs")
-        if bool(pd.isna(nodes).any()):
-            raise ValueError("null node IDs")
-        if bool(pd.isna(endpoints).any()):
-            raise ValueError("null edge endpoint IDs")
-        result = node_index.get_indexer(endpoints)
-        if bool((result < 0).any()):
-            raise ValueError("unknown endpoint IDs")
-        return np.asarray(result, dtype=np.int64)
-
-
 def _igraph_graph_for_algorithm(
     g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
-) -> Tuple[Optional["igraph.Graph"], Plottable, "np.ndarray", "np.ndarray", Optional["np.ndarray"]]:
-    """Build dense edge inputs, optionally construct igraph, and retain row -> VID order."""
-    import numpy as np
-
-    working = g.bind()
-    if working._nodes is None or working._node is None:
-        if is_polars_df(working._edges):
-            working = working.materialize_nodes(engine="polars")
-        else:
-            working = working.materialize_nodes()
-    nodes = _eager_algorithm_frame(working._nodes)
-    edges = _eager_algorithm_frame(working._edges)
-    if nodes is None or edges is None or working._node is None:
-        raise ValueError("igraph algorithms require bound node and edge tables")
-    if nodes is not working._nodes or edges is not working._edges:
-        working = working.nodes(nodes, working._node).edges(
-            edges, working._source, working._destination, edge=working._edge
-        )
-    node_series = nodes[working._node]
-    node_values = np.asarray(_column_numpy(node_series))
-    if len(node_values) != len(nodes):
-        raise ValueError("invalid node ID column")
-    if bool(pd.isna(node_values).any()):
-        raise ValueError("igraph cannot preserve null node IDs")
-    if not pd.Index(node_values).is_unique:
-        raise ValueError("duplicate node IDs are not supported by igraph")
-
-    if use_vids:
-        if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
-            raise ValueError("use_vids=True requires dense non-negative integer node IDs")
-        row_vids = node_values.astype(np.int64, copy=False)
-        if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
-            raise ValueError("use_vids=True requires node IDs from 0 through N-1")
-        if len(np.unique(row_vids)) != len(row_vids):
-            raise ValueError("use_vids=True requires unique node IDs")
-        src = np.asarray(_column_numpy(edges[working._source]))
-        dst = np.asarray(_column_numpy(edges[working._destination]))
-        if bool(pd.isna(src).any()) or bool(pd.isna(dst).any()):
-            raise ValueError("igraph cannot preserve null edge endpoint IDs")
-        try:
-            src = src.astype(np.int64, copy=False)
-            dst = dst.astype(np.int64, copy=False)
-        except (TypeError, ValueError, OverflowError) as e:
-            raise ValueError("use_vids=True requires dense non-negative integer endpoint IDs") from e
-        if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
-            raise ValueError("edge endpoint ID is not present in node IDs")
-        pairs = np.empty((len(src), 2), dtype=np.int64)
-        pairs[:, 0], pairs[:, 1] = src, dst
-    else:
-        src = _dense_endpoint_ids(node_series, edges[working._source])
-        dst = _dense_endpoint_ids(node_series, edges[working._destination])
-        row_vids = np.arange(len(node_values), dtype=np.int64)
-        pairs = np.empty((len(src), 2), dtype=np.int64)
-        pairs[:, 0], pairs[:, 1] = src, dst
-
-    weight_name = params.get("weights")
-    weight_values = None
-    if isinstance(weight_name, str):
-        if weight_name not in edges.columns:
-            raise ValueError(f"weight column {weight_name!r} is missing")
-        weight_values = _column_numpy(edges[weight_name])
-    elif weight_name is not None:
-        weight_values = np.asarray(weight_name)
-        if len(weight_values) != len(edges):
-            raise ValueError("PageRank weights must have one value per edge")
+) -> Tuple[Optional["igraph.Graph"], Plottable, "NDArray[Any]", "NDArray[Any]", Optional["NDArray[Any]"]]:
+    """Use shared CPU graph inputs and add igraph-specific graph properties."""
+    prepared = prepare_dense_graph_input(g, use_vids, params)
+    working = prepared.graph
+    nodes = ensure_eager_df(working._nodes)
+    row_vids = prepared.row_vids
+    pairs = prepared.pairs
+    weight_values = prepared.weight_values
     ig = None
     if build_graph:
         import igraph
-        ig = igraph.Graph(n=len(node_values), edges=pairs, directed=directed)
+        ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
+    weight_name = params.get("weights")
     if ig is not None and isinstance(weight_name, str):
         assert weight_values is not None
         ig.es[weight_name] = weight_values.tolist()
@@ -580,24 +459,13 @@ def _igraph_graph_for_algorithm(
         for param_name in ("layers", "types"):
             attr_name = params.get(param_name)
             if isinstance(attr_name, str) and attr_name in nodes.columns:
-                ig.vs[attr_name] = _column_numpy(nodes[attr_name]).tolist()
+                ig.vs[attr_name] = series_to_numpy(nodes[attr_name]).tolist()
     return ig, working, row_vids, pairs, weight_values
 
 
-def _attach_igraph_node_columns(g: Plottable, columns: Dict[str, Sequence[object]]) -> Plottable:
-    nodes = _eager_algorithm_frame(g._nodes)
-    if isinstance(nodes, pd.DataFrame):
-        updated = nodes.assign(**{name: list(values) for name, values in columns.items()})
-    elif is_polars_df(nodes):
-        import polars as pl
-        updated = nodes.with_columns([pl.Series(name, values) for name, values in columns.items()])
-    else:
-        raise TypeError(f"unsupported node frame for igraph result: {type(nodes)}")
-    return g.nodes(updated, g._node)
-
-
 def _attach_igraph_node_values(g: Plottable, values: Sequence[object], out_col: str) -> Plottable:
-    return _attach_igraph_node_columns(g, {out_col: values})
+    nodes = ensure_eager_df(g._nodes)
+    return g.nodes(assign_columns(nodes, {out_col: values}), g._node)
 
 
 
@@ -650,9 +518,9 @@ def compute_igraph(
     alg: str,
     out_col: Optional[str] = None,
     directed: Optional[bool] = None,
-    use_vids=False,
-    params: dict = {},
-    stringify_rich_types=True
+    use_vids: bool = False,
+    params: Dict[str, object] = {},
+    stringify_rich_types: bool = True
 ) -> Plottable:
     """Enrich or replace graph using igraph methods
 
@@ -835,7 +703,7 @@ def layout_igraph(
     x_out_col: str = 'x',
     y_out_col: str = 'y',
     play: Optional[int] = 0,
-    params: dict = {}
+    params: Dict[str, object] = {}
 ) -> Plottable:
     """Compute graph layout using igraph algorithm. For a list of layouts, see layout_algs or igraph documentation.
 
@@ -922,7 +790,11 @@ def layout_igraph(
     coordinates = [coordinates[int(vid)] for vid in row_vids]
     x_values = [point[0] for point in coordinates]
     y_values = [point[1] for point in coordinates]
-    g2 = _attach_igraph_node_columns(working, {x_out_col: x_values, y_out_col: y_values})
+    nodes = ensure_eager_df(working._nodes)
+    g2 = working.nodes(
+        assign_columns(nodes, {x_out_col: x_values, y_out_col: y_values}),
+        working._node,
+    )
     if bind_position:
         g2 = g2.bind(point_x=x_out_col, point_y=y_out_col)
     if play is not None:

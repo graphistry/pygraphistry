@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Union, cast
 from typing_extensions import Literal
 from enum import Enum
 
@@ -135,14 +135,14 @@ def resolve_engine(
             except ImportError:
                 pass
 
-        try:
-            from pyspark.sql import DataFrame as SparkDataFrame
-            if isinstance(g_or_df, SparkDataFrame):
-                return Engine.PANDAS
-        except ImportError:
-            pass
-
         type_module = type(g_or_df).__module__
+        if 'pyspark' in type_module:
+            try:
+                from pyspark.sql import DataFrame as SparkDataFrame
+                if isinstance(g_or_df, SparkDataFrame):
+                    return Engine.PANDAS
+            except ImportError:
+                pass
         if 'dask' in type_module and 'cudf' not in type_module:
             import dask.dataframe as dd
             if isinstance(g_or_df, dd.DataFrame):
@@ -262,6 +262,50 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
     import cudf
 
     return isinstance(series, cudf.Series)
+
+
+def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
+    """Collect a Polars LazyFrame while preserving its native dataframe engine."""
+    if is_polars_df(frame):
+        import polars as pl
+        if isinstance(frame, pl.LazyFrame):
+            return frame.collect()
+    return frame
+
+
+def series_to_arrow(series: "SeriesT") -> Union["pa.Array", "pa.ChunkedArray"]:
+    """Return an Arrow array for pandas, Polars, Arrow, or cuDF column data."""
+    import pyarrow as pa
+
+    type_module = str(type(series).__module__)
+    if isinstance(series, (pa.Array, pa.ChunkedArray)):
+        values = series
+    elif is_polars_series(series) or ('cudf' in type_module and 'dask' not in type_module):
+        values = series.to_arrow()
+    else:
+        values = pa.array(series, from_pandas=True)
+    return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
+
+
+def series_to_numpy(series: "SeriesT") -> "np.ndarray[Any, Any]":
+    """Convert a pandas, Polars, Arrow, or cuDF series to a host NumPy array."""
+    import numpy as np
+    import pyarrow as pa
+
+    if isinstance(series, (pa.Array, pa.ChunkedArray)):
+        return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy(zero_copy_only=False)))
+    type_module = str(type(series).__module__)
+    if 'cudf' in type_module and 'dask' not in type_module:
+        try:
+            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy()))
+        except (AttributeError, NotImplementedError, TypeError, ValueError):
+            return cast("np.ndarray[Any, Any]", np.asarray(series.to_arrow().to_numpy(zero_copy_only=False)))
+    if hasattr(series, 'to_numpy'):
+        try:
+            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy(allow_copy=True)))
+        except TypeError:
+            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy()))
+    return cast("np.ndarray[Any, Any]", np.asarray(series))
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
@@ -1092,6 +1136,21 @@ def drop_columns(df: "DataFrameT", cols: Sequence[str]) -> "DataFrameT":
     if is_polars_df(df):
         return df.drop(list(cols))
     return df.drop(columns=list(cols))
+
+
+def assign_columns(df: "DataFrameT", columns: Mapping[str, Sequence[Any]]) -> "DataFrameT":
+    """Attach named result columns while preserving pandas, Polars, or cuDF frames."""
+    def _column_values(values: Sequence[Any]) -> Any:
+        if isinstance(values, (np.ndarray, list, pd.Series)):
+            return values
+        return list(values)
+
+    if is_polars_df(df):
+        import polars as pl
+        return df.with_columns([
+            pl.Series(name, _column_values(values)) for name, values in columns.items()
+        ])
+    return df.assign(**{name: _column_values(values) for name, values in columns.items()})
 
 
 def series_to_pylist(values: "SeriesT") -> List[Any]:

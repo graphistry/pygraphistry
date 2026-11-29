@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 import functools
 import inspect
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, TypeVar, cast
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple, TypeVar, cast
 from typing_extensions import TypeGuard
 
 from graphistry.Engine import Engine, EngineAbstract, graph_frames_to_engine, is_polars_df
@@ -61,7 +61,10 @@ def _has_engine_param(fn: Callable[..., object]) -> bool:
 
 
 def bridge_polars_graph(
-    compute_engine: Engine = Engine.PANDAS, *, native_polars: bool = False
+    compute_engine: Engine = Engine.PANDAS,
+    *,
+    native_polars: bool = False,
+    native_polars_engines: Optional[Tuple[Engine, ...]] = None,
 ) -> Callable[[_AnalyticT], _AnalyticT]:
     """Decorate a Plottable analytic that has no Polars implementation.
 
@@ -81,6 +84,7 @@ def bridge_polars_graph(
     """
     def decorate(fn: _AnalyticT) -> _AnalyticT:
         has_engine = _has_engine_param(fn)
+        native_engines = native_polars_engines or ((Engine.POLARS,) if native_polars else ())
 
         @functools.wraps(fn)
         def wrapper(g: "Plottable", *args: object, **kwargs: object) -> object:
@@ -95,12 +99,19 @@ def bridge_polars_graph(
             if requested_value in (Engine.PANDAS.value, Engine.CUDF.value):
                 target, restore = Engine(requested_value), False
             elif requested_value == Engine.POLARS_GPU.value:
-                target, restore = Engine.CUDF, True
+                if native_polars and Engine.POLARS_GPU in native_engines:
+                    target, restore = Engine.POLARS, True
+                else:
+                    target, restore = Engine.CUDF, True
             elif requested_value in (EngineAbstract.AUTO.value, Engine.POLARS.value):
                 target, restore = compute_engine, True
             else:
                 return fn(g, *args, **kwargs)  # dask etc.: the analytic reports its own support
-            if native_polars and requested_value in (EngineAbstract.AUTO.value, Engine.POLARS.value):
+            native_values = tuple(engine.value for engine in native_engines)
+            if native_polars and (
+                requested_value in native_values
+                or requested_value == EngineAbstract.AUTO.value and Engine.POLARS in native_engines
+            ):
                 out = fn(g, *args, **kwargs)
                 if not restore or not _is_plottable_result(out):
                     return out
@@ -115,7 +126,7 @@ def bridge_polars_graph(
                         result._source, result._destination, edge=result._edge,
                     )
                 return result
-            if has_engine and requested_value not in (EngineAbstract.AUTO.value, target.value):
+            if has_engine and requested_value not in (EngineAbstract.AUTO.value, target.value) and requested_value not in native_values:
                 if bound is not None:
                     bound.arguments["engine"] = target.value
                     args, kwargs = tuple(bound.args[1:]), dict(bound.kwargs)
@@ -136,6 +147,18 @@ def bridge_polars_graph(
                 )
             return result
 
+        wrapper.__dict__["_native_polars"] = native_polars
+        wrapper.__dict__["_native_polars_engines"] = native_engines
         return cast(_AnalyticT, wrapper)  # hygiene-ok: explicit-cast -- functools.wraps preserves the analytic signature at runtime
 
     return decorate
+
+
+def is_native_polars_method(g: "Plottable", function: str) -> bool:
+    """Return whether a bridged Plottable method declares native Polars support."""
+    return bool(getattr(getattr(g, function, None), "_native_polars", False))
+
+
+def get_native_polars_engines(g: "Plottable", function: str) -> Tuple[Engine, ...]:
+    """Return the execution targets explicitly supported by a native Polars method."""
+    return tuple(getattr(getattr(g, function, None), "_native_polars_engines", ()))

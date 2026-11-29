@@ -92,6 +92,52 @@ def test_compute_igraph_pandas_input_still_declines_under_polars_strict_mode():
         execute_call(graph, "compute_igraph", {"alg": "pagerank"}, Engine.POLARS)
 
 
+def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypatch):
+    from graphistry.compute.gfql.call import executor as _ex
+    from graphistry.graph_bridge import bridge_polars_graph
+
+    graph = CGFull().nodes(pl.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pl.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    calls = []
+
+    def native_cpu_method(g):
+        calls.append(g)
+        return g
+
+    monkeypatch.setattr(
+        type(graph), "native_cpu_test", bridge_polars_graph(native_polars=True)(native_cpu_method), raising=False
+    )
+    monkeypatch.setattr(
+        _ex, "_bridge_graph_for_offengine_call",
+        lambda *args, **kwargs: pytest.fail("native method attempted an off-engine bridge"),
+    )
+
+    result = _ex._execute_validated_call(graph, "native_cpu_test", {}, Engine.POLARS)
+    assert result._edges.equals(graph._edges)
+    assert len(calls) == 1
+    with pytest.raises(NotImplementedError, match="no native GPU capability"):
+        _ex._execute_validated_call(graph, "native_cpu_test", {}, Engine.POLARS_GPU)
+    assert len(calls) == 1
+
+    def native_gpu_method(g):
+        calls.append(g)
+        return g
+
+    monkeypatch.setattr(
+        type(graph),
+        "native_gpu_test",
+        bridge_polars_graph(
+            native_polars=True,
+            native_polars_engines=(Engine.POLARS, Engine.POLARS_GPU),
+        )(native_gpu_method),
+        raising=False,
+    )
+    gpu_result = _ex._execute_validated_call(graph, "native_gpu_test", {}, Engine.POLARS_GPU)
+    assert gpu_result._edges.equals(graph._edges)
+    assert len(calls) == 2
+
+
 # --------------------------------------------------------------------------- fixtures / helpers
 def _selfedge_graph():
     # (1,1)/(2,2) self-loops for prune_self_edges to drop. Explicit nodes so the let() DAG
