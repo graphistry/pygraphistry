@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 import functools
 import inspect
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, TypeVar, cast
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, TypeGuard, TypeVar, cast
 
 from graphistry.Engine import Engine, EngineAbstract, graph_frames_to_engine, is_polars_df
 
@@ -18,6 +18,12 @@ if TYPE_CHECKING:
     from graphistry.compute.typing import PolarsFrame
 
 _AnalyticT = TypeVar("_AnalyticT", bound=Callable[..., object])
+
+
+def _is_plottable_result(value: object) -> TypeGuard["Plottable"]:
+    from graphistry.Plottable import Plottable
+
+    return isinstance(value, Plottable)
 
 
 def _restore_binding_dtypes(
@@ -95,9 +101,9 @@ def bridge_polars_graph(
                 return fn(g, *args, **kwargs)  # dask etc.: the analytic reports its own support
             if native_polars and requested_value in (EngineAbstract.AUTO.value, Engine.POLARS.value):
                 out = fn(g, *args, **kwargs)
-                if not restore or not hasattr(out, "_nodes"):
+                if not restore or not _is_plottable_result(out):
                     return out
-                result = graph_frames_to_engine(cast("Plottable", out), Engine.POLARS)  # hygiene-ok: explicit-cast -- native analytic returns a Plottable
+                result = graph_frames_to_engine(out, Engine.POLARS)
                 if result._nodes is not None and is_polars_df(g._nodes):
                     result = result.nodes(_restore_binding_dtypes(result._nodes, g._nodes, [result._node]), result._node)
                 if result._edges is not None and is_polars_df(g._edges):
@@ -115,9 +121,9 @@ def bridge_polars_graph(
                 else:
                     kwargs = {**kwargs, "engine": target.value}
             out = fn(graph_frames_to_engine(g, target), *args, **kwargs)
-            if not restore or not hasattr(out, "_nodes"):
+            if not restore or not _is_plottable_result(out):
                 return out
-            result = graph_frames_to_engine(cast("Plottable", out), Engine.POLARS)  # hygiene-ok: explicit-cast -- analytic Plottable result has graph frames after the shape guard
+            result = graph_frames_to_engine(out, Engine.POLARS)
             if result._nodes is not None and is_polars_df(g._nodes):
                 result = result.nodes(_restore_binding_dtypes(result._nodes, g._nodes, [result._node]), result._node)
             if result._edges is not None and is_polars_df(g._edges):

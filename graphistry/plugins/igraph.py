@@ -584,52 +584,6 @@ def _attach_igraph_node_values(g: Plottable, values: Any, out_col: str) -> Plott
     return _attach_igraph_node_columns(g, {out_col: values})
 
 
-def _scipy_pagerank(
-    pairs: Any, weights: Any, n: int, params: Dict[str, Any], graph_directed: bool
-) -> Optional[Any]:
-    """Optional SciPy CSR power iteration for the default PRPACK-style PageRank contract."""
-    import numpy as np
-
-    supported = {"weights", "damping", "directed", "implementation"}
-    if set(params) - supported or params.get("implementation", "prpack") != "prpack":
-        return None
-    try:
-        from scipy.sparse import coo_matrix
-    except ImportError:
-        return None
-    if n == 0:
-        return np.asarray([], dtype=np.float64)
-    source = pairs[:, 0]
-    target = pairs[:, 1]
-    try:
-        values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not np.isfinite(values).all() or (values < 0).any():
-        return None
-    if not graph_directed or not bool(params.get("directed", True)):
-        rows = np.concatenate((source, target))
-        cols = np.concatenate((target, source))
-        values = np.concatenate((values, values))
-    else:
-        rows, cols = source, target
-    adjacency = coo_matrix((values, (rows, cols)), shape=(n, n), dtype=np.float64).tocsr()
-    incoming = adjacency.transpose().tocsr()
-    out_degree = np.asarray(adjacency.sum(axis=1)).reshape(-1)
-    non_dangling = out_degree > 0
-    inverse = np.zeros(n, dtype=np.float64)
-    inverse[non_dangling] = 1.0 / out_degree[non_dangling]
-    damping = float(params.get("damping", 0.85))
-    rank = np.full(n, 1.0 / n, dtype=np.float64)
-    for _ in range(100):
-        dangling = float(rank[~non_dangling].sum())
-        candidate = damping * (incoming @ (rank * inverse))
-        candidate += (1.0 - damping + damping * dangling) / n
-        if np.abs(candidate - rank).sum() <= 1e-6:
-            return candidate
-        rank = candidate
-    return rank
-
 
 compute_algs: List[str] = [
     'articulation_points',

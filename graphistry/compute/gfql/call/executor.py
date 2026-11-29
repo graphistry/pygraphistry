@@ -155,7 +155,7 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
     # its result vector to the same native node frame. It is therefore a native Polars
     # call: strict mode must allow it, and auto mode must not round-trip full tables.
     if engine == Engine.POLARS and _active_frames_are_polars(g) and function == "compute_igraph":
-        return getattr(g, function)(**validated_params)
+        return g.compute_igraph(**validated_params)
 
     # Off-engine analytic (no native polars impl — the row-pipeline + native-degree paths
     # above already returned for the native ops). Under a polars engine, bridge to pandas/cuDF
