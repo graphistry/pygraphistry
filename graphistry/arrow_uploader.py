@@ -102,6 +102,7 @@ class ArrowUploader:
         self.__org_name = org_name or self._client_session.org_name
 
         self.sso_auth_url: Optional[str] = None
+        self.sso_state: Optional[str] = None
 
         logger.debug("2. @ArrowUploader.__init__: After set self.org_name: %s, self.__org_name : %s", self.org_name, self.__org_name)
     
@@ -323,7 +324,6 @@ class ArrowUploader:
         return self._finalize_login(out, org_name)
 
     def _finalize_login(self, out: requests.Response, org_name: Optional[str]) -> 'ArrowUploader':
-        from .pygraphistry import PyGraphistry
         json_response = None
         try:
             # Check HTTP status before parsing
@@ -361,14 +361,8 @@ class ArrowUploader:
             if logged_in_org_name is None and org_name is None:
                 if self._client_session.org_name is not None:
                     self._client_session.org_name = None
-                if PyGraphistry.session.org_name is not None:
-                    PyGraphistry.session.org_name = None
             else:
-                if PyGraphistry.session.org_name is not None:
-                    logger.debug("@ArrowUploder, handle login reponse, org_name: %s", PyGraphistry.session.org_name)
                 self._client_session.org_name = logged_in_org_name
-                PyGraphistry.session.org_name = logged_in_org_name 
-                # PyGraphistry.org_name(logged_in_org_name)
 
             if logged_in_org_name:
                 # Hashlink: graphistry/graphistry#2933 — Hub only honors org_name once /switch/ runs
@@ -396,6 +390,8 @@ class ArrowUploader:
         elif org_name is not None and idp_name is not None:
             print("Login to {} idp {} SSO".format(org_name, idp_name))
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
+        else:
+            raise ValueError("idp_name requires org_name for SSO login")
         
         # print("url : {}".format(url))
         out = requests.post(
