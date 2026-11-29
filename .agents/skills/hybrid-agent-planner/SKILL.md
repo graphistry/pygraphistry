@@ -19,7 +19,7 @@ Own priorities, decisions, review, and acceptance. The worker owns implementatio
 
 For routine progress, reply `ACK <message ID>; continue`. Read only enough of the delta to decide whether intervention is needed. Do not manufacture tasks, reread history, or repeat checks for a heartbeat.
 
-When review is due, independently inspect relevant source and evidence, batch findings, and give concrete acceptance for fixes. Preserve required review depth; quiet passes do not resolve open findings. Reuse unchanged evidence with its original scope. Repeated repairs call for revisiting the underlying contract.
+When review is due, independently inspect relevant source and evidence, batch findings, and give concrete acceptance for fixes. Check that PR descriptions carry the full testing/coverage evidence matrix (especially for agent-generated PRs), and state explicitly in every review verdict and PR comment what you independently tested or audited (commands, engines/versions, harnesses, artifacts) vs inspected statically. Preserve required review depth; quiet passes do not resolve open findings. Reuse unchanged evidence with its original scope. Repeated repairs call for revisiting the underlying contract.
 
 Keep genuine approval gates tied to specific actions; do not invent gates for authorized work or require deployed evidence before the merge needed to deploy. Confirm whole-outcome acceptance before completion. While a worker or gate is live, keep the goal active with the shared bounded poll loop; a quiet mailbox or timed-out poll is not a stopping condition. If execution is confirmed unavailable, preserve the next actor/resume event and follow platform stopping rules.
 

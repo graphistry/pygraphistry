@@ -7,12 +7,50 @@ This module provides the mercator_layout method for Plotter objects.
 import logging
 import math
 import pandas as pd
-from typing import TYPE_CHECKING
+from types import ModuleType
+from typing import TYPE_CHECKING, Tuple, Union
 
 if TYPE_CHECKING:
+    import cupy
+    import numpy as np
+    import numpy.typing as npt
     from graphistry.Plottable import Plottable
 
+    #: float64 degree / position array on the host (numpy) or the GPU (cupy)
+    FloatArray = Union[npt.NDArray[np.float64], cupy.ndarray]
+
 logger = logging.getLogger(__name__)
+
+# Latitude where Web Mercator becomes a square map: atan(sinh(pi)) in degrees, ~85.051129
+WEB_MERCATOR_MAX_LAT = math.degrees(math.atan(math.sinh(math.pi)))
+
+
+def _project(
+    xp: ModuleType, lat_deg: 'FloatArray', lon_deg: 'FloatArray', R: float, lat_col: str, lon_col: str
+) -> Tuple['FloatArray', 'FloatArray']:
+    """Validate and project float64 degree arrays with array module ``xp`` (numpy or cupy).
+
+    NaN passes through as a missing position. Latitudes outside [-90, 90] and infinite
+    coordinates raise; in-range latitudes clamp to the Web-Mercator limit so the poles
+    are finite mirror images instead of -inf / +23810.
+    """
+    bad_lat = xp.isinf(lat_deg) | (xp.abs(lat_deg) > 90)
+    if bool(bad_lat.any()):
+        raise ValueError(
+            f'Column "{lat_col}" has {int(bad_lat.sum())} latitude(s) outside [-90, 90] '
+            f'(first: {float(lat_deg[bad_lat][0])}); check for swapped lat/lon, projected coordinates, or sentinel values')
+    bad_lon = xp.isinf(lon_deg)
+    if bool(bad_lon.any()):
+        raise ValueError(
+            f'Column "{lon_col}" has {int(bad_lon.sum())} non-finite longitude(s) (first: {float(lon_deg[bad_lon][0])})')
+
+    lat_rad = xp.radians(xp.clip(lat_deg, -WEB_MERCATOR_MAX_LAT, WEB_MERCATOR_MAX_LAT))
+    lon_rad = xp.radians(lon_deg)
+
+    # Mercator projection formulas (vectorized)
+    x_vals = R * lon_rad
+    y_vals = R * xp.log(xp.tan(xp.pi / 4 + lat_rad / 2))
+    return x_vals, y_vals
 
 
 def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Plottable':
@@ -22,6 +60,10 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
     Uses point_latitude and point_longitude bindings if set, otherwise defaults to 'latitude' and 'longitude' columns.
     Uses existing point_x and point_y bindings if available, otherwise defaults to 'x' and 'y'.
     Uses GPU acceleration via CuPy if available, falls back to CPU/pandas otherwise.
+
+    Latitudes beyond the Web-Mercator limit (about +-85.051129) are clamped to it, as map tiles do, so the poles project to finite positions.
+    Missing coordinates give missing positions. Non-numeric (including boolean and complex) columns, latitudes outside [-90, 90] and infinite coordinates raise ``ValueError``.
+    Longitudes outside [-180, 180] are allowed without wrapping, while non-finite longitudes raise ``ValueError``.
 
     Note: Graphistry automatically performs server-side geographic layout when latitude/longitude columns are detected.
     Use mercator_layout() when you need projected coordinates locally for analysis or need to export coordinates for use with other tools.
@@ -78,6 +120,16 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
     else:
         R = 6378137.0  # Standard Earth radius in meters (WGS84)
 
+    for col in (lat_col, lon_col):
+        dtype = g._nodes[col].dtype
+        # is_numeric_dtype admits bool and complex, which would project as 0/1 or drop the imaginary part
+        if (
+            not pd.api.types.is_numeric_dtype(dtype)
+            or pd.api.types.is_bool_dtype(dtype)
+            or pd.api.types.is_complex_dtype(dtype)
+        ):
+            raise ValueError(f'Column "{col}" must be numeric degrees for mercator_layout, got dtype {dtype}')
+
     cp = None
     if is_not_pandas:
         try:
@@ -86,29 +138,19 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
         except ImportError:
             logger.warning("cuDF DataFrame detected but cupy is not available. Falling back to NumPy (CPU). Install cupy for GPU-accelerated computation.")
 
-    if cp is not None:
-        lat_deg = g._nodes[lat_col]
-        lon_deg = g._nodes[lon_col]
-
-        lat_rad = cp.radians(lat_deg.values)
-        lon_rad = cp.radians(lon_deg.values)
-
-        # Mercator projection formulas (vectorized)
-        x_vals = R * lon_rad
-        y_vals = R * cp.log(cp.tan(cp.pi / 4 + lat_rad / 2))
-
+    if cp is not None:  # pragma: no cover - cuDF-only; see above
+        # Nulls become NaN so missing coordinates stay missing positions
+        xp = cp
+        lat_deg = g._nodes[lat_col].to_cupy(dtype='float64', na_value=cp.nan)
+        lon_deg = g._nodes[lon_col].to_cupy(dtype='float64', na_value=cp.nan)
     else:
         import numpy as np
+        xp = np
+        # to_numpy (not .values) so a cuDF frame without cupy still yields a host array
+        lat_deg = g._nodes[lat_col].to_numpy(dtype='float64', na_value=np.nan)
+        lon_deg = g._nodes[lon_col].to_numpy(dtype='float64', na_value=np.nan)
 
-        lat_deg = g._nodes[lat_col].values
-        lon_deg = g._nodes[lon_col].values
-
-        lat_rad = np.radians(lat_deg)
-        lon_rad = np.radians(lon_deg)
-
-        # Mercator projection formulas (vectorized)
-        x_vals = R * lon_rad
-        y_vals = R * np.log(np.tan(np.pi / 4 + lat_rad / 2))
+    x_vals, y_vals = _project(xp, lat_deg, lon_deg, R, lat_col, lon_col)
 
     g2 = g.nodes(
         g._nodes.assign(**{

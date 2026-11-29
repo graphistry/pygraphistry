@@ -13,6 +13,7 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 - [ ] `./bin/typecheck.sh` passes
 - [ ] Proof that the named test (`path::test_name`) failed before and passes after this change; and the tests for the touched area still pass: `./bin/pytest.sh <path>` or `./bin/check-gfql.sh` for GFQL
 - [ ] `CHANGELOG.md` has a line for this change
+- [ ] For GFQL query changes: PR description and `CHANGELOG.md` include a short concrete query example showing the impacted shape
 
 ## Engines tested (GFQL changes: `graphistry/compute/`, `graphistry/tests/compute/gfql/`)
 
@@ -21,6 +22,8 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 - [ ] cuDF (`./bin/check-gfql.sh --cudf`, or "no GPU: maintainers please cover")
 - [ ] polars-gpu (`./bin/check-gfql.sh --polars-gpu`, or "no GPU: maintainers please cover")
 - [ ] New tests run on every engine the change can affect
+- [ ] Cross-platform / version matrix noted (Python versions; RAPIDS 25.02 / 26.02 if GPU-tested)
+- [ ] Conformance (`tck-gfql`): xfail-flip count stated and any missing TCK scenario noted (or "n/a")
 
 ## Performance (required for hot-path changes or added per-row/per-edge work; otherwise write "n/a")
 
