@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL contribution policy**: document GFQL's public open-source contribution model (no CLA required for ordinary public contributions), SQLite/LLVM-inspired split between public development/testing and separately maintained private performance and evaluation infrastructure, and planned optional collaborator program in `CONTRIBUTING.md`, linked from the GFQL docs index.
+
 - **Untrusted-text screen**: move the contribution-screen procedure and helper to `.agents/skills/screen-untrusted/`; require AI reviewers to read the natural-language text, and report screen scope, evidence, findings, and non-findings. Add benign prose coverage to the helper tests.
 
 - **Contributor docs** (#2391): explain focused core changes, room for larger tests/infrastructure/docs and stacked pull requests, before-state test evidence, performance-test handoff, draft feedback, and sharing out-of-scope nits; update community chat guidance to Discord.

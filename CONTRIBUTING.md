@@ -12,6 +12,16 @@ We follow [The Apache Software Foundation's code of conduct](https://www.apache.
 
 Prefer async discussion on GitHub issues and pull requests so decisions stay searchable. For faster chat, join [Discord](https://discord.gg/wK7mMpeQVF) in `#general` or `#gfql`.
 
+## Contributing to GFQL
+
+GFQL is an open-source project sponsored by Graphistry. We welcome individual, academic, and commercial contributors.
+
+Public contributions are accepted under the respective repository's open-source license. By submitting a contribution, you confirm you have the right to contribute it under that license, including any necessary employer permissions. This applies to human-authored and AI-assisted contributions. No separate contributor license agreement (CLA) is required for ordinary public contributions.
+
+Inspired by the testing approaches of [SQLite](https://www.sqlite.org/testing.html) and [LLVM](https://llvm.org/docs/TestSuiteGuide.html), we combine public development and testing with separately maintained performance, evaluation, and research infrastructure. Graphistry maintains some of this infrastructure privately to support ongoing investment in GFQL.
+
+We plan to offer approved external contributors the option to collaborate on selected private resources under a separate contributor agreement. Private access is not required to contribute to the public project. We aim to publish reproducible benchmarks supporting our public performance claims.
+
 ## Your first contribution
 
 1. **Pick and claim an issue.** Look for [`good-first-issue`](https://github.com/graphistry/pygraphistry/labels/good-first-issue), [`help wanted`](https://github.com/graphistry/pygraphistry/labels/help%20wanted) or [`ai-friendly`](https://github.com/graphistry/pygraphistry/labels/ai-friendly). Comment on the issue that you are taking it, so two people do not do the same work (one implementation per issue; a claim with no activity for 7 days lapses and anyone may take the issue); for example: "I'd like to take this. Plan: change X in `graphistry/...` and add a test in `graphistry/tests/...`." No issue for your idea? Open one first (the forms ask for what we need) and say what you plan to change. Issue old, or you cannot reproduce it on `develop`? Say so in the comment with the snippet you tried, and ask whether to close it or to add a regression test; a test-only pull request is welcome.
