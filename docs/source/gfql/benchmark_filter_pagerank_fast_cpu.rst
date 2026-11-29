@@ -16,18 +16,27 @@ the earlier published CPU baseline and Neo4j + GDS result.
 
 .. list-table:: Twitter filter, PageRank, filter pipeline
    :header-rows: 1
-   :widths: 22 20 20 20 18
+   :widths: 14 14 14 13 13 13 13 14
 
-   * - pandas
+   * - Neo4j + GDS
+     - Earlier CPU
+     - pandas + GraphBLAS
+     - pandas + SciPy
      - Polars + igraph
      - Polars + GraphBLAS
      - Polars + SciPy
      - cuDF + cuGraph
-   * - :bench:`pagerank.twitter.gfql_pandas_graphblas`
+   * - :bench:`pagerank.twitter.neo4j_gds`
+     - :bench:`pagerank.twitter.gfql_cpu`
+     - :bench:`pagerank.twitter.gfql_pandas_graphblas`
+     - :bench:`pagerank.twitter.gfql_pandas_scipy`
      - :bench:`pagerank.twitter.gfql_polars_igraph`
      - :bench:`pagerank.twitter.gfql_polars_graphblas`
      - :bench:`pagerank.twitter.gfql_polars_scipy`
      - :bench:`pagerank.twitter.gfql_cudf_cugraph`
+
+The earlier CPU column uses pandas + igraph. The new CPU columns compare
+pandas and Polars with GraphBLAS, SciPy, and igraph backends.
 
 The fixed cuGraph result selects the same nodes as CPU GraphBLAS, with
 Jaccard :bench-diag:`pagerank.twitter.gfql_cudf_cugraph_jaccard`.
@@ -51,7 +60,7 @@ The query selects a backend in the algorithm call:
 CSR handoff and hardware
 ------------------------
 
-The measured CSR construction times are
+The reused-CSR PageRank solve times are
 :bench:`pagerank.twitter.csr_graphblas`,
 :bench:`pagerank.twitter.csr_scipy`, and
 :bench:`pagerank.twitter.csr_icebug_networkit`. The GFQL Arrow-to-CSR handoff
