@@ -1,6 +1,6 @@
 import pyarrow as pa
 
-import graphistry, logging, pandas as pd, pytest, warnings
+import graphistry, logging, os, pandas as pd, pytest, warnings
 from unittest.mock import patch
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
@@ -1227,5 +1227,25 @@ def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
     laid_out = igraph_plugin.layout_igraph(graph, "circle")
     assert isinstance(computed._nodes, FakeCudfFrame)
     assert isinstance(laid_out._nodes, FakeCudfFrame)
+    assert computed._nodes["pagerank"].notna().all()
+    assert laid_out._nodes[["x", "y"]].notna().all().all()
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+def test_compute_igraph_and_layout_roundtrip_real_cudf_frames():
+    import cudf
+
+    graph = graphistry.nodes(
+        cudf.DataFrame({"id": ["a", "b", "c"]}), "id"
+    ).edges(
+        cudf.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}),
+        "s",
+        "d",
+    )
+    computed = graph.compute_igraph("pagerank")
+    laid_out = graph.layout_igraph("circle")
+
+    assert isinstance(computed._nodes, cudf.DataFrame)
+    assert isinstance(laid_out._nodes, cudf.DataFrame)
     assert computed._nodes["pagerank"].notna().all()
     assert laid_out._nodes[["x", "y"]].notna().all().all()
