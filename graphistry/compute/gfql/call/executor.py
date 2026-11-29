@@ -21,6 +21,7 @@ from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.policy import PolicyContext, PolicyException
 from graphistry.compute.gfql.policy.stats import extract_graph_stats
 from graphistry.compute.gfql.schema_effects import apply_call_schema_effect
+from graphistry.graph_bridge import get_native_polars_engines, is_native_polars_method
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -151,9 +152,19 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
             f"This should not happen if safelist is properly configured."
         )
 
-    # Keep native Polars igraph calls on their Arrow path.
-    if engine == Engine.POLARS and _active_frames_are_polars(g) and function == "compute_igraph":
-        return g.compute_igraph(**validated_params)
+    # Native-Polars capabilities stay on their declared frame path, without a method-name list.
+    if _active_frames_are_polars(g):
+        native_engines = get_native_polars_engines(g, function)
+        if engine == Engine.POLARS and Engine.POLARS in native_engines:
+            return getattr(g, function)(**validated_params)
+        if engine == Engine.POLARS_GPU:
+            if Engine.POLARS_GPU in native_engines:
+                return getattr(g, function)(**validated_params)
+            if is_native_polars_method(g, function):
+                raise NotImplementedError(
+                    f"GFQL engine='polars-gpu' call '{function}' has no native GPU capability; "
+                    "GPU execution declines instead of routing through cuDF."
+                )
 
     # Off-engine analytic (no native polars impl — the row-pipeline + native-degree paths
     # above already returned for the native ops). Under a polars engine, bridge to pandas/cuDF
