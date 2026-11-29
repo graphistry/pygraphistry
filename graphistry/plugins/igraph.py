@@ -1,5 +1,5 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 from graphistry.constants import NODE
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -458,6 +458,7 @@ def _column_numpy(series: Any) -> Any:
 def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
     """Vectorized dense remap for one endpoint column, with a pandas fallback for exotic IDs."""
     import numpy as np
+    import pyarrow as pa
     import pyarrow.compute as pc
 
     try:
@@ -475,7 +476,14 @@ def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
         return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
     except ValueError:
         raise
-    except Exception:
+    except (
+        pa.ArrowInvalid,
+        pa.ArrowNotImplementedError,
+        pa.ArrowTypeError,
+        TypeError,
+        NotImplementedError,
+        OverflowError,
+    ):
         # Preserve support for pandas object IDs which Arrow cannot represent. This still
         # performs one vectorized index lookup, never a Python loop per edge.
         nodes = _column_numpy(node_series)
@@ -495,7 +503,7 @@ def _dense_endpoint_ids(node_series: Any, endpoint_series: Any) -> Any:
 
 def _igraph_graph_for_algorithm(
     g: Plottable, directed: bool, use_vids: bool, params: Dict[str, Any], *, build_graph: bool = True
-) -> tuple[Any, Plottable, Any, Any, Any]:
+) -> Tuple[Any, Plottable, Any, Any, Any]:
     """Build dense edge inputs, optionally construct igraph, and retain row -> VID order."""
     if build_graph:
         import igraph
