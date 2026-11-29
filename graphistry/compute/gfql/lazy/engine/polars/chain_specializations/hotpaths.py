@@ -73,10 +73,15 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
 def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
     """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
+    from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
     from graphistry.compute.gfql.index import get_index_policy, get_registry
     n0, e1, n2 = ops
     assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
+    if active_target() == ExecutionTarget.GPU:
+        # This eager specialization uses DataFrame.filter() and cannot promise GPU execution.
+        # Let the general lazy chain path collect it on the requested GPU target.
+        return None
     policy = get_index_policy(g)
     if policy == "force" or (policy != "off" and not get_registry(g).is_empty()):
         return None
@@ -98,8 +103,6 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
 
     gf, restore = _align_edge_endpoints(gf, ncol, scol, dcol)
     edges = drop_null_endpoint_edges(gf._edges, scol, dcol)
-    all_ids = gf._nodes.get_column(ncol).drop_nulls().unique()
-    edges = edges.filter(is_in_ids(pl.col(scol), all_ids) & is_in_ids(pl.col(dcol), all_ids))
     if e1.edge_match:
         edges = filter_by_dict_polars(edges, e1.edge_match)
 

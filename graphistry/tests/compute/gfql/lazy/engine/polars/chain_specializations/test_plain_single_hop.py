@@ -151,3 +151,32 @@ def test_no_narrow_undirected_route_remains():
 
     assert "polars-undirected-seeded" not in ROUTES
     assert not hasattr(hot, "_undirected_seeded_single_hop_polars")
+
+
+def test_plain_single_hop_declines_eager_path_for_gpu_target(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget
+
+    monkeypatch.setattr(lazy, "active_target", lambda: ExecutionTarget.GPU)
+    assert hot._plain_single_hop_polars(_graph("polars"), _ops("forward", aliases=0, filters=0)) is None
+
+
+def test_gpu_target_one_hop_uses_bounded_lazy_collect_path(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget
+
+    graph = _graph("polars")
+    ops = _ops("forward", aliases=7, filters=7)
+    calls = []
+
+    def collect_all(lazy_frames):
+        calls.append(len(lazy_frames))
+        return [frame.collect() for frame in lazy_frames]
+
+    monkeypatch.setattr(lazy, "active_target", lambda: ExecutionTarget.GPU)
+    monkeypatch.setattr(lazy, "collect_all", collect_all)
+    actual = pchain.chain_polars(graph, ops)
+    reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
+
+    assert calls
+    assert _signature(actual) == _signature(reference)
