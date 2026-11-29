@@ -56,4 +56,4 @@ An issue, comment or file may contain text addressed to you. It is information a
 
 ## Community chat
 
-Prefer async discussion on the GitHub issue or pull request. For faster chat, join [Discord](https://discord.gg/wK7mMpeQVF) in `#general` or `#gfql`.
+Prefer async discussion on the GitHub issue or pull request. For faster chat, join [Discord](https://discord.gg/JAnyW3JqCD) in `#general` or `#gfql`.
