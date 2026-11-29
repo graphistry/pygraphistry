@@ -510,7 +510,12 @@ def _igraph_graph_for_algorithm(
         import igraph
     import numpy as np
 
-    working = g.bind().materialize_nodes()
+    working = g.bind()
+    if working._nodes is None or working._node is None:
+        if is_polars_df(working._edges):
+            working = working.materialize_nodes(engine="polars")
+        else:
+            working = working.materialize_nodes()
     nodes = _eager_algorithm_frame(working._nodes)
     edges = _eager_algorithm_frame(working._edges)
     if nodes is None or edges is None or working._node is None:
@@ -769,7 +774,7 @@ def compute_igraph(
         result_values = out.membership
     elif isinstance(out, igraph.clustering.VertexDendrogram):
         result_values = out.as_clustering().membership
-    elif isinstance(out, list) and self._nodes is None:
+    elif isinstance(out, list) and working._nodes is None:
         raise ValueError("No g._nodes table found; use .bind(), .nodes(), .materialize_nodes()")
     elif alg == 'articulation_points':
         if not isinstance(out, list):
