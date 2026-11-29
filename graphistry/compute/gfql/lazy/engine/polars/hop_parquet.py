@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
+from functools import reduce
+from operator import or_
 from time import monotonic
 from typing import TYPE_CHECKING, Optional
 
@@ -48,6 +50,17 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
+def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
+    import polars as pl
+
+    if len(ids) > 16:
+        return _scan_membership(key, ids)
+    column = pl.col(key)
+    if column.meta.has_multiple_outputs():
+        return _scan_membership(key, ids)
+    return reduce(or_, (column == pl.lit(value, dtype=ids.dtype) for value in ids))
+
+
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
 ) -> "pl.Series":
@@ -88,7 +101,7 @@ def _visit(
         if frontier.is_empty():
             break
         candidates = _bounded_scan(
-            edges.filter(_scan_membership(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
+            edges.filter(_frontier_predicate(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
