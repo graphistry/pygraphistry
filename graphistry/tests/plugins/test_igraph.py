@@ -1,9 +1,10 @@
 import pyarrow as pa
 
 import graphistry, logging, pandas as pd, pytest, warnings
+from unittest.mock import patch
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
-from graphistry.plugins.igraph import SRC_IGRAPH, DST_IGRAPH, compute_algs, compute_igraph, layout_algs, layout_igraph
+from graphistry.plugins.igraph import SRC_IGRAPH, DST_IGRAPH, _dense_endpoint_ids, compute_algs, compute_igraph, layout_algs, layout_igraph
 
 try:
     import igraph
@@ -65,6 +66,37 @@ edges4_df = pd.DataFrame({
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 class Test_from_igraph(NoAuthTestCase):
+
+    def test_dense_endpoint_ids_falls_back_for_exotic_objects(self):
+        class NodeId:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, NodeId) and self.value == other.value
+
+        nodes = pd.Series([NodeId("a"), NodeId("b")])
+        endpoints = pd.Series([NodeId("b"), NodeId("a")])
+        assert _dense_endpoint_ids(nodes, endpoints).tolist() == [1, 0]
+
+    def test_dense_endpoint_ids_does_not_hide_unexpected_arrow_errors(self):
+        import pyarrow.compute as pc
+
+        with patch.object(pc, "index_in", side_effect=RuntimeError("unexpected Arrow failure")):
+            with pytest.raises(RuntimeError, match="unexpected Arrow failure"):
+                _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
+
+    def test_dense_endpoint_ids_propagates_operational_arrow_errors(self):
+        import pyarrow.compute as pc
+
+        for error_type in (pa.ArrowMemoryError, pa.ArrowCancelled, pa.ArrowCapacityError):
+            with self.subTest(error_type=error_type.__name__):
+                with patch.object(pc, "index_in", side_effect=error_type("sentinel")):
+                    with pytest.raises(error_type, match="sentinel"):
+                        _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
 
     def test_minimal_edges(self):
         ig = igraph.Graph(edges)
