@@ -213,25 +213,15 @@ def _build_projection_plan(
                 line=item.span.line,
                 column=item.span.column,
             )
-            if (
-                isinstance(node, FunctionCall)
-                and node.name in {"__node_keys__", "__edge_keys__"}
-                and node.args
-                and isinstance(node.args[0], Identifier)
-            ):
-                # The first argument is the projected alias; later args are exclusions.
-                ref = None
-                entity_keys_alias = node.args[0].name
-            else:
-                entity_keys_alias = None
-                ref = _qualified_ref_from_node(
-                    node,
-                    alias_targets=alias_targets,
-                    field=f"{clause.kind}.items",
-                    value=item.expression.text,
-                    line=item.span.line,
-                    column=item.span.column,
-                )
+            entity_keys_alias = None
+            ref = _qualified_ref_from_node(
+                node,
+                alias_targets=alias_targets,
+                field=f"{clause.kind}.items",
+                value=item.expression.text,
+                line=item.span.line,
+                column=item.span.column,
+            )
             if ref is None:
                 simple_ref = False
                 unsupported_ref = _unsupported(

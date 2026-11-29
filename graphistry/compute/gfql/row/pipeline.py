@@ -500,6 +500,30 @@ class RowPipelineMixin:
         prefix = f"{alias}."
         return any(isinstance(col, str) and col.startswith(prefix) for col in table_df.columns)
 
+    def _gfql_scoped_edge_alias_frame(
+        self, table_df: DataFrameT, source_alias_name: str
+    ) -> Optional[Tuple[DataFrameT, str]]:
+        """Build an entity-property frame and presence marker from binding columns."""
+        prefix = f"{source_alias_name}."
+        alias_cols = [
+            col for col in table_df.columns
+            if isinstance(col, str) and col.startswith(prefix)
+        ]
+        source_table_df = table_df[alias_cols].copy().rename(
+            columns={col: col[len(prefix):] for col in alias_cols}
+        )
+        present = None
+        for col in source_table_df.columns:
+            col_present = ~source_table_df[col].isna()
+            present = col_present if present is None else (present | col_present)
+        if present is None:
+            return None
+        source_alias = self._gfql_fresh_col_name(
+            source_table_df.columns, "__gfql_edge_alias_present__"
+        )
+        source_table_df[source_alias] = present.where(present, pd.NA)
+        return source_table_df, source_alias
+
     def _gfql_alias_marker_like(self, table_df: DataFrameT, name: str) -> bool:
         """A boolean column that is a MATCH alias marker, not a boolean value projected by a WITH."""
         if not RowPipelineMixin._gfql_series_bool_like(table_df[name]):
@@ -1732,24 +1756,10 @@ class RowPipelineMixin:
                     and source_alias_name in self._gfql_rows_edge_aliases
                     and self._gfql_has_bindings_alias_prefix(table_df, source_alias_name)
                 ):
-                    prefix = f"{source_alias_name}."
-                    alias_cols = [
-                        col for col in table_df.columns
-                        if isinstance(col, str) and col.startswith(prefix)
-                    ]
-                    source_table_df = table_df[alias_cols].copy().rename(
-                        columns={col: col[len(prefix):] for col in alias_cols}
-                    )
-                    present = None
-                    for col in source_table_df.columns:
-                        col_present = ~source_table_df[col].isna()
-                        present = col_present if present is None else (present | col_present)
-                    if present is None:
+                    scoped = self._gfql_scoped_edge_alias_frame(table_df, source_alias_name)
+                    if scoped is None:
                         return False, None
-                    source_alias = self._gfql_fresh_col_name(
-                        source_table_df.columns, "__gfql_edge_alias_present__"
-                    )
-                    source_table_df[source_alias] = present.where(present, pd.NA)
+                    source_table_df, source_alias = scoped
                 elif source_alias not in table_df.columns:
                     return False, None
                 out = entity_keys_series(
@@ -1762,8 +1772,8 @@ class RowPipelineMixin:
                 if hasattr(out, "where"):
                     if is_cudf_series(out) and bool(null_mask.any()):
                         # cuDF ListColumns require the existing pandas null-list bridge.
-                        out = out.to_pandas()
-                        out.loc[null_mask.to_pandas()] = None
+                        out = out.to_pandas()  # pragma: no cover
+                        out.loc[null_mask.to_pandas()] = None  # pragma: no cover
                     else:
                         out = self._gfql_mask_fill(out, null_mask, None)
                 return True, out
@@ -1876,24 +1886,10 @@ class RowPipelineMixin:
                     and source_alias_name in self._gfql_rows_edge_aliases
                     and self._gfql_has_bindings_alias_prefix(table_df, source_alias_name)
                 ):
-                    prefix = f"{source_alias_name}."
-                    alias_cols = [
-                        col for col in table_df.columns
-                        if isinstance(col, str) and col.startswith(prefix)
-                    ]
-                    source_table_df = table_df[alias_cols].copy().rename(
-                        columns={col: col[len(prefix):] for col in alias_cols}
-                    )
-                    present = None
-                    for col in source_table_df.columns:
-                        col_present = ~source_table_df[col].isna()
-                        present = col_present if present is None else (present | col_present)
-                    if present is None:
+                    scoped = self._gfql_scoped_edge_alias_frame(table_df, source_alias_name)
+                    if scoped is None:
                         return False, None
-                    source_alias = self._gfql_fresh_col_name(
-                        source_table_df.columns, "__gfql_edge_alias_present__"
-                    )
-                    source_table_df[source_alias] = present.where(present, pd.NA)
+                    source_table_df, source_alias = scoped
                 elif entity_id is not None and entity_id in table_df.columns:
                     # Use the configured ID for presence so alias-named properties remain data.
                     source_alias = str(entity_id)

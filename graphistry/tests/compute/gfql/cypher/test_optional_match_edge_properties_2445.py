@@ -1,6 +1,7 @@
 """Regression coverage for edge alias metadata in connected OPTIONAL MATCH (#2445)."""
 
 import math
+import os
 
 import pandas as pd
 import pytest
@@ -12,6 +13,13 @@ from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
 
 _ENGINES = ["pandas", "cudf", "polars", "polars-gpu"]
+
+
+def _guard_gpu_engine(engine):
+    if engine == "cudf" and os.environ.get("TEST_CUDF") != "1":
+        pytest.skip("cudf tests need TEST_CUDF=1")
+    if engine == "polars-gpu" and os.environ.get("TEST_POLARS_GPU") != "1":
+        pytest.skip("requires actual polars-gpu")
 
 
 def _graph(*, engine="pandas", edge_id=None):
@@ -64,6 +72,7 @@ def _optional_rows(projection, *, engine="pandas", edge_id=None):
 @pytest.mark.parametrize("engine", _ENGINES)
 @pytest.mark.parametrize("edge_id", [None, "eid"])
 def test_optional_match_properties_are_edge_scoped(engine, edge_id):
+    _guard_gpu_engine(engine)
     if engine in {"polars", "polars-gpu"}:
         graph = _graph(engine=engine, edge_id=edge_id)
         query = (
@@ -91,6 +100,7 @@ def test_optional_match_properties_are_edge_scoped(engine, edge_id):
 @pytest.mark.parametrize("engine", _ENGINES)
 @pytest.mark.parametrize("edge_id", [None, "eid"])
 def test_optional_match_keys_are_edge_scoped(engine, edge_id):
+    _guard_gpu_engine(engine)
     if engine in {"polars", "polars-gpu"}:
         graph = _graph(engine=engine, edge_id=edge_id)
         query = (
@@ -113,6 +123,7 @@ def test_optional_match_keys_are_edge_scoped(engine, edge_id):
 @pytest.mark.parametrize("engine", _ENGINES)
 @pytest.mark.parametrize("edge_id", [None, "eid"])
 def test_regular_match_entity_properties_and_keys_keep_edge_scope(engine, edge_id):
+    _guard_gpu_engine(engine)
     graph = _graph(engine=engine, edge_id=edge_id)
     query = "MATCH (n)-[e]->(m) RETURN properties(e) AS props, keys(e) AS ekeys"
     if engine in {"polars", "polars-gpu"}:
@@ -155,6 +166,27 @@ def test_multiple_optional_arms_preserve_node_and_edge_alias_metadata():
     assert _is_null(by_node[3]["fkeys"])
 
 
+def test_optional_match_bare_edge_entity_keeps_only_edge_properties():
+    result = _graph().gfql(
+        "MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN e AS edge",
+        engine="pandas",
+    )._nodes
+    rows = result.to_dict("records")
+    matched = [row for row in rows if row["edge.kind"] == "LIKES"]
+    unmatched = [row for row in rows if _is_null(row["edge.kind"])]
+
+    assert matched == [{
+        "edge.kind": "LIKES",
+        "edge.weight": 7,
+        "edge.edge_only": "e1",
+    }]
+    assert len(unmatched) == 2
+    assert all(
+        row == {"edge.kind": None, "edge.weight": None, "edge.edge_only": None}
+        for row in unmatched
+    )
+
+
 @pytest.mark.parametrize("function", ["__edge_keys__", "__edge_entity__"])
 def test_edge_alias_fallback_uses_prefixed_fields_without_edge_id(function):
     graph = _graph(edge_id=None)
@@ -180,3 +212,12 @@ def test_edge_alias_fallback_uses_prefixed_fields_without_edge_id(function):
         assert "kind: 'LIKES'" in result.iloc[0]
         assert "edge_only: 'e1'" in result.iloc[0]
         assert _is_null(result.iloc[1])
+
+
+def test_optional_match_size_of_edge_keys_is_supported():
+    rows = _optional_rows("size(keys(e)) AS key_count")
+    by_node = {row["nid"]: row for row in rows}
+
+    assert by_node[1]["key_count"] == 3
+    assert _is_null(by_node[2]["key_count"])
+    assert _is_null(by_node[3]["key_count"])
