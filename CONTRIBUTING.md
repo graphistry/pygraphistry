@@ -18,9 +18,9 @@ GFQL is an open-source project sponsored by Graphistry. We welcome individual, a
 
 Public contributions are accepted under the respective repository's open-source license. By submitting a contribution, you confirm you have the right to contribute it under that license, including any necessary employer permissions. This applies to human-authored and AI-assisted contributions. No separate contributor license agreement (CLA) is required for ordinary public contributions.
 
-Inspired by the testing approaches of [SQLite](https://www.sqlite.org/testing.html) and [LLVM](https://llvm.org/docs/TestSuiteGuide.html), we combine public development and testing with separately maintained performance, evaluation, and research infrastructure. Graphistry maintains some of this infrastructure privately to support ongoing investment in GFQL.
+Similar to [SQLite](https://www.sqlite.org/testing.html) and [LLVM](https://llvm.org/docs/TestSuiteGuide.html), we combine public development and testing with separately maintained performance, evaluation, and research infrastructure. Graphistry maintains some of this infrastructure privately in support of GFQL.
 
-We plan to offer approved external contributors the option to collaborate on selected private resources under a separate contributor agreement. Private access is not required to contribute to the public project. We aim to publish reproducible benchmarks supporting our public performance claims.
+We plan to offer approved external contributors the option to collaborate on selected private resources under a separate contributor agreement. Private access is not required to contribute to the public project, and public GFQL code and binaries remain open source (BSD-3), including for commercial use. We aim to publish reproducible benchmarks supporting our public performance claims.
 
 ## Your first contribution
 

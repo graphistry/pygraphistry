@@ -340,6 +340,6 @@ To dive deeper into graph analytics and visualizations, check out the following 
 - `Graphistry Get Started <https://www.graphistry.com/get-started>`__
 - `GraphistryJS Clients: NodeJS, React, & Vanilla <https://github.com/graphistry/graphistry-js>`__
 - `Graphistry GitHub <https://github.com/graphistry/pygraphistry>`__
-- `Slack Community <https://join.slack.com/t/graphistry-community/shared_invite/zt-53ik36w2-fpP0Ibjbk7IJuVFIRSnr6g>`__
+- `Discord Community <https://discord.gg/JAnyW3JqCD>`__
 
 Happy graphing!
