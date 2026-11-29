@@ -190,10 +190,20 @@ def render_entity_text(
     (``(:A {prop:1})``); the whitespace is insignificant Cypher, so the TCK
     harness normalizes it rather than us changing this convention across ~350
     tests (see tck-gfql#193 / CHANGELOG).
+
+    Returns a Series matching the result's frame engine (a Polars ``Series``
+    for Polars results, and a pandas/cuDF ``Series`` otherwise).
     """
     rows_df = cast(DataFrameT, result._nodes)
     if rows_df is None:
         raise ValueError("result has no _nodes frame to render")
+    if is_polars_df(rows_df):
+        # Native polars renderer (or NotImplementedError); no pandas bridge.
+        from graphistry.compute.gfql.lazy.engine.polars.projection import render_entity_text_polars
+        marker = result._cypher_entity_projection_presence.get(alias)
+        polars_marker = None if marker is None else df_to_engine(marker, resolve_engine("auto", rows_df))
+        rendered_polars = render_entity_text_polars(rows_df, alias, polars_marker, table)
+        return cast(SeriesT, rendered_polars)  # hygiene-ok: explicit-cast -- polars Series behind the pandas-pinned SeriesT return
     prefix = f"{alias}."
     field_cols = [col for col in rows_df.columns if str(col).startswith(prefix)]
     if not field_cols:
