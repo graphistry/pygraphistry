@@ -7,6 +7,8 @@ import pytest
 
 import graphistry
 from graphistry.compute.exceptions import GFQLUnsupportedError
+from graphistry.compute.gfql.expr_parser import FunctionCall, Identifier
+from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
 
 _ENGINES = ["pandas", "cudf", "polars", "polars-gpu"]
@@ -151,3 +153,30 @@ def test_multiple_optional_arms_preserve_node_and_edge_alias_metadata():
     assert _is_null(by_node[2]["fprops"])
     assert _is_null(by_node[3]["eprops"])
     assert _is_null(by_node[3]["fkeys"])
+
+
+@pytest.mark.parametrize("function", ["__edge_keys__", "__edge_entity__"])
+def test_edge_alias_fallback_uses_prefixed_fields_without_edge_id(function):
+    graph = _graph(edge_id=None)
+    evaluator = RowPipelineMixin()
+    evaluator._edge = None
+    evaluator._gfql_rows_base_graph = graph
+    evaluator._gfql_rows_edge_aliases = {"e"}
+    bindings = pd.DataFrame({
+        "e.kind": ["LIKES", None],
+        "e.weight": [7, None],
+        "e.edge_only": ["e1", None],
+    })
+    ok, result = evaluator._gfql_eval_expr_ast(
+        bindings,
+        FunctionCall(function, (Identifier("e"),)),
+    )
+
+    assert ok
+    if function == "__edge_keys__":
+        assert set(result.iloc[0]) == {"kind", "weight", "edge_only"}
+        assert _is_null(result.iloc[1])
+    else:
+        assert "kind: 'LIKES'" in result.iloc[0]
+        assert "edge_only: 'e1'" in result.iloc[0]
+        assert _is_null(result.iloc[1])
