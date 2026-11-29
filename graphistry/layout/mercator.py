@@ -63,6 +63,7 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
 
     Latitudes beyond the Web-Mercator limit (about +-85.051129) are clamped to it, as map tiles do, so the poles project to finite positions.
     Missing coordinates give missing positions. Non-numeric (including boolean and complex) columns, latitudes outside [-90, 90] and infinite coordinates raise ``ValueError``.
+    Longitudes outside [-180, 180] are allowed without wrapping, while non-finite longitudes raise ``ValueError``.
 
     Note: Graphistry automatically performs server-side geographic layout when latitude/longitude columns are detected.
     Use mercator_layout() when you need projected coordinates locally for analysis or need to export coordinates for use with other tools.
@@ -137,11 +138,11 @@ def mercator_layout(self: 'Plottable', scale_for_graphistry: bool = True) -> 'Pl
         except ImportError:
             logger.warning("cuDF DataFrame detected but cupy is not available. Falling back to NumPy (CPU). Install cupy for GPU-accelerated computation.")
 
-    if cp is not None:
+    if cp is not None:  # pragma: no cover - cuDF-only; see above
         # Nulls become NaN so missing coordinates stay missing positions
-        xp = cp  # pragma: no cover - cuDF-only; see above
-        lat_deg = g._nodes[lat_col].to_cupy(dtype='float64', na_value=cp.nan)  # pragma: no cover - cuDF-only; see above
-        lon_deg = g._nodes[lon_col].to_cupy(dtype='float64', na_value=cp.nan)  # pragma: no cover - cuDF-only; see above
+        xp = cp
+        lat_deg = g._nodes[lat_col].to_cupy(dtype='float64', na_value=cp.nan)
+        lon_deg = g._nodes[lon_col].to_cupy(dtype='float64', na_value=cp.nan)
     else:
         import numpy as np
         xp = np
