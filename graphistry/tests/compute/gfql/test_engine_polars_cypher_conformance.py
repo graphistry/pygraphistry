@@ -229,6 +229,8 @@ def test_chain_dtype_mismatched_endpoints_no_crash(edges, chain_cypher):
     None,  # the AST chain from the issue
     "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",  # seeded typed-hop fast path
     "MATCH (p)-[e]->(q) RETURN count(*) AS c",  # pure-call chain: rows(binding_ops) carries the edge
+    "MATCH (n) WHERE EXISTS { (n)-[]->(m) } RETURN n.id",  # semi_apply_mark(binding_ops) carries the edge
+    "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",  # negated correlated subquery
 ])
 @pytest.mark.parametrize("node_ids,endpoints,id_dtype,endpoint_dtype", [
     ([1, 2], ["1", "2"], "Int64", "String"),  # string endpoints, integer node ids

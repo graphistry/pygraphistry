@@ -94,7 +94,7 @@ def _align_edge_endpoints(g, node_col, src, dst):
     return aligned, (sdt, ddt)
 
 
-def _string_vs_nonstring_endpoints(g) -> List[Tuple[str, Any]]:
+def _string_vs_nonstring_endpoints(g: Plottable) -> List[Tuple[str, "pl.DataType"]]:
     """Endpoint ``(column, dtype)`` pairs that are string while the node id is not, or the reverse.
     polars cannot join (or ``is_in``) keys across that divergence; numeric/null mismatches are
     aligned by casting elsewhere and are not reported."""
@@ -102,7 +102,7 @@ def _string_vs_nonstring_endpoints(g) -> List[Tuple[str, Any]]:
         return []
     import polars as pl
 
-    def _is_str(dtype) -> bool:
+    def _is_str(dtype: "pl.DataType") -> bool:
         return dtype == pl.String or isinstance(dtype, (pl.Categorical, pl.Enum))
 
     edge_schema = g._edges.collect_schema()
@@ -115,19 +115,19 @@ def _string_vs_nonstring_endpoints(g) -> List[Tuple[str, Any]]:
     ]
 
 
-def _validate_rows_endpoint_dtypes(g, ops) -> None:
+def _validate_rows_endpoint_dtypes(g: Plottable, ops: Sequence[ASTObject]) -> None:
     """Raise GFQLSchemaError(E302) when a rows() query traverses edges whose endpoint columns are
-    string while the node id is not (or the reverse) (#2367). The rows builder's endpoint<->node-id
+    string while the node id is not (or the reverse). The rows builder's endpoint<->node-id
     joins cannot match across that divergence and used to decline with an unrelated NIE; checking
     the bound schema up front names the columns and the cast before any rows work starts."""
     from graphistry.compute.ast import ASTCall
-    rows_calls = [op for op in ops if isinstance(op, ASTCall) and op.function == "rows"]
-    if not rows_calls:
+    calls = [op for op in ops if isinstance(op, ASTCall)]
+    if not any(call.function == "rows" for call in calls):
         return
-    # Edges are traversed by the chain itself or, for a pure-call chain, by rows(binding_ops=...).
+    # Edges are traversed by the chain itself or by a call's binding_ops (rows, semi_apply_mark, ...).
     if not any(isinstance(op, ASTEdge) for op in ops) and not any(
         isinstance(b, dict) and b.get("type") == "Edge"
-        for call in rows_calls for b in ((call.params or {}).get("binding_ops") or [])
+        for call in calls for b in ((call.params or {}).get("binding_ops") or [])
     ):
         return
     bad = _string_vs_nonstring_endpoints(g)
