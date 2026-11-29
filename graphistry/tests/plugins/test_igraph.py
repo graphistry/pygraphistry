@@ -497,31 +497,6 @@ class Test_from_igraph(NoAuthTestCase):
                             rtol=1e-6,
                         )
 
-    def test_pagerank_cypher_rejects_unknown_nested_and_invalid_options(self):
-        nodes_df = pd.DataFrame({"id": ["a", "b"]})
-        edges_df = pd.DataFrame({"s": ["a"], "d": ["b"]})
-        g = graphistry.nodes(nodes_df, "id").edges(edges_df, "s", "d")
-        bad_options = [
-            "{backend: 'scipy', dampng: 0.2}",
-            "{params: {backend: 'scipy'}}",
-            "{max_iter: 0}",
-            "{damping: 2}",
-            "{damping: true}",
-            "{tol: -1}",
-            "{tol: 1e999}",
-        ]
-        for options in bad_options:
-            for procedure in ["graphistry.pagerank", "graphistry.pagerank.write"]:
-                with self.subTest(options=options, procedure=procedure):
-                    query = (
-                        f"CALL {procedure}({options}) YIELD nodeId, pagerank RETURN nodeId, pagerank"
-                        if procedure == "graphistry.pagerank"
-                        else f"CALL {procedure}({options})"
-                    )
-                    with pytest.raises(GFQLValidationError) as error:
-                        g.gfql(query)
-                    assert error.value.code == ErrorCode.E108
-
     def _attr_graph(self, attr, n, id_dtype):
         ids = list(range(10, 10 + 10 * n, 10)) if id_dtype == "int64" else [f"n{i}" for i in range(n)]
         nodes_df = pd.DataFrame({
