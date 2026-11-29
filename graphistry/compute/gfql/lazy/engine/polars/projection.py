@@ -21,6 +21,7 @@ from graphistry.compute.gfql.cypher.projection_columns import alias_field_source
 
 if typing.TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.typing import DataFrameT, PolarsFrame
     from graphistry.compute.gfql.cypher.lowering import ResultProjectionPlan
     from graphistry.compute.gfql.cypher.result_postprocess import WholeRowProjectionMeta
 
@@ -455,9 +456,8 @@ def _entity_label_text_expr(frame: pl.DataFrame, table: Literal["nodes", "edges"
 
 
 def render_entity_text_polars(
-    rows_df: pl.DataFrame,
+    rows_df: PolarsFrame,
     alias: str,
-    field_cols: typing.Sequence[str],
     marker_frame: typing.Optional[pl.DataFrame],
     table: Literal["nodes", "edges"],
 ) -> pl.Series:
@@ -465,12 +465,22 @@ def render_entity_text_polars(
 
     Reads ``{alias}.{field}`` columns into a fresh frame (callers' frames are untouched);
     absent rows come from presence metadata when present, else from all-null fields.
+    A ``LazyFrame`` result is rejected up front: rendering reads eager values.
     """
     import polars as pl
     from graphistry.compute.gfql.row.entity_props import edge_property_columns, node_property_columns
+    from .dtypes import is_lazy
 
+    if is_lazy(rows_df):
+        raise NotImplementedError(
+            "render_entity_text needs an eager polars DataFrame result; "
+            "call .collect() on the LazyFrame first"
+        )
     prefix = f"{alias}."
-    frame = rows_df.select([pl.col(col).alias(str(col)[len(prefix):]) for col in field_cols])
+    field_cols = [col for col in rows_df.columns if col.startswith(prefix)]
+    if not field_cols:
+        raise ValueError(f"no flattened columns found for alias {alias!r}")
+    frame = rows_df.select([pl.col(col).alias(col[len(prefix):]) for col in field_cols])
     if marker_frame is not None:
         if marker_frame.height != rows_df.height:
             raise ValueError("entity presence metadata is not aligned with result rows")
@@ -478,7 +488,7 @@ def render_entity_text_polars(
     else:
         present = pl.any_horizontal([pl.col(field).is_not_null() for field in frame.columns])
     columns_of = node_property_columns if table == "nodes" else edge_property_columns
-    prop_cols = columns_of(typing.cast(typing.Any, frame), alias, ())
+    prop_cols = columns_of(typing.cast("DataFrameT", frame), alias, ())  # hygiene-ok: explicit-cast -- engine-dispatching helper typed DataFrameT (pandas-pinned) reads polars columns
     labels = _entity_label_text_expr(frame, table)
     segments = [
         pl.when(pl.col(col).is_null()).then(None).otherwise(pl.lit(f"{col}: ") + _entity_value_text_expr(frame, col))

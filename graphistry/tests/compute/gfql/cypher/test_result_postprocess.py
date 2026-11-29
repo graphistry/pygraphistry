@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import pandas as pd
@@ -221,6 +222,19 @@ def test_render_entity_text_polars_misaligned_presence_raises() -> None:
     g._cypher_entity_projection_presence = {"n": pl.DataFrame({"n": ["a", "b"]})}
     with pytest.raises(ValueError, match="not aligned"):
         render_entity_text(g, "n", table="nodes")
+
+
+def test_render_entity_text_polars_lazyframe_declines_explicitly() -> None:
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.cypher.result_postprocess import render_entity_text
+
+    lazy_rows = pl.DataFrame({"n.id": ["a"], "n.name": ["x"]}).lazy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(NotImplementedError, match="LazyFrame"):
+            render_entity_text(graphistry.nodes(lazy_rows), "n", table="nodes")
+    eager_out = render_entity_text(graphistry.nodes(lazy_rows.collect()), "n", table="nodes")
+    assert eager_out.to_list() == ["({name: 'x'})"]
 
 
 def test_empty_projection_keeps_whole_entity_provenance() -> None:
