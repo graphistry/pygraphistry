@@ -74,8 +74,12 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
+    from graphistry.compute.gfql.index import get_index_policy, get_registry
     n0, e1, n2 = ops
     assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
+    policy = get_index_policy(g)
+    if policy == "force" or (policy != "off" and not get_registry(g).is_empty()):
+        return None
     gf = ensure_nodes_polars(g)
     ncol, scol, dcol = gf._node, gf._source, gf._destination
     assert ncol is not None and scol is not None and dcol is not None
