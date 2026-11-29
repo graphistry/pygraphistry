@@ -47,8 +47,13 @@ class TestDateTimeValue:
         monkeypatch.setattr(temporal_constructors, "ZoneInfo", None)
 
         dt_est = DateTimeValue("2024-01-01T12:00:00+00:00", "US/Eastern")
+        dt_summer = DateTimeValue("2024-07-01T12:00:00+00:00", "US/Eastern")
 
         assert dt_est.as_pandas_value().hour == 7
+        assert str(dt_est.as_pandas_value().tz) == "US/Eastern"
+        assert dt_est.as_pandas_value().strftime("%z") == "-0500"
+        assert dt_summer.as_pandas_value().hour == 8
+        assert dt_summer.as_pandas_value().strftime("%z") == "-0400"
 
     def test_from_pandas_timestamp_naive_utc(self):
         ts = pd.Timestamp("2024-01-01 12:00:00")
@@ -169,6 +174,13 @@ class TestTemporalComparisons:
         result = predicate(s)
         expected = pd.Series([False, True])
         pd.testing.assert_series_equal(result, expected)
+
+    def test_gt_converts_timezone_aware_series_without_zoneinfo(self, monkeypatch):
+        monkeypatch.setattr(temporal_constructors, "ZoneInfo", None)
+        s = pd.Series(pd.to_datetime(["2024-01-01 12:00:00", "2024-01-01 14:00:00"], utc=True))
+        predicate = gt(DateTimeValue("2024-01-01T08:00:00", "US/Eastern"))
+        result = predicate(s)
+        pd.testing.assert_series_equal(result, pd.Series([False, True]))
 
     @requires_cudf
     def test_gt_cudf_parity(self):
