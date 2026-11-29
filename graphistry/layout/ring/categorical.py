@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Collection, Dict, List, Optional, Union
 import numpy as np
 import pandas as pd
 
@@ -16,7 +16,7 @@ MAX_R_DEFAULT = 1000
 def gen_axis(
     order: List[str],  # if combine_unhandled, missing those, else, with
     val_to_r: Dict[Any, float],
-    unhandled: Set[Any],
+    unhandled: Collection[Any],
     combine_unhandled: bool,
     append_unhandled: bool,
     axis: Optional[Dict[Any, str]],
@@ -180,11 +180,11 @@ def ring_categorical(
 
     @lru_cache()
     def unique() -> List[Any]:
-        s = g._nodes[ring_col].unique()
         if engine_concrete == Engine.PANDAS:
-            return list(s)
+            return list(g._nodes[ring_col].unique())
         elif engine_concrete == Engine.CUDF:
-            return list(s.to_pandas())
+            # drop_duplicates(keep='first') preserves first-appearance order across cuDF versions
+            return list(g._nodes[ring_col].drop_duplicates(keep='first').to_pandas())
         else:
             raise ValueError(f'Unexpected engine, expected "all", "pandas", or "cudf", received: {engine} => {engine_concrete}')
 
@@ -199,10 +199,9 @@ def ring_categorical(
         order = [x for x in order if x in order_hits]
     
     order_set = set(order)
-    # keep first-appearance order so ring assignment does not depend on set/hash order
+    # keep first-appearance order so ring assignment and combined labels do not depend on set/hash order
     unhandled_ordered = [v for v in unique() if v not in order_set]
-    unhandled = set(unhandled_ordered)
-    if len(unhandled) > 0:
+    if unhandled_ordered:
         if not combine_unhandled:
             if append_unhandled:
                 order = order + unhandled_ordered
@@ -214,7 +213,7 @@ def ring_categorical(
         for i, v in enumerate(order)
     }
 
-    if len(unhandled) > 0 and combine_unhandled:
+    if unhandled_ordered and combine_unhandled:
         if (append_unhandled and not reverse) or (not append_unhandled and reverse):
             unhandled_ring = len(order)
         else:
@@ -223,7 +222,7 @@ def ring_categorical(
                 k: ring + 1
                 for k, ring in val_to_ring.items()
             }
-        for v in unhandled:
+        for v in unhandled_ordered:
             val_to_ring[v] = unhandled_ring
     
     num_rings = len(set(val_to_ring.values())) - 1
@@ -243,7 +242,7 @@ def ring_categorical(
     axis_out = gen_axis(
         order,
         val_to_r,
-        unhandled,
+        unhandled_ordered,
         combine_unhandled,
         append_unhandled,
         axis,

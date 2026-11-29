@@ -124,6 +124,36 @@ class Test_categorical_ring(NoAuthTestCase):
         assert my_order == ['a']
         assert out1._nodes['r'].tolist() == out2._nodes['r'].tolist()
 
+    def test_combine_unhandled_format_labels_first_appearance(self):
+        cats = ['alpha'] + [f'v{i}' for i in range(12)]
+        g = self._partial_order_graph(cats)
+        out = g.ring_categorical_layout(
+            'cat',
+            order=['alpha'],
+            drop_empty=False,
+            combine_unhandled=True,
+            format_labels=lambda v, i, r: ','.join(v) if isinstance(v, (list, set)) else str(v),
+        )
+        labels = [row['label'] for row in out._complex_encodings['node_encodings']['default']['pointAxisEncoding']['rows']]
+        assert labels == ['alpha', ','.join(cats[1:])]
+
+    @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+    def test_partial_order_cudf_first_appearance_and_not_mutated(self):
+        import cudf
+        cats = ['alpha'] + [f'v{i}' for i in range(12)]
+        n = len(cats)
+        g = (
+            LGFull()
+            .edges(cudf.DataFrame({'s': list(range(n)), 'd': [(i + 1) % n for i in range(n)]}), 's', 'd')
+            .nodes(cudf.DataFrame({'id': list(range(n)), 'cat': cats}))
+        )
+        my_order = ['alpha']
+        out = g.ring_categorical_layout('cat', order=my_order, drop_empty=False, append_unhandled=True)
+        assert my_order == ['alpha']
+        assert isinstance(out._nodes, cudf.DataFrame)
+        labels = [row['label'] for row in out._complex_encodings['node_encodings']['default']['pointAxisEncoding']['rows']]
+        assert labels == cats
+
     @pytest.mark.skipif(
         not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
         reason="cudf tests need TEST_CUDF=1")
