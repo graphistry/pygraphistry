@@ -23,7 +23,7 @@ except Exception:
 try:
     from pytz import timezone as _pytz_timezone  # type: ignore[import-untyped]
 except Exception:
-    _pytz_timezone = None
+    _pytz_timezone = None  # pragma: no cover - pytz is a pandas dependency
 
 
 @runtime_checkable
@@ -247,7 +247,7 @@ def _named_timezone(zone_name: str) -> Optional[py_tzinfo]:
             return cast(py_tzinfo, ZoneInfo(zone_name))
         except Exception:
             pass
-    elif _pytz_timezone is not None:
+    if _pytz_timezone is not None:
         # pandas 2.0.3 cannot consume dateutil 3.0.0 tzfile objects, so use pytz.
         try:
             return _pytz_timezone(zone_name)

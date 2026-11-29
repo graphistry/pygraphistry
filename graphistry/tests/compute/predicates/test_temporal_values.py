@@ -54,6 +54,9 @@ class TestDateTimeValue:
         assert dt_est.as_pandas_value().strftime("%z") == "-0500"
         assert dt_summer.as_pandas_value().hour == 8
         assert dt_summer.as_pandas_value().strftime("%z") == "-0400"
+        assert temporal_constructors._zone_suffix("US/Eastern", "2024-01-01T08:00:00") == "-05:00[US/Eastern]"
+        assert temporal_constructors._zone_suffix("US/Eastern", "2024-07-01T08:00:00") == "-04:00[US/Eastern]"
+        assert temporal_constructors._named_timezone("Not/A_Real_Zone") is None
 
     def test_from_pandas_timestamp_naive_utc(self):
         ts = pd.Timestamp("2024-01-01 12:00:00")
