@@ -13,6 +13,7 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 - [ ] `./bin/typecheck.sh` passes
 - [ ] Proof that the named test (`path::test_name`) failed before and passes after this change; and the tests for the touched area still pass: `./bin/pytest.sh <path>` or `./bin/check-gfql.sh` for GFQL
 - [ ] `CHANGELOG.md` has a line for this change
+- [ ] For GFQL query changes: PR description and `CHANGELOG.md` include a short concrete query example showing the impacted shape
 
 ## Engines tested (GFQL changes: `graphistry/compute/`, `graphistry/tests/compute/gfql/`)
 
