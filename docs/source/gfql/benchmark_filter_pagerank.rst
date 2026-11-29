@@ -16,6 +16,9 @@ the pipeline drops from :bench:`pagerank.gplus.neo4j_gds` on Neo4j + GDS to
 :bench:`pagerank.twitter.neo4j_gds` to :bench:`pagerank.twitter.gfql_cpu` on CPU, and
 to :bench:`pagerank.twitter.gfql_gpu` on GPU. Both systems select the same nodes.
 
+See the :doc:`updated Twitter PageRank comparison <benchmark_filter_pagerank_fast_cpu>`
+for current CPU and GPU backends and the CSR handoff timings.
+
 .. list-table::
    :header-rows: 1
    :widths: 26 18 18 18 20
