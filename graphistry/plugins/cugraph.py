@@ -501,6 +501,49 @@ def _to_cugraph_undirected_with_multiplicity(
     return G
 
 
+def _to_cugraph_directed_with_multiplicity(
+    self: Plottable,
+    kind: CuGraphKind = 'Graph',
+) -> 'cugraph.Graph':
+    """Build a directed PageRank graph with ordered-edge counts as weights."""
+    import cudf
+    import cugraph
+
+    if kind != 'Graph':
+        raise ValueError('Multiplicity-weighted PageRank requires kind="Graph"')
+
+    source, destination = self._source, self._destination
+    edge_columns = self._edges[[source, destination]]
+    try:
+        import dask_cudf
+        is_dask = isinstance(edge_columns, dask_cudf.DataFrame)
+    except ImportError:
+        is_dask = False
+    edges = edge_columns if is_dask else df_to_gdf(edge_columns)
+    weight = '__graphistry_multiplicity_weight__'
+    while weight in edges.columns:
+        weight += '_'
+
+    pairs = edges.groupby([source, destination]).size().rename(weight).reset_index()
+    if is_dask:
+        pairs = pairs.compute()
+
+    G = cugraph.Graph(directed=True)
+    G.from_cudf_edgelist(pairs, source=source, destination=destination, edge_attr=weight)
+    if self._node is not None and self._nodes is not None:
+        nodes = self._nodes
+        try:
+            import dask_cudf
+            if isinstance(nodes, dask_cudf.DataFrame):
+                nodes = nodes.compute()
+        except ImportError:
+            pass
+        if isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+        G.add_nodes_from(nodes[self._node])
+    return G
+
+
 #'vertex' +
 node_compute_algs_to_attr : Dict[str, Union[str, List[str]]] = {
     'betweenness_centrality': 'betweenness_centrality',
@@ -625,8 +668,11 @@ def compute_cugraph_core(
         params.pop('weights', None)
 
     if G is None:
-        if alg == 'pagerank' and not directed and self._edge_weight is None:
-            G = _to_cugraph_undirected_with_multiplicity(self, kind=kind)
+        if alg == 'pagerank' and self._edge_weight is None:
+            if directed:
+                G = _to_cugraph_directed_with_multiplicity(self, kind=kind)
+            else:
+                G = _to_cugraph_undirected_with_multiplicity(self, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)
 

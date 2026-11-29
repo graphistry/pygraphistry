@@ -536,6 +536,61 @@ class Test_cugraph_compute(NoAuthTestCase):
             rtol=1e-5,
         )
 
+    def test_directed_pagerank_uses_ordered_parallel_edge_multiplicity(self):
+        import cugraph
+        import cudf
+
+        edges = cudf.DataFrame({"s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"]})
+        nodes = cudf.DataFrame({"n": ["a", "b", "c"]})
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+        actual = compute_cugraph(graph, "pagerank", directed=True)
+        actual_scores = actual._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+
+        counted_edges = cudf.DataFrame({
+            "s": ["a", "b", "c"], "d": ["b", "a", "b"], "multiplicity": [2, 1, 1],
+        })
+        expected_graph = cugraph.Graph(directed=True)
+        expected_graph.from_cudf_edgelist(
+            counted_edges, source="s", destination="d", edge_attr="multiplicity"
+        )
+        expected = cugraph.pagerank(expected_graph)
+        expected_scores = expected.set_index("vertex")["pagerank"].to_pandas().sort_index()
+
+        pd.testing.assert_series_equal(
+            actual_scores,
+            expected_scores,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-7,
+            rtol=1e-7,
+        )
+        simple_scores = cugraph.pagerank(graph.to_cugraph(directed=True))
+        simple_scores = simple_scores.set_index("vertex")["pagerank"].to_pandas().sort_index()
+        assert not actual_scores.round(6).equals(simple_scores.round(6))
+
+    def test_dask_cudf_directed_pagerank_aggregates_multiplicity(self):
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        edges = dask_cudf.from_cudf(cudf.DataFrame({
+            "s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"],
+        }), npartitions=2)
+        nodes = dask_cudf.from_cudf(cudf.DataFrame({"n": ["a", "b", "c"]}), npartitions=2)
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+        actual = compute_cugraph(graph, "pagerank", directed=True)
+        scores = actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+        expected = pd.Series({"a": 0.4635135135135135, "b": 0.48648648648648646, "c": 0.05}).sort_index()
+        pd.testing.assert_series_equal(
+            scores,
+            expected,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
     def test_directed_and_explicit_weight_pagerank_keep_existing_graph(self):
         import cugraph
         import cudf
@@ -546,9 +601,7 @@ class Test_cugraph_compute(NoAuthTestCase):
             "w": [1.0, 3.0, 2.0, 4.0],
         })
         g = graphistry.edges(edges, "s", "d").bind(edge_weight="w").materialize_nodes()
-        unweighted = graphistry.edges(edges[["s", "d"]], "s", "d").materialize_nodes()
-
-        for graph, directed in ((unweighted, True), (g, True), (g, False)):
+        for graph, directed in ((g, True), (g, False)):
             actual = compute_cugraph(graph, "pagerank", directed=directed)
             expected = cugraph.pagerank(graph.to_cugraph(directed=directed))
             actual_scores = actual._nodes.set_index(actual._node)["pagerank"].to_pandas().sort_index()
