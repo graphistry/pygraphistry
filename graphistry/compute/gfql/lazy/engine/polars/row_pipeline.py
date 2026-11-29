@@ -1901,7 +1901,8 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
 # etc. return None → caller declines (NIE).
 def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str,
               schema: Optional[Mapping[str, "pl.DataType"]] = None,
-              is_all_null: Optional[Callable[[str], bool]] = None) -> Optional[pl.Expr]:
+              is_all_null: Optional[Callable[[str], bool]] = None,
+              gpu: bool = False) -> Optional[pl.Expr]:
     import polars as pl
     func = func.lower()
     if func == "count" and (expr is None or expr == "*"):
@@ -1941,6 +1942,8 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
             # and pandas already did (an all-None pandas object column arrives here typed
             # `String`). Both would otherwise raise -- `sum`/`mean` are unsupported on `str`.
             if is_all_null is not None and is_all_null(expr):
+                if gpu and numeric_agg_all_null_value(func) is None:
+                    return pl.lit(None, dtype=pl.Float64).alias(alias)
                 return polars_all_null_agg_literal(func, alias)
             # Raise, don't return None: None is an NIE-decline that falls back to the pandas
             # kernel, which would then ANSWER the same wrong-typed query.
@@ -2095,6 +2098,15 @@ def group_by_polars(
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
 
+    if active_target() == ExecutionTarget.GPU:
+        categorical_columns = [
+            name for name, dtype in table.schema.items()
+            if _dtype_is_stringlike(dtype) and dtype != pl.String
+        ]
+        if categorical_columns:
+            table = table.with_columns(
+                [pl.col(name).cast(pl.String).alias(name) for name in categorical_columns]
+            )
     if any(dtype == pl.Null for dtype in table.schema.values()):
         # GPU scans cannot ingest Null storage. Its schema proves every value is null;
         # allocate typed input buffers without evaluating an aggregate or mutating g.
@@ -2147,7 +2159,10 @@ def group_by_polars(
             return table.height > 0 and null_count == table.height
 
         try:
-            lowered = _agg_expr(func, expr, list(operand_schema), alias, operand_schema, _is_all_null)
+            lowered = _agg_expr(
+                func, expr, list(operand_schema), alias, operand_schema, _is_all_null,
+                gpu=active_target() == ExecutionTarget.GPU,
+            )
         except NotImplementedError as exc:
             _group_by_decline(exc)
             return None
