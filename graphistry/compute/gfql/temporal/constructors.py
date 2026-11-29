@@ -21,7 +21,6 @@ except Exception:
     _dateutil_gettz = None
 
 try:
-    _pytz_timezone: Optional[Callable[[str], py_tzinfo]]
     from pytz import timezone as _pytz_timezone  # type: ignore[import-untyped]
 except Exception:
     _pytz_timezone = None
