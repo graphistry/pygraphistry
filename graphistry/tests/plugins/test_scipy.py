@@ -101,6 +101,16 @@ def test_compute_scipy_prepares_graph_once(monkeypatch):
     assert len(calls) == 1
 
 
+def test_scipy_rejects_negative_raw_weights_before_duplicate_aggregation():
+    pytest.importorskip("scipy")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        graph.compute_scipy(weights=[-1.0, 1.0, 1.0])
+
+
 def test_scipy_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
     pytest.importorskip("scipy")
     pytest.importorskip("igraph")

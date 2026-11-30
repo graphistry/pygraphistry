@@ -7,7 +7,7 @@ import pandas as pd
 
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_dense_graph_input, to_csr
+from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_dense_graph_input, to_csr, validate_pagerank_weights
 
 if TYPE_CHECKING:
     from scipy.sparse import csr_matrix
@@ -33,6 +33,7 @@ def _to_scipy_with_data(
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="SciPy")
+    validate_pagerank_weights(data.weight_values)
     pairs = data.pairs
     values = data.weight_values
     if not directed:

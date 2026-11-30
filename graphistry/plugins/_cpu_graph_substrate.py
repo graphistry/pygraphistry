@@ -40,6 +40,15 @@ def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
         )
 
 
+def validate_pagerank_weights(weights: Optional[np.ndarray]) -> None:
+    """Validate raw PageRank edge weights before sparse duplicate aggregation."""
+    if weights is None:
+        return
+    values = np.asarray(weights, dtype=np.float64)
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError("PageRank weights must be finite and non-negative")
+
+
 def dense_endpoint_ids(
     node_series: "SeriesT",
     endpoint_series: "SeriesT",
