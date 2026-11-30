@@ -500,6 +500,7 @@ For security and stability, Call operations are restricted to a predefined safel
 - GraphBLAS `complement` and `reverse` return graph transforms and preserve the bound node table; both reject weights and `out_col`.
 - `compute_igraph`: Run CPU algorithms
 - `compute_scipy`: Run sparse CPU graph algorithms from `scipy.sparse.csgraph` and sparse iterative centralities
+- `compute_networkit`: Run CPU PageRank, betweenness, Louvain, and triangle algorithms
 - `get_topological_levels`: Analyze DAG structure
 
 #### Local Cypher algorithm procedures
@@ -508,6 +509,8 @@ For security and stability, Call operations are restricted to a predefined safel
 - Pass `out_col` and `directed` in the procedure map. Put PageRank options such as `damping` under `params`.
 - `CALL graphistry.graphblas.<alg>()` returns the algorithm's row result. Node-score and metric outputs use the node result family; graph transforms require `.write()`.
 - Add `.write()` to preserve graph-shaped outputs. PageRank options and algorithm-specific options are nested under `params`.
+- `CALL graphistry.networkit.pagerank()`, `.betweenness()`, `.louvain()`, and `.triangles()` return node rows.
+- Add `.write()` to preserve the enriched graph. Algorithm options are nested under `params`.
 
 **Filtering & Transformation**
 - `filter_nodes_by_dict`, `filter_edges_by_dict`: Filter by attributes
