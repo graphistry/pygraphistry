@@ -568,7 +568,7 @@ def to_cugraph_pagerank_graph(
     self: Plottable,
     directed: bool = True,
     kind: CuGraphKind = 'Graph',
-) -> Any:
+) -> 'cugraph.Graph':
     """Build PageRank arcs with the same multiplicity and symmetry as CPU CSR."""
     import cudf
     import cugraph
@@ -794,7 +794,7 @@ def compute_cugraph_core(
             out = getattr(cugraph, alg)(G, **params)
         if isinstance(out, tuple):
             out = out[0]
-        if G.is_multi_gpu() and hasattr(out, 'compute'):
+        if G.is_multi_gpu():
             out = out.compute()
         if G.is_multi_gpu() and self._nodes is None:
             import cudf
