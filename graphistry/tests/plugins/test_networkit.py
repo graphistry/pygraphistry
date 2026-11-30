@@ -179,3 +179,18 @@ def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
     )
     assert sampled._nodes is not None
     assert np.isfinite(sampled._nodes["betweenness"].to_numpy()).all()
+
+
+def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    edges = pd.DataFrame({
+        "src": ["a", "a", "b", "b", "c", "a"],
+        "dst": ["b", "b", "a", "c", "b", "c"],
+    })
+    import graphistry
+
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
