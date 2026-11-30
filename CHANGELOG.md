@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL `size()` and `sign()` over `OPTIONAL MATCH` on pandas** (#2468): preserves nullable `Int64` dtype instead of coercing integer results to `float64` when `OPTIONAL MATCH` introduces missing rows.
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs
