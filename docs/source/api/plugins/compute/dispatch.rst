@@ -48,7 +48,7 @@ igraph. Set ``backend`` to a supported name to choose directly.
      - Convergence tolerance where supported.
    * - ``weights``
      - ``None``
-     - Edge-weight column or sequence.
+     - Edge-weight column or sequence where supported. cuGraph requires an edge column.
    * - ``params``
      - ``None``
      - Backend-specific options. Values override matching common options.
