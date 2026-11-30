@@ -274,7 +274,13 @@ def test_networkit_gfql_schema_declares_output_column_and_integer_types():
 
 def test_plottable_networkit_signature_exposes_algorithm_options():
     from graphistry.Plottable import Plottable
+    from graphistry.plugins.networkit import compute_networkit
 
-    params = inspect.signature(Plottable.compute_networkit).parameters
+    protocol_signature = inspect.signature(Plottable.compute_networkit)
+    runtime_signature = inspect.signature(compute_networkit)
+    assert list(protocol_signature.parameters) == list(runtime_signature.parameters)
+    for name in protocol_signature.parameters:
+        assert protocol_signature.parameters[name].default == runtime_signature.parameters[name].default
+    params = protocol_signature.parameters
     assert {"damping", "tol", "max_iter", "k", "normalized", "params"}.issubset(params)
     assert params["directed"].default is None
