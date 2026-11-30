@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from importlib.util import find_spec
+import importlib
+import logging
 from typing import Mapping, Optional, Sequence, Union
 
 import numpy as np
@@ -16,6 +17,7 @@ CPU_BACKEND_ORDER = ("graphblas", "scipy", "networkit", "igraph")
 SUPPORTED_BACKENDS = ("auto", "cugraph", "graphblas", "scipy", "networkit", "igraph")
 DEFAULT_PAGERANK_MAX_ITER = 100
 DEFAULT_PAGERANK_TOL = 1e-6
+logger = logging.getLogger(__name__)
 
 
 def _available_backends() -> tuple[str, ...]:
@@ -26,7 +28,16 @@ def _available_backends() -> tuple[str, ...]:
         "networkit": "networkit",
         "igraph": "igraph",
     }
-    return tuple(backend for backend, module in modules.items() if find_spec(module) is not None)
+    available = []
+    for backend, module in modules.items():
+        try:
+            importlib.import_module(module)
+        except Exception:
+            # Optional packages can be discoverable while failing to import (for
+            # example, a broken GraphBLAS binary). Auto may skip that backend.
+            continue
+        available.append(backend)
+    return tuple(available)
 
 
 def _select_backend(engine: Engine, backend: str, available: Sequence[str]) -> str:
@@ -69,6 +80,21 @@ def compute_pagerank(
     options.setdefault("max_iter", max_iter)
     if weights is not None:
         options.setdefault("weights", weights)
+
+    if not isinstance(directed, bool):
+        raise ValueError("directed must be a bool")
+    output_column = "pagerank" if out_col is None else out_col
+    if output_column == self._node:
+        raise ValueError(f"PageRank output column {output_column!r} cannot overwrite the node ID column")
+    for name in ("damping", "tol"):
+        value = options[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a number, not bool")
+    if isinstance(options["max_iter"], bool) or not isinstance(options["max_iter"], int):
+        raise ValueError("max_iter must be an integer, not bool")
+
+    if backend == "auto":
+        logger.info("PageRank auto dispatch selected backend=%s engine=%s", selected, concrete_engine.value)
 
     if selected == "cugraph":
         cugraph_target = self

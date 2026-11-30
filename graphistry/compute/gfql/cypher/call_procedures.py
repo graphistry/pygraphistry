@@ -742,7 +742,7 @@ def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, 
         output.output_name: rows_df[output.source_name]
         for output in outputs
     }
-    return cast(DataFrameT, rows_df.assign(**projected)[[output.output_name for output in outputs]])
+    return cast(DataFrameT, assign_columns(rows_df, projected)[[output.output_name for output in outputs]])
 
 
 def _degree_rows(base_graph: Plottable) -> DataFrameT:
@@ -759,7 +759,12 @@ def _degree_rows(base_graph: Plottable) -> DataFrameT:
 
 
 
-def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
+def _execute_backend_call(
+    base_graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    *,
+    engine: Union[EngineAbstract, str] = EngineAbstract.AUTO,
+) -> Plottable:
     if compiled_call.backend == "degree":
         return _materialized_graph(base_graph).get_degrees()
 
@@ -908,7 +913,7 @@ def execute_cypher_call(
             policy=policy, context=context,
         )
     if compiled_call.result_kind == "graph":
-        result_graph = _execute_backend_call(base_graph, compiled_call)
+        result_graph = _execute_backend_call(base_graph, compiled_call, engine=engine)
         definition = _definition_from_compiled_call(compiled_call)
         effect = schema_effect_for_procedure_output(
             backend=compiled_call.backend,
@@ -928,7 +933,7 @@ def execute_cypher_call(
         else:
             default_rows = _networkx_node_rows(base_graph, compiled_call)
     else:
-        computed = _execute_backend_call(base_graph, compiled_call)
+        computed = _execute_backend_call(base_graph, compiled_call, engine=engine)
         value_columns = _normalized_value_columns(
             _definition_from_compiled_call(compiled_call),
             compiled_call.call_params,
