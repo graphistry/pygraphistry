@@ -1034,7 +1034,7 @@ class GraphistryClient(AuthManagerProtocol):
         from . import hyper
 
         return hyper.Hypergraph().hypergraph(
-            PyGraphistry,
+            self,
             raw_events,
             entity_types=entity_types,
             opts=opts,
@@ -2099,6 +2099,7 @@ class GraphistryClient(AuthManagerProtocol):
         new_client = GraphistryClient()
         if inherit:
             new_client.session = self.session.copy()
+            new_client._config = new_client.session.as_proxy()
         return new_client
 
     def set_client_for(self, plotter: Plotter) -> Plotter:
