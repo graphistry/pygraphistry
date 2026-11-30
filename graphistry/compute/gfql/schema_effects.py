@@ -201,6 +201,14 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             adds_node_properties={str(params.get("out_col", "pagerank")): _FLOAT64},
             confidence="declared",
         )
+    if function == "compute_graphblas":
+        algorithm = params.get("alg")
+        if not isinstance(algorithm, str):
+            return None
+        return SchemaEffect(
+            adds_node_properties={str(params.get("out_col", algorithm)): _FLOAT64},
+            confidence="declared",
+        )
     return None
 
 
