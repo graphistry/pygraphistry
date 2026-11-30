@@ -162,6 +162,148 @@ def test_hash_stability():
     assert _hash_full_table(arr) == _hash_full_table(arr)
 
 
+@pytest.mark.parametrize(
+    "values",
+    [
+        pa.array([1, 2, 1, 3, 1]),
+        pa.array(["a", "b", "a", "c", "a"]),
+        pa.array([[1], [2], [1], [3], [1]]),
+        pa.array([{"v": 1}, {"v": 2}, {"v": 1}, {"v": 3}, {"v": 1}]),
+        pa.array(["a", None, "a", "c", "a"]),
+        pa.array(["a", "b", "a", "c", "a"]).dictionary_encode(),
+    ],
+)
+def test_slice_hash_tracks_logical_view_and_upload_does_not_mis_hit(afu, values):
+    base = pa.table({"x": values})
+    first = base.slice(0, 3)
+    second = base.slice(2, 3)
+
+    assert _hash_full_table(first) != _hash_full_table(second)
+
+    first_id, _ = afu.create_and_post_file(first)
+    second_id, _ = afu.create_and_post_file(second)
+
+    assert first_id != second_id
+    assert afu.create_file.call_count == 2
+    assert afu.post_arrow.call_count == 2
+
+
+def test_cache_hit_returns_independent_response_copy(afu):
+    arr = pa.table({"x": [1, 2]})
+    afu.post_arrow.return_value = {"data": {"items": [1, 2]}}
+
+    first = afu.create_and_post_file(arr)
+    first[1]["data"]["items"].append(3)
+    second = afu.create_and_post_file(arr)
+
+    assert second == (first[0], {"data": {"items": [1, 2]}})
+    assert second[1] is not first[1]
+    assert second[1]["data"] is not first[1]["data"]
+    assert afu.create_file.call_count == 1
+    assert afu.post_arrow.call_count == 1
+
+
+def test_different_chunking_does_not_hide_different_content(afu):
+    first = pa.table({
+        "x": pa.chunked_array([pa.array([1, 2]), pa.array([3, 4])]),
+    })
+    second = pa.table({
+        "x": pa.chunked_array([pa.array([1, 2]), pa.array([9, 4])]),
+    })
+
+    assert _hash_metadata(first) == _hash_metadata(second)
+    assert _hash_full_table(first) != _hash_full_table(second)
+    assert afu.create_and_post_file(first)[0] != afu.create_and_post_file(second)[0]
+
+
+def test_equal_logical_tables_with_same_chunking_hit(afu):
+    first = pa.table({
+        "x": pa.chunked_array([pa.array([1, 2]), pa.array([3, 4])]),
+    })
+    second = pa.table({
+        "x": pa.chunked_array([pa.array([1, 2]), pa.array([3, 4])]),
+    })
+
+    assert _hash_full_table(first) == _hash_full_table(second)
+    assert afu.create_and_post_file(first) == afu.create_and_post_file(second)
+    assert afu.create_file.call_count == 1
+
+
+def test_dictionary_hash_includes_dictionary_values(afu):
+    first_values = pa.DictionaryArray.from_arrays(
+        pa.array([0, 1, 0], type=pa.int8()), pa.array(["a", "b"])
+    )
+    second_values = pa.DictionaryArray.from_arrays(
+        pa.array([0, 1, 0], type=pa.int8()), pa.array(["a", "c"])
+    )
+    first = pa.table({"x": first_values})
+    second = pa.table({"x": second_values})
+
+    assert _hash_metadata(first) == _hash_metadata(second)
+    assert _hash_full_table(first) != _hash_full_table(second)
+    assert afu.create_and_post_file(first)[0] != afu.create_and_post_file(second)[0]
+
+
+def test_nested_child_slices_do_not_mis_hit(afu):
+    values = pa.array([1, 2, 1, 3, 1])
+    pairs = [
+        (
+            pa.StructArray.from_arrays([values.slice(0, 3)], ["x"]),
+            pa.StructArray.from_arrays([values.slice(2, 3)], ["x"]),
+        ),
+        (
+            pa.ListArray.from_arrays(pa.array([0, 1, 3]), values.slice(0, 3)),
+            pa.ListArray.from_arrays(pa.array([0, 1, 3]), values.slice(2, 3)),
+        ),
+        (
+            pa.DictionaryArray.from_arrays(pa.array([0, 1, 0]), values.slice(0, 3)),
+            pa.DictionaryArray.from_arrays(pa.array([0, 1, 0]), values.slice(2, 3)),
+        ),
+    ]
+
+    for left, right in pairs:
+        first, second = pa.table({"x": left}), pa.table({"x": right})
+        assert _hash_full_table(first) != _hash_full_table(second)
+        assert afu.create_and_post_file(first)[0] != afu.create_and_post_file(second)[0]
+        with _CACHE_LOCK:
+            _CACHE.clear()
+
+
+class _Int64Extension(pa.ExtensionType):
+    def __init__(self):
+        super().__init__(pa.int64(), "graphistry.test.int64")
+
+    def __arrow_ext_serialize__(self):
+        return b""
+
+    @classmethod
+    def __arrow_ext_deserialize__(cls, storage_type, serialized):
+        return cls()
+
+
+def test_ipc_hash_covers_extension_large_string_and_fixed_size_list(afu):
+    values = pa.array([1, 2, 1, 3, 1, 2, 1, 3, 1, 2])
+    extension = _Int64Extension()
+    ext_values = pa.ExtensionArray.from_storage(extension, values)
+    large_strings = pa.array(
+        ["a", "b", "a", "c", "a"], type=pa.large_string()
+    )
+    fixed_left = pa.FixedSizeListArray.from_arrays(values.slice(0, 8), list_size=2)
+    fixed_right = pa.FixedSizeListArray.from_arrays(values.slice(2, 8), list_size=2)
+    pairs = [
+        (ext_values.slice(0, 3), ext_values.slice(2, 3)),
+        (large_strings.slice(0, 3), large_strings.slice(2, 3)),
+        (fixed_left, fixed_right),
+    ]
+
+    for left, right in pairs:
+        first, second = pa.table({"x": left}), pa.table({"x": right})
+        assert _hash_full_table(first) != _hash_full_table(second)
+        assert afu.create_and_post_file(first)[0] != afu.create_and_post_file(second)[0]
+        with _CACHE_LOCK:
+            _CACHE.clear()
+
+
 def test_same_principal_hits_across_new_token_and_registration():
     arr = pa.Table.from_pandas(pd.DataFrame({"x": [1, 2]}))
     first = _afu_for_scope(_jwt(user_id=7))

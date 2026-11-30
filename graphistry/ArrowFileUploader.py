@@ -1,4 +1,4 @@
-import sys, threading, hashlib, base64, json
+import sys, threading, hashlib, base64, json, copy
 from collections import OrderedDict
 from typing import Any, Optional, Tuple, Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -97,11 +97,11 @@ class ArrowFileUploader():
     """
         Implement file API with focus on Arrow support
 
-        Memoization in this class is based on reference equality, while plotter is based on hash.
-        That means the plotter resolves different-identity value matches, so by the time ArrowFileUploader compares,
-        identities are unified for faster reference-based checks.
+        Upload reuse is content-based and held in a bounded process-wide cache scoped
+        to server, organization, and the authenticated principal. Each hit returns a
+        copy of the cached response.
 
-        Example: Upload files with per-session memoization
+        Example: Upload files with scoped content reuse
             uploader : ArrowUploader
             arr : pa.Table
             afu = ArrowFileUploader(uploader)
@@ -109,7 +109,7 @@ class ArrowFileUploader():
             file1_id = afu.create_and_post_file(arr)[0]
             file2_id = afu.create_and_post_file(arr)[0]
 
-            assert file1_id == file2_id # memoizes by default (memory-safe: weak refs)
+            assert file1_id == file2_id # memoizes by default for equal table contents
 
         Example: Explicitly create a file and upload data for it
             uploader : ArrowUploader
@@ -239,7 +239,7 @@ class ArrowFileUploader():
                         bucket.move_to_end(full_hash)
                         _CACHE.move_to_end(cache_prefix)
                         logger.debug("Memoisation hit (md=%s, full=%s)", cache_prefix[-1], full_hash)
-                        return cached
+                        return cached[0], copy.deepcopy(cached[1])
 
         # Fresh upload
         if file_id is None:
@@ -257,7 +257,7 @@ class ArrowFileUploader():
                 if bucket is None:
                     bucket = OrderedDict()
                     _CACHE[cache_prefix] = bucket
-                bucket[full_hash] = (file_id, resp)
+                bucket[full_hash] = (file_id, copy.deepcopy(resp))
                 bucket.move_to_end(full_hash)
                 _CACHE.move_to_end(cache_prefix)
                 while sum(len(items) for items in _CACHE.values()) > _MAX_CACHE_ENTRIES:
@@ -311,20 +311,36 @@ def _hash_metadata(table: pa.Table, max_cols: int = _MAX_SAMPLE_COLS) -> int:
     return int.from_bytes(digest.digest()[:8], "big", signed=False)
 
 
+class _DigestSink:
+    """File-like sink that hashes IPC output without retaining serialized bytes."""
+
+    def __init__(self) -> None:
+        self.digest = hashlib.sha256()
+        self.bytes_written = 0
+        self.closed = False
+
+    def write(self, data: bytes) -> int:
+        self.digest.update(data)
+        self.bytes_written += len(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def tell(self) -> int:
+        return self.bytes_written
+
+    def writable(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def _hash_full_table(table: pa.Table) -> int:
-    """
-    Precise 64-bit digest of the *entire* table.
-    """
-    digest = hashlib.sha256()
-
-    # schema (captures types, nullability, field names, etc.)
-    digest.update(str(table.schema).encode())
-
-    # stream all buffers
-    for column in table.columns:
-        for chunk in column.chunks:
-            for buf in chunk.buffers():
-                if buf:
-                    digest.update(buf)  # buffer protocol, zero‑copy
-
-    return int.from_bytes(digest.digest()[:8], "big", signed=False)
+    """Precise 64-bit digest of the table's logical Arrow IPC stream."""
+    sink = _DigestSink()
+    with pa.PythonFile(sink, mode="w") as output:
+        with pa_ipc.new_stream(output, table.schema) as writer:
+            writer.write_table(table)
+    return int.from_bytes(sink.digest.digest()[:8], "big", signed=False)
