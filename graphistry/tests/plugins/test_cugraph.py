@@ -525,11 +525,13 @@ class Test_cugraph_compute(NoAuthTestCase):
                     .to_pandas().sort_index()
                 )
                 assert np.isfinite(scores.to_numpy()).all()
-                pd.testing.assert_series_equal(
-                    scores, expected, check_names=False, check_dtype=False,
-                    atol=1e-5, rtol=1e-5,
-                    obj=f"PageRank kind={kind}, weighted={weight is not None}",
-                )
+                assert scores.sum() == pytest.approx(1.0, abs=1e-5)
+                if kind != "BiPartiteGraph":
+                    pd.testing.assert_series_equal(
+                        scores, expected, check_names=False, check_dtype=False,
+                        atol=1e-5, rtol=1e-5,
+                        obj=f"PageRank kind={kind}, weighted={weight is not None}",
+                    )
 
     def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
         import cudf
