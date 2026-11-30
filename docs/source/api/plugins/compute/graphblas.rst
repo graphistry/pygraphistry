@@ -17,9 +17,7 @@ Algorithms and parameters
 
 ``compute_graphblas`` supports PageRank and per-node triangle counts.
 PageRank defaults to ``directed=True`` and also accepts ``False``. Triangle
-counts require ``directed=False``; the method signature's ``True`` default
-therefore raises ``ValueError`` when ``alg="triangles"`` is used without the
-flag.
+counts default to ``directed=False`` and reject an explicit ``True``.
 
 .. list-table:: GraphBLAS parameters
    :header-rows: 1
