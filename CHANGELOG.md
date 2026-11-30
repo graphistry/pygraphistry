@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Unify community Discord invite links**: standardize the remaining Discord invite links (`CONTRIBUTING.md`, `.agents/skills/contribute/SKILL.md`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/workflows/pr-hygiene.yml`) and replace the legacy Slack link in `setup.py` `project_urls` with `https://discord.gg/JAnyW3JqCD`.
+
 - **PR-description and review-verification evidence guidance**: update `.agents/skills/{contribute,review,plan,hybrid-agent-worker,hybrid-agent-planner}/SKILL.md`, `.github/pull_request_template.md`, and `CONTRIBUTING.md` so PR descriptions (especially agent-generated ones) record exact test commands/red-first proof, cross-engine/cross-platform matrices, `tck-gfql` xfail-flip and missing-case checks, and performance assessments, and reviews explicitly state what the reviewer independently tested or audited.
 
 - **GFQL PR query-example guideline**: require a short concrete query example of the impacted shape in both the PR description and `CHANGELOG.md` for GFQL query changes across `.agents/skills/contribute/SKILL.md`, `.agents/skills/review/SKILL.md`, `.github/pull_request_template.md`, and `CONTRIBUTING.md`.
