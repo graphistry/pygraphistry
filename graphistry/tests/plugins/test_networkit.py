@@ -1,6 +1,7 @@
 """Tests for the optional upstream NetworKit graph plugin."""
 
 import builtins
+import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -194,3 +195,10 @@ def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_recipro
     actual = graph.compute_networkit("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
     expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
+
+
+def test_plottable_networkit_signature_exposes_algorithm_options():
+    from graphistry.Plottable import Plottable
+
+    params = inspect.signature(Plottable.compute_networkit).parameters
+    assert {"damping", "tol", "max_iter", "k", "normalized", "params"}.issubset(params)
