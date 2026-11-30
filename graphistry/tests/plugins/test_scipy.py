@@ -1,6 +1,7 @@
 """Tests for the optional SciPy graph plugin."""
 
 import builtins
+import inspect
 import os
 
 import pandas as pd
@@ -40,6 +41,12 @@ def test_compute_scipy_reports_missing_optional_dependency(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", no_scipy)
     with pytest.raises(ImportError, match="requires SciPy"):
         graph.compute_scipy()
+
+
+def test_plottable_scipy_signature_exposes_params():
+    from graphistry.Plottable import Plottable
+
+    assert "params" in inspect.signature(Plottable.compute_scipy).parameters
 
 
 def test_scipy_pagerank_cypher_call_and_write():

@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple, Union, Protocol, overload
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, Protocol, overload
 from typing_extensions import Literal, runtime_checkable
 import pandas as pd
 
@@ -734,7 +734,8 @@ class Plottable(Protocol):
         self, alg: str = 'pagerank', out_col: Optional[str] = None,
         directed: bool = True, damping: float = 0.85, max_iter: int = 100,
         tol: float = 1e-6,
-        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
+        params: Optional[Mapping[str, Union[str, int, float, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None
     ) -> 'Plottable':
         ...
 
