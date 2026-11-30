@@ -174,10 +174,10 @@ def _seeded_typed_return_dst_polars(
         from graphistry.Engine import Engine
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         candidates = property_candidate_frame(g, "edges", edges_df, e1.edge_match, Engine.POLARS)
-        edges = candidates.filter(is_in_ids(pl.col(from_col), from_ids, candidates.schema[from_col]))
+        edges = candidates.filter(is_in_ids(pl.col(from_col), from_ids))
         edges = filter_by_dict_polars(edges, e1.edge_match)
         dst_ids = edges.get_column(to_col).drop_nulls().unique()
-        dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids, nodes_df.schema[node]))
+        dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids))
     assert edges is not None and dstn is not None  # both branches above assign
     if direction == "forward":
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
@@ -191,7 +191,7 @@ def _seeded_typed_return_dst_polars(
     # A sole destination was selected from the sole surviving edge.
     if not (edges.height == 1 and dstn.height == 1):
         keep_ids = dstn.get_column(node).drop_nulls()
-        edges = edges.filter(is_in_ids(pl.col(to_col), keep_ids, edges.schema[to_col]))
+        edges = edges.filter(is_in_ids(pl.col(to_col), keep_ids))
     if dstn.height > 1:
         dstn = dstn.unique(subset=[node], maintain_order=True)
     return dstn, edges, seed_nodes, kernel_admits
@@ -241,14 +241,14 @@ def _try_seeded_chain_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         nid, xp, engine = nid_ctx
         result_nodes = _index_node_rows(nid, endpoint_ids, xp, engine, nodes, preserve_input_order=True)
     if result_nodes is None:
-        result_nodes = nodes.filter(is_in_ids(pl.col(node), endpoint_ids, nodes.schema[node]))
+        result_nodes = nodes.filter(is_in_ids(pl.col(node), endpoint_ids))
         if result_nodes.get_column(node).n_unique() != result_nodes.height:
             return None
     if not isinstance(result_nodes, pl.DataFrame):
         return None
     from_col, to_col = (src, dst) if e1.direction == "forward" else (dst, src)
     flags = [
-        is_in_ids(pl.col(node), kept_edges.get_column(endpoint), nodes.schema[node]).fill_null(False).alias(name)
+        is_in_ids(pl.col(node), kept_edges.get_column(endpoint)).fill_null(False).alias(name)
         for name, endpoint in ((n0._name, from_col), (n2._name, to_col)) if name is not None
     ]
     if flags:

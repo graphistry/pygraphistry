@@ -234,7 +234,7 @@ def test_chain_dtype_mismatched_endpoints_no_crash(edges, chain_cypher):
     "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",
 ])
 def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
-    """The native semi/anti apply membership compares numeric ids by exact value."""
+    """EXISTS/NOT EXISTS preserve exact results with mixed numeric endpoint dtypes."""
     nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64)})
     edges = pl.DataFrame({
         "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
@@ -244,7 +244,7 @@ def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
 
 
 def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
-    """The seeded typed-hop fast path uses exact numeric equality at both boundaries."""
+    """Mixed endpoint dtypes decline the seeded fast path and preserve general-path parity."""
     nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
     edges = pl.DataFrame({
         "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
