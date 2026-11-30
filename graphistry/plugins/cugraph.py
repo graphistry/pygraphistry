@@ -507,6 +507,7 @@ def to_cugraph_simple_graph(
             raise ValueError(
                 "distributed cuGraph isolated nodes require multiplicity='weight'"
             )
+        import dask.dataframe as dd
         import dask_cudf
 
         nodes = self._nodes[[self._node]]
@@ -514,8 +515,8 @@ def to_cugraph_simple_graph(
             nodes = nodes.compute()
         elif isinstance(nodes, pd.DataFrame):
             nodes = cudf.from_pandas(nodes)
-        endpoints = dask_cudf.concat(
-            [edges[source], edges[destination]], ignore_index=True
+        endpoints = dd.concat(
+            [edges[source], edges[destination]], interleave_partitions=True
         ).drop_duplicates().compute()
         isolated = nodes[~nodes[self._node].isin(endpoints)]
         if len(isolated):
@@ -524,7 +525,7 @@ def to_cugraph_simple_graph(
                 destination: isolated[self._node],
                 weight: 0,
             })
-            pairs = dask_cudf.concat(
+            pairs = dd.concat(
                 [pairs, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
                 interleave_partitions=True,
             )
