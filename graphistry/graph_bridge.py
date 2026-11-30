@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import Enum
 import functools
 import inspect
-from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple, TypeVar, cast
+from typing import TYPE_CHECKING, Callable, Dict, Optional, Sequence, Tuple, TypeVar, cast
 from typing_extensions import TypeGuard
 
 from graphistry.Engine import Engine, EngineAbstract, graph_frames_to_engine, is_polars_df
@@ -19,6 +19,12 @@ if TYPE_CHECKING:
     from graphistry.compute.typing import PolarsFrame
 
 _AnalyticT = TypeVar("_AnalyticT", bound=Callable[..., object])
+_NativeMethod = Tuple[bool, Tuple[Engine, ...], Callable[..., object]]
+_NATIVE_POLARS_METHODS: Dict[str, _NativeMethod] = {}
+
+
+def _native_method_key(name: str) -> str:
+    return name
 
 
 def _is_plottable_result(value: object) -> TypeGuard["Plottable"]:
@@ -147,18 +153,16 @@ def bridge_polars_graph(
                 )
             return result
 
-        wrapper.__dict__["_native_polars"] = native_polars
-        wrapper.__dict__["_native_polars_engines"] = native_engines
+        _NATIVE_POLARS_METHODS[_native_method_key(fn.__name__)] = (
+            native_polars,
+            native_engines,
+            wrapper,
+        )
         return cast(_AnalyticT, wrapper)  # hygiene-ok: explicit-cast -- functools.wraps preserves the analytic signature at runtime
 
     return decorate
 
 
-def is_native_polars_method(g: "Plottable", function: str) -> bool:
-    """Return whether a bridged Plottable method declares native Polars support."""
-    return bool(getattr(getattr(g, function, None), "_native_polars", False))
-
-
-def get_native_polars_engines(g: "Plottable", function: str) -> Tuple[Engine, ...]:
-    """Return the execution targets explicitly supported by a native Polars method."""
-    return tuple(getattr(getattr(g, function, None), "_native_polars_engines", ()))
+def get_native_polars_method(function: str) -> Optional[_NativeMethod]:
+    """Return the declared Polars capability and wrapper for a Plottable method."""
+    return _NATIVE_POLARS_METHODS.get(_native_method_key(function))
