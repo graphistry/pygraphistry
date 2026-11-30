@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
 from typing_extensions import Literal
 from enum import Enum
 
@@ -321,9 +321,13 @@ def series_to_numpy(
     return np.asarray(series)
 
 
-def is_dask_cudf_df(df: object) -> bool:
+FrameT = TypeVar("FrameT")
+
+
+def is_dask_cudf_df(df: FrameT) -> bool:
     """Identify a dask-cuDF frame without importing its optional package."""
-    return 'dask_cudf' in str(type(df).__module__)
+    module = getmodule(type(df))
+    return module is not None and module.__name__.startswith('dask_cudf')
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":

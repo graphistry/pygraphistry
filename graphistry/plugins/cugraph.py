@@ -460,7 +460,7 @@ def to_cugraph_simple_graph(
     import cudf
     import cugraph
 
-    if check_inputs and kind != 'Graph':
+    if kind != 'Graph':
         raise ValueError('Simple graph conversion requires kind="Graph"')
     if check_inputs and multiplicity not in ('weight', 'drop'):
         raise ValueError('multiplicity must be "weight" or "drop"')
@@ -498,8 +498,7 @@ def to_cugraph_simple_graph(
             weight: pairs[weight].where(pairs[source] != pairs[destination], 1),
         })
 
-    graph_cls = getattr(cugraph, kind)
-    G = graph_cls(directed=directed)
+    G = cugraph.Graph(directed=directed)
     G.from_cudf_edgelist(
         pairs,
         source=source,

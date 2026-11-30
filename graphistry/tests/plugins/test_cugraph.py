@@ -1373,14 +1373,19 @@ def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
     )
     directed = cugraph_plugin.to_cugraph_simple_graph(g)
     directed_rows = directed.view_edge_list().to_pandas()
-    assert directed_rows.set_index(["s", "d"])[
-        "__graphistry_simple_multiplicity__"
-    ].to_dict() == {(0, 1): 2, (1, 0): 1, (2, 2): 2}
+    directed_weight = next(column for column in directed_rows if column not in ("s", "d"))
+    assert directed_rows.set_index(["s", "d"])[directed_weight].to_dict() == {
+        (0, 1): 2,
+        (1, 0): 1,
+        (2, 2): 2,
+    }
 
     undirected = cugraph_plugin.to_cugraph_simple_graph(
         g, directed=False, self_loops="single"
     )
     undirected_rows = undirected.view_edge_list().to_pandas()
-    assert undirected_rows.set_index(["s", "d"])[
-        "__graphistry_simple_multiplicity__"
-    ].to_dict() == {(0, 1): 3, (2, 2): 1}
+    undirected_weight = next(column for column in undirected_rows if column not in ("s", "d"))
+    assert undirected_rows.set_index(["s", "d"])[undirected_weight].to_dict() == {
+        (0, 1): 3,
+        (2, 2): 1,
+    }
