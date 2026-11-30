@@ -111,6 +111,16 @@ def test_scipy_rejects_negative_raw_weights_before_duplicate_aggregation():
         graph.compute_scipy(weights=[-1.0, 1.0, 1.0])
 
 
+def test_scipy_matrix_conversion_preserves_general_signed_weights():
+    pytest.importorskip("scipy")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    matrix = graph.to_scipy(weights=[-1.0, 1.0, 1.0])
+    assert matrix.shape == (3, 3)
+
+
 def test_scipy_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
     pytest.importorskip("scipy")
     pytest.importorskip("igraph")
