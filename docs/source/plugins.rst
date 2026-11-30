@@ -91,6 +91,7 @@ Graph layout and analytics
 ---------------------------
 
 * :ref:`cugraph <cugraph>`: GPU-accelerated graph analytics
+* :doc:`api/plugins/compute/dispatch`: engine-aware PageRank backend selection
 * :ref:`graphviz <graphviz>`: CPU graph analytics and layouts
 * :ref:`graphblas <graphblas>`: sparse CPU PageRank and triangle counts
 * :ref:`igraph <igraph>`: CPU graph analytics and layouts
