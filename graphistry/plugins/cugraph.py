@@ -674,9 +674,20 @@ def compute_cugraph_core(
             G = to_cugraph(self, kind=kind, directed=directed)
 
     if alg in node_compute_algs_to_attr:
-        out = getattr(cugraph, alg)(G, **params)
+        if G.is_multi_gpu():
+            if alg != 'pagerank':
+                raise NotImplementedError(
+                    f"distributed cuGraph does not support {alg} through this plugin"
+                )
+            from cugraph.dask.link_analysis.pagerank import pagerank
+
+            out = pagerank(G, **params)
+        else:
+            out = getattr(cugraph, alg)(G, **params)
         if isinstance(out, tuple):
             out = out[0]
+        if G.is_multi_gpu() and hasattr(out, 'compute'):
+            out = out.compute()
         g = self.materialize_nodes(engine=EngineAbstract.CUDF)
         if g._node != 'vertex':
             out = out.rename(columns={'vertex': g._node})
