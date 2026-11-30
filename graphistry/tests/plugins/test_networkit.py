@@ -217,18 +217,27 @@ def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_recipro
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
-def test_networkit_undirected_pagerank_matches_igraph_with_isolated_node():
+def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
     pytest.importorskip("networkit")
     pytest.importorskip("igraph")
     import graphistry
 
-    nodes = pd.DataFrame({"id": [0, 1, 2]})
-    edges = pd.DataFrame({"src": [0], "dst": [1]})
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({"src": [0, 1, 0], "dst": [1, 0, 2]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
-    actual = graph.compute_networkit("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
-    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
-    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-6)
-    assert actual.sum() == pytest.approx(1.0)
+    for directed in (True, False):
+        actual = graph.compute_networkit(
+            "pagerank", directed=directed
+        )._nodes.set_index("id")["pagerank"].sort_index()
+        expected = graph.compute_igraph(
+            "pagerank", directed=directed
+        )._nodes.set_index("id")["pagerank"].sort_index()
+        assert actual.index.tolist() == nodes["id"].tolist()
+        assert np.isfinite(actual.to_numpy()).all()
+        assert actual.sum() == pytest.approx(1.0)
+        pd.testing.assert_series_equal(
+            actual, expected, check_names=False, atol=1e-6
+        )
 
 
 def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
