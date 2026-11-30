@@ -25,6 +25,21 @@ def test_graphblas_pagerank_matches_igraph():
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
+def test_graphblas_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({
+        "src": ["a", "a", "b", "b", "c", "a"],
+        "dst": ["b", "b", "a", "c", "b", "c"],
+    })
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_graphblas("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
+
+
 def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
