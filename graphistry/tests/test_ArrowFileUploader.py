@@ -16,7 +16,6 @@ from graphistry.ArrowFileUploader import (
     _hash_metadata,
     _hash_full_table,
 )
-from graphistry.client_session import ClientSession
 
 
 # Fixture – ArrowFileUploader stubbed for deterministic behaviour
@@ -29,8 +28,6 @@ def afu():
     stub = types.SimpleNamespace(
         token="dummy",
         server_base_path="https://example",
-        org_name=None,
-        _client_session=ClientSession(),
         certificate_validation=False,
         post_arrow_generic=lambda *a, **k: None,
     )

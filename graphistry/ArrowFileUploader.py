@@ -1,6 +1,5 @@
 import sys, threading, hashlib
 from typing import Any, Optional, Dict, Tuple
-import weakref
 import pyarrow as pa
 import pyarrow.ipc as pa_ipc
 import requests
@@ -11,8 +10,8 @@ from .util import setup_logger
 
 logger = setup_logger(__name__)
 
-# Client session -> {(server, org, metadata_hash): {full_hash: (file_id, response)}}
-_CACHE: Any = weakref.WeakKeyDictionary()
+# metadata_hash -> { full_hash -> (response, file_id) }
+_CACHE: Dict[int, Dict[int, Tuple[str, dict]]] = {}
 _CACHE_LOCK = threading.RLock()
 _MAX_SAMPLE_COLS = 20  # cap for cheap sampling
 
@@ -140,16 +139,9 @@ class ArrowFileUploader():
         """
         md_hash = _hash_metadata(arr)
 
-        client_session = self.uploader._client_session
-        cache_scope = (
-            self.uploader.server_base_path,
-            self.uploader.org_name,
-            md_hash,
-        )
-        bucket: Optional[Dict[int, Tuple[str, dict]]] = None
+        bucket: Optional[Dict[int, Tuple[str, dict]]]
         with _CACHE_LOCK:
-            if memoize:
-                bucket = _CACHE.get(client_session, {}).get(cache_scope)
+            bucket = _CACHE.get(md_hash)
 
         fh: Optional[int] = None
         if memoize and bucket is not None:
@@ -171,8 +163,7 @@ class ArrowFileUploader():
         if memoize:
             fh = _hash_full_table(arr) if fh is None else fh
             with _CACHE_LOCK:
-                session_cache = _CACHE.setdefault(client_session, {})
-                session_cache.setdefault(cache_scope, {})[fh] = (file_id, resp)
+                _CACHE.setdefault(md_hash, {})[fh] = (file_id, resp)
                 logger.debug("Memoised new upload (md=%s, full=%s)", md_hash, fh)
 
         return file_id, resp
