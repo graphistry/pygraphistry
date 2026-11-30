@@ -794,6 +794,23 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         ),
     ),
 
+    'compute_scipy': _safelist_entry(
+        {'alg', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
+        required_params={'alg'},
+        param_validators={
+            'alg': is_string,
+            'out_col': is_string_or_none,
+            'directed': is_bool,
+            'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
+            'max_iter': lambda v: is_int(v) and v > 0,
+            'tol': lambda v: is_int_or_float(v) and v > 0,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'params': is_dict,
+        },
+        description='Run SciPy sparse graph algorithms',
+        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', 'pagerank')]),
+    ),
+
     # Layout operations
     'layout_cugraph': _safelist_entry(
         {'layout', 'params', 'kind', 'directed', 'G', 'bind_position', 'x_out_col', 'y_out_col', 'play'},
