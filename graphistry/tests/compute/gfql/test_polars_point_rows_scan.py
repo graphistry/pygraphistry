@@ -81,14 +81,19 @@ def test_scan_point_rows_serve(shape):
 
 @pytest.mark.route_engaged("polars-point-rows")
 def test_point_rows_matches_integer_nodes_to_float_endpoints():
-    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
+    nodes = pl.DataFrame({
+        "id": pl.Series([1, 2, 3], dtype=pl.Int64),
+        "name": ["a", "b", "c"],
+        "kind": ["P", "C", "C"],
+    })
     edges = pl.DataFrame({
         "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
         "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+        "type": ["LOC", "LOC"],
     })
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    query = [n({"name": "a"}, name="p"), e_forward(), n(name="q"), rows(),
-             select([("qid", "q.id")])]
+    query = [n({"name": "a"}, name="p"), e_forward({"type": "LOC"}), n({"kind": "C"}, name="q"),
+             rows(), select([("pid", "p.id"), ("qid", "q.id")])]
     with routes_off(["polars-point-rows"]):
         expected = _run(g, query)
     actual = _run(g, query)
