@@ -69,7 +69,13 @@ def compute_pagerank(
         options.setdefault("weights", weights)
 
     if selected == "cugraph":
-        return self.compute_cugraph(
+        cugraph_target = self
+        weight_column = options.pop("weights", None)
+        if weight_column is not None:
+            if not isinstance(weight_column, str):
+                raise ValueError("cuGraph PageRank requires weights to be an edge column name")
+            cugraph_target = self.bind(edge_weight=weight_column)
+        return cugraph_target.compute_cugraph(
             "pagerank",
             out_col=out_col,
             directed=directed,
@@ -88,7 +94,16 @@ def compute_pagerank(
             "pagerank", out_col=out_col, directed=directed, params=options,
         )
     if selected == "igraph":
+        explicit_options = dict(params or {})
+        unsupported = set(explicit_options) - {"damping", "weights"}
+        if unsupported:
+            raise ValueError(f"igraph PageRank does not support parameters: {sorted(unsupported)}")
+        if tol != 1e-6 or max_iter != 100:
+            raise ValueError("igraph PageRank does not support tol or max_iter")
+        igraph_params = {"damping": options["damping"]}
+        if "weights" in options:
+            igraph_params["weights"] = options["weights"]
         return self.compute_igraph(
-            "pagerank", out_col=out_col, directed=directed, params=options,
+            "pagerank", out_col=out_col, directed=directed, params=igraph_params,
         )
     raise AssertionError(f"Unhandled PageRank backend: {selected}")
