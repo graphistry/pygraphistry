@@ -157,6 +157,7 @@ CALL_KNOWN_UNCOVERED: dict[str, str] = {
     "compute_cugraph": "GPU cuGraph algo; cuDF-only, polars no-bridge NIE (honest). TODO.",
     "compute_igraph": "igraph algo; pandas-only, polars no-bridge NIE (honest). TODO.",
     "compute_scipy": "SciPy CPU backend; optional-dependency, cross-engine behavior is pinned by tests/plugins/scipy/test_scipy.py rather than this Polars-only matrix.",
+    "compute_graphblas": "GraphBLAS CPU backend; optional-dependency, cross-engine behavior is pinned by tests/plugins/test_graphblas.py rather than this Polars-only matrix.",
     "layout_cugraph": "GPU layout; cuDF-only, polars no-bridge NIE (honest). TODO.",
     "layout_igraph": "igraph layout; pandas-only, polars no-bridge NIE (honest). TODO.",
     "layout_graphviz": "graphviz layout; pandas-only, polars no-bridge NIE (honest). TODO.",
