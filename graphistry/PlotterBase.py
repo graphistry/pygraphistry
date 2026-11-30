@@ -4261,14 +4261,14 @@ class PlotterBase(Plottable):
             verbose=verbose, direct=direct,
             engine=engine, npartitions=npartitions, chunksize=chunksize,
             from_edges=from_edges, return_as=return_as)
-        if return_as == 'graph':
+        if return_as == 'graph' and isinstance(result, PlotterBase):
             return self._reset_hypergraph_carryover(result)
-        if return_as == 'all':
+        if return_as == 'all' and isinstance(result['graph'], PlotterBase):
             result['graph'] = self._reset_hypergraph_carryover(result['graph'])
         return result
 
 
-    def _reset_hypergraph_carryover(self, source_graph: Plottable) -> Plottable:
+    def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
         """Clear graph-derived state after hypergraph replaces both topologies."""
         graph = copy.copy(source_graph)
         graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- reset the tested same-class field list
@@ -4291,14 +4291,17 @@ class PlotterBase(Plottable):
                 graph_state[attribute] = None
 
         encodings = copy.deepcopy(graph._complex_encodings)
-        for group, columns in (("node_encodings", node_columns), ("edge_encodings", edge_columns)):
+        for values, columns in (
+            (encodings["node_encodings"], node_columns),
+            (encodings["edge_encodings"], edge_columns),
+        ):
             for mode in ("current", "default"):
-                values = encodings[group][mode]
-                for key, encoding in list(values.items()):
+                encoding_values = values[mode]
+                for key, encoding in list(encoding_values.items()):
                     if isinstance(encoding, dict):
-                        attribute = encoding.get("attribute")
-                        if isinstance(attribute, str) and attribute not in columns:
-                            del values[key]
+                        encoding_attribute = encoding.get("attribute")
+                        if isinstance(encoding_attribute, str) and encoding_attribute not in columns:
+                            del encoding_values[key]
         graph._complex_encodings = encodings
 
         graph._dataset_id = None
