@@ -17,6 +17,7 @@ Supported algorithm
 
 ``compute_scipy`` supports PageRank. Pass algorithm options with ``params`` or
 as keyword arguments.
+PageRank defaults to ``directed=True``; ``directed=False`` is also supported.
 
 .. list-table:: PageRank parameters
    :header-rows: 1

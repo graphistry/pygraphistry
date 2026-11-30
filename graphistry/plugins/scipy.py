@@ -29,11 +29,14 @@ def _to_scipy_with_data(
     self: Plottable,
     directed: bool,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+    *,
+    validate_pagerank: bool = False,
 ) -> Tuple["csr_matrix", DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="SciPy")
-    validate_pagerank_weights(data.weight_values)
+    if validate_pagerank:
+        validate_pagerank_weights(data.weight_values)
     pairs = data.pairs
     values = data.weight_values
     if not directed:
@@ -120,7 +123,7 @@ def compute_scipy(
         raise ImportError("compute_scipy requires SciPy") from exc
 
     original_nodes, original_edges = self._nodes, self._edges
-    matrix, data = _to_scipy_with_data(self, directed, weights)
+    matrix, data = _to_scipy_with_data(self, directed, weights, validate_pagerank=True)
     scores = _pagerank(matrix, float(damping), max_iter, float(tol), directed=directed)
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
