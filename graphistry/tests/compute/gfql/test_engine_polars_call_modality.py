@@ -101,12 +101,12 @@ def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypat
     )
     calls = []
 
-    def native_cpu_method(g):
+    def native_cpu_test(g):
         calls.append(g)
         return g
 
     monkeypatch.setattr(
-        type(graph), "native_cpu_test", bridge_polars_graph(native_polars=True)(native_cpu_method), raising=False
+        type(graph), "native_cpu_test", bridge_polars_graph(native_polars=True)(native_cpu_test), raising=False
     )
     monkeypatch.setattr(
         _ex, "_bridge_graph_for_offengine_call",
@@ -120,7 +120,7 @@ def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypat
         _ex._execute_validated_call(graph, "native_cpu_test", {}, Engine.POLARS_GPU)
     assert len(calls) == 1
 
-    def native_gpu_method(g):
+    def native_gpu_test(g):
         calls.append(g)
         return g
 
@@ -130,7 +130,7 @@ def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypat
         bridge_polars_graph(
             native_polars=True,
             native_polars_engines=(Engine.POLARS, Engine.POLARS_GPU),
-        )(native_gpu_method),
+            )(native_gpu_test),
         raising=False,
     )
     gpu_result = _ex._execute_validated_call(graph, "native_gpu_test", {}, Engine.POLARS_GPU)

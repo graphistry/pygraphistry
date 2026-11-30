@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
 from typing_extensions import Literal
 from enum import Enum
 
@@ -25,6 +25,12 @@ if TYPE_CHECKING:
     # — it typechecks only where the declared type already contains the narrowed one (as in
     # ``polars/dtypes.py:is_lazy``, whose input is already ``PolarsFrame``).
     from typing_extensions import TypeGuard
+
+
+@runtime_checkable
+class _ArrowConvertibleSeries(Protocol):
+    def to_numpy(self) -> np.ndarray: ...
+    def to_arrow(self) -> Union[pa.Array, pa.ChunkedArray]: ...
 
 
 class Engine(Enum):
@@ -273,39 +279,34 @@ def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
     return frame
 
 
-def series_to_arrow(series: "SeriesT") -> Union["pa.Array", "pa.ChunkedArray"]:
+def series_to_arrow(series: Union["SeriesT", "pa.Array", "pa.ChunkedArray"]) -> Union["pa.Array", "pa.ChunkedArray"]:
     """Return an Arrow array for pandas, Polars, Arrow, or cuDF column data."""
     import pyarrow as pa
 
-    type_module = str(type(series).__module__)
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         values = series
-    elif is_polars_series(series) or ('cudf' in type_module and 'dask' not in type_module):
+    elif is_polars_series(series) or is_cudf_series(series):
         values = series.to_arrow()
     else:
         values = pa.array(series, from_pandas=True)
     return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
 
 
-def series_to_numpy(series: "SeriesT") -> "np.ndarray[Any, Any]":
+def series_to_numpy(series: Union["SeriesT", "pa.Array", "pa.ChunkedArray"]) -> np.ndarray:
     """Convert a pandas, Polars, Arrow, or cuDF series to a host NumPy array."""
     import numpy as np
     import pyarrow as pa
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
-        return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy(zero_copy_only=False)))
-    type_module = str(type(series).__module__)
-    if 'cudf' in type_module and 'dask' not in type_module:
+        return np.asarray(series.to_numpy(zero_copy_only=False))
+    if isinstance(series, _ArrowConvertibleSeries):
         try:
-            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy()))
-        except (AttributeError, NotImplementedError, TypeError, ValueError):
-            return cast("np.ndarray[Any, Any]", np.asarray(series.to_arrow().to_numpy(zero_copy_only=False)))
-    if hasattr(series, 'to_numpy'):
-        try:
-            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy(allow_copy=True)))
-        except TypeError:
-            return cast("np.ndarray[Any, Any]", np.asarray(series.to_numpy()))
-    return cast("np.ndarray[Any, Any]", np.asarray(series))
+            return np.asarray(series.to_numpy())
+        except (NotImplementedError, TypeError, ValueError):
+            return np.asarray(series.to_arrow().to_numpy(zero_copy_only=False))
+    if is_polars_series(series):
+        return np.asarray(series.to_numpy())
+    return np.asarray(series.to_numpy())
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
@@ -321,7 +322,7 @@ def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
     return isinstance(array, cupy.ndarray)
 
 
-def active_frames_are_polars(g: Any) -> bool:
+def active_frames_are_polars(g: "Plottable") -> bool:
     """True if ``g``'s active table (nodes, else edges) is a polars frame."""
     if g._nodes is not None:
         return is_polars_df(g._nodes)
@@ -1089,7 +1090,7 @@ def ordered_left_join(left: "DataFrameT", right: "DataFrameT", *, on: str) -> "D
     return safe_merge(left, right, on=on, how="left")
 
 
-def row_as_mapping(rows: "DataFrameT", row_index: int) -> Mapping[str, Any]:
+def row_as_mapping(rows: "DataFrameT", row_index: int) -> Mapping[str, object]:
     """One frame row as a col->scalar mapping, engine-aware (``row[col]`` works for
     both the pandas Series and the polars named-row dict)."""
     if is_polars_df(rows):
@@ -1099,7 +1100,7 @@ def row_as_mapping(rows: "DataFrameT", row_index: int) -> Mapping[str, Any]:
     return rows.iloc[row_index]  # pandas Series is a str->scalar mapping
 
 
-def assign_constant_columns(df: "DataFrameT", values: Dict[str, Any]) -> "DataFrameT":
+def assign_constant_columns(df: "DataFrameT", values: Mapping[str, object]) -> "DataFrameT":
     """Broadcast scalar ``values`` as constant columns, engine-aware."""
     if not values:
         return df
@@ -1138,9 +1139,9 @@ def drop_columns(df: "DataFrameT", cols: Sequence[str]) -> "DataFrameT":
     return df.drop(columns=list(cols))
 
 
-def assign_columns(df: "DataFrameT", columns: Mapping[str, Sequence[Any]]) -> "DataFrameT":
+def assign_columns(df: "DataFrameT", columns: Mapping[str, Iterable[object]]) -> "DataFrameT":
     """Attach named result columns while preserving pandas, Polars, or cuDF frames."""
-    def _column_values(values: Sequence[Any]) -> Any:
+    def _column_values(values: Iterable[object]) -> Iterable[object]:
         if isinstance(values, (np.ndarray, list, pd.Series)):
             return values
         return list(values)
