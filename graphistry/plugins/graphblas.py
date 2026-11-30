@@ -45,12 +45,15 @@ def _to_graphblas_with_data(
     self: Plottable,
     directed: bool,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+    *,
+    validate_pagerank: bool = False,
 ) -> Tuple[gb.Matrix, DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     gb = _graphblas()
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
-    validate_pagerank_weights(data.weight_values)
+    if validate_pagerank:
+        validate_pagerank_weights(data.weight_values)
     pairs = data.pairs
     values = np.ones(len(pairs), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
     sources, targets = pairs[:, 0], pairs[:, 1]
@@ -179,7 +182,9 @@ def compute_graphblas(
             dtype=gb.dtypes.FP64, dup_op=gb.binary.plus,
         )
     else:
-        adjacency, data = _to_graphblas_with_data(self, directed, weights)
+        adjacency, data = _to_graphblas_with_data(
+            self, directed, weights, validate_pagerank=alg == "pagerank"
+        )
     values = _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed) if alg == "pagerank" else _triangle_counts(adjacency)
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:

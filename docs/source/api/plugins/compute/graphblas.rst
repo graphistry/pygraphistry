@@ -16,6 +16,10 @@ Algorithms and parameters
 -------------------------
 
 ``compute_graphblas`` supports PageRank and per-node triangle counts.
+PageRank defaults to ``directed=True`` and also accepts ``False``. Triangle
+counts require ``directed=False``; the method signature's ``True`` default
+therefore raises ``ValueError`` when ``alg="triangles"`` is used without the
+flag.
 
 .. list-table:: GraphBLAS parameters
    :header-rows: 1
@@ -45,6 +49,9 @@ Algorithms and parameters
    * - ``weights``
      - column name or sequence
      - Optional non-negative PageRank edge weights. Triangle counts do not use weights.
+   * - ``params``
+     - mapping, ``None``
+     - Backend-specific PageRank options: ``damping``, ``max_iter``, ``tol``, and ``weights``. Values override matching keyword arguments.
 
 Triangle counts treat the graph as simple and undirected. Parallel edges and
 self-loops do not increase the count. Results keep pandas, Polars, or cuDF
