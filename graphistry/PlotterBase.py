@@ -4309,7 +4309,8 @@ class PlotterBase(Plottable):
         graph._nodes_file_id = None
         graph._edges_file_id = None
 
-        fresh = type(graph)(pygraphistry=graph._pygraphistry)
+        from .pygraphistry import PyGraphistry
+        fresh = PyGraphistry.bind()
         fresh_defaults = {
             attribute: copy.deepcopy(getattr(fresh, attribute))  # hygiene-ok: dynamic-attr -- tested reset field
             for attribute in _HYPERGRAPH_TOPOLOGY_RESET_FIELDS

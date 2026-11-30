@@ -420,7 +420,7 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     graph._url_params = {"play": 0, "custom": "keep"}
     graph.search_index = object()
 
-    fresh = type(graph)(pygraphistry=graph._pygraphistry)
+    fresh = graphistry.bind()
     reset_fields = getattr(
         plotter_base, "_HYPERGRAPH_TOPOLOGY_RESET_FIELDS", _EXPECTED_HYPERGRAPH_RESET_FIELDS
     )
@@ -478,7 +478,7 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     assert node_default["pointSizeEncoding"]["attribute"] == "type"
     assert "edgeColorEncoding" not in edge_default
     assert edge_default["edgeSizeEncoding"]["attribute"] == "edgeType"
-    fresh = type(out)(pygraphistry=out._pygraphistry)
+    fresh = graphistry.bind()
     for attribute in reset_fields:
         assert getattr(out, attribute) == getattr(fresh, attribute), attribute
     for attribute in dynamic_fields:
