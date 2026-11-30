@@ -4,11 +4,35 @@ import datetime as dt, logging, pandas as pd, pyarrow as pa
 import pytest
 
 import graphistry, graphistry.plotter
+import graphistry.PlotterBase as plotter_base
 from common import NoAuthTestCase
 
 logger = logging.getLogger(__name__)
 
 nid = graphistry.plotter.Plotter._defaultNodeId
+
+_EXPECTED_HYPERGRAPH_RESET_FIELDS = (
+    "_node_embedding", "_node_encoder", "_node_features", "_node_features_raw",
+    "_node_target", "_node_target_encoder", "_node_target_raw",
+    "_edge_embedding", "_edge_encoder", "_edge_features", "_edge_features_raw",
+    "_edge_target", "_edge_target_raw",
+    "_weighted_adjacency_nodes", "_weighted_adjacency_edges", "_weighted_edges_df",
+    "_weighted_edges_df_from_nodes", "_weighted_edges_df_from_edges", "_xy",
+    "_umap", "_umap_engine", "_umap_params", "_umap_fit_kwargs", "_umap_transform_kwargs",
+    "DGL_graph", "_adjacency", "_entity_to_index", "_index_to_entity",
+    "_node2id", "_relation2id", "_id2node", "_id2relation", "_kg_embeddings",
+    "_embed_model", "_train_idx", "_test_idx", "_num_nodes", "_train_split", "_eval_flag",
+    "_build_new_embedding_model", "_triplets", "_relation", "dgl_initialized",
+    "_gfql_index_registry", "_gfql_indexed_bindings_handoff", "_gfql_rows_base_graph",
+    "_gfql_start_nodes", "_gfql_preserve_start_node_multiplicity",
+    "_gfql_rows_edge_aliases", "_gfql_rows_node_aliases",
+    "_cypher_entity_projection_kinds", "_cypher_entity_projection_presence",
+    "_cypher_entity_projection_meta",
+)
+_EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS = (
+    "_weighted_adjacency", "_dgl_graph", "_MASK", "_removed_edges_previously",
+    "_gfql_native_sp_cache",
+)
 
 triangleNodesDict = {
     "id": ["a", "b", "c"],
@@ -363,3 +387,113 @@ class TestHypergraphPlain(NoAuthTestCase):
         edges_err = pa.Table.from_pandas(hg["graph"]._edges)
         assert len(hg["graph"]._edges) == 9
         assert len(edges_err) == 9
+
+
+@pytest.mark.parametrize("client_owned", [False, True])
+def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
+    owner = graphistry.client().bind() if client_owned else graphistry.bind()
+    old_nodes = pd.DataFrame({"id": [1], "stale_node": ["red"], "type": ["old"]})
+    old_edges = pd.DataFrame({"src": [1], "dst": [1], "stale_edge": ["red"], "edgeType": ["old"]})
+    graph = (
+        owner.bind(
+            source="src", destination="dst", node="id",
+            point_label="stale_label", point_color="stale_node", point_size="type",
+            edge_color="stale_edge", edge_size="edgeType",
+        )
+        .edges(old_edges)
+        .nodes(old_nodes)
+        .encode_point_color("stale_node")
+        .encode_point_size("type", categorical_mapping={"old": 2})
+        .encode_edge_color("stale_edge")
+        .encode_edge_size("edgeType", categorical_mapping={"old": 2})
+    )
+    graph._dataset_id = None
+    graph._url = "old-url"
+    graph._nodes_file_id = "old-node-file"
+    graph._edges_file_id = "old-edge-file"
+    graph._name = "same name"
+    graph._description = "same description"
+    graph._privacy = "same privacy"
+    graph._style = {"page": {"title": "same style"}}
+    graph._height = 840
+    graph._render = "url"
+    graph._url_params = {"play": 0, "custom": "keep"}
+    graph.search_index = object()
+
+    fresh = type(graph)(pygraphistry=graph._pygraphistry)
+    reset_fields = getattr(
+        plotter_base, "_HYPERGRAPH_TOPOLOGY_RESET_FIELDS", _EXPECTED_HYPERGRAPH_RESET_FIELDS
+    )
+    dynamic_fields = getattr(
+        plotter_base, "_HYPERGRAPH_DYNAMIC_STATE_FIELDS", _EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS
+    )
+    assert reset_fields == _EXPECTED_HYPERGRAPH_RESET_FIELDS
+    assert dynamic_fields == _EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS
+    for attribute in reset_fields:
+        assert hasattr(fresh, attribute), attribute
+        setattr(graph, attribute, object())
+    for attribute in dynamic_fields:
+        assert not hasattr(fresh, attribute), attribute
+        setattr(graph, attribute, object())
+
+    graph._gfql_search_any_categorical_columns = {
+        "nodes": frozenset({"old-node"}), "edges": frozenset({"old-edge"})
+    }
+    graph._gfql_schema = object()
+    graph._metric = "cosine"
+    graph._n_neighbors = 21
+    graph._min_dist = 0.25
+    graph._spread = 1.5
+    graph._n_components = 3
+    graph._local_connectivity = 2
+    graph._repulsion_strength = 2.0
+    graph._negative_sample_rate = 7
+    graph._suffix = "_custom"
+
+    original_encodings = graph._complex_encodings
+    original_nodes = graph._nodes
+    original_edges = graph._edges
+    original_session = graph.session
+    original_auth = graph._pygraphistry
+    events = pd.DataFrame({"kind": ["a"]})
+    out = graph.hypergraph(events, entity_types=["kind"], verbose=False)
+
+    assert out is not graph
+    assert graph._nodes is original_nodes and graph._edges is original_edges
+    assert graph._url == "old-url" and graph._nodes_file_id == "old-node-file"
+    assert out.session is original_session and out._pygraphistry is original_auth
+    assert out._name == "same name" and out._description == "same description"
+    assert out._privacy == "same privacy" and out._style == {"page": {"title": "same style"}}
+    assert out._height == 840 and out._render == "url"
+    assert out._url_params == {"play": 0, "custom": "keep"}
+    assert out._dataset_id is None
+    assert out._url is None and out._nodes_file_id is None and out._edges_file_id is None
+    assert out._point_label is None and out._point_color is None and out._point_size == "type"
+    assert out._edge_color is None and out._edge_size == "edgeType"
+    assert "search_index" not in vars(out) and "search_index" in vars(graph)
+    assert out._complex_encodings is not original_encodings
+    node_default = out._complex_encodings["node_encodings"]["default"]
+    edge_default = out._complex_encodings["edge_encodings"]["default"]
+    assert "pointColorEncoding" not in node_default
+    assert node_default["pointSizeEncoding"]["attribute"] == "type"
+    assert "edgeColorEncoding" not in edge_default
+    assert edge_default["edgeSizeEncoding"]["attribute"] == "edgeType"
+    fresh = type(out)(pygraphistry=out._pygraphistry)
+    for attribute in reset_fields:
+        assert getattr(out, attribute) == getattr(fresh, attribute), attribute
+    for attribute in dynamic_fields:
+        assert not hasattr(out, attribute), attribute
+    assert out._gfql_search_any_categorical_columns == {"nodes": frozenset(), "edges": frozenset()}
+    assert out._gfql_schema is graph._gfql_schema
+    assert out._metric == "cosine" and out._n_neighbors == 21 and out._min_dist == 0.25
+    assert out._spread == 1.5 and out._n_components == 3 and out._suffix == "_custom"
+    assert out._local_connectivity == 2 and out._repulsion_strength == 2.0
+    assert out._negative_sample_rate == 7
+
+def test_hypergraph_all_return_keeps_other_shapes():
+    out = graphistry.bind().hypergraph(
+        pd.DataFrame({"kind": ["a"]}), entity_types=["kind"], verbose=False, return_as="all"
+    )
+    assert set(out) == {"entities", "events", "edges", "nodes", "graph"}
+    assert isinstance(out["graph"]._nodes, pd.DataFrame)
+    assert len(out["nodes"]) == len(out["graph"]._nodes)
