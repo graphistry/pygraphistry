@@ -161,10 +161,40 @@ def is_in_values(
     return expr.is_in(members)
 
 
-def is_in_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+def normalize_cross_numeric_ids(ids: "pl.Series", lhs_dtype: Optional[PolarsDType]) -> "pl.Series":
+    """Filter integer/float IDs to values exactly representable in ``lhs_dtype``."""
+    if (lhs_dtype is not None and ids.dtype != lhs_dtype
+            and ((is_int(lhs_dtype) and is_float(ids.dtype))
+                 or (is_float(lhs_dtype) and is_int(ids.dtype)))):
+        import polars as pl
+
+        value_col = "__gfql_membership_source__"
+        source_frame = ids.rename(value_col).to_frame()
+        source = pl.col(value_col)
+        casted = source.cast(lhs_dtype, strict=False)
+        roundtrip = casted.cast(ids.dtype, strict=False)
+        valid = casted.is_not_null() & roundtrip.is_not_null() & (roundtrip == source)
+        if is_float(ids.dtype) and is_int(lhs_dtype):
+            low, high = _integer_bounds(lhs_dtype)
+            valid = (
+                valid & source.is_finite() & (source == source.floor())
+                & (source >= low) & (source < float(high + 1))
+            )
+        elif is_int(ids.dtype) and is_float(lhs_dtype):
+            low, high = _integer_bounds(ids.dtype)
+            valid = valid & (casted >= low) & (casted < float(high + 1))
+        normalized = source_frame.filter(valid).select(casted.alias(value_col)).get_column(value_col)
+        ids = normalized
+    return ids
+
+
+def is_in_ids(
+    expr: "pl.Expr", ids: "pl.Series", lhs_dtype: Optional[PolarsDType] = None,
+) -> "pl.Expr":
     """``expr`` is a member of the id set ``ids`` — spelled for the installed polars.
 
     Set semantics on every supported version: nulls in ``expr`` are null (callers keep their
     own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
     """
+    ids = normalize_cross_numeric_ids(ids, lhs_dtype)
     return expr.is_in(id_set(ids))

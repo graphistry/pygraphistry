@@ -244,7 +244,7 @@ def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
 
 
 def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
-    """Mixed endpoint dtypes decline the seeded fast path and preserve general-path parity."""
+    """The seeded typed-hop fast path keeps exact equality across numeric endpoint dtypes."""
     nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
     edges = pl.DataFrame({
         "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
