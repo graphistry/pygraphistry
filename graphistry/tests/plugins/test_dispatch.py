@@ -1,6 +1,7 @@
 import pandas as pd
 import pytest
 from itertools import product
+from inspect import signature
 
 from graphistry.Engine import Engine
 from graphistry.plugins.dispatch import _select_backend
@@ -272,7 +273,8 @@ def test_dispatch_boundary_parameter_matrix():
         (False, True),
         (False, True),
     )
-    count = 0
+    parity_count = 0
+    named_error_count = 0
     for backend, engine, directed, with_weights, explicit_output in dimensions:
         output = "score" if explicit_output else None
         weights = "weight" if with_weights else None
@@ -284,12 +286,18 @@ def test_dispatch_boundary_parameter_matrix():
                 out_col=output,
                 weights=weights,
             )
-        except Exception as exc:
+        except (ImportError, NotImplementedError) as exc:
             message = str(exc).lower()
             assert any(token in message for token in (
-                backend, engine, "requires", "cuda", "dependency", "unsupported", "not available",
+                "requires", "require ", "not installed", "not available", "unavailable", "no module named",
+                "polars-gpu", "cudf", "cugraph", "gpu execution declines",
             )), (backend, engine, directed, with_weights, explicit_output, repr(exc))
-            count += 1
+            named_error_count += 1
+            continue
+        except Exception as exc:
+            if type(exc).__name__ != "CUDARuntimeError" or "cuda" not in str(exc).lower():
+                raise
+            named_error_count += 1
             continue
 
         expected = graph.compute_igraph(
@@ -304,5 +312,25 @@ def test_dispatch_boundary_parameter_matrix():
         assert actual_scores.keys() == expected_scores.keys()
         for node_id, score in expected_scores.items():
             assert actual_scores[node_id] == pytest.approx(score, abs=1e-5, rel=1e-5)
-        count += 1
-    assert count == 192
+        parity_count += 1
+    assert parity_count + named_error_count == 192
+    print(
+        f"dispatch matrix: {parity_count}/192 parity comparisons; "
+        f"{named_error_count}/192 named optional-backend/GPU errors; 0 failures"
+    )
+
+
+def test_plottable_networkit_protocol_signature_matches_runtime_keywords():
+    from graphistry.Plottable import Plottable
+
+    protocol_signature = signature(Plottable.compute_networkit)
+    assert list(protocol_signature.parameters) == [
+        "self", "alg", "out_col", "directed", "weights", "damping", "tol",
+        "max_iter", "k", "normalized", "params",
+    ]
+    assert protocol_signature.parameters["directed"].default is None
+    assert protocol_signature.parameters["damping"].default == 0.85
+    assert protocol_signature.parameters["tol"].default == 1e-9
+    assert protocol_signature.parameters["max_iter"].default is None
+    assert protocol_signature.parameters["k"].default is None
+    assert protocol_signature.parameters["normalized"].default is False
