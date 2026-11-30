@@ -23,6 +23,7 @@ python -m pytest --version
 POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     graphistry/tests/compute/gfql/index/test_sorted_csr_build_ownership.py
+    graphistry/tests/plugins/test_cpu_graph_substrate.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py
     # #2268 S1: engine-native empty-row helper test is engine-parametrized; its Polars
