@@ -348,12 +348,11 @@ def from_cugraph(self,
 
     if g._edges is not None and g._source is not None and g._destination is not None and merge_if_existing:
 
-        if isinstance(g._edges, cudf.DataFrame):
-            g_indexed_df = g._edges
-        elif isinstance(g._edges, pd.DataFrame):
+        g_indexed_df = g._edges
+        if isinstance(g._edges, pd.DataFrame):
             g_indexed_df = cudf.from_pandas(g._edges)
 
-        else:
+        elif not isinstance(g._edges, cudf.DataFrame):
             was_dask = False
             try:
                 import dask_cudf
@@ -499,10 +498,7 @@ def to_cugraph_simple_graph(
     G = cugraph.Graph(directed=directed)
     add_edgelist = G.from_dask_cudf_edgelist if is_dask else G.from_cudf_edgelist
     if is_dask and include_nodes and self._node is not None and self._nodes is not None:
-        # Distributed Graph objects do not implement add_nodes_from(). Keep
-        # edge ingestion distributed and include any isolated vertices as
-        # zero-weight self-loops, which preserves their dangling-node
-        # PageRank behavior without adding an edge contribution.
+        # Dask Graphs represent isolates as zero-weight loops; add_nodes_from is unavailable.
         if weight is None:
             raise ValueError(
                 "distributed cuGraph isolated nodes require multiplicity='weight'"
@@ -624,6 +620,9 @@ def to_cugraph_pagerank_graph(
                 weight: 0,
             })
             if is_dask:
+                import dask.dataframe as dd
+                import dask_cudf
+
                 edges = dd.concat(
                     [edges, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
                     interleave_partitions=True,
