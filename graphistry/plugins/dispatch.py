@@ -1,0 +1,94 @@
+"""Context-aware PageRank dispatch across optional graph plugins."""
+
+from __future__ import annotations
+
+from importlib.util import find_spec
+from typing import Mapping, Optional, Sequence, Union
+
+import numpy as np
+import pandas as pd
+
+from graphistry.Engine import Engine, EngineAbstractType, resolve_engine
+from graphistry.Plottable import Plottable
+
+compute_algs = ("pagerank",)
+CPU_BACKEND_ORDER = ("graphblas", "scipy", "networkit", "igraph")
+SUPPORTED_BACKENDS = ("auto", "cugraph", "graphblas", "scipy", "networkit", "igraph")
+
+
+def _available_backends() -> tuple[str, ...]:
+    modules = {
+        "cugraph": "cugraph",
+        "graphblas": "graphblas",
+        "scipy": "scipy",
+        "networkit": "networkit",
+        "igraph": "igraph",
+    }
+    return tuple(backend for backend, module in modules.items() if find_spec(module) is not None)
+
+
+def _select_backend(engine: Engine, backend: str, available: Sequence[str]) -> str:
+    if backend not in SUPPORTED_BACKENDS:
+        raise ValueError(f"backend must be one of {SUPPORTED_BACKENDS}; got {backend!r}")
+    if backend != "auto":
+        return backend
+    if engine in {Engine.CUDF, Engine.POLARS_GPU}:
+        if "cugraph" not in available:
+            raise ImportError("GPU PageRank requires cuGraph; install RAPIDS or choose an explicit CPU engine")
+        return "cugraph"
+    for candidate in CPU_BACKEND_ORDER:
+        if candidate in available:
+            return candidate
+    raise ImportError("CPU PageRank requires graphblas, scipy, networkit, or igraph")
+
+
+def compute_pagerank(
+    self: Plottable,
+    backend: str = "auto",
+    engine: EngineAbstractType = "auto",
+    out_col: Optional[str] = None,
+    directed: bool = True,
+    damping: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
+) -> Plottable:
+    """Compute PageRank with the preferred backend for the frame engine."""
+    if engine == "auto":
+        frame = self._edges if self._edges is not None else self._nodes
+        concrete_engine = resolve_engine(engine, frame)
+    else:
+        concrete_engine = resolve_engine(engine)
+    selected = _select_backend(concrete_engine, backend, _available_backends())
+    options = dict(params or {})
+    options.setdefault("damping", damping)
+    options.setdefault("tol", tol)
+    options.setdefault("max_iter", max_iter)
+    if weights is not None:
+        options.setdefault("weights", weights)
+
+    if selected == "cugraph":
+        return self.compute_cugraph(
+            "pagerank",
+            out_col=out_col,
+            directed=directed,
+            params={"alpha": options.pop("damping"), **options},
+        )
+    if selected == "graphblas":
+        return self.compute_graphblas(
+            "pagerank", out_col=out_col, directed=directed, params=options,
+        )
+    if selected == "scipy":
+        return self.compute_scipy(
+            "pagerank", out_col=out_col, directed=directed, params=options,
+        )
+    if selected == "networkit":
+        return self.compute_networkit(
+            "pagerank", out_col=out_col, directed=directed, params=options,
+        )
+    if selected == "igraph":
+        return self.compute_igraph(
+            "pagerank", out_col=out_col, directed=directed, params=options,
+        )
+    raise AssertionError(f"Unhandled PageRank backend: {selected}")
