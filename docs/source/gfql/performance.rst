@@ -126,5 +126,5 @@ Next steps
 
 - **Choose an engine**: :doc:`engines`.
 - **Lookups from known nodes**: :doc:`indexing`.
-- **Speedup case study**: :doc:`benchmark_filter_pagerank`.
+- **Betweenness benchmark**: :doc:`benchmark_betweenness`.
 - **Explore GFQL**: :ref:`10min-gfql`. **Get started**: :ref:`10min-pygraphistry`.
