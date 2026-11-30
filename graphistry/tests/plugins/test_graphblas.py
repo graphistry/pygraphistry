@@ -40,6 +40,16 @@ def test_graphblas_undirected_pagerank_matches_igraph_with_duplicate_and_recipro
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
+def test_graphblas_rejects_negative_raw_weights_before_duplicate_aggregation():
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
+
+
 def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
