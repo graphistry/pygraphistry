@@ -1348,11 +1348,14 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
         def __init__(self, directed=False):
             self.directed = directed
 
-        def from_cudf_edgelist(self, frame, source, destination, edge_attr=None):
+        def from_cudf_edgelist(
+            self, frame, source, destination, edge_attr=None, store_transposed=False
+        ):
             self.frame = frame.copy()
             self.source = source
             self.destination = destination
             self.edge_attr = edge_attr
+            self.store_transposed = store_transposed
 
         def add_nodes_from(self, values):
             self.nodes = list(values)
@@ -1384,8 +1387,10 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     ug = cugraph_plugin.to_cugraph_simple_graph(undirected, directed=False)
     dg = cugraph_plugin.to_cugraph_simple_graph(directed)
     assert ug.directed is False
+    assert ug.store_transposed is True
     assert ug.frame.set_index(["s", "d"])[ug.edge_attr].to_dict() == {("a", "b"): 3, ("c", "c"): 2}
     assert dg.directed is True
+    assert dg.store_transposed is True
     assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
     assert ug.nodes == ["a", "b", "c"] and dg.nodes == ["a", "b", "c"]
 
