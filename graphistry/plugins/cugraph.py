@@ -689,7 +689,13 @@ def compute_cugraph_core(
             out = out[0]
         if G.is_multi_gpu() and hasattr(out, 'compute'):
             out = out.compute()
-        g = self.materialize_nodes(engine=EngineAbstract.CUDF)
+        if G.is_multi_gpu() and self._nodes is None:
+            import cudf
+
+            node_id = self._node or 'id'
+            g = self.nodes(cudf.DataFrame({node_id: out['vertex']}), node_id)
+        else:
+            g = self.materialize_nodes(engine=EngineAbstract.CUDF)
         if g._node != 'vertex':
             out = out.rename(columns={'vertex': g._node})
         expected_cols = node_compute_algs_to_attr[alg]
