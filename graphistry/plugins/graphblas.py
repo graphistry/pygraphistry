@@ -10,7 +10,12 @@ import pandas as pd
 
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_dense_graph_input, simple_undirected_pairs
+from graphistry.plugins._cpu_graph_substrate import (
+    DenseGraphInput,
+    prepare_dense_graph_input,
+    simple_undirected_pairs,
+    validate_pagerank_weights,
+)
 
 if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
@@ -45,6 +50,7 @@ def _to_graphblas_with_data(
         raise ValueError("directed must be a bool")
     gb = _graphblas()
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
+    validate_pagerank_weights(data.weight_values)
     pairs = data.pairs
     values = np.ones(len(pairs), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
     sources, targets = pairs[:, 0], pairs[:, 1]
