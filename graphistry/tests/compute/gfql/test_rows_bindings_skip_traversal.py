@@ -1,5 +1,6 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
 from collections import Counter
+import importlib.util
 import inspect
 import os
 
@@ -276,6 +277,11 @@ def _variable_length_cases():
         for route_context in ["default", "general-path"]:
             for query in VAR_LENGTH:
                 marks = []
+                if engine == "polars":
+                    marks.append(pytest.mark.skipif(
+                        importlib.util.find_spec("polars") is None,
+                        reason="polars is not installed",
+                    ))
                 if engine == "cudf":
                     marks.append(pytest.mark.skipif(
                         os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))
