@@ -14,6 +14,17 @@ combinations (including Louvain on versions that require an undirected graph)
 raise the underlying cuGraph error. ``triangles`` is not exposed by this
 wrapper.
 
+For ``kind="Graph"`` and ``kind="MultiGraph"``, PageRank builds a temporary
+weighted graph whose parallel input rows are summed by edge and whose
+undirected arcs match the symmetric CPU CSR representation. Isolates are
+represented by zero-weight self-loops in this temporary graph. The caller's
+edge rows are unchanged. These parity guarantees do not apply to
+``kind="BiPartiteGraph"``, which retains its existing graph-construction path.
+
+With Dask-cuDF inputs, edge ingestion stays distributed. Isolate discovery
+computes the node identifiers and unique edge endpoints on one GPU, so this
+step is sized by the node set and is not fully distributed.
+
 .. automodule:: graphistry.plugins.cugraph
    :members:
    :undoc-members:
