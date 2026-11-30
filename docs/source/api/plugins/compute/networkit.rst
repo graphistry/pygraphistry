@@ -24,6 +24,10 @@ Algorithms and parameters
 
 ``compute_networkit`` adds algorithm results to the bound node table.
 
+``directed`` defaults to ``True`` for PageRank and betweenness. Louvain and
+triangle counts default to ``False`` because NetworKit requires undirected
+input for these algorithms. Triangle counts also reject edge weights.
+
 .. list-table:: Algorithm options
    :header-rows: 1
    :widths: 18 22 60
@@ -38,8 +42,8 @@ Algorithms and parameters
      - ``k=None``, ``normalized=False``
      - Exact betweenness when ``k`` is omitted. Set ``k`` or ``nSamples`` for sampled betweenness.
    * - ``louvain``
-     - none
-     - Detect communities with NetworKit PLM.
+     - ``directed=False``
+     - Detect communities with NetworKit PLM on an undirected graph.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
