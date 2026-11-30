@@ -9668,6 +9668,27 @@ def test_string_cypher_executes_bare_pagerank_call_in_row_state() -> None:
     assert result._nodes["pagerank"].gt(0).all()
 
 
+def test_cypher_row_projection_helpers_support_polars_frames() -> None:
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.compute.gfql.cypher.call_procedures import (
+        ProcedureOutputColumn,
+        _node_rows,
+        _project_outputs,
+    )
+
+    graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"], "rank": [0.4, 0.6]}), "id")
+    rows = _node_rows(graph, value_columns=("rank",))
+    projected = _project_outputs(rows, (
+        ProcedureOutputColumn("nodeId", "nodeId"),
+        ProcedureOutputColumn("rank", "score"),
+    ))
+
+    assert isinstance(projected, pl.DataFrame)
+    assert projected.columns == ["nodeId", "score"]
+    assert projected.to_dict(as_series=False) == {"nodeId": ["a", "b"], "score": [0.4, 0.6]}
+
+
 def test_string_cypher_executes_graph_preserving_degree_call() -> None:
     result = _mk_simple_path_graph().gfql("CALL graphistry.degree.write()")
 
