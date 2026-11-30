@@ -359,6 +359,33 @@ def test_polars_string_column_vs_date_literal_computes():
     _assert_parity(g, "MATCH (n) RETURN n.w < '2021-01-01' AS x, n.id ORDER BY n.id")
 
 
+@pytest.mark.parametrize("nodes,query", [
+    # float column, integer literal — 1 == 1.0 matches
+    (pd.DataFrame({"id": ["a", "b", "c"], "score": [1.0, 2.5, 3.0]}),
+     "MATCH (n) WHERE n.score IN [1] RETURN n.id"),
+    # integer column, float literal
+    (pd.DataFrame({"id": ["a", "b", "c"], "score": [1, 2, 3]}),
+     "MATCH (n) WHERE n.score IN [1.0] RETURN n.id"),
+    # mixed int/float list — 2.5 never matches an integer, 1 does
+    (pd.DataFrame({"id": ["a", "b", "c"], "score": [1, 2, 3]}),
+     "MATCH (n) WHERE n.score IN [1, 2.5] RETURN n.id"),
+    (pd.DataFrame({"id": ["a", "b", "c"], "score": [1.0, 2.5, 3.0]}),
+     "MATCH (n) WHERE n.score IN [1, 2.5] RETURN n.id"),
+    # 2^53 boundary: int 9007199254740993 is NOT collapsed through Float64
+    (pd.DataFrame({"id": ["a", "b"], "score": [9007199254740993, 1]}),
+     "MATCH (n) WHERE n.score IN [9007199254740993.0] RETURN n.id"),
+    # exact large-int literal still matches
+    (pd.DataFrame({"id": ["a", "b"], "score": [9007199254740993, 1]}),
+     "MATCH (n) WHERE n.score IN [9007199254740993] RETURN n.id"),
+])
+def test_cross_numeric_literal_in_matches_pandas(nodes, query):
+    """#2473: cross-category numeric literal ``IN`` on the Polars engine is now lowered
+    natively and matches pandas / Cypher numeric equality (1 == 1.0, non-integral floats
+    never match ints, ints above 2^53 not collapsed through Float64)."""
+    g = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [0], "d": [1]}), "s", "d")
+    _assert_parity(g, query)
+
+
 def test_mixed_type_column_declines_honestly():
     """Heterogeneous (int+str) object column — legal in pandas Cypher, unrepresentable in
     polars/Arrow — must raise a clear NIE (use engine='pandas'), NOT a cryptic ArrowInvalid."""

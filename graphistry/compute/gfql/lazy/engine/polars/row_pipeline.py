@@ -712,13 +712,24 @@ def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) 
         return None
     literals: List[Literal] = [it for it in items if isinstance(it, Literal)]
     cats = {_value_category(it.value) for it in literals}
+    values = [it.value for it in literals]
+    lhs_dtype = _expr_output_dtype(left)
+    lhs_cat = _dtype_category(lhs_dtype)
+    # Cross-category numeric literal IN (``float_col IN [1]``, ``int_col IN [1.0]``, mixed
+    # ``[1, 2.5]``): reuse the exact #2467 normalization (``is_in_values`` ->
+    # ``_numeric_rhs_series``) so ``1 == 1.0`` matches, a non-integral float never matches an
+    # integer, and ints above 2^53 are not collapsed through Float64. 3-valued: a null lhs stays
+    # null (masked below), matching pandas; a NaN element is preserved by the helper.
+    if (cats <= {"int", "float"} and lhs_cat in ("int", "float")
+            and (len(cats) != 1 or next(iter(cats)) != lhs_cat)):
+        member_expr = is_in_values(left, values, lhs_dtype)
+        return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(member_expr)
     if len(cats) != 1 or None in cats:
         return None
-    if _dtype_category(_expr_output_dtype(left)) != next(iter(cats)):
+    if lhs_cat != next(iter(cats)):
         return None
-    values = [it.value for it in literals]
     member_expr = left
-    if _expr_output_dtype(left) == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
+    if lhs_dtype == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
         # Same Z-normalization as the comparison path: otherwise
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]

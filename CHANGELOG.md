@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **GFQL Polars: cross-category numeric literal `IN` lowered natively (#2473)**: `MATCH (a) WHERE a.score IN [1] RETURN a.id` (float column, integer literal), `a.id IN [1.0]` (integer column, float literal) and mixed lists like `a.id IN [1, 2.5]` now run natively on `engine='polars'` instead of declining with `NotImplementedError`, matching pandas / Cypher numeric equality (`1 == 1.0` matches, a non-integral float never matches an integer, null/NaN keep three-valued logic, and integers above 2^53 are not collapsed through Float64). Reuses the exact `#2467` `is_in_values` / `_numeric_rhs_series` normalization.
+
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
