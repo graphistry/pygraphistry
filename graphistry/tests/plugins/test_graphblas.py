@@ -2,6 +2,7 @@
 
 import builtins
 import os
+from types import SimpleNamespace
 import pandas as pd
 import pytest
 
@@ -50,14 +51,29 @@ def test_graphblas_rejects_negative_raw_weights_before_duplicate_aggregation():
         graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
 
-def test_graphblas_matrix_conversion_preserves_general_signed_weights():
-    pytest.importorskip("graphblas")
+def test_graphblas_matrix_conversion_preserves_general_signed_weights(monkeypatch):
     import graphistry
+    from graphistry.plugins import graphblas as plugin
+
+    class FakeMatrix:
+        @staticmethod
+        def from_coo(sources, targets, values, *, nrows, ncols, dtype, dup_op):
+            return SimpleNamespace(shape=(nrows, ncols), values=list(values))
+
+    fake_graphblas = SimpleNamespace(
+        Matrix=FakeMatrix,
+        dtypes=SimpleNamespace(FP64=object()),
+        binary=SimpleNamespace(plus=object()),
+    )
+    monkeypatch.setattr(plugin, "_graphblas", lambda: fake_graphblas)
 
     edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     matrix = graph.to_graphblas(weights=[-1.0, 1.0, 1.0])
     assert matrix.shape == (3, 3)
+    assert matrix.values == [-1.0, 1.0, 1.0]
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
 
 def test_graphblas_sandia_masked_triangle_counts():
