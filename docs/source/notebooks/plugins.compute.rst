@@ -15,3 +15,4 @@ Plugins - Compute & Layout
    HyperNetX <../demos/demos_databases_apis/hypernetx/hypernetx.ipynb>
    NetworkX <../demos/demos_databases_apis/networkx/networkx.ipynb>
    SciPy <../demos/demos_databases_apis/scipy/scipy.ipynb>
+   NetworKit <../demos/demos_databases_apis/networkit/networkit.ipynb>
