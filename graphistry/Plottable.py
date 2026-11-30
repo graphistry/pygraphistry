@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from scipy.sparse import csr_matrix
     import graphblas as gb  # type: ignore[import-not-found]
+    from networkit import Graph  # type: ignore[import-not-found]
     from graphistry.compute.gfql.cypher.result_postprocess import WholeRowProjectionMeta
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
@@ -751,6 +752,19 @@ class Plottable(Protocol):
         damping: float = 0.85, max_iter: int = 100, tol: float = 1e-6,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         params: Optional[Mapping[str, object]] = None
+    ) -> 'Plottable':
+        ...
+
+    def to_networkit(
+        self, directed: bool = True,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None
+    ) -> 'Graph':
+        ...
+
+    def compute_networkit(
+        self, alg: str, out_col: Optional[str] = None, directed: bool = True,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
+        params: Optional[Mapping[str, Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None
     ) -> 'Plottable':
         ...
 

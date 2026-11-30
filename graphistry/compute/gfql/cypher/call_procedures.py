@@ -52,12 +52,13 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphblas", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphblas", "networkit", "index"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
 _GRAPHBLAS_RESERVED_KEYS = frozenset({"out_col", "directed", "params", "weights"})
+_NETWORKIT_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
 
     is_write = parts[-1] == "write"
     backend_name = parts[1]
-    if backend_name not in {"igraph", "cugraph", "nx", "scipy", "graphblas"}:
+    if backend_name not in {"igraph", "cugraph", "nx", "scipy", "graphblas", "networkit"}:
         raise _unsupported_call(
             "Unsupported Cypher CALL procedure in the local compiler",
             call=call,
@@ -203,6 +204,22 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             call_function="compute_graphblas",
             result_kind="graph" if is_write or row_kind == "graph_only" else "rows",
             row_kind=row_kind,
+        )
+
+    if backend_name == "networkit":
+        if algorithm not in {"pagerank", "betweenness", "louvain", "triangles"}:
+            raise _unsupported_call(
+                "Supported graphistry.networkit procedures are pagerank, betweenness, louvain, and triangles",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="networkit",
+            algorithm=algorithm,
+            call_function="compute_networkit",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
         )
 
     if backend_name == "igraph":
@@ -455,11 +472,12 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "graphblas":
         assert definition.algorithm is not None
         return _graphblas_output_columns(definition.algorithm)
-    if definition.backend in {"igraph", "graphblas"}:
+    if definition.backend in {"igraph", "networkit"}:
         assert definition.algorithm is not None
-        if definition.backend == "graphblas":
-            return _graphblas_output_columns(definition.algorithm)
         return (definition.algorithm,)
+    if definition.backend == "graphblas":
+        assert definition.algorithm is not None
+        return _graphblas_output_columns(definition.algorithm)
 
     if definition.backend == "networkx":
         return networkx_source_value_columns(definition.algorithm)
@@ -591,6 +609,8 @@ def _normalize_call_params(
         reserved_keys = _SCIPY_RESERVED_KEYS
     elif definition.backend == "graphblas":
         reserved_keys = _GRAPHBLAS_RESERVED_KEYS
+    elif definition.backend == "networkit":
+        reserved_keys = _NETWORKIT_RESERVED_KEYS
     elif definition.backend == "networkx":
         reserved_keys = _NETWORKX_RESERVED_KEYS
     else:
@@ -856,6 +876,18 @@ def _execute_backend_call(
                 compiled_call,
                 dependency="python-graphblas",
                 suggestion="Install python-graphblas or use graphistry.scipy.pagerank.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_networkit":
+        try:
+            computed = _materialized_graph(base_graph).compute_networkit(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="networkit",
+                suggestion="Install upstream NetworKit or use graphistry.igraph.* procedures.",
                 exc=exc,
             )
 
