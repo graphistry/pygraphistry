@@ -1,13 +1,13 @@
 """Optional SciPy sparse graph conversion and PageRank."""
 
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import prepare_dense_graph_input, to_csr
+from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_dense_graph_input, to_csr
 
 if TYPE_CHECKING:
     from scipy.sparse import csr_matrix
@@ -19,6 +19,15 @@ def to_scipy(
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
 ) -> "csr_matrix":
     """Build a SciPy CSR adjacency matrix using dense row IDs."""
+    matrix, _data = _to_scipy_with_data(self, directed, weights)
+    return matrix
+
+
+def _to_scipy_with_data(
+    self: Plottable,
+    directed: bool,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+) -> Tuple["csr_matrix", DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="SciPy")
@@ -28,10 +37,12 @@ def to_scipy(
         pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
         if values is not None:
             values = np.concatenate((values, values))
-    return to_csr(pairs, len(data.row_vids), values)
+    return to_csr(pairs, len(data.row_vids), values), data
 
 
-def _pagerank(adjacency: "csr_matrix", damping: float, max_iter: int, tol: float) -> np.ndarray:
+def _pagerank(
+    adjacency: "csr_matrix", damping: float, max_iter: int, tol: float, directed: bool = True
+) -> np.ndarray:
     matrix = adjacency.tocsr()
     n = matrix.shape[0]
     if n == 0:
@@ -43,7 +54,7 @@ def _pagerank(adjacency: "csr_matrix", damping: float, max_iter: int, tol: float
     active = out_degree > 0
     inverse = np.zeros(n, dtype=np.float64)
     inverse[active] = 1.0 / out_degree[active]
-    incoming = matrix.transpose().tocsr()
+    incoming = matrix.transpose().tocsr() if directed else matrix
     rank = np.full(n, 1.0 / n, dtype=np.float64)
     for _ in range(max_iter):
         dangling_mass = float(rank[~active].sum())
@@ -87,7 +98,7 @@ def compute_scipy(
             raise ValueError("tol must be a real number")
         tol = float(param_tol)
         param_weights = params.get("weights", weights)
-        if param_weights is not None and not isinstance(param_weights, (str, list, np.ndarray, pd.Series)):
+        if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
             raise ValueError("weights must be a column name or sequence")
         weights = param_weights
     if not isinstance(out_col, (str, type(None))) or out_col == "":
@@ -106,13 +117,12 @@ def compute_scipy(
         raise ImportError("compute_scipy requires SciPy") from exc
 
     original_nodes, original_edges = self._nodes, self._edges
-    matrix = to_scipy(self, directed=directed, weights=weights)
-    scores = _pagerank(matrix, float(damping), max_iter, float(tol))
-    data = prepare_dense_graph_input(self, False, {}, plugin_name="SciPy")
+    matrix, data = _to_scipy_with_data(self, directed, weights)
+    scores = _pagerank(matrix, float(damping), max_iter, float(tol), directed=directed)
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
         raise ValueError("SciPy PageRank requires a bound node table")
     output = out_col or "pagerank"
-    result = data.graph.nodes(assign_columns(nodes, {output: scores.tolist()}), data.graph._node)
+    result = data.graph.nodes(assign_columns(nodes, {output: scores}), data.graph._node)
     from graphistry.compute.engine_coercion import restore_engine
     return restore_engine(result, original_nodes, original_edges)

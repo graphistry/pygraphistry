@@ -78,6 +78,22 @@ def test_compute_scipy_keeps_polars_frames_native(monkeypatch):
     assert conversions == []
 
 
+def test_compute_scipy_prepares_graph_once(monkeypatch):
+    pytest.importorskip("scipy")
+    from graphistry.plugins import scipy as plugin
+
+    prepare = plugin.prepare_dense_graph_input
+    calls = []
+
+    def count_prepare(*args, **kwargs):
+        calls.append(None)
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(plugin, "prepare_dense_graph_input", count_prepare)
+    _graph().compute_scipy(directed=False, params={"weights": (1.0, 2.0, 3.0)})
+    assert len(calls) == 1
+
+
 @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_scipy_supports_cudf_frames():
     pytest.importorskip("scipy")
