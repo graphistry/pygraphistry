@@ -1,0 +1,90 @@
+"""Tests for the optional SciPy graph plugin."""
+
+import builtins
+import os
+
+import pandas as pd
+import pytest
+
+
+def _graph():
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+    return graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+
+def test_to_scipy_and_pagerank_match_igraph():
+    pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
+    graph = _graph()
+
+    matrix = graph.to_scipy()
+    assert matrix.shape == (3, 3)
+    assert matrix.nnz == 3
+
+    scipy_result = graph.compute_scipy()._nodes.set_index("id")["pagerank"]
+    igraph_result = graph.compute_igraph("pagerank")._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(scipy_result.sort_index(), igraph_result.sort_index(), check_names=False, atol=1e-5)
+
+
+def test_compute_scipy_reports_missing_optional_dependency(monkeypatch):
+    graph = _graph()
+    real_import = builtins.__import__
+
+    def no_scipy(name, *args, **kwargs):
+        if name == "scipy":
+            raise ImportError("blocked for test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    with pytest.raises(ImportError, match="requires SciPy"):
+        graph.compute_scipy()
+
+
+def test_scipy_pagerank_cypher_call_and_write():
+    pytest.importorskip("scipy")
+    graph = _graph()
+    rows = graph.gfql(
+        "CALL graphistry.scipy.pagerank({params: {damping: 0.8}}) "
+        "YIELD nodeId, pagerank RETURN nodeId, pagerank"
+    )
+    assert rows._nodes is not None
+    assert {"nodeId", "pagerank"}.issubset(rows._nodes.columns)
+
+    written = graph.gfql("CALL graphistry.scipy.pagerank.write({out_col: 'pr'})")
+    assert written._nodes is not None
+    assert "pr" in written._nodes.columns
+
+
+def test_compute_scipy_keeps_polars_frames_native(monkeypatch):
+    pytest.importorskip("scipy")
+    pl = pytest.importorskip("polars")
+    import graphistry
+    import graphistry.compute.engine_coercion as coercion
+
+    edges = pl.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    conversions = []
+
+    def record_bridge(*args, **kwargs):
+        conversions.append((args, kwargs))
+        raise AssertionError("SciPy attempted an engine dataframe conversion")
+
+    monkeypatch.setattr(coercion, "df_to_engine", record_bridge)
+    result = graph.compute_scipy()
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert conversions == []
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+def test_compute_scipy_supports_cudf_frames():
+    pytest.importorskip("scipy")
+    cudf = pytest.importorskip("cudf")
+    graphistry = pytest.importorskip("graphistry")
+
+    edges = cudf.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_scipy()
+    assert isinstance(result._nodes, cudf.DataFrame)

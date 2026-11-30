@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple, Union, Protocol, overload
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple, Union, Protocol, overload
 from typing_extensions import Literal, runtime_checkable
 import pandas as pd
 
@@ -23,6 +23,9 @@ from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsD
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
+    import numpy as np
+    from numpy.typing import NDArray
+    from scipy.sparse import csr_matrix
     from graphistry.compute.gfql.cypher.result_postprocess import WholeRowProjectionMeta
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
@@ -718,6 +721,20 @@ class Plottable(Protocol):
         y_out_col: str = 'y',
         play: Optional[int] = 0,
         params: dict = {}
+    ) -> 'Plottable':
+        ...
+
+    def to_scipy(
+        self, directed: bool = True,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None
+    ) -> 'csr_matrix':
+        ...
+
+    def compute_scipy(
+        self, alg: str = 'pagerank', out_col: Optional[str] = None,
+        directed: bool = True, damping: float = 0.85, max_iter: int = 100,
+        tol: float = 1e-6,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None
     ) -> 'Plottable':
         ...
 
