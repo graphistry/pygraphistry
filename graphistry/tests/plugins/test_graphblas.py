@@ -33,6 +33,38 @@ def test_graphblas_sandia_masked_triangle_counts():
     result = graph.compute_graphblas("triangles", directed=False)
     counts = result._nodes.set_index("id")["triangles"].to_dict()
     assert counts == {"a": 1.0, "b": 1.0, "c": 1.0}
+    assert result._nodes["triangles"].dtype == "int64"
+
+
+def test_graphblas_triangle_count_ignores_self_loops():
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_graphblas("triangles", directed=False)
+    counts = result._nodes.set_index("id")["triangles"].to_dict()
+    assert counts == {"a": 1, "b": 1, "c": 1}
+
+
+def test_compute_graphblas_prepares_graph_once(monkeypatch):
+    pytest.importorskip("graphblas")
+    from graphistry.plugins import graphblas as plugin
+
+    prepare = plugin.prepare_dense_graph_input
+    calls = []
+
+    def count_prepare(*args, **kwargs):
+        calls.append(None)
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(plugin, "prepare_dense_graph_input", count_prepare)
+    _graph().compute_graphblas("pagerank", directed=False)
+    assert len(calls) == 1
+
+    calls.clear()
+    _graph().compute_graphblas("triangles", directed=False)
+    assert len(calls) == 1
 
 
 def test_graphblas_pagerank_cypher_call_and_write():
