@@ -490,6 +490,11 @@ class Test_cugraph_compute(NoAuthTestCase):
             gpu_graph = graphistry.nodes(
                 cudf.DataFrame({"n": nodes}), "n"
             ).edges(cudf.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+            original_edges = gpu_graph._edges.to_pandas().copy()
+            if not directed:
+                core_before = compute_cugraph(
+                    gpu_graph, "core_number", directed=False
+                )._nodes.set_index("n")["core_number"].to_pandas().sort_index()
             actual = compute_cugraph(gpu_graph, "pagerank", directed=directed)
             actual_scores = actual._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
 
@@ -504,6 +509,12 @@ class Test_cugraph_compute(NoAuthTestCase):
             assert actual_scores.notna().all()
             assert np.isfinite(actual_scores.to_numpy()).all()
             assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            assert actual._edges.to_pandas().equals(original_edges)
+            if not directed:
+                core_after = compute_cugraph(
+                    gpu_graph, "core_number", directed=False
+                )._nodes.set_index("n")["core_number"].to_pandas().sort_index()
+                pd.testing.assert_series_equal(core_before, core_after)
             pd.testing.assert_series_equal(
                 actual_scores,
                 expected,
@@ -571,33 +582,50 @@ class Test_cugraph_compute(NoAuthTestCase):
 
     def test_dask_cudf_pagerank_preserves_isolated_nodes(self):
         import cudf
+        import numpy as np
         dask_cudf = pytest.importorskip("dask_cudf")
 
         edges = dask_cudf.from_cudf(
-            cudf.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "a"]}),
+            cudf.DataFrame({
+                "s": ["a", "a", "b", "a"],
+                "d": ["b", "b", "a", "dangling"],
+            }),
             npartitions=2,
         )
         nodes = dask_cudf.from_cudf(
-            cudf.DataFrame({"n": ["a", "b", "isolated"]}), npartitions=2
+            cudf.DataFrame({"n": ["a", "b", "dangling", "isolated"]}), npartitions=2
         )
         graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
-        actual = compute_cugraph(graph, "pagerank", directed=False)
-        actual_scores = actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
-
         reference = graphistry.edges(
-            pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "a"]}), "s", "d"
-        ).nodes(pd.DataFrame({"n": ["a", "b", "isolated"]}), "n")
-        expected_scores = reference.compute_igraph("pagerank", directed=False)
-        expected_scores = expected_scores._nodes.set_index("n")["pagerank"].sort_index()
-        pd.testing.assert_series_equal(
-            actual_scores,
-            expected_scores,
-            check_names=False,
-            check_dtype=False,
-            atol=1e-5,
-            rtol=1e-5,
+            pd.DataFrame({
+                "s": ["a", "a", "b", "a"],
+                "d": ["b", "b", "a", "dangling"],
+            }), "s", "d"
+        ).nodes(
+            pd.DataFrame({"n": ["a", "b", "dangling", "isolated"]}), "n"
         )
-        assert actual_scores.index.tolist() == ["a", "b", "isolated"]
+        for directed in (True, False):
+            actual = compute_cugraph(graph, "pagerank", directed=directed)
+            actual_scores = (
+                actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+            )
+            expected_scores = reference.compute_igraph(
+                "pagerank", directed=directed
+            )._nodes.set_index("n")["pagerank"].sort_index()
+            assert actual_scores.index.tolist() == sorted(
+                ["a", "b", "dangling", "isolated"]
+            )
+            assert actual_scores.notna().all()
+            assert np.isfinite(actual_scores.to_numpy()).all()
+            assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            pd.testing.assert_series_equal(
+                actual_scores,
+                expected_scores,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-5,
+                rtol=1e-5,
+            )
 
     def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self):
         import cugraph
