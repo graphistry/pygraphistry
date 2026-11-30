@@ -201,7 +201,7 @@ def _comparable_datetime(
                 return naive.replace(tzinfo=py_timezone(historical_override))
             zone = _tt._named_timezone(zone_name)
             if zone is not None:
-                return naive.replace(tzinfo=zone)
+                return _tt._local_datetime_with_timezone(naive, zone)
         if offset == "Z":
             return naive.replace(tzinfo=py_timezone.utc)
         offset_delta = py_timedelta_from_offset(offset)
