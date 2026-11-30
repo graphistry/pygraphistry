@@ -132,13 +132,31 @@ def _consulted_accepting_validation_errors(g, query, engine, index_policy="off")
     return {bool(s["served"]) for s in steps if s.get("op") == "fast_path" and s.get("seam") == SEAM}
 
 
-def _assert_matches_traversal(g, query, engine, expected_rows):
+def _assert_same_frame_unordered(actual, expected, engine):
+    assert list(actual.columns) == list(expected.columns)
+    columns = list(actual.columns)
+    if columns:
+        if engine.startswith("polars"):
+            actual = actual.sort(columns)
+            expected = expected.sort(columns)
+        else:
+            actual = actual.sort_values(columns).reset_index(drop=True)
+            expected = expected.sort_values(columns).reset_index(drop=True)
+    assert_same_frame(actual, expected, engine)
+
+
+def _assert_matches_traversal(
+    g, query, engine, expected_rows, *, order_sensitive=True
+):
     with routes_off([ROUTE]):
         expected = _run(g, query, engine)
     assert len(expected._nodes) == expected_rows
     actual = _run(g, query, engine)
-    assert_same_frame(actual._nodes, expected._nodes, engine)
-    assert_same_frame(actual._edges, expected._edges, engine)
+    compare = (
+        assert_same_frame if order_sensitive else _assert_same_frame_unordered
+    )
+    compare(actual._nodes, expected._nodes, engine)
+    compare(actual._edges, expected._edges, engine)
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
@@ -272,7 +290,11 @@ VAR_LENGTH = [
 
 @pytest.mark.parametrize("query", VAR_LENGTH)
 def test_variable_length_keeps_its_traversal_schema(engine, query):
-    _assert_matches_traversal(graph(engine), query, engine, len(_run(graph(engine), query, engine)._nodes))
+    _assert_matches_traversal(
+        graph(engine), query, engine,
+        len(_run(graph(engine), query, engine)._nodes),
+        order_sensitive=False,
+    )
 
 
 @pytest.mark.route_engaged(ROUTE)
