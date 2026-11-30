@@ -88,9 +88,7 @@ def _visit(
         if frontier.is_empty():
             break
         candidates = _bounded_scan(
-            edges.filter(
-                _scan_membership(src, frontier) & pl.col(dst).is_not_null()
-            ).select(src, dst, edge),
+            edges.filter(_scan_membership(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
@@ -120,10 +118,7 @@ def _rehydrate(
 
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
-    result = _bounded_scan(
-        source.filter(_scan_membership(key, ids)), len(ids),
-        "rehydration rows", limits, deadline,
-    )
+    result = _bounded_scan(source.filter(_scan_membership(key, ids)), len(ids), "rehydration rows", limits, deadline)
     if result.height != len(ids) or result[key].n_unique() != len(ids):
         raise ValueError(f"Parquet hop requires stable, unique identities in {key!r}")
     cleaned = _pl_nan_to_null(result)
