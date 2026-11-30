@@ -783,3 +783,26 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
         ]),
     )
     assert one is not None and one._nodes.height == 0
+# --- #2465: varlen general-path row order must be deterministic -----------------------
+# The multihop varlen expansion never re-sorts `state`, so before the fix its row order
+# was whatever Polars' semi-join emitted. On Polars 2.0.0 the hash order diverged from
+# the pandas oracle. The fix pins the multihop semi-join to left-frame (row) order so the
+# reachable set is emitted in deterministic traversal order, matching pandas.
+_2465_NODES = pd.DataFrame({"id": [1, 2, 3, 4, 5, 6]})
+_2465_EDGES = pd.DataFrame(
+    {"s": [1, 2, 3, 1, 2, 4, 4, 3], "d": [5, 5, 6, 2, 3, 1, 2, 4]}
+)
+
+
+def test_polars_varlen_general_path_row_order_matches_pandas_2465():
+    """``MATCH (p)-[*1..3]->(q) WHERE p.id = 1`` emits the SAME row order on polars
+    and pandas (not just the same set). Regression for #2465."""
+    pl = pytest.importorskip("polars")
+    gpd = graphistry.nodes(_2465_NODES, "id").edges(_2465_EDGES, "s", "d")
+    gpl = graphistry.nodes(pl.from_pandas(_2465_NODES), "id").edges(
+        pl.from_pandas(_2465_EDGES), "s", "d"
+    )
+    q = "MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q"
+    rpd = gpd.gfql(q, engine="pandas")._nodes.reset_index(drop=True)
+    rpl = gpl.gfql(q, engine="polars")._nodes.to_pandas().reset_index(drop=True)
+    pd.testing.assert_frame_equal(rpl, rpd, check_dtype=False)
