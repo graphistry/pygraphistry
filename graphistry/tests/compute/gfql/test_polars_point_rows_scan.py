@@ -79,6 +79,23 @@ def test_scan_point_rows_serve(shape):
     assert _served(graph(), SHAPES[shape][0]) == {True}
 
 
+@pytest.mark.route_engaged("polars-point-rows")
+def test_point_rows_matches_integer_nodes_to_float_endpoints():
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = [n({"name": "a"}, name="p"), e_forward(), n(name="q"), rows(),
+             select([("qid", "q.id")])]
+    with routes_off(["polars-point-rows"]):
+        expected = _run(g, query)
+    actual = _run(g, query)
+    assert_frame_equal(actual._nodes, expected._nodes)
+    assert _served(g, query) == {True}
+
+
 @pytest.mark.parametrize("index_policy", ["auto", "force"])
 def test_index_policy_that_may_serve_declines_the_scan(index_policy):
     query, expected_rows = SHAPES["undirected_ordered"]

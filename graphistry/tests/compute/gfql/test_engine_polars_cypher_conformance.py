@@ -243,6 +243,19 @@ def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
     _assert_parity(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), query)
 
 
+def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
+    """The seeded typed-hop fast path uses exact numeric equality at both boundaries."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(
+        graphistry.nodes(nodes, "id").edges(edges, "s", "d"),
+        "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",
+    )
+
+
 @pytest.mark.parametrize("cypher", [
     None,  # the AST chain from the issue
     "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",  # seeded typed-hop fast path

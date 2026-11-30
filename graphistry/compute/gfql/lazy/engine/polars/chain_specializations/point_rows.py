@@ -15,7 +15,7 @@ from graphistry.compute.chain_fast_paths import (
     _resident_node_id_index, _resident_seed_indexes, _seed_node_rows_from_index,
 )
 from graphistry.compute.gfql.lazy.engine.polars.membership import (
-    _normalize_cross_numeric_ids, id_set, is_in_ids,
+    id_set, is_in_ids, normalize_cross_numeric_ids,
 )
 from .admission import polars_seeded_lane_admits
 
@@ -435,9 +435,9 @@ def _orient_toward_tail(
     order = generate_safe_column_name_from("__gfql_point_order__", taken)
     side = generate_safe_column_name_from("__gfql_point_side__", taken + [order])
     numbered = touching.lazy().with_row_index(order)
-    src_ids = id_set(_normalize_cross_numeric_ids(ids, touching.schema[src]))
+    src_ids = id_set(normalize_cross_numeric_ids(ids, touching.schema[src]))
     dst_ids = src_ids if touching.schema[src] == touching.schema[dst] else id_set(
-        _normalize_cross_numeric_ids(ids, touching.schema[dst])
+        normalize_cross_numeric_ids(ids, touching.schema[dst])
     )
     forward = numbered.filter(pl.col(src).is_in(src_ids)).with_columns(
         pl.col(src).alias(from_col), pl.col(dst).alias(to_col), pl.lit(0, pl.UInt8).alias(side))

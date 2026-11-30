@@ -161,7 +161,8 @@ def is_in_values(
     return expr.is_in(members)
 
 
-def _normalize_cross_numeric_ids(ids: "pl.Series", lhs_dtype: Optional[PolarsDType]) -> "pl.Series":
+def normalize_cross_numeric_ids(ids: "pl.Series", lhs_dtype: Optional[PolarsDType]) -> "pl.Series":
+    """Filter integer/float IDs to values exactly representable in ``lhs_dtype``."""
     if (lhs_dtype is not None and ids.dtype != lhs_dtype
             and ((is_int(lhs_dtype) and is_float(ids.dtype))
                  or (is_float(lhs_dtype) and is_int(ids.dtype)))):
@@ -195,5 +196,5 @@ def is_in_ids(
     Set semantics on every supported version: nulls in ``expr`` are null (callers keep their
     own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
     """
-    ids = _normalize_cross_numeric_ids(ids, lhs_dtype)
+    ids = normalize_cross_numeric_ids(ids, lhs_dtype)
     return expr.is_in(id_set(ids))
