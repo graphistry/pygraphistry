@@ -47,11 +47,12 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "index"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
+_SCIPY_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
 
     is_write = parts[-1] == "write"
     backend_name = parts[1]
-    if backend_name not in {"igraph", "cugraph", "nx"}:
+    if backend_name not in {"igraph", "cugraph", "nx", "scipy"}:
         raise _unsupported_call(
             "Unsupported Cypher CALL procedure in the local compiler",
             call=call,
@@ -165,6 +166,22 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             value=call.procedure,
         )
     algorithm = algorithm_parts[0]
+
+    if backend_name == "scipy":
+        if algorithm != "pagerank":
+            raise _unsupported_call(
+                "Only graphistry.scipy.pagerank is supported",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="scipy",
+            algorithm=algorithm,
+            call_function="compute_scipy",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
 
     if backend_name == "igraph":
         if algorithm not in _IGRAPH_COMPUTE_ALGS:
@@ -379,7 +396,7 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "degree":
         return _DEGREE_OUTPUTS[1:]
 
-    if definition.backend == "igraph":
+    if definition.backend in {"igraph", "scipy"}:
         assert definition.algorithm is not None
         return (definition.algorithm,)
 
@@ -490,6 +507,8 @@ def _normalize_call_params(
             raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if definition.backend == "igraph":
         reserved_keys = _IGRAPH_RESERVED_KEYS
+    elif definition.backend == "scipy":
+        reserved_keys = _SCIPY_RESERVED_KEYS
     elif definition.backend == "networkx":
         reserved_keys = _NETWORKX_RESERVED_KEYS
     else:
@@ -701,6 +720,18 @@ def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherPr
                 compiled_call,
                 dependency="python-igraph",
                 suggestion="Install python-igraph or use graphistry.cugraph.* procedures.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_scipy":
+        try:
+            computed = _materialized_graph(base_graph).compute_scipy(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="scipy",
+                suggestion="Install SciPy or use graphistry.igraph.* procedures.",
                 exc=exc,
             )
 

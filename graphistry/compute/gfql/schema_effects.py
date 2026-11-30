@@ -196,6 +196,11 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             },
             confidence="declared",
         )
+    if function == "compute_scipy":
+        return SchemaEffect(
+            adds_node_properties={str(params.get("out_col", "pagerank")): _FLOAT64},
+            confidence="declared",
+        )
     return None
 
 
