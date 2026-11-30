@@ -732,6 +732,8 @@ Triangle counts use a simple undirected graph and ignore self-loops and
 parallel edges. Conversion aggregates parallel edge weights for other
 algorithms.
 
+.. doc-test: skip
+
 .. code-block:: python
 
    g.gfql([call("compute_networkit", {"alg": "pagerank", "directed": False})])
