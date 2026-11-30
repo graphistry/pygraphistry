@@ -10,6 +10,9 @@ from graphistry.models.gfql.types.call import CallMethodName
 from .predicates.is_in import (
     is_in, IsIn
 )
+from .predicates.multi_label import (
+    contains_all, ContainsAll, contains_any, ContainsAny,
+)
 from .predicates.categorical import (
     duplicated, Duplicated,
 )
@@ -73,6 +76,7 @@ __all__ = [
     'CallMethodName',
     # Predicates
     'is_in', 'IsIn',
+    'contains_all', 'ContainsAll', 'contains_any', 'ContainsAny',
     'duplicated', 'Duplicated',
     'is_month_start', 'IsMonthStart',
     'is_month_end', 'IsMonthEnd',

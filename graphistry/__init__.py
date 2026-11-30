@@ -91,6 +91,8 @@ from graphistry.compute import (
 
     is_in, IsIn,
 
+    contains_all, ContainsAll, contains_any, ContainsAny,
+
     duplicated, Duplicated,
 
     is_month_start, IsMonthStart,

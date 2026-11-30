@@ -3,6 +3,7 @@ from typing import Dict, List, Type
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.categorical import Duplicated
 from graphistry.compute.predicates.is_in import IsIn
+from graphistry.compute.predicates.multi_label import ContainsAll, ContainsAny
 from graphistry.compute.predicates.logical import AllOf
 # Register the comparison.py versions (numeric + temporal + string), NOT numeric.py's numeric-only
 # classes: they share __name__ ("EQ", "GT", ...) so the from_json type registry would otherwise
@@ -24,6 +25,7 @@ from graphistry.utils.json import JSONVal
 predicates : List[Type[ASTPredicate]] = [
     Duplicated,
     IsIn,
+    ContainsAll, ContainsAny,
     AllOf,
     GT, LT, GE, LE, EQ, NE, Between, IsNA, NotNA,
     Contains, Startswith, Endswith, Match, Fullmatch, IsNumeric, IsAlpha, IsDecimal, IsDigit, IsLower, IsUpper,
