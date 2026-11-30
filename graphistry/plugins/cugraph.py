@@ -570,31 +570,38 @@ def to_cugraph_simple_graph(
     return G
 
 
-def to_cugraph_weighted_pagerank_graph(
+def to_cugraph_pagerank_graph(
     self: Plottable,
     directed: bool = True,
     kind: CuGraphKind = 'Graph',
 ) -> Any:
-    """Build a weighted PageRank graph with zero-weight rows for isolates."""
+    """Build PageRank arcs with the same multiplicity and symmetry as CPU CSR."""
     import cudf
     import cugraph
 
-    source, destination, weight = self._source, self._destination, self._edge_weight
-    if weight is None:
-        raise ValueError("weighted PageRank graph requires a bound edge weight")
-    edge_columns = [source, destination, weight]
+    source, destination = self._source, self._destination
+    weight = self._edge_weight
+    edge_columns = [source, destination] + ([weight] if weight is not None else [])
     edge_rows = self._edges[edge_columns]
     is_dask = is_dask_cudf_df(edge_rows)
     edges = edge_rows if is_dask else df_to_gdf(edge_rows)
+    if weight is None:
+        weight = '__graphistry_pagerank_weight__'
+        while weight in edges.columns:
+            weight += '_'
+        edges = edges.assign(**{weight: 1})
     if not directed:
-        low, high = '__graphistry_weighted_low__', '__graphistry_weighted_high__'
-        while low in edges.columns or high in edges.columns:
-            low += '_'
-            high += '_'
-        edges = edges.assign(**{
-            low: edges[source].where(edges[source] <= edges[destination], edges[destination]),
-            high: edges[destination].where(edges[source] <= edges[destination], edges[source]),
-        })[[low, high, weight]].rename(columns={low: source, high: destination})
+        # igraph counts an undirected self-loop twice; mirror the CPU CSR arcs.
+        reverse = edges.assign(**{
+            source: edges[destination],
+            destination: edges[source],
+        })
+        if is_dask:
+            import dask.dataframe as dd
+
+            edges = dd.concat([edges, reverse], interleave_partitions=True)
+        else:
+            edges = cudf.concat([edges, reverse], ignore_index=True)
     edges = edges.groupby([source, destination])[weight].sum().reset_index()
 
     if self._node is not None and self._nodes is not None:
@@ -630,20 +637,9 @@ def to_cugraph_weighted_pagerank_graph(
             else:
                 edges = cudf.concat([edges, isolated_edges], ignore_index=True)
 
-    if not directed:
-        edges = edges.assign(**{
-            weight: edges[weight].where(
-                edges[source] != edges[destination], edges[weight] * 2
-            ),
-        })
-
-    if kind == 'Graph':
-        CG = cugraph.Graph
-    elif kind == 'MultiGraph':
-        CG = cugraph.MultiGraph
-    elif kind == 'BiPartiteGraph':
-        CG = cugraph.BiPartiteGraph
-    G = CG(directed=directed)
+    if kind != 'Graph':
+        raise ValueError('PageRank arc construction requires kind="Graph"')
+    G = cugraph.Graph(directed=True)
     if is_dask:
         G.from_dask_cudf_edgelist(
             edges, source=source, destination=destination,
@@ -781,12 +777,8 @@ def compute_cugraph_core(
         params.pop('weights', None)
 
     if G is None:
-        if alg == 'pagerank' and self._edge_weight is None:
-            G = to_cugraph_simple_graph(self, directed=directed, kind=kind)
-        elif alg == 'pagerank' and self._edge_weight is not None:
-            G = to_cugraph_weighted_pagerank_graph(
-                self, directed=directed, kind=kind
-            )
+        if alg == 'pagerank':
+            G = to_cugraph_pagerank_graph(self, directed=directed, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)
 
