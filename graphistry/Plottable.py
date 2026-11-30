@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
     from scipy.sparse import csr_matrix
+    import graphblas as gb  # type: ignore[import-not-found]
     from graphistry.compute.gfql.cypher.result_postprocess import WholeRowProjectionMeta
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
@@ -736,6 +737,20 @@ class Plottable(Protocol):
         tol: float = 1e-6,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         params: Optional[Mapping[str, object]] = None
+    ) -> 'Plottable':
+        ...
+
+    def to_graphblas(
+        self, directed: bool = True,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None
+    ) -> 'gb.Matrix':
+        ...
+
+    def compute_graphblas(
+        self, alg: str, out_col: Optional[str] = None, directed: bool = True,
+        damping: float = 0.85, max_iter: int = 100, tol: float = 1e-6,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
+        params: Optional[Mapping[str, Union[str, int, float, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None
     ) -> 'Plottable':
         ...
 

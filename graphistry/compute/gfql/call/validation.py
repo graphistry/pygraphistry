@@ -813,6 +813,22 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             adds_node_cols=scipy_node_schema_columns
         ),
     ),
+    'compute_graphblas': _safelist_entry(
+        {'alg', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
+        required_params={'alg'},
+        param_validators={
+            'alg': lambda v: is_string(v) and v in {'pagerank', 'triangles'},
+            'out_col': is_string_or_none,
+            'directed': is_bool,
+            'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
+            'max_iter': lambda v: is_int(v) and v > 0,
+            'tol': lambda v: is_int_or_float(v) and v > 0,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'params': is_dict,
+        },
+        description='Run GraphBLAS sparse graph algorithms',
+        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
+    ),
 
     # Layout operations
     'layout_cugraph': _safelist_entry(

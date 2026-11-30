@@ -1,0 +1,77 @@
+"""Tests for the optional GraphBLAS graph plugin."""
+
+import builtins
+import pandas as pd
+import pytest
+
+
+def _graph():
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    return graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+
+def test_graphblas_pagerank_matches_igraph():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("igraph")
+    graph = _graph()
+
+    matrix = graph.to_graphblas(directed=False)
+    assert matrix.shape == (3, 3)
+    actual = graph.compute_graphblas("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
+
+
+def test_graphblas_sandia_masked_triangle_counts():
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_graphblas("triangles", directed=False)
+    counts = result._nodes.set_index("id")["triangles"].to_dict()
+    assert counts == {"a": 1.0, "b": 1.0, "c": 1.0}
+
+
+def test_graphblas_pagerank_cypher_call_and_write():
+    pytest.importorskip("graphblas")
+    graph = _graph()
+    rows = graph.gfql(
+        "CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.8}}) "
+        "YIELD nodeId, pagerank RETURN nodeId, pagerank"
+    )
+    assert rows._nodes is not None and {"nodeId", "pagerank"}.issubset(rows._nodes.columns)
+    written = graph.gfql("CALL graphistry.graphblas.triangles.write({directed: false})")
+    assert written._nodes is not None and "triangles" in written._nodes.columns
+
+
+def test_graphblas_rejects_directed_triangle_counts():
+    with pytest.raises(ValueError, match="directed=False"):
+        _graph().compute_graphblas("triangles")
+
+
+def test_graphblas_reports_missing_optional_dependency(monkeypatch):
+    real_import = builtins.__import__
+
+    def missing_graphblas(name, *args, **kwargs):
+        if name == "graphblas":
+            raise ImportError("blocked for test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_graphblas)
+    with pytest.raises(ImportError, match="require python-graphblas"):
+        _graph().to_graphblas()
+
+
+def test_compute_graphblas_keeps_polars_frames_native():
+    pytest.importorskip("graphblas")
+    pl = pytest.importorskip("polars")
+    import graphistry
+
+    edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    result = graph.compute_graphblas("pagerank", directed=False)
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)

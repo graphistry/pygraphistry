@@ -53,6 +53,7 @@ dev_extras = {
 base_extras_light = {
     'igraph': ['igraph'],
     'scipy': ['scipy>=1.5,<2'],
+    'graphblas': ['python-graphblas>=2022.12'],
     'networkx': ['networkx>=2.5,<4'],
     'gremlin': ['gremlinpython'],
     'bolt': ['neo4j', 'neotime'],
