@@ -229,6 +229,33 @@ def test_chain_dtype_mismatched_endpoints_no_crash(edges, chain_cypher):
     _assert_parity(g, chain_cypher)
 
 
+@pytest.mark.parametrize("query", [
+    "MATCH (n) WHERE EXISTS { (n)-[]->(m) } RETURN n.id",
+    "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",
+])
+def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
+    """EXISTS/NOT EXISTS preserve exact results with mixed numeric endpoint dtypes."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64)})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), query)
+
+
+def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
+    """The seeded typed-hop fast path keeps exact equality across numeric endpoint dtypes."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(
+        graphistry.nodes(nodes, "id").edges(edges, "s", "d"),
+        "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",
+    )
+
+
 @pytest.mark.parametrize("cypher", [
     None,  # the AST chain from the issue
     "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",  # seeded typed-hop fast path
