@@ -291,15 +291,15 @@ def from_igraph(self: Plottable,
             )
         edges_df = _restore_igraph_large_nullable_ints(edges_df, ig.es, renamed_attrs)
 
-        node_col = g._node
+        source_node_column = g._node
         if (
             len(edges_df) == 0
             and g._nodes is not None
-            and node_col is not None
-            and node_col in g._nodes
+            and source_node_column is not None
+            and source_node_column in g._nodes
         ):
             # igraph exports an empty edge list's endpoints as float64
-            node_id_dtype = _pandas_dtype(g._nodes, node_col)
+            node_id_dtype = _pandas_dtype(g._nodes, source_node_column)
             edges_df = edges_df.astype({'source': node_id_dtype, 'target': node_id_dtype})
         elif ig_index_to_node_id_df is not None:
             edges_df['source'] = edges_df[['source']].merge(
