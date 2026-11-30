@@ -79,8 +79,7 @@ def test_scan_point_rows_serve(shape):
     assert _served(graph(), SHAPES[shape][0]) == {True}
 
 
-@pytest.mark.route_engaged("polars-point-rows")
-def test_point_rows_matches_integer_nodes_to_float_endpoints():
+def test_point_rows_declines_mixed_numeric_endpoint_dtypes():
     nodes = pl.DataFrame({
         "id": pl.Series([1, 2, 3], dtype=pl.Int64),
         "name": ["a", "b", "c"],
@@ -97,8 +96,11 @@ def test_point_rows_matches_integer_nodes_to_float_endpoints():
     with routes_off(["polars-point-rows"]):
         expected = _run(g, query)
     actual = _run(g, query)
+    assert expected._nodes.to_dicts() == [{"pid": 1, "qid": 2}]
     assert_frame_equal(actual._nodes, expected._nodes)
-    assert _served(g, query) == {True}
+    # This specialization requires node IDs and both endpoint columns to share
+    # one dtype; mixed numeric equality is handled by the general path.
+    assert _served(g, query) == set()
 
 
 @pytest.mark.parametrize("index_policy", ["auto", "force"])
