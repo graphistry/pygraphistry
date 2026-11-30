@@ -26,9 +26,14 @@ class FakeGraph:
 
 
 def _fake_networkit():
+    instances = []
+
     class Scores:
-        def __init__(self, graph):
+        def __init__(self, graph, **kwargs):
             self.graph = graph
+            self.kwargs = kwargs
+            self.maxIterations = None
+            instances.append(self)
 
         def run(self):
             return self
@@ -62,9 +67,11 @@ def _fake_networkit():
         centrality=SimpleNamespace(
             PageRank=Scores,
             Betweenness=Scores,
+            EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
         ),
         community=SimpleNamespace(PLM=PLM),
+        _test_instances=instances,
     )
 
 
@@ -133,3 +140,42 @@ def test_networkit_reports_missing_optional_dependency(monkeypatch):
 
     with pytest.raises(ImportError, match="require the upstream networkit package"):
         plugin.to_networkit(_graph())
+
+
+def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    nk = _fake_networkit()
+    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    graph = _graph()
+    graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.7, "tol": 1e-7}
+    assert pagerank.maxIterations == 25
+
+    graph.compute_networkit("betweenness", directed=False, params={"nSamples": 2, "normalized": True})
+    assert nk._test_instances[-1].kwargs == {"nSamples": 2, "normalized": True}
+
+
+def test_networkit_weighted_numpy_addedges_matches_upstream_11():
+    pytest.importorskip("networkit")
+    edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
+    import graphistry
+
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    converted = graph.to_networkit(directed=False, weights=(2.0, 3.0, 5.0, 7.0))
+    assert converted.numberOfEdges() == 3
+    assert sorted(float(weight) for _, _, weight in converted.iterEdgesWeights()) == [3.0, 5.0, 9.0]
+
+
+def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
+    pytest.importorskip("networkit")
+    graph = _graph()
+    ranked = graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
+    assert ranked._nodes is not None
+    assert np.isfinite(ranked._nodes["pagerank"].to_numpy()).all()
+    sampled = graph.compute_networkit(
+        "betweenness", directed=False, params={"nSamples": 2, "normalized": True}
+    )
+    assert sampled._nodes is not None
+    assert np.isfinite(sampled._nodes["betweenness"].to_numpy()).all()
