@@ -529,6 +529,23 @@ def to_cugraph_simple_graph(
                 [pairs, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
                 interleave_partitions=True,
             )
+    elif not is_dask and include_nodes and self._node is not None and self._nodes is not None and weight is not None:
+        nodes = self._nodes
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        if isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+        endpoints = cudf.concat(
+            [pairs[source], pairs[destination]], ignore_index=True
+        ).drop_duplicates()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            pairs = cudf.concat([pairs, isolated_edges], ignore_index=True)
     add_edgelist(
         pairs,
         source=source,
@@ -536,12 +553,13 @@ def to_cugraph_simple_graph(
         **({'edge_attr': weight} if weight is not None else {}),
     )
     if not is_dask and include_nodes and self._node is not None and self._nodes is not None:
-        nodes = self._nodes
-        if is_dask_cudf_df(nodes):
-            nodes = nodes.compute()
-        if isinstance(nodes, pd.DataFrame):
-            nodes = cudf.from_pandas(nodes)
-        G.add_nodes_from(nodes[self._node])
+        if weight is None:
+            nodes = self._nodes
+            if is_dask_cudf_df(nodes):
+                nodes = nodes.compute()
+            if isinstance(nodes, pd.DataFrame):
+                nodes = cudf.from_pandas(nodes)
+            G.add_nodes_from(nodes[self._node])
     return G
 
 
