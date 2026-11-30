@@ -846,20 +846,6 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         ),
     ),
 
-    'compute_networkit': _safelist_entry(
-        {'alg', 'out_col', 'directed', 'weights', 'params'},
-        required_params={'alg'},
-        param_validators={
-            'alg': lambda v: is_string(v) and v in {'pagerank', 'betweenness', 'louvain', 'triangles'},
-            'out_col': is_string_or_none,
-            'directed': is_bool,
-            'weights': lambda v: v is None or is_string(v) or is_list(v),
-            'params': is_dict,
-        },
-        description='Run upstream NetworKit graph algorithms',
-        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
-    ),
-
     'compute_pagerank': _safelist_entry(
         {'backend', 'engine', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
         param_validators={
