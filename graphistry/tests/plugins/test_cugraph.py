@@ -566,7 +566,7 @@ class Test_cugraph_compute(NoAuthTestCase):
         )
         assert actual_scores.index.tolist() == ["a", "b", "isolated"]
 
-    def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self, monkeypatch):
+    def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self):
         import cugraph
         import cudf
         dask_cudf = pytest.importorskip("dask_cudf")
@@ -578,13 +578,14 @@ class Test_cugraph_compute(NoAuthTestCase):
             calls.append(type(edges).__module__)
             return original(graph, edges, **kwargs)
 
-        monkeypatch.setattr(cugraph.Graph, "from_dask_cudf_edgelist", record_distributed_ingestion)
-        edges = dask_cudf.from_cudf(cudf.DataFrame({
-            "s": ["a", "a", "b", "b", "c"],
-            "d": ["b", "b", "a", "c", "b"],
-        }), npartitions=2)
-        graph = graphistry.edges(edges, "s", "d")
-        result = compute_cugraph(graph, "pagerank", directed=False)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(cugraph.Graph, "from_dask_cudf_edgelist", record_distributed_ingestion)
+            edges = dask_cudf.from_cudf(cudf.DataFrame({
+                "s": ["a", "a", "b", "b", "c"],
+                "d": ["b", "b", "a", "c", "b"],
+            }), npartitions=2)
+            graph = graphistry.edges(edges, "s", "d")
+            result = compute_cugraph(graph, "pagerank", directed=False)
 
         assert calls
         assert all(module.startswith("dask_cudf") for module in calls)
