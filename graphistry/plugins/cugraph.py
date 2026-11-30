@@ -546,6 +546,12 @@ def to_cugraph_simple_graph(
                 weight: 0,
             })
             pairs = cudf.concat([pairs, isolated_edges], ignore_index=True)
+    if not directed and weight is not None:
+        pairs = pairs.assign(**{
+            weight: pairs[weight].where(
+                pairs[source] != pairs[destination], pairs[weight] * 2
+            ),
+        })
     add_edgelist(
         pairs,
         source=source,
@@ -613,6 +619,13 @@ def to_cugraph_weighted_pagerank_graph(
                 )
             else:
                 edges = cudf.concat([edges, isolated_edges], ignore_index=True)
+
+    if not directed:
+        edges = edges.assign(**{
+            weight: edges[weight].where(
+                edges[source] != edges[destination], edges[weight] * 2
+            ),
+        })
 
     if kind == 'Graph':
         CG = cugraph.Graph
