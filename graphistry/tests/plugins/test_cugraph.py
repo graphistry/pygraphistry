@@ -649,7 +649,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
             )
             expected_scores = reference.compute_igraph(
-                "pagerank", directed=directed, params={"weights": "weight"}
+                "pagerank", directed=directed
             )._nodes.set_index("n")["pagerank"].sort_index()
             assert actual_scores.index.tolist() == sorted(
                 ["a", "b", "dangling", "isolated"]
@@ -689,24 +689,57 @@ class Test_cugraph_compute(NoAuthTestCase):
         reference = graphistry.nodes(
             pd.DataFrame({"n": nodes}), "n"
         ).edges(weighted_edges, "s", "d").bind(edge_weight="weight")
-        for directed in (True, False):
-            actual = compute_cugraph(
-                distributed_graph, "pagerank", directed=directed
+        import cugraph
+        captured_arcs = []
+        original_from_dask = cugraph.Graph.from_dask_cudf_edgelist
+
+        def capture_arc_list(graph, edges, **kwargs):
+            frame = edges.compute().to_pandas()
+            captured_arcs.append(frame[
+                [kwargs["source"], kwargs["destination"], kwargs["edge_attr"]]
+            ])
+            return original_from_dask(graph, edges, **kwargs)
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(
+                cugraph.Graph, "from_dask_cudf_edgelist", capture_arc_list
             )
-            actual_scores = (
-                actual._nodes.compute().set_index("n")["pagerank"]
-                .to_pandas().sort_index()
-            )
-            expected_scores = reference.compute_igraph(
-                "pagerank", directed=directed
-            )._nodes.set_index("n")["pagerank"].sort_index()
-            assert actual_scores.index.tolist() == sorted(nodes)
-            assert np.isfinite(actual_scores.to_numpy()).all()
-            assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
-            pd.testing.assert_series_equal(
-                actual_scores, expected_scores, check_names=False,
-                check_dtype=False, atol=1e-5, rtol=1e-5,
-            )
+            for directed in (True, False):
+                actual = compute_cugraph(
+                    distributed_graph, "pagerank", directed=directed
+                )
+                actual_scores = (
+                    actual._nodes.compute().set_index("n")["pagerank"]
+                    .to_pandas().sort_index()
+                )
+                expected_scores = reference.compute_igraph(
+                    "pagerank", directed=directed, params={"weights": "weight"}
+                )._nodes.set_index("n")["pagerank"].sort_index()
+                assert actual_scores.index.tolist() == sorted(nodes)
+                assert np.isfinite(actual_scores.to_numpy()).all()
+                assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+                pd.testing.assert_series_equal(
+                    actual_scores, expected_scores, check_names=False,
+                    check_dtype=False, atol=1e-5, rtol=1e-5,
+                )
+        normalized_arc_sets = [
+            {
+                (str(row.s), str(row.d), float(row.weight))
+                for row in frame.itertuples(index=False, name="Arc")
+            }
+            for frame in captured_arcs
+        ]
+        assert normalized_arc_sets == [
+            {
+                ("a", "a", 3.0), ("a", "b", 1.0),
+                ("a", "dangling", 1.0), ("isolated", "isolated", 0.0),
+            },
+            {
+                ("a", "a", 6.0), ("a", "b", 1.0), ("b", "a", 1.0),
+                ("a", "dangling", 1.0), ("dangling", "a", 1.0),
+                ("isolated", "isolated", 0.0),
+            },
+        ]
 
     def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self):
         import cugraph
