@@ -1194,6 +1194,9 @@ def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monk
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
     """Exercise cuDF's pandas-like API without requiring a GPU runtime."""
+    import sys
+    import types
+
     import pyarrow as pa
     import graphistry.plugins.igraph as igraph_plugin
 
@@ -1217,6 +1220,11 @@ def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
             return FakeCudfSeries
 
     FakeCudfFrame.__module__ = "cudf.core.dataframe"
+    fake_cudf = types.ModuleType("cudf")
+    fake_cudf.__dict__.update(
+        {"Series": FakeCudfSeries, "DataFrame": FakeCudfFrame}
+    )
+    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     monkeypatch.setattr(igraph_plugin, "restore_engine", lambda graph, *_: graph)
 
     nodes = FakeCudfFrame({"id": ["a", "b", "c"]})
