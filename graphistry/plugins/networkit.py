@@ -73,9 +73,7 @@ def _networkit_graph(
         if edge_weights is not None:
             positive = edge_weights > 0
             pairs, edge_weights = pairs[positive], edge_weights[positive]
-        # NetworKit's directed PageRank handles dangling nodes. Its undirected
-        # PageRank path loses mass on isolates, so represent undirected input
-        # as a symmetric directed graph before running PageRank.
+        # NetworKit loses PageRank mass on isolates in undirected mode, so build a symmetric directed graph.
         directed = True
 
     graph = nk.Graph(len(data.row_vids), weighted=edge_weights is not None, directed=directed)
