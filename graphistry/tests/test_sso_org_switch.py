@@ -12,10 +12,10 @@ from graphistry.client_session import ClientSession
 from graphistry.pygraphistry import GraphistryClient
 
 
-def _jwt(tag: str) -> str:
+def _jwt(tag: str, user_id: Any = None) -> str:
     h = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode()
     b = base64.urlsafe_b64encode(
-        json.dumps({"exp": time.time() + 3600, "tag": tag}).encode()
+        json.dumps(dict({"exp": time.time() + 3600, "tag": tag}, **({"user_id": user_id} if user_id is not None else {}))).encode()
     ).rstrip(b"=").decode()
     return f"{h}.{b}.sig"
 
@@ -75,11 +75,12 @@ def _login(server: _Server, org_name: Optional[str]) -> GraphistryClient:
 
 
 class TestSsoLoginSendsSwitch:
-    def test_layer1_server_bound_org_switches_once(self):
+    def test_layer1_server_bound_requested_org_skips_switch(self):
+        # Hub already bound the requested org when it minted the token: verified, no /switch/ POST.
         tok = _jwt("l1")
         s = _Server(tok, active_org="x")
         c = _login(s, "x")
-        assert len(s.switches) == 1 and s.switches[0].endswith("/o/x/switch/")
+        assert s.switches == []
         assert c.session.is_org_verified(tok, "x")
 
     def test_layer2_caller_org_server_silent_switches(self):
@@ -157,7 +158,7 @@ class TestSwitchOrgCacheOnePerToken:
         assert sess.is_org_verified(t1, "c") and sess.is_org_verified(t2, "b")
 
     def test_fast_path_2_swaps_in_older_token(self):
-        t1, t2 = _jwt("1"), _jwt("2")
+        t1, t2 = _jwt("1", user_id=7), _jwt("2", user_id=7)
         s = _Server(t2)
         c = self._client(t2)
         c.session.mark_org_verified(t1, "a")
@@ -229,18 +230,26 @@ class TestRequestedOrgNameCleared:
         c = _login(s, "x")
         assert c.session.sso_requested_org_name is None
 
-    def test_cleared_after_blocking_timeout(self):
-        class Pending(_Server):
+    def test_kept_after_blocking_timeout_then_sso_get_token_binds_requested_org(self):
+        class Slow(_Server):
+            ready = False
+
             def get(self, url: str, *a: Any, **k: Any) -> mock.Mock:
-                if "/sso/oidc/jwt/" in url:
+                if "/sso/oidc/jwt/" in url and not Slow.ready:
                     return _resp({"status": "ERR", "message": "State is invalid"})
                 return super().get(url, *a, **k)
 
-        s = Pending(_jwt("t"))
+        tok = _jwt("t")
+        s = Slow(tok, active_org=None)  # older Hub: silent about the org
         c = self._client()
         with mock.patch("requests.post", side_effect=s.post), mock.patch("requests.get", side_effect=s.get), mock.patch("time.sleep"):
-            c.sso_login(org_name="x", sso_timeout=3)
+            assert c.sso_login(org_name="x", sso_timeout=3)  # returns auth_url on timeout
+            assert c.session.sso_requested_org_name == "x"  # kept through the timeout
+            Slow.ready = True  # user finishes (slow MFA) login
+            assert c.sso_get_token() == tok
+        assert c.session.org_name == "x"
         assert c.session.sso_requested_org_name is None
+        assert c.session.is_org_verified(tok, "x")
 
     def test_cleared_after_blocking_error(self):
         class Broken(_Server):

@@ -676,8 +676,8 @@ class TestArrowUploader_Comms(unittest.TestCase):
 
     @mock.patch('requests.get')
     def test_sso_get_token_layer1_caller_server_match_proceeds(self, mock_get):
-        # Layer 1: caller and server agree on the org. No raise; switch
-        # proceeds normally.
+        # Layer 1: caller and server agree on the org. No raise; the Hub already
+        # bound it, so it is recorded verified and /switch/ is skipped.
 
         mock_resp = self._mock_response(
             json_data={
@@ -697,7 +697,8 @@ class TestArrowUploader_Comms(unittest.TestCase):
 
         assert au.token == '123'
         assert au.org_name == 'mock-org'
-        mock_switch.assert_called_once_with('mock-org', '123')
+        mock_switch.assert_not_called()
+        assert au._client_session.is_org_verified('123', 'mock-org')
 
     @mock.patch('requests.get')
     def test_sso_get_token_site_wide_slug_falls_back_to_personal_org(self, mock_get):

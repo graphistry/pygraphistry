@@ -5,6 +5,14 @@ class SsoException(Exception):
     pass
 
 
+class SsoRetrieveTokenTimeoutException(SsoException):
+    """
+    Deprecated: no longer raised (blocking SSO login now returns None on timeout).
+    Kept so existing `except SsoRetrieveTokenTimeoutException` imports keep working.
+    """
+    pass
+
+
 class SsoStateInvalidException(SsoException):
     """
     30 Jun 2025 Raised when the SSO state is missing, invalid, or not initialized during token retrieval.

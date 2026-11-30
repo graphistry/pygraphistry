@@ -470,8 +470,12 @@ class ArrowUploader:
                         f"routing for it server-side."
                     )
                 logger.debug("@ArrowUploader.sso_get_token, org_name: %s", slug)
-                self.org_name = slug
-                self._switch_org(slug, token_value)
+                if self.org_name == slug:
+                    # Hub bound the org we asked for when it minted this token: record it, no /switch/ needed.
+                    self._client_session.mark_org_verified(token_value, slug)
+                else:
+                    self.org_name = slug
+                    self._switch_org(slug, token_value)
             elif self.org_name:
                 # Layer 2: caller-supplied, server silent -- preserve caller intent and request the switch ourselves (best-effort; marks only on success).
                 logger.warning(

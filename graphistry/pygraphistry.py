@@ -275,11 +275,13 @@ class GraphistryClient(AuthManagerProtocol):
 
             if auth_url:
                 try:
-                    self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
-                finally:
-                    if sso_timeout is not None:
-                        # Blocking flow is over (token, timeout or error); non-blocking keeps it for sso_get_token().
-                        self.session.sso_requested_org_name = None
+                    result = self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
+                except BaseException:
+                    self.session.sso_requested_org_name = None  # non-pending error: flow is over
+                    raise
+                if sso_timeout is not None and result is not None:
+                    self.session.sso_requested_org_name = None  # token obtained
+                # Timeout (result None) and non-blocking mode keep the requested org for a later sso_get_token().
                 return auth_url
             self.session.sso_requested_org_name = None
             raise e
