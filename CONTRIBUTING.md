@@ -10,7 +10,7 @@ We follow [The Apache Software Foundation's code of conduct](https://www.apache.
 
 ## Chat
 
-Prefer async discussion on GitHub issues and pull requests so decisions stay searchable. For faster chat, join [Discord](https://discord.gg/wK7mMpeQVF) in `#general` or `#gfql`.
+Prefer async discussion on GitHub issues and pull requests so decisions stay searchable. For faster chat, join [Discord](https://discord.gg/JAnyW3JqCD) in `#general` or `#gfql`.
 
 ## Contributing to GFQL
 
