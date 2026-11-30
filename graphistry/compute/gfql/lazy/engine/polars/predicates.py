@@ -19,6 +19,7 @@ from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fu
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
 from .dtypes import is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .membership import is_in_values
 
 if TYPE_CHECKING:
     import datetime
@@ -169,9 +170,8 @@ def _temporal_membership_expr(
     import polars as pl
     from graphistry.compute.ast_temporal import TemporalValue
     from graphistry.compute.filter_by_dict import _coerce_temporal_filter_scalar
-
     if not isinstance(dtype, pl.Datetime):
-        return pl.col(col).is_in(values)
+        return is_in_values(pl.col(col), values, dtype)
     if dtype.time_zone is None:
         pandas_dtype = pd.api.types.pandas_dtype(f"datetime64[{dtype.time_unit}]")
     else:
@@ -403,7 +403,7 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
         # on a cross-type list ([1, 'a'] over Int), so mixed/empty declines (NIE) — matching the
         # row-pipeline _lower_in discipline.
         if opts and _homogeneous_scalar_category(opts) is not None:
-            return c.is_in(opts)
+            return is_in_values(c, opts, dtype)
         return None
 
     if name == "AllOf" and hasattr(pred, "predicates"):

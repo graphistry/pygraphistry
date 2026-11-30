@@ -37,21 +37,24 @@ def _bounded_scan(
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
+def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: "pl.DataType") -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.
     column = pl.col(key)
     low, high = ids.min(), ids.max()
-    return is_in_ids(column, ids) & column.is_between(
+    return is_in_ids(column, ids, lhs_dtype) & column.is_between(
         pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
     )
 
 
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
+    node_dtype: Optional["pl.DataType"] = None,
 ) -> "pl.Series":
-    lookup = nodes.filter(_scan_membership(key, ids)).select(key)
+    if node_dtype is None:
+        node_dtype = nodes.collect_schema().get(key)
+    lookup = nodes.filter(_scan_membership(key, ids, node_dtype)).select(key)
     found = _bounded_scan(
         lookup, min(len(ids), limits.max_nodes), "max_nodes or duplicate identities in node lookup", limits, deadline,
     )[key]
@@ -81,20 +84,26 @@ def _visit(
     import polars as pl
 
     node, src, dst, edge = keys
+    node_schema = nodes.collect_schema()
+    edge_schema = edges.collect_schema()
+    node_dtype = node_schema.get(node)
+    src_dtype = edge_schema.get(src)
     visited = seeds.clear()
-    frontier = _lookup_nodes(nodes, node, seeds, limits, deadline) if len(seeds) else seeds
+    frontier = _lookup_nodes(nodes, node, seeds, limits, deadline, node_dtype) if len(seeds) else seeds
     edge_ids = pl.Series(edge, [], dtype=edge_dtype)
     for step in range(hops):
         if frontier.is_empty():
             break
         candidates = _bounded_scan(
-            edges.filter(_scan_membership(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
+            edges.filter(
+                _scan_membership(src, frontier, src_dtype) & pl.col(dst).is_not_null()
+            ).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
             break
-        destinations = _lookup_nodes(nodes, node, candidates[dst].unique(), limits, deadline)
-        matches = candidates.filter(is_in_ids(pl.col(dst), destinations))
+        destinations = _lookup_nodes(nodes, node, candidates[dst].unique(), limits, deadline, node_dtype)
+        matches = candidates.filter(is_in_ids(pl.col(dst), destinations, candidates.schema[dst]))
         if len(edge_ids) + matches.height > limits.max_edges:
             raise HopLimitError("Parquet hop exceeded max_edges")
         edge_ids = pl.concat([edge_ids, matches[edge]])
@@ -118,7 +127,10 @@ def _rehydrate(
 
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
-    result = _bounded_scan(source.filter(_scan_membership(key, ids)), len(ids), "rehydration rows", limits, deadline)
+    result = _bounded_scan(
+        source.filter(_scan_membership(key, ids, schema.get(key))), len(ids),
+        "rehydration rows", limits, deadline,
+    )
     if result.height != len(ids) or result[key].n_unique() != len(ids):
         raise ValueError(f"Parquet hop requires stable, unique identities in {key!r}")
     cleaned = _pl_nan_to_null(result)

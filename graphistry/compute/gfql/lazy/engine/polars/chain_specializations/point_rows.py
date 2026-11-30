@@ -14,7 +14,7 @@ from graphistry.compute.chain_fast_paths import (
     _index_edge_rows, _index_node_rows, _record_native_seed_lane,
     _resident_node_id_index, _resident_seed_indexes, _seed_node_rows_from_index,
 )
-from graphistry.compute.gfql.lazy.engine.polars.membership import id_set, is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
 from .admission import polars_seeded_lane_admits
 
 
@@ -273,7 +273,9 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
         tail = filter_by_dict_polars(tail, tail_op.filter_dict)
         # A single gathered tail is the endpoint of the single surviving edge.
         if not (kept_edges.height == 1 and tail.height == 1):
-            kept_edges = kept_edges.filter(is_in_ids(pl.col(to_col), tail.get_column(node)))
+            kept_edges = kept_edges.filter(
+                is_in_ids(pl.col(to_col), tail.get_column(node), kept_edges.schema[to_col])
+            )
         if source is None:
             projection = ops[boundary + 1]
             assert isinstance(projection, ASTCall) and isinstance(n0._name, str) and isinstance(tail_op._name, str)
@@ -301,12 +303,15 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
         elif seed.height == 1 and kept_edges.height:
             selected = seed
         else:
-            selected = seed.filter(is_in_ids(pl.col(node), kept_edges.get_column(from_col)))
+            selected = seed.filter(
+                is_in_ids(pl.col(node), kept_edges.get_column(from_col), seed.schema[node])
+            )
         if seed.height == tail.height == selected.height == 1 and kept_edges.height:
             selected = _with_singleton_aliases(selected, seed, tail, node, n0._name, tail_op._name)
         else:
             selected = selected.with_columns([
-                is_in_ids(pl.col(node), kept_edges.get_column(endpoint)).fill_null(False).alias(alias)
+                is_in_ids(pl.col(node), kept_edges.get_column(endpoint), selected.schema[node])
+                .fill_null(False).alias(alias)
                 for alias, endpoint in ((n0._name, from_col), (tail_op._name, to_col)) if alias is not None
             ])
         if edge._name is not None:
@@ -428,9 +433,11 @@ def _orient_toward_tail(
     order = generate_safe_column_name_from("__gfql_point_order__", taken)
     side = generate_safe_column_name_from("__gfql_point_side__", taken + [order])
     numbered = touching.lazy().with_row_index(order)
-    seed_ids = id_set(ids)
-    forward = numbered.filter(pl.col(src).is_in(seed_ids)).with_columns(
+    numbered_schema = numbered.collect_schema()
+    forward = numbered.filter(is_in_ids(pl.col(src), ids, numbered_schema.get(src))).with_columns(
         pl.col(src).alias(from_col), pl.col(dst).alias(to_col), pl.lit(0, pl.UInt8).alias(side))
-    backward = numbered.filter(pl.col(dst).is_in(seed_ids) & (pl.col(src) != pl.col(dst))).with_columns(
+    backward = numbered.filter(
+        is_in_ids(pl.col(dst), ids, numbered_schema.get(dst)) & (pl.col(src) != pl.col(dst))
+    ).with_columns(
         pl.col(dst).alias(from_col), pl.col(src).alias(to_col), pl.lit(1, pl.UInt8).alias(side))
     return collect(pl.concat([forward, backward]).sort([order, side]).drop([order, side]))
