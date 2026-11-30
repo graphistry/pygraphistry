@@ -473,6 +473,8 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.degree()``
   - ``CALL graphistry.degree YIELD nodeId RETURN nodeId``
   - ``CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId``
+  - ``CALL graphistry.graphblas.pagerank()`` / ``.write()``
+  - ``CALL graphistry.graphblas.triangles()`` / ``.write()``
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
   - ``CALL graphistry.scipy.pagerank()``
@@ -485,6 +487,8 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.cugraph.edge_betweenness_centrality.write()``
   - ``CALL graphistry.cugraph.k_core.write()``
   - ``CALL graphistry.igraph.spanning_tree.write()``
+  - ``CALL graphistry.graphblas.pagerank.write()``
+  - ``CALL graphistry.graphblas.triangles.write()``
   - ``CALL graphistry.nx.edge_betweenness_centrality.write()``
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``

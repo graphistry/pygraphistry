@@ -429,6 +429,57 @@ Current categories include:
 .. note::
    For workloads taking 5 seconds to 5 hours on CPU, consider using :ref:`gfql-remote` to offload computation to a GPU-enabled server.
 
+compute_graphblas
+~~~~~~~~~~~~~~~~~
+
+Run sparse CPU PageRank or per-node triangle counts with python-graphblas.
+Node results retain the input dataframe family, including Polars frames.
+
+.. list-table:: GraphBLAS parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``alg``
+     - string
+     - ``pagerank`` or ``triangles``.
+   * - ``out_col``
+     - string, algorithm name
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - PageRank follows edge direction. Triangle counts require ``False``.
+   * - ``damping``
+     - float, ``0.85``
+     - PageRank damping factor from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive PageRank convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional PageRank weights. Triangle counts reject weights.
+
+Triangle counts use a simple undirected graph. They ignore self-loops and
+parallel edges.
+
+.. code-block:: python
+
+   g.gfql([call("compute_graphblas", {"alg": "pagerank", "directed": False})])
+   g.gfql([call("compute_graphblas", {"alg": "triangles", "directed": False})])
+
+Local Cypher supports row-returning calls and graph-preserving ``.write()`` calls:
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+   CALL graphistry.graphblas.triangles.write({directed: false})
+
 compute_igraph
 ~~~~~~~~~~~~~~
 

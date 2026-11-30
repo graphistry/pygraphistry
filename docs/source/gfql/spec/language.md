@@ -493,6 +493,7 @@ For security and stability, Call operations are restricted to a predefined safel
 **Graph Analysis**
 - `get_degrees`, `get_indegrees`, `get_outdegrees`: Calculate node degrees
 - `compute_cugraph`: Run GPU algorithms (pagerank, louvain, etc.)
+- `compute_graphblas`: Run sparse CPU PageRank and triangle counts
 - `compute_igraph`: Run CPU algorithms
 - `compute_scipy`: Run sparse CPU PageRank
 - `get_topological_levels`: Analyze DAG structure
@@ -501,6 +502,8 @@ For security and stability, Call operations are restricted to a predefined safel
 
 - `CALL graphistry.scipy.pagerank()` returns node rows; `.write()` preserves the enriched graph.
 - Pass `out_col` and `directed` in the procedure map. Put PageRank options such as `damping` under `params`.
+- `CALL graphistry.graphblas.pagerank()` and `CALL graphistry.graphblas.triangles()` return node rows.
+- Add `.write()` to preserve the enriched graph. PageRank options are nested under `params`.
 
 **Filtering & Transformation**
 - `filter_nodes_by_dict`, `filter_edges_by_dict`: Filter by attributes
