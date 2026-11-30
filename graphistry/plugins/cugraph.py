@@ -586,6 +586,16 @@ def to_cugraph_weighted_pagerank_graph(
     edge_rows = self._edges[edge_columns]
     is_dask = is_dask_cudf_df(edge_rows)
     edges = edge_rows if is_dask else df_to_gdf(edge_rows)
+    if not directed:
+        low, high = '__graphistry_weighted_low__', '__graphistry_weighted_high__'
+        while low in edges.columns or high in edges.columns:
+            low += '_'
+            high += '_'
+        edges = edges.assign(**{
+            low: edges[source].where(edges[source] <= edges[destination], edges[destination]),
+            high: edges[destination].where(edges[source] <= edges[destination], edges[source]),
+        })[[low, high, weight]].rename(columns={low: source, high: destination})
+    edges = edges.groupby([source, destination])[weight].sum().reset_index()
 
     if self._node is not None and self._nodes is not None:
         nodes = self._nodes[[self._node]]
