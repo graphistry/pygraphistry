@@ -503,9 +503,11 @@ class Test_cugraph_compute(NoAuthTestCase):
             if weight is not None:
                 gpu_graph = gpu_graph.bind(edge_weight=weight)
                 reference = reference.bind(edge_weight=weight)
+            oracle_kwargs = (
+                {"params": {"weights": weight}} if weight is not None else {}
+            )
             expected = reference.compute_igraph(
-                "pagerank", directed=False,
-                params={"weights": weight} if weight is not None else {},
+                "pagerank", directed=False, **oracle_kwargs
             )._nodes.set_index("n")["pagerank"].sort_index()
 
             for kind in ("Graph", "MultiGraph", "BiPartiteGraph"):
@@ -526,6 +528,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 pd.testing.assert_series_equal(
                     scores, expected, check_names=False, check_dtype=False,
                     atol=1e-5, rtol=1e-5,
+                    obj=f"PageRank kind={kind}, weighted={weight is not None}",
                 )
 
     def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
