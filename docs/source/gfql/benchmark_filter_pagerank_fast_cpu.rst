@@ -19,7 +19,7 @@ the earlier published CPU baseline and Neo4j + GDS result.
    :widths: 14 14 14 13 13 13 13 14
 
    * - Neo4j + GDS
-     - Earlier CPU
+     - Earlier CPU (pandas + igraph)
      - pandas + GraphBLAS
      - pandas + SciPy
      - Polars + igraph
