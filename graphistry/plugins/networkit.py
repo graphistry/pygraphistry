@@ -37,6 +37,7 @@ def _networkit_graph(
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
     *,
     simple: bool = False,
+    pagerank: bool = False,
 ) -> Tuple["Graph", DenseGraphInput]:
     nk = _networkit()
     params = {} if simple else {"weights": weights}
@@ -64,6 +65,19 @@ def _networkit_graph(
         np.add.at(summed, inverse, values)
         pairs, edge_weights = unique_pairs, summed
 
+    if pagerank:
+        if not directed:
+            pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
+            if edge_weights is not None:
+                edge_weights = np.concatenate((edge_weights, edge_weights))
+        if edge_weights is not None:
+            positive = edge_weights > 0
+            pairs, edge_weights = pairs[positive], edge_weights[positive]
+        # NetworKit's directed PageRank handles dangling nodes. Its undirected
+        # PageRank path loses mass on isolates, so represent undirected input
+        # as a symmetric directed graph before running PageRank.
+        directed = True
+
     graph = nk.Graph(len(data.row_vids), weighted=edge_weights is not None, directed=directed)
     sources = np.ascontiguousarray(pairs[:, 0], dtype=np.int64)
     targets = np.ascontiguousarray(pairs[:, 1], dtype=np.int64)
@@ -90,7 +104,7 @@ def compute_networkit(
     self: Plottable,
     alg: str,
     out_col: Optional[str] = None,
-    directed: bool = True,
+    directed: Optional[bool] = None,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
     damping: float = 0.85,
     tol: float = 1e-9,
@@ -102,6 +116,8 @@ def compute_networkit(
     """Compute NetworKit PageRank, betweenness, Louvain, or per-node triangles."""
     if alg not in compute_algs:
         raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles")
+    if directed is None:
+        directed = alg not in {"louvain", "triangles"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -157,10 +173,14 @@ def compute_networkit(
             raise ValueError("normalized must be a bool")
     if alg == "triangles" and (directed or weights is not None):
         raise ValueError("NetworKit triangle counts require directed=False and no weights")
+    if alg == "louvain" and directed:
+        raise ValueError("NetworKit Louvain requires directed=False")
 
     nk = _networkit()
     original_nodes, original_edges = self._nodes, self._edges
-    graph, data = _networkit_graph(self, directed, weights, simple=alg == "triangles")
+    graph, data = _networkit_graph(
+        self, directed, weights, simple=alg == "triangles", pagerank=alg == "pagerank"
+    )
     if alg == "pagerank":
         pagerank = nk.centrality.PageRank(graph, damp=float(damping), tol=float(tol))
         if max_iter is not None:
