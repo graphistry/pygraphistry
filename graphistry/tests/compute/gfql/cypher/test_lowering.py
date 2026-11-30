@@ -9642,6 +9642,25 @@ def test_string_cypher_executes_bare_pagerank_call_in_row_state() -> None:
     assert result._nodes["pagerank"].gt(0).all()
 
 
+def test_string_cypher_bare_igraph_pagerank_keeps_polars_rows_native() -> None:
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+
+    graph = _mk_simple_path_graph()
+    polars_graph = graph.nodes(pl.from_pandas(graph._nodes), graph._node).edges(
+        pl.from_pandas(graph._edges), graph._source, graph._destination
+    )
+    result = polars_graph.gfql(
+        "CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank",
+        engine="polars",
+    )
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert list(result._nodes.columns) == ["nodeId", "pagerank"]
+    assert sorted(result._nodes["nodeId"].to_list()) == ["a", "b", "c"]
+    assert all(score > 0 for score in result._nodes["pagerank"].to_list())
+
+
 def test_string_cypher_executes_graph_preserving_degree_call() -> None:
     result = _mk_simple_path_graph().gfql("CALL graphistry.degree.write()")
 
