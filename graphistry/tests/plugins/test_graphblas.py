@@ -50,6 +50,16 @@ def test_graphblas_rejects_negative_raw_weights_before_duplicate_aggregation():
         graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
 
+def test_graphblas_matrix_conversion_preserves_general_signed_weights():
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    matrix = graph.to_graphblas(weights=[-1.0, 1.0, 1.0])
+    assert matrix.shape == (3, 3)
+
+
 def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
