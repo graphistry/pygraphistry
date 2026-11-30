@@ -498,13 +498,43 @@ def to_cugraph_simple_graph(
 
     G = cugraph.Graph(directed=directed)
     add_edgelist = G.from_dask_cudf_edgelist if is_dask else G.from_cudf_edgelist
+    if is_dask and include_nodes and self._node is not None and self._nodes is not None:
+        # Distributed Graph objects do not implement add_nodes_from(). Keep
+        # edge ingestion distributed and include any isolated vertices as
+        # zero-weight self-loops, which preserves their dangling-node
+        # PageRank behavior without adding an edge contribution.
+        if weight is None:
+            raise ValueError(
+                "distributed cuGraph isolated nodes require multiplicity='weight'"
+            )
+        import dask_cudf
+
+        nodes = self._nodes[[self._node]]
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        elif isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+        endpoints = dask_cudf.concat(
+            [edges[source], edges[destination]], ignore_index=True
+        ).drop_duplicates().compute()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            pairs = dask_cudf.concat(
+                [pairs, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
+                interleave_partitions=True,
+            )
     add_edgelist(
         pairs,
         source=source,
         destination=destination,
         **({'edge_attr': weight} if weight is not None else {}),
     )
-    if include_nodes and self._node is not None and self._nodes is not None:
+    if not is_dask and include_nodes and self._node is not None and self._nodes is not None:
         nodes = self._nodes
         if is_dask_cudf_df(nodes):
             nodes = nodes.compute()
