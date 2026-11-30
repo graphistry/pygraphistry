@@ -548,7 +548,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 pd.DataFrame({"n": nodes}), "n"
             ).edges(weighted_edges, "s", "d").bind(edge_weight="weight")
             weighted_expected = weighted_reference.compute_igraph(
-                "pagerank", directed=directed
+                "pagerank", directed=directed, params={"weights": "weight"}
             )._nodes.set_index("n")["pagerank"].sort_index()
             assert weighted_scores.notna().all()
             assert np.isfinite(weighted_scores.to_numpy()).all()
@@ -649,7 +649,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
             )
             expected_scores = reference.compute_igraph(
-                "pagerank", directed=directed
+                "pagerank", directed=directed, params={"weights": "weight"}
             )._nodes.set_index("n")["pagerank"].sort_index()
             assert actual_scores.index.tolist() == sorted(
                 ["a", "b", "dangling", "isolated"]
@@ -1480,6 +1480,7 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
         }),
     )
     fake_cudf = SimpleNamespace(
+        DataFrame=pd.DataFrame,
         from_pandas=lambda frame: frame.copy(),
         concat=lambda frames, ignore_index=False: pd.concat(
             frames, ignore_index=ignore_index
@@ -1506,6 +1507,36 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     assert dg.store_transposed is True
     assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
     assert ug.nodes == ["a", "b", "c"] and dg.nodes == ["a", "b", "c"]
+
+    pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+        undirected, directed=False
+    )
+    pagerank_arcs = pagerank_graph.frame.set_index(
+        ["s", "d"]
+    )[pagerank_graph.edge_attr].to_dict()
+    assert pagerank_graph.directed is True
+    assert pagerank_arcs == {
+        ("a", "b"): 3, ("b", "a"): 3, ("c", "c"): 4,
+    }
+
+    weighted_edges = pd.DataFrame({
+        "s": ["a", "a", "a"],
+        "d": ["b", "a", "a"],
+        "weight": [1.0, 1.0, 2.0],
+    })
+    weighted_graph = graphistry.nodes(nodes_df, "n").edges(
+        weighted_edges, "s", "d"
+    ).bind(edge_weight="weight")
+    weighted_pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+        weighted_graph, directed=False
+    )
+    weighted_pagerank_arcs = weighted_pagerank_graph.frame.set_index(
+        ["s", "d"]
+    )[weighted_pagerank_graph.edge_attr].to_dict()
+    assert weighted_pagerank_arcs == {
+        ("a", "a"): 6.0, ("a", "b"): 1.0,
+        ("b", "a"): 1.0, ("c", "c"): 0.0,
+    }
 
     single_loops = cugraph_plugin.to_cugraph_simple_graph(
         undirected, directed=False, self_loops="single"
