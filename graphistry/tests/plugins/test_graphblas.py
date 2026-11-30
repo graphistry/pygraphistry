@@ -82,7 +82,7 @@ def test_graphblas_sandia_masked_triangle_counts():
 
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
-    result = graph.compute_graphblas("triangles", directed=False)
+    result = graph.compute_graphblas("triangles")
     counts = result._nodes.set_index("id")["triangles"].to_dict()
     assert counts == {"a": 1.0, "b": 1.0, "c": 1.0}
     assert result._nodes["triangles"].dtype == "int64"
@@ -133,7 +133,7 @@ def test_graphblas_pagerank_cypher_call_and_write():
 
 def test_graphblas_rejects_directed_triangle_counts():
     with pytest.raises(ValueError, match="directed=False"):
-        _graph().compute_graphblas("triangles")
+        _graph().compute_graphblas("triangles", directed=True)
 
 
 def test_graphblas_reports_missing_optional_dependency(monkeypatch):

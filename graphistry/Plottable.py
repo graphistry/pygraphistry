@@ -747,7 +747,7 @@ class Plottable(Protocol):
         ...
 
     def compute_graphblas(
-        self, alg: str, out_col: Optional[str] = None, directed: bool = True,
+        self, alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None,
         damping: float = 0.85, max_iter: int = 100, tol: float = 1e-6,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         params: Optional[Mapping[str, Union[str, int, float, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None

@@ -122,7 +122,7 @@ def compute_graphblas(
     self: Plottable,
     alg: str,
     out_col: Optional[str] = None,
-    directed: bool = True,
+    directed: Optional[bool] = None,
     damping: float = 0.85,
     max_iter: int = 100,
     tol: float = 1e-6,
@@ -132,6 +132,8 @@ def compute_graphblas(
     """Compute GraphBLAS PageRank or per-node triangle counts."""
     if alg not in compute_algs:
         raise ValueError("GraphBLAS supports alg='pagerank' or alg='triangles'")
+    if directed is None:
+        directed = alg != "triangles"
     if params is not None:
         supported_params = {"damping", "max_iter", "tol", "weights"}
         unsupported = set(params) - supported_params
