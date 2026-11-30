@@ -33,8 +33,7 @@ def _available_backends() -> tuple[str, ...]:
         try:
             importlib.import_module(module)
         except Exception:
-            # Optional packages can be discoverable while failing to import (for
-            # example, a broken GraphBLAS binary). Auto may skip that backend.
+            # Optional modules may be discoverable but still fail to import.
             continue
         available.append(backend)
     return tuple(available)

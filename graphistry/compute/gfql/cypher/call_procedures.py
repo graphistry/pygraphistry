@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphblas", "networkit", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphblas", "networkit", "dispatch", "index"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
@@ -485,7 +485,7 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "graphblas":
         assert definition.algorithm is not None
         return _graphblas_output_columns(definition.algorithm)
-    if definition.backend in {"igraph", "networkit"}:
+    if definition.backend in {"igraph", "networkit", "dispatch"}:
         assert definition.algorithm is not None
         return (definition.algorithm,)
 
@@ -905,6 +905,15 @@ def _execute_backend_call(
                 suggestion="Install upstream NetworKit or use graphistry.igraph.* procedures.",
                 exc=exc,
             )
+
+    if compiled_call.call_function == "compute_pagerank":
+        call_params = dict(compiled_call.call_params)
+        call_params.setdefault("engine", Engine.CUDF if engine == Engine.POLARS_GPU else engine)
+        graph = base_graph
+        if graph._nodes is None or graph._node is None:
+            graph = _materialized_graph(graph)
+        computed = graph.compute_pagerank(**call_params)
+        return _align_computed_result_columns(computed, compiled_call)
 
     if compiled_call.call_function == "compute_cugraph":
         try:
