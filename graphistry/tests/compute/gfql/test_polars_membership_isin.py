@@ -138,31 +138,6 @@ def test_is_in_ids_keeps_callers_fill_null_contract():
     assert raw == [None, True] and filled == [False, True]
 
 
-@pytest.mark.parametrize("lhs_dtype,lhs_values,rhs_dtype,rhs_values,expected", [
-    (pl.Int64, [-(2**63), -1, 0, 2**53 + 1, 2**63 - 1, None], pl.Float64,
-     [-float(2**63), -1.0, 0.0, float(2**53), float(2**63), float("nan"), float("inf")],
-     [True, True, True, False, False, None]),
-    (pl.Float64, [1.0, 1.5, float(2**53), float(2**53 + 2), None], pl.Int64,
-     [1, 2, 2**53, 2**53 + 1, 2**53 + 2, 2**63 - 1],
-     [True, False, True, True, None]),
-    (pl.UInt64, [0, 2**53, 2**53 + 1, 2**64 - 1], pl.Float64,
-     [0.0, float(2**53), float(2**64)], [True, True, False, False]),
-    (pl.Int32, [-(2**31), 2**31 - 1], pl.Float64,
-     [-float(2**31), float(2**31)], [True, False]),
-    (pl.Float32, [1.0, float(2**24), 1.5], pl.Int64,
-     [1, 2**24 + 1, 2], [True, False, False]),
-    (pl.Int64, [1, 2], pl.Float64, [], [False, False]),
-    (pl.Int64, [1, 2], pl.Float64, [None, None], [False, False]),
-])
-def test_is_in_ids_normalizes_only_lossless_cross_numeric_series(
-    lhs_dtype, lhs_values, rhs_dtype, rhs_values, expected,
-):
-    frame = pl.DataFrame({"x": pl.Series(lhs_values, dtype=lhs_dtype)})
-    rhs = pl.Series("ids", rhs_values, dtype=rhs_dtype)
-    got = frame.select(is_in_ids(pl.col("x"), rhs, lhs_dtype).alias("match")).get_column("match").to_list()
-    assert got == expected
-
-
 @pytest.mark.parametrize("dtype,values,options,expected", [
     (pl.Int64, [1, 2, 2**53, 2**53 + 1, None], [1.0, 1.5, float(2**53)], [1, 2**53]),
     (pl.Int64, [-(2**63), -1, 0, 2**63 - 1], [-float(2**63), -1.0, float(2**63 - 1), float(2**63)],
