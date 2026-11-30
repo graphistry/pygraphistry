@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -11,7 +11,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 if TYPE_CHECKING:
-    from numpy.typing import NDArray
+    from scipy.sparse import coo_matrix, csr_matrix
+    from graphistry.compute.typing import SeriesT
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
 from graphistry.Plottable import Plottable
@@ -22,18 +23,18 @@ class DenseGraphInput:
     """Dense row IDs and aligned edge data prepared from a Graphistry graph."""
 
     graph: Plottable
-    row_vids: NDArray[Any]
-    pairs: NDArray[Any]
-    weight_values: Optional[NDArray[Any]]
+    row_vids: np.ndarray
+    pairs: np.ndarray
+    weight_values: Optional[np.ndarray]
 
 
 def dense_endpoint_ids(
-    node_series: Any,
-    endpoint_series: Any,
+    node_series: "SeriesT",
+    endpoint_series: "SeriesT",
     *,
-    node_array: Optional[Any] = None,
+    node_array: Optional[Union[pa.Array, pa.ChunkedArray]] = None,
     plugin_name: str = "igraph",
-) -> NDArray[Any]:
+) -> np.ndarray:
     """Map endpoint values to dense node-row IDs, preserving Arrow-native types."""
     node_array_is_validated = node_array is not None
     try:
@@ -50,7 +51,7 @@ def dense_endpoint_ids(
         indices = pc.index_in(endpoint_array, value_set=node_array)
         if indices.null_count:
             raise ValueError("unknown endpoint IDs")
-        return cast("NDArray[Any]", np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64))
+        return np.asarray(indices.to_numpy(zero_copy_only=False), dtype=np.int64)
     except (
         pa.ArrowInvalid,
         pa.ArrowNotImplementedError,
@@ -71,7 +72,7 @@ def dense_endpoint_ids(
         result = node_index.get_indexer(endpoints)
         if bool((result < 0).any()):
             raise ValueError("unknown endpoint IDs")
-        return cast("NDArray[Any]", np.asarray(result, dtype=np.int64))
+        return np.asarray(result, dtype=np.int64)
 
 
 def prepare_dense_graph_input(
@@ -119,7 +120,7 @@ def prepare_dense_graph_input(
         else:
             if distinct_count != len(node_array):
                 raise ValueError(f"duplicate node IDs are not supported by {plugin_name}")
-    node_values: Optional[NDArray[Any]]
+    node_values: Optional[np.ndarray]
     if node_array is None:
         node_values = series_to_numpy(node_series)
         if bool(pd.isna(node_values).any()):
@@ -142,7 +143,7 @@ def prepare_dense_graph_input(
             node_values = series_to_numpy(node_series)
         if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
             raise ValueError("use_vids=True requires dense non-negative integer node IDs")
-        row_vids: NDArray[Any] = node_values.astype(np.int64, copy=False)
+        row_vids = node_values.astype(np.int64, copy=False)
         if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
             raise ValueError("use_vids=True requires node IDs from 0 through N-1")
         src = series_to_numpy(edges[working._source])
@@ -156,7 +157,7 @@ def prepare_dense_graph_input(
             raise ValueError("use_vids=True requires dense non-negative integer endpoint IDs") from error
         if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
             raise ValueError("edge endpoint ID is not present in node IDs")
-        pairs: NDArray[Any] = np.empty((len(src), 2), dtype=np.int64)
+        pairs = np.empty((len(src), 2), dtype=np.int64)
         pairs[:, 0], pairs[:, 1] = src, dst
     else:
         src = dense_endpoint_ids(node_series, edges[working._source], node_array=node_array, plugin_name=plugin_name)
@@ -172,30 +173,30 @@ def prepare_dense_graph_input(
             raise ValueError(f"weight column {weight_name!r} is missing")
         weight_values = series_to_numpy(edges[weight_name])
     elif weight_name is not None:
-        weight_values = cast("NDArray[Any]", np.asarray(weight_name))
+        weight_values = np.asarray(weight_name)
         if len(weight_values) != len(edges):
             raise ValueError("weights must have one value per edge")
     return DenseGraphInput(working, row_vids, pairs, weight_values)
 
 
-def edge_multiplicity(pairs: NDArray[Any]) -> Tuple[NDArray[Any], NDArray[Any]]:
+def edge_multiplicity(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Return unique directed edge pairs and their integer multiplicities."""
     if pairs.ndim != 2 or pairs.shape[1] != 2:
         raise ValueError("edge pairs must have shape (E, 2)")
     unique, counts = np.unique(np.asarray(pairs, dtype=np.int64), axis=0, return_counts=True)
-    return cast("NDArray[Any]", np.ascontiguousarray(unique)), counts.astype(np.int64, copy=False)
+    return np.ascontiguousarray(unique), counts.astype(np.int64, copy=False)
 
 
-def simple_undirected_pairs(pairs: NDArray[Any]) -> NDArray[Any]:
+def simple_undirected_pairs(pairs: np.ndarray) -> np.ndarray:
     """Canonicalize endpoint order and deduplicate an undirected edge list."""
     if pairs.ndim != 2 or pairs.shape[1] != 2:
         raise ValueError("edge pairs must have shape (E, 2)")
     pairs = np.asarray(pairs, dtype=np.int64)
     canonical = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
-    return cast("NDArray[Any]", np.ascontiguousarray(np.unique(canonical, axis=0)))
+    return np.ascontiguousarray(np.unique(canonical, axis=0))
 
 
-def to_coo(pairs: NDArray[Any], node_count: int, weights: Optional[NDArray[Any]] = None) -> Any:
+def to_coo(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = None) -> "coo_matrix":
     """Build an optional SciPy COO adjacency matrix from dense edge pairs."""
     from scipy.sparse import coo_matrix
 
@@ -203,6 +204,6 @@ def to_coo(pairs: NDArray[Any], node_count: int, weights: Optional[NDArray[Any]]
     return coo_matrix((values, (pairs[:, 0], pairs[:, 1])), shape=(node_count, node_count))
 
 
-def to_csr(pairs: NDArray[Any], node_count: int, weights: Optional[NDArray[Any]] = None) -> Any:
+def to_csr(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = None) -> "csr_matrix":
     """Build an optional SciPy CSR adjacency matrix from dense edge pairs."""
     return to_coo(pairs, node_count, weights).tocsr()
