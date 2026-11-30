@@ -650,7 +650,7 @@ class ArrowUploader:
 
         Args:
             as_files: Upload as separate files (default True)
-            memoize: Memoize conversions (default True)
+            memoize: Memoize conversions and reuse of previously uploaded files (default True)
             validate: 'autofix' (continue), 'strict'/'strict-fast' (raise); True maps to 'strict', False maps to 'autofix'
             warn: If True and validate='autofix', emit warnings on validation errors. validate=False forces warn=False.
             erase_files_on_fail: Clean up files on failure (default True)
@@ -666,11 +666,15 @@ class ArrowUploader:
 
             if self.edges is None:
                 raise ValueError("edges table is None")
-            e_file_id, _ = file_uploader.create_and_post_file(self.edges, file_opts=file_opts, upload_url_opts=upload_url_opts)
+            e_file_id, _ = file_uploader.create_and_post_file(
+                self.edges, file_opts=file_opts, upload_url_opts=upload_url_opts, memoize=memoize
+            )
             self.edges_file_id = e_file_id
 
             if not (self.nodes is None):
-                n_file_id, _ = file_uploader.create_and_post_file(self.nodes, file_opts=file_opts, upload_url_opts=upload_url_opts)
+                n_file_id, _ = file_uploader.create_and_post_file(
+                    self.nodes, file_opts=file_opts, upload_url_opts=upload_url_opts, memoize=memoize
+                )
                 self.nodes_file_id = n_file_id
 
             self.create_dataset({
