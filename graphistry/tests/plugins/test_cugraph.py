@@ -536,6 +536,36 @@ class Test_cugraph_compute(NoAuthTestCase):
             rtol=1e-5,
         )
 
+    def test_dask_cudf_pagerank_preserves_isolated_nodes(self):
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        edges = dask_cudf.from_cudf(
+            cudf.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "a"]}),
+            npartitions=2,
+        )
+        nodes = dask_cudf.from_cudf(
+            cudf.DataFrame({"n": ["a", "b", "isolated"]}), npartitions=2
+        )
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+        actual = compute_cugraph(graph, "pagerank", directed=False)
+        actual_scores = actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+
+        reference = graphistry.edges(
+            pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "a"]}), "s", "d"
+        ).nodes(pd.DataFrame({"n": ["a", "b", "isolated"]}), "n")
+        expected_scores = reference.compute_igraph("pagerank", directed=False)
+        expected_scores = expected_scores._nodes.set_index("n")["pagerank"].sort_index()
+        pd.testing.assert_series_equal(
+            actual_scores,
+            expected_scores,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+        assert actual_scores.index.tolist() == ["a", "b", "isolated"]
+
     def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self, monkeypatch):
         import cugraph
         import cudf
