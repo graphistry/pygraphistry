@@ -55,6 +55,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.
 - **Quick CI guards and Windows contributor instructions (#2443)**: `bin/lint.sh` runs `ci_gpu_gate_audit.py` and `ci_cypher_surface_guard.py` by default; Windows/no-Bash docs now give the matching direct commands. `LINT_QUICK_GUARDS=0` skips the two quick checks.
 - **`Engine.is_series_like` is a real type guard**: it returns a `TypeGuard` for the engine Series and decides by type (pandas `isinstance`, the cuDF and Polars series guards) instead of probing for `.dropna`, so a DataFrame is no longer "series-like" and mypy narrows the checked value (#2383).
 - **Type-hygiene guard: `dynamic-attr` check**: `bin/ci/ci_type_hygiene_guard.py` now counts calls to the builtins `hasattr`, `getattr` and `setattr` in `graphistry/` (tests excluded) with the same per-file ratchet and `# hygiene-ok: dynamic-attr -- reason` suppression as the other checks. Existing calls are grandfathered in the baseline; new ones fail `bin/lint.sh` and should use the typed helpers in `graphistry/Engine.py`, `isinstance`, or a `Protocol`.

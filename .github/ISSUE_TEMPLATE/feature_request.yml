@@ -3,6 +3,10 @@ description: Suggest an idea for this project
 title: "[FEA] "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Maintainers turning this request into a contributor-ready task can use the [Contributor-ready task form](https://github.com/graphistry/pygraphistry/issues/new?template=contributor_ready.yml).
   - type: textarea
     id: problem
     attributes:
