@@ -60,6 +60,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **CI required check**: `ci.yml` gains a `ci-required` aggregate job that needs every other job, fails on any failure or cancellation, and passes on success or skip, so one status can gate `develop` and `master`. The CI concurrency group now includes the event name so a PR from a branch named `master` cannot cancel a `master` run. `DEVELOP.md` names `ci-required` as the required check and records the admin fast-forward push of `master` as the promotion mechanism.
 
 ### Fixed
+- **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
+
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).
 - **Named timezone fallback on Python 3.8** (#2460): use pandas-compatible `pytz` zones when stdlib `zoneinfo` is unavailable, so `DateTimeValue("2024-01-01T12:00:00+00:00", "US/Eastern")` converts correctly with `python-dateutil==3.0.0` and `pandas==2.0.3`. Pytz-localized wall times also keep their correct offset in temporal parsing.
 
