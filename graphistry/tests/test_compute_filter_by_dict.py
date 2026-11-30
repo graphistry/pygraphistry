@@ -334,7 +334,6 @@ class TestObjectStringEqualityPolish(object):
         mixed = pd.Series(["a", np.array([1, 2]), _WarnsOnEq(), None], dtype=object)
         pure_filter = _EdgeMatchRowFilter({"tag": pure}, [("tag", "a")], Engine.PANDAS)
         mixed_filter = _EdgeMatchRowFilter({"tag": mixed}, [("tag", "a")], Engine.PANDAS)
-        # Building the filter is schema-level: a seeded hop must not pay an O(E) scan.
         assert calls == []
         assert pure_filter.mask_for(np.array([0, 1])).tolist() == [True, False]
         assert pure_filter.mask_for(np.array([1, 2, 3])).tolist() == [False, False, False]
