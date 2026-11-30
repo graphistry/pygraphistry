@@ -480,6 +480,39 @@ class Test_curaph_usage(NoAuthTestCase):
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
 
+    @pytest.mark.parametrize("directed", [True, False])
+    def test_pagerank_isolated_and_dangling_nodes_are_finite(self, directed):
+        import cudf
+        import numpy as np
+
+        edge_rows = [("a", "b"), ("b", "a"), ("a", "dangling")]
+        nodes = ["a", "b", "dangling", "isolated"]
+        gpu_graph = graphistry.nodes(
+            cudf.DataFrame({"n": nodes}), "n"
+        ).edges(cudf.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+        actual = compute_cugraph(gpu_graph, "pagerank", directed=directed)
+        actual_scores = actual._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+
+        reference = graphistry.nodes(
+            pd.DataFrame({"n": nodes}), "n"
+        ).edges(pd.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+        expected = reference.compute_igraph(
+            "pagerank", directed=directed
+        )._nodes.set_index("n")["pagerank"].sort_index()
+
+        assert actual_scores.index.tolist() == sorted(nodes)
+        assert actual_scores.notna().all()
+        assert np.isfinite(actual_scores.to_numpy()).all()
+        assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+        pd.testing.assert_series_equal(
+            actual_scores,
+            expected,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
     def test_undirected_pagerank_uses_parallel_edge_multiplicity(self):
         import cudf
 
@@ -1330,7 +1363,12 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
             "vertex": ["a", "b", "c"], "pagerank": [0.2, 0.3, 0.5],
         }),
     )
-    fake_cudf = SimpleNamespace(from_pandas=lambda frame: frame.copy())
+    fake_cudf = SimpleNamespace(
+        from_pandas=lambda frame: frame.copy(),
+        concat=lambda frames, ignore_index=False: pd.concat(
+            frames, ignore_index=ignore_index
+        ),
+    )
     fake_dask_cudf = SimpleNamespace(DataFrame=type("DaskDataFrame", (), {}))
     monkeypatch.setitem(sys.modules, "cugraph", fake_cugraph)
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
