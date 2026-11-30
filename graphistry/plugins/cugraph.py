@@ -456,7 +456,7 @@ def to_cugraph_simple_graph(
     check_inputs: bool = True,
     include_nodes: bool = True,
 ) -> 'cugraph.Graph':
-    """Build a simple cuGraph graph, optionally retaining parallel-edge counts."""
+    """Build a simple graph with edge multiplicities; keep Dask edge ingestion distributed."""
     import cudf
     import cugraph
 
@@ -491,15 +491,14 @@ def to_cugraph_simple_graph(
     else:
         pairs = edges.drop_duplicates(subset=[source, destination])
         weight = None
-    if is_dask:
-        pairs = pairs.compute()
     if weight is not None and self_loops == 'single':
         pairs = pairs.assign(**{
             weight: pairs[weight].where(pairs[source] != pairs[destination], 1),
         })
 
     G = cugraph.Graph(directed=directed)
-    G.from_cudf_edgelist(
+    add_edgelist = G.from_dask_cudf_edgelist if is_dask else G.from_cudf_edgelist
+    add_edgelist(
         pairs,
         source=source,
         destination=destination,
