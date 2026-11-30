@@ -1,5 +1,7 @@
-import sys, threading, hashlib
-from typing import Any, Optional, Dict, Tuple
+import sys, threading, hashlib, base64, json
+from collections import OrderedDict
+from typing import Any, Optional, Tuple, Protocol
+from urllib.parse import urlsplit, urlunsplit
 import pyarrow as pa
 import pyarrow.ipc as pa_ipc
 import requests
@@ -10,10 +12,85 @@ from .util import setup_logger
 
 logger = setup_logger(__name__)
 
-# metadata_hash -> { full_hash -> (response, file_id) }
-_CACHE: Dict[int, Dict[int, Tuple[str, dict]]] = {}
+
+class _UploadScope(Protocol):
+    server_base_path: str
+    org_name: Optional[str]
+    token: str
+
+# (server, org, principal kind/value, metadata hash) -> full hash -> result.
+_CACHE: "OrderedDict[Tuple[str, Optional[str], str, str, int], OrderedDict[int, Tuple[str, dict]]]" = OrderedDict()
 _CACHE_LOCK = threading.RLock()
+_MAX_CACHE_ENTRIES = 1024
 _MAX_SAMPLE_COLS = 20  # cap for cheap sampling
+
+
+def _canonical_server_base_path(value: Optional[str]) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parts = urlsplit(value.strip())
+        scheme = parts.scheme.lower()
+        host = parts.hostname
+        if (
+            scheme not in ("http", "https") or not host
+            or parts.username is not None or parts.password is not None
+        ):
+            return None
+        if parts.query or parts.fragment:
+            return None
+        port = parts.port
+        host = host.lower()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            host = f"{host}:{port}"
+        path = parts.path.rstrip("/")
+        return urlunsplit((scheme, host, path, "", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _principal_from_jwt(token: Optional[str]) -> Optional[Tuple[str, str]]:
+    """Return a namespaced principal claim, or None when it cannot be derived."""
+    if not isinstance(token, str):
+        return None
+    try:
+        # Unverified claims only partition identical content; the server still authorizes each file ID use.
+        parts = token.split(".")
+        if len(parts) != 3 or not parts[1]:
+            return None
+        segment = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(segment))
+        if not isinstance(payload, dict):
+            return None
+        user_id = payload.get("user_id")
+        if user_id is not None:
+            if isinstance(user_id, bool) or not isinstance(user_id, (str, int)):
+                return None
+            value = str(user_id)
+            return ("user_id", value) if value else None
+        username = payload.get("username")
+        return ("username", username) if isinstance(username, str) and username else None
+    except Exception:
+        return None
+
+
+def _cache_scope(
+    uploader: _UploadScope, token: Optional[str]
+) -> Optional[Tuple[str, Optional[str], str, str]]:
+    """Read scope from this uploader; malformed or incomplete scope disables reuse."""
+    try:
+        server = _canonical_server_base_path(uploader.server_base_path)
+        org = uploader.org_name
+        if org is not None and not isinstance(org, str):
+            return None
+        principal = _principal_from_jwt(token)
+        if server is None or principal is None:
+            return None
+        return server, org or None, principal[0], principal[1]
+    except Exception:
+        return None
 
 
 class ArrowFileUploader():
@@ -137,21 +214,32 @@ class ArrowFileUploader():
         * Returns a cached `file_id` when there is a hash match for the table,
           in the file_id cache.
         """
-        md_hash = _hash_metadata(arr)
-
-        bucket: Optional[Dict[int, Tuple[str, dict]]]
-        with _CACHE_LOCK:
-            bucket = _CACHE.get(md_hash)
-
-        fh: Optional[int] = None
-        if memoize and bucket is not None:
-            fh = _hash_full_table(arr)
-
+        cache_token: Optional[str] = None
+        if memoize:
+            try:
+                cache_token = self.uploader.token
+            except Exception:
+                pass
+        scope = _cache_scope(self.uploader, cache_token) if memoize else None
+        cache_prefix = (*scope, _hash_metadata(arr)) if scope is not None else None
+        bucket: Optional[OrderedDict[int, Tuple[str, dict]]] = None
+        full_hash: Optional[int] = None
+        if cache_prefix is not None:
             with _CACHE_LOCK:
-                cached = bucket.get(fh)
-                if cached:
-                    logger.debug("Memoisation hit (md=%s, full=%s)", md_hash, fh)
-                    return cached
+                bucket = _CACHE.get(cache_prefix)
+                if bucket is not None:
+                    _CACHE.move_to_end(cache_prefix)
+
+            if bucket is not None:
+                full_hash = _hash_full_table(arr)
+                with _CACHE_LOCK:
+                    bucket = _CACHE.get(cache_prefix)
+                    cached = bucket.get(full_hash) if bucket is not None else None
+                    if cached is not None and bucket is not None:
+                        bucket.move_to_end(full_hash)
+                        _CACHE.move_to_end(cache_prefix)
+                        logger.debug("Memoisation hit (md=%s, full=%s)", cache_prefix[-1], full_hash)
+                        return cached
 
         # Fresh upload
         if file_id is None:
@@ -160,11 +248,25 @@ class ArrowFileUploader():
         # Upload
         resp = self.post_arrow(arr, file_id, upload_url_opts)
 
-        if memoize:
-            fh = _hash_full_table(arr) if fh is None else fh
+        if cache_prefix is not None and (
+            cache_token is None or cache_token not in repr(resp)
+        ):
+            full_hash = _hash_full_table(arr) if full_hash is None else full_hash
             with _CACHE_LOCK:
-                _CACHE.setdefault(md_hash, {})[fh] = (file_id, resp)
-                logger.debug("Memoised new upload (md=%s, full=%s)", md_hash, fh)
+                bucket = _CACHE.get(cache_prefix)
+                if bucket is None:
+                    bucket = OrderedDict()
+                    _CACHE[cache_prefix] = bucket
+                bucket[full_hash] = (file_id, resp)
+                bucket.move_to_end(full_hash)
+                _CACHE.move_to_end(cache_prefix)
+                while sum(len(items) for items in _CACHE.values()) > _MAX_CACHE_ENTRIES:
+                    oldest_prefix = next(iter(_CACHE))
+                    oldest_bucket = _CACHE[oldest_prefix]
+                    oldest_bucket.popitem(last=False)
+                    if not oldest_bucket:
+                        del _CACHE[oldest_prefix]
+                logger.debug("Memoised new upload (md=%s, full=%s)", cache_prefix[-1], full_hash)
 
         return file_id, resp
 
