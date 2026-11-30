@@ -527,7 +527,7 @@ class Test_cugraph_compute(NoAuthTestCase):
             weighted_edges = pd.DataFrame({
                 "s": ["a", "a"],
                 "d": ["b", "dangling"],
-                "weight": [2.0, 1.0],
+                "weight": [1.0, 1.0],
             })
             weighted_gpu_graph = graphistry.nodes(
                 cudf.DataFrame({"n": nodes}), "n"
