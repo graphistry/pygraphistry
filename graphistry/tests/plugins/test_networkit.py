@@ -240,7 +240,7 @@ def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
     graph = graphistry.edges(edges, "src", "dst").nodes(pd.DataFrame({"id": [0, 1]}), "id")
     result = graph.compute_networkit("pagerank", directed=True, weights="weight", max_iter=100)
     expected = graph.compute_igraph(
-        "pagerank", directed=True, params={"weights": "weight", "max_iter": 100}
+        "pagerank", directed=True, params={"weights": "weight"}
     )
     scores = result._nodes["pagerank"].to_numpy()
     assert np.isfinite(scores).all()
