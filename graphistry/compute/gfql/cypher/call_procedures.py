@@ -419,8 +419,8 @@ def _output_rename_map(frame: Any, source_columns: Tuple[str, ...], output_colum
 
 def _rename_frame_columns(frame: DataFrameT, columns: Mapping[str, str]) -> DataFrameT:
     if is_polars_df(frame):
-        return cast(DataFrameT, frame.rename(dict(columns)))
-    return cast(DataFrameT, frame.rename(columns=dict(columns)))
+        return frame.rename(dict(columns))
+    return frame.rename(columns=dict(columns))
 
 
 def _align_computed_result_columns(
@@ -681,9 +681,9 @@ def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, 
     if is_polars_df(rows_df):
         import polars as pl
 
-        return cast(DataFrameT, rows_df.select([
+        return rows_df.select([
             pl.col(output.source_name).alias(output.output_name) for output in outputs
-        ]))
+        ])
     projected = {
         output.output_name: rows_df[output.source_name]
         for output in outputs
