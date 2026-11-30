@@ -564,6 +564,76 @@ def to_cugraph_simple_graph(
     return G
 
 
+def to_cugraph_weighted_pagerank_graph(
+    self: Plottable,
+    directed: bool = True,
+    kind: CuGraphKind = 'Graph',
+) -> Any:
+    """Build a weighted PageRank graph with zero-weight rows for isolates."""
+    import cudf
+    import cugraph
+
+    source, destination, weight = self._source, self._destination, self._edge_weight
+    if weight is None:
+        raise ValueError("weighted PageRank graph requires a bound edge weight")
+    edge_columns = [source, destination, weight]
+    edge_rows = self._edges[edge_columns]
+    is_dask = is_dask_cudf_df(edge_rows)
+    edges = edge_rows if is_dask else df_to_gdf(edge_rows)
+
+    if self._node is not None and self._nodes is not None:
+        nodes = self._nodes[[self._node]]
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        elif isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+
+        if is_dask:
+            import dask.dataframe as dd
+            import dask_cudf
+
+            endpoints = dd.concat(
+                [edges[source], edges[destination]], interleave_partitions=True
+            ).drop_duplicates().compute()
+        else:
+            endpoints = cudf.concat(
+                [edges[source], edges[destination]], ignore_index=True
+            ).drop_duplicates()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            if is_dask:
+                edges = dd.concat(
+                    [edges, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
+                    interleave_partitions=True,
+                )
+            else:
+                edges = cudf.concat([edges, isolated_edges], ignore_index=True)
+
+    if kind == 'Graph':
+        CG = cugraph.Graph
+    elif kind == 'MultiGraph':
+        CG = cugraph.MultiGraph
+    elif kind == 'BiPartiteGraph':
+        CG = cugraph.BiPartiteGraph
+    G = CG(directed=directed)
+    if is_dask:
+        G.from_dask_cudf_edgelist(
+            edges, source=source, destination=destination,
+            edge_attr=weight, store_transposed=True,
+        )
+    else:
+        G.from_cudf_edgelist(
+            edges, source=source, destination=destination,
+            edge_attr=weight, store_transposed=True,
+        )
+    return G
+
+
 #'vertex' +
 node_compute_algs_to_attr : Dict[str, Union[str, List[str]]] = {
     'betweenness_centrality': 'betweenness_centrality',
@@ -690,6 +760,10 @@ def compute_cugraph_core(
     if G is None:
         if alg == 'pagerank' and self._edge_weight is None:
             G = to_cugraph_simple_graph(self, directed=directed, kind=kind)
+        elif alg == 'pagerank' and self._edge_weight is not None:
+            G = to_cugraph_weighted_pagerank_graph(
+                self, directed=directed, kind=kind
+            )
         else:
             G = to_cugraph(self, kind=kind, directed=directed)
 

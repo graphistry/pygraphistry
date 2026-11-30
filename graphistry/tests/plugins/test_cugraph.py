@@ -524,6 +524,42 @@ class Test_cugraph_compute(NoAuthTestCase):
                 rtol=1e-5,
             )
 
+            weighted_edges = pd.DataFrame({
+                "s": ["a", "b", "a"],
+                "d": ["b", "a", "dangling"],
+                "weight": [2.0, 1.0, 3.0],
+            })
+            weighted_gpu_graph = graphistry.nodes(
+                cudf.DataFrame({"n": nodes}), "n"
+            ).edges(cudf.from_pandas(weighted_edges), "s", "d").bind(
+                edge_weight="weight"
+            )
+            weighted_actual = compute_cugraph(
+                weighted_gpu_graph, "pagerank", directed=directed
+            )
+            weighted_scores = (
+                weighted_actual._nodes.set_index("n")["pagerank"]
+                .to_pandas().sort_index()
+            )
+            weighted_reference = graphistry.nodes(
+                pd.DataFrame({"n": nodes}), "n"
+            ).edges(weighted_edges, "s", "d").bind(edge_weight="weight")
+            weighted_expected = weighted_reference.compute_igraph(
+                "pagerank", directed=directed
+            )._nodes.set_index("n")["pagerank"].sort_index()
+            assert weighted_scores.notna().all()
+            assert np.isfinite(weighted_scores.to_numpy()).all()
+            assert weighted_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            assert weighted_actual._edges.to_pandas().equals(weighted_edges)
+            pd.testing.assert_series_equal(
+                weighted_scores,
+                weighted_expected,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-5,
+                rtol=1e-5,
+            )
+
     def test_undirected_pagerank_uses_parallel_edge_multiplicity(self):
         import cudf
 
