@@ -546,12 +546,6 @@ def to_cugraph_simple_graph(
                 weight: 0,
             })
             pairs = cudf.concat([pairs, isolated_edges], ignore_index=True)
-    if not directed and weight is not None:
-        pairs = pairs.assign(**{
-            weight: pairs[weight].where(
-                pairs[source] != pairs[destination], pairs[weight] * 2
-            ),
-        })
     add_edgelist(
         pairs,
         source=source,
@@ -637,8 +631,8 @@ def to_cugraph_pagerank_graph(
             else:
                 edges = cudf.concat([edges, isolated_edges], ignore_index=True)
 
-    if kind != 'Graph':
-        raise ValueError('PageRank arc construction requires kind="Graph"')
+    if kind not in ('Graph', 'MultiGraph'):
+        raise ValueError('PageRank arc construction requires kind="Graph" or "MultiGraph"')
     G = cugraph.Graph(directed=True)
     if is_dask:
         G.from_dask_cudf_edgelist(
@@ -777,7 +771,12 @@ def compute_cugraph_core(
         params.pop('weights', None)
 
     if G is None:
-        if alg == 'pagerank':
+        if alg == 'pagerank' and kind == 'BiPartiteGraph':
+            if self._edge_weight is None:
+                G = to_cugraph_simple_graph(self, directed=directed, kind=kind)
+            else:
+                G = to_cugraph(self, kind=kind, directed=directed)
+        elif alg == 'pagerank':
             G = to_cugraph_pagerank_graph(self, directed=directed, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)

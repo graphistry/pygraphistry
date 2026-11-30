@@ -480,6 +480,54 @@ class Test_curaph_usage(NoAuthTestCase):
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
 
+    def test_pagerank_graph_kinds_preserve_weighted_and_unweighted_calls(self):
+        import cudf
+        import numpy as np
+
+        nodes = ["a", "b", "c"]
+        edge_cases = [
+            (pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), None),
+            (pd.DataFrame({
+                "s": ["a", "a", "b", "c"],
+                "d": ["b", "b", "c", "a"],
+                "weight": [1.0, 2.0, 1.0, 1.0],
+            }), "weight"),
+        ]
+        for edges, weight in edge_cases:
+            gpu_graph = graphistry.nodes(
+                cudf.DataFrame({"n": nodes}), "n"
+            ).edges(cudf.from_pandas(edges), "s", "d")
+            reference = graphistry.nodes(
+                pd.DataFrame({"n": nodes}), "n"
+            ).edges(edges, "s", "d")
+            if weight is not None:
+                gpu_graph = gpu_graph.bind(edge_weight=weight)
+                reference = reference.bind(edge_weight=weight)
+            expected = reference.compute_igraph(
+                "pagerank", directed=False,
+                params={"weights": weight} if weight is not None else {},
+            )._nodes.set_index("n")["pagerank"].sort_index()
+
+            for kind in ("Graph", "MultiGraph", "BiPartiteGraph"):
+                if kind == "BiPartiteGraph" and weight is None:
+                    with pytest.raises(ValueError, match='kind="Graph"'):
+                        compute_cugraph(
+                            gpu_graph, "pagerank", directed=False, kind=kind
+                        )
+                    continue
+                actual = compute_cugraph(
+                    gpu_graph, "pagerank", directed=False, kind=kind
+                )
+                scores = (
+                    actual._nodes.set_index("n")["pagerank"]
+                    .to_pandas().sort_index()
+                )
+                assert np.isfinite(scores.to_numpy()).all()
+                pd.testing.assert_series_equal(
+                    scores, expected, check_names=False, check_dtype=False,
+                    atol=1e-5, rtol=1e-5,
+                )
+
     def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
         import cudf
         import numpy as np
@@ -1535,7 +1583,7 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     dg = cugraph_plugin.to_cugraph_simple_graph(directed)
     assert ug.directed is False
     assert ug.store_transposed is True
-    assert ug.frame.set_index(["s", "d"])[ug.edge_attr].to_dict() == {("a", "b"): 3, ("c", "c"): 4}
+    assert ug.frame.set_index(["s", "d"])[ug.edge_attr].to_dict() == {("a", "b"): 3, ("c", "c"): 2}
     assert dg.directed is True
     assert dg.store_transposed is True
     assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
@@ -1560,6 +1608,10 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     weighted_graph = graphistry.nodes(nodes_df, "n").edges(
         weighted_edges, "s", "d"
     ).bind(edge_weight="weight")
+    non_pagerank_graph = cugraph_plugin.to_cugraph(
+        weighted_graph, directed=False
+    )
+    assert non_pagerank_graph.frame["weight"].tolist() == [1.0, 1.0, 2.0]
     weighted_pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
         weighted_graph, directed=False
     )
@@ -1575,7 +1627,7 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
         undirected, directed=False, self_loops="single"
     )
     assert single_loops.frame.set_index(["s", "d"])[single_loops.edge_attr].to_dict() == {
-        ("a", "b"): 3, ("c", "c"): 2,
+        ("a", "b"): 3, ("c", "c"): 1,
     }
     unweighted = cugraph_plugin.to_cugraph_simple_graph(
         directed, multiplicity="drop", include_nodes=False
@@ -1663,5 +1715,5 @@ def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
     undirected_weight = next(column for column in undirected_rows if column not in ("s", "d"))
     assert undirected_rows.set_index(["s", "d"])[undirected_weight].to_dict() == {
         (0, 1): 3,
-        (2, 2): 2,
+        (2, 2): 1,
     }
