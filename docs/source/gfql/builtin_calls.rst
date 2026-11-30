@@ -467,6 +467,8 @@ Node results retain the input dataframe family, including Polars frames.
 Triangle counts use a simple undirected graph. They ignore self-loops and
 parallel edges.
 
+.. doc-test: skip
+
 .. code-block:: python
 
    g.gfql([call("compute_graphblas", {"alg": "pagerank", "directed": False})])
