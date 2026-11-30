@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 
-from graphistry.Engine import EngineAbstract, resolve_engine
+from graphistry.Engine import EngineAbstract, is_polars_df, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.gfql.call.validation import validate_call_params
@@ -417,6 +417,12 @@ def _output_rename_map(frame: Any, source_columns: Tuple[str, ...], output_colum
     }
 
 
+def _rename_frame_columns(frame: DataFrameT, columns: Mapping[str, str]) -> DataFrameT:
+    if is_polars_df(frame):
+        return cast(DataFrameT, frame.rename(dict(columns)))
+    return cast(DataFrameT, frame.rename(columns=dict(columns)))
+
+
 def _align_computed_result_columns(
     computed_graph: Plottable,
     compiled_call: CompiledCypherProcedureCall,
@@ -461,7 +467,7 @@ def _align_computed_result_columns(
         return cast(
             Plottable,
             computed_graph.edges(
-                computed_graph._edges.rename(columns=rename_map),
+                _rename_frame_columns(computed_graph._edges, rename_map),
                 computed_graph._source,
                 computed_graph._destination,
                 computed_graph._edge,
@@ -477,7 +483,7 @@ def _align_computed_result_columns(
         return cast(
             Plottable,
             computed_graph.nodes(
-                computed_graph._nodes.rename(columns=rename_map),
+                _rename_frame_columns(computed_graph._nodes, rename_map),
                 computed_graph._node,
             ),
         )
@@ -672,6 +678,12 @@ def _graph_row_result(base_graph: Plottable, rows_df: DataFrameT) -> Plottable:
 
 
 def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, ...]) -> DataFrameT:
+    if is_polars_df(rows_df):
+        import polars as pl
+
+        return cast(DataFrameT, rows_df.select([
+            pl.col(output.source_name).alias(output.output_name) for output in outputs
+        ]))
     projected = {
         output.output_name: rows_df[output.source_name]
         for output in outputs
@@ -735,7 +747,7 @@ def _node_rows(
         raise ValueError("Expected computed graph to have node rows")
     return cast(
         DataFrameT,
-        computed_graph._nodes.rename(columns={computed_graph._node: "nodeId"})[
+        _rename_frame_columns(computed_graph._nodes, {computed_graph._node: "nodeId"})[
             ["nodeId", *value_columns]
         ],
     )
@@ -754,8 +766,8 @@ def _edge_rows(
         raise ValueError("Expected computed graph to have edge rows")
     return cast(
         DataFrameT,
-        computed_graph._edges.rename(
-            columns={
+        _rename_frame_columns(computed_graph._edges,
+            {
                 computed_graph._source: "source",
                 computed_graph._destination: "destination",
             }
