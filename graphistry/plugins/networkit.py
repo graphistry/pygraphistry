@@ -90,23 +90,69 @@ def compute_networkit(
     out_col: Optional[str] = None,
     directed: bool = True,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-    params: Optional[Mapping[str, Union[str, Sequence[float], np.ndarray, pd.Series]]] = None,
+    damping: float = 0.85,
+    tol: float = 1e-9,
+    max_iter: Optional[int] = None,
+    k: Optional[int] = None,
+    normalized: bool = False,
+    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
     """Compute NetworKit PageRank, betweenness, Louvain, or per-node triangles."""
     if alg not in {"pagerank", "betweenness", "louvain", "triangles"}:
         raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles")
     if params is not None:
-        unsupported = set(params) - {"weights"}
+        supported = {
+            "pagerank": {"weights", "damping", "tol", "max_iter"},
+            "betweenness": {"weights", "k", "nSamples", "normalized"},
+            "louvain": {"weights"},
+            "triangles": set(),
+        }[alg]
+        unsupported = set(params) - supported
         if unsupported:
             raise ValueError(f"unsupported NetworKit parameters: {sorted(unsupported)}")
         param_weights = params.get("weights", weights)
-        if param_weights is not None and not isinstance(param_weights, (str, list, np.ndarray, pd.Series)):
+        if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
             raise ValueError("weights must be a column name or sequence")
         weights = param_weights
+        if alg == "pagerank":
+            param_damping = params.get("damping", damping)
+            param_tol = params.get("tol", tol)
+            param_max_iter = params.get("max_iter", max_iter)
+            if not isinstance(param_damping, (int, float)) or isinstance(param_damping, bool):
+                raise ValueError("damping must be a real number")
+            if not isinstance(param_tol, (int, float)) or isinstance(param_tol, bool):
+                raise ValueError("tol must be a real number")
+            if param_max_iter is not None and (
+                not isinstance(param_max_iter, int) or isinstance(param_max_iter, bool)
+            ):
+                raise ValueError("max_iter must be an integer")
+            damping, tol, max_iter = float(param_damping), float(param_tol), param_max_iter
+        if alg == "betweenness":
+            if "k" in params and "nSamples" in params:
+                raise ValueError("specify only one of k or nSamples")
+            param_k = params.get("k", params.get("nSamples", k))
+            param_normalized = params.get("normalized", normalized)
+            if param_k is not None and (not isinstance(param_k, int) or isinstance(param_k, bool)):
+                raise ValueError("k must be an integer")
+            if not isinstance(param_normalized, bool):
+                raise ValueError("normalized must be a bool")
+            k, normalized = param_k, param_normalized
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError("out_col must be a non-empty string or None")
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
+    if alg == "pagerank":
+        if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1:
+            raise ValueError("damping must be between 0 and 1")
+        if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0:
+            raise ValueError("tol must be positive and finite")
+        if max_iter is not None and (not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0):
+            raise ValueError("max_iter must be a positive integer")
+    if alg == "betweenness":
+        if k is not None and (not isinstance(k, int) or isinstance(k, bool) or k <= 0):
+            raise ValueError("k must be a positive integer")
+        if not isinstance(normalized, bool):
+            raise ValueError("normalized must be a bool")
     if alg == "triangles" and (directed or weights is not None):
         raise ValueError("NetworKit triangle counts require directed=False and no weights")
 
@@ -114,9 +160,16 @@ def compute_networkit(
     original_nodes, original_edges = self._nodes, self._edges
     graph, data = _networkit_graph(self, directed, weights, simple=alg == "triangles")
     if alg == "pagerank":
-        values = nk.centrality.PageRank(graph).run().scores()
+        pagerank = nk.centrality.PageRank(graph, damp=float(damping), tol=float(tol))
+        if max_iter is not None:
+            pagerank.maxIterations = max_iter
+        values = pagerank.run().scores()
     elif alg == "betweenness":
-        values = nk.centrality.Betweenness(graph).run().scores()
+        if k is None:
+            algorithm = nk.centrality.Betweenness(graph, normalized=normalized)
+        else:
+            algorithm = nk.centrality.EstimateBetweenness(graph, nSamples=k, normalized=normalized)
+        values = algorithm.run().scores()
     elif alg == "louvain":
         values = nk.community.PLM(graph).run().getPartition().getVector()
     else:
