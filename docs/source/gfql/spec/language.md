@@ -494,6 +494,7 @@ For security and stability, Call operations are restricted to a predefined safel
 - `get_degrees`, `get_indegrees`, `get_outdegrees`: Calculate node degrees
 - `compute_cugraph`: Run GPU algorithms (pagerank, louvain, etc.)
 - `compute_igraph`: Run CPU algorithms
+- `compute_scipy`: Run sparse CPU PageRank
 - `get_topological_levels`: Analyze DAG structure
 
 **Filtering & Transformation**
