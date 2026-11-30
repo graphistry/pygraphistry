@@ -17,6 +17,10 @@ Install the backend you want to use:
 Automatic selection uses cuGraph for ``cudf`` and ``polars-gpu``. CPU frames use
 the first installed backend in this order: GraphBLAS, SciPy, NetworKit, then
 igraph. Set ``backend`` to a supported name to choose directly.
+Dispatch exposes PageRank only. Its ``directed`` default is ``True`` and both
+``True`` and ``False`` are accepted by the selected backend; an explicitly
+chosen unavailable backend raises an import error. Louvain, triangles, and
+betweenness are not exposed through this dispatcher.
 
 .. list-table:: PageRank options
    :header-rows: 1
