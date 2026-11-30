@@ -79,8 +79,7 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     n0, e1, n2 = ops
     assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
     if active_target() == ExecutionTarget.GPU:
-        # This eager specialization uses DataFrame.filter() and cannot promise GPU execution.
-        # Let the general lazy chain path collect it on the requested GPU target.
+        # Decline so the general lazy chain path collects on the requested GPU target.
         return None
     policy = get_index_policy(g)
     if policy == "force" or (policy != "off" and not get_registry(g).is_empty()):
