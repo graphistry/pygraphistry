@@ -67,6 +67,10 @@ def test_compute_pagerank_uses_igraph_supported_parameters():
 
     with pytest.raises(ValueError, match="does not support parameters.*tol"):
         g.compute_pagerank(backend="igraph", params={"tol": 1e-8})
+    with pytest.raises(ValueError, match="does not support tol or max_iter"):
+        g.compute_pagerank(backend="igraph", tol=1e-8)
+    with pytest.raises(ValueError, match="does not support tol or max_iter"):
+        g.compute_pagerank(backend="igraph", max_iter=50)
 
 
 @pytest.mark.parametrize(
