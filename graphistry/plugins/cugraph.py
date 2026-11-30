@@ -570,6 +570,8 @@ def to_cugraph_pagerank_graph(
     import cugraph
 
     source, destination = self._source, self._destination
+    if source is None or destination is None:
+        raise ValueError('PageRank graph construction requires source and destination columns')
     weight = self._edge_weight
     edge_columns = [source, destination] + ([weight] if weight is not None else [])
     edge_rows = self._edges[edge_columns]
