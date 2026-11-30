@@ -14,6 +14,8 @@ from graphistry.Plottable import Plottable
 compute_algs = ("pagerank",)
 CPU_BACKEND_ORDER = ("graphblas", "scipy", "networkit", "igraph")
 SUPPORTED_BACKENDS = ("auto", "cugraph", "graphblas", "scipy", "networkit", "igraph")
+DEFAULT_PAGERANK_MAX_ITER = 100
+DEFAULT_PAGERANK_TOL = 1e-6
 
 
 def _available_backends() -> tuple[str, ...]:
@@ -49,8 +51,8 @@ def compute_pagerank(
     out_col: Optional[str] = None,
     directed: bool = True,
     damping: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1e-6,
+    max_iter: int = DEFAULT_PAGERANK_MAX_ITER,
+    tol: float = DEFAULT_PAGERANK_TOL,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
     params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
@@ -98,7 +100,7 @@ def compute_pagerank(
         unsupported = set(explicit_options) - {"damping", "weights"}
         if unsupported:
             raise ValueError(f"igraph PageRank does not support parameters: {sorted(unsupported)}")
-        if tol != 1e-6 or max_iter != 100:
+        if tol != DEFAULT_PAGERANK_TOL or max_iter != DEFAULT_PAGERANK_MAX_ITER:
             raise ValueError("igraph PageRank does not support tol or max_iter")
         igraph_params = {"damping": options["damping"]}
         if "weights" in options:
