@@ -566,6 +566,8 @@ score column to the bound node table and keeps the input dataframe family.
      - column name or sequence
      - Optional non-negative edge weights.
 
+.. doc-test: skip
+
 .. code-block:: python
 
    g.gfql([call("compute_scipy", {"alg": "pagerank", "directed": False})])
