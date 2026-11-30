@@ -1,22 +1,106 @@
 .. _graphblas:
 
-GraphBLAS sparse graphs
------------------------
+GraphBLAS graph algorithms
+==========================
 
-Use GraphBLAS sparse matrices to compute PageRank or per-node triangle counts on CPU graph data.
-``to_graphblas()`` builds an adjacency matrix from the graph's bound node and edge tables.
+Use GraphBLAS for sparse matrix algorithms on CPU graphs. The plugin builds an
+adjacency matrix from bound node and edge tables and attaches results to nodes.
 
-Install the optional Apache-2.0 dependency with ``pip install 'graphistry[graphblas]'``.
+Install the optional dependency:
+
+.. code-block:: console
+
+   pip install 'graphistry[graphblas]'
+
+Algorithms and parameters
+-------------------------
+
+``compute_graphblas`` supports PageRank and per-node triangle counts.
+
+.. list-table:: GraphBLAS parameters
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``alg``
+     - string
+     - ``pagerank`` or ``triangles``.
+   * - ``out_col``
+     - string, algorithm name
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - PageRank follows edge direction. Triangle counts require ``False``.
+   * - ``damping``
+     - float, ``0.85``
+     - PageRank probability of following an edge, from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive PageRank convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative PageRank edge weights. Triangle counts do not use weights.
+
+Triangle counts treat the graph as simple and undirected. Parallel edges and
+self-loops do not increase the count. Results keep pandas, Polars, or cuDF
+node and edge frames. Polars calls use the native Polars graph path.
+
+Python
+------
+
+Create a GraphBLAS matrix or attach algorithm results:
 
 .. code-block:: python
 
-   matrix = g.to_graphblas(directed=False)
-   ranked = g.compute_graphblas("pagerank", directed=False)
-   counted = g.compute_graphblas("triangles", directed=False)
+   import graphistry
+   import pandas as pd
 
-Triangle counts require ``directed=False`` and ignore parallel edges.
+   edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+   g = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+   adjacency = g.to_graphblas(directed=False)
+   ranked = g.compute_graphblas("pagerank", directed=False)
+   triangles = g.compute_graphblas("triangles", directed=False)
+
+For Polars input, results keep Polars frames:
+
+.. code-block:: python
+
+   import polars as pl
+
+   g_pl = graphistry.edges(
+       pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}),
+       "src",
+       "dst",
+   ).materialize_nodes(engine="polars")
+   triangles_pl = g_pl.compute_graphblas("triangles", directed=False)
+
+Local Cypher
+------------
+
+Bare calls return node rows. Use ``.write()`` to keep the enriched graph for
+later GFQL operations.
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+   CALL graphistry.graphblas.triangles.write({directed: false})
+
+Python can run these procedures through ``g.gfql("CALL ...")``.
+
+API reference
+-------------
 
 .. automodule:: graphistry.plugins.graphblas
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. autodata:: graphistry.plugins.graphblas.compute_algs
