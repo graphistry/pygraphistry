@@ -1,6 +1,7 @@
 """Tests for the optional GraphBLAS graph plugin."""
 
 import builtins
+import os
 import pandas as pd
 import pytest
 
@@ -107,3 +108,19 @@ def test_compute_graphblas_keeps_polars_frames_native():
     result = graph.compute_graphblas("pagerank", directed=False)
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+def test_compute_graphblas_supports_cudf_frames():
+    pytest.importorskip("graphblas")
+    cudf = pytest.importorskip("cudf")
+    import graphistry
+
+    edges = cudf.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    ranked = graph.compute_graphblas("pagerank", directed=False)
+    triangles = graph.compute_graphblas("triangles", directed=False)
+    assert isinstance(ranked._nodes, cudf.DataFrame)
+    assert isinstance(ranked._edges, cudf.DataFrame)
+    assert isinstance(triangles._nodes, cudf.DataFrame)
+    assert triangles._nodes["triangles"].sum() == 3
