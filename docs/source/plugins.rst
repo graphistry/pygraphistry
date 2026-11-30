@@ -94,6 +94,7 @@ Graph layout and analytics
 * :ref:`graphviz <graphviz>`: CPU graph analytics and layouts
 * :ref:`igraph <igraph>`: CPU graph analytics and layouts
 * :ref:`networkx <networkx>`: CPU graph analytics and layouts
+* :ref:`scipy <scipy>`: sparse adjacency matrices and PageRank
 * :ref:`scipy <scipy>`: CPU PageRank with SciPy sparse matrices
 
 

@@ -1,22 +1,97 @@
 .. _scipy:
 
-SciPy sparse graphs
+SciPy sparse graphs and PageRank
+================================
+
+Use SciPy when a graph workflow needs sparse adjacency matrices or CPU PageRank.
+The plugin maps node IDs to dense row IDs while preserving the bound node table.
+
+Install the optional dependency:
+
+.. code-block:: console
+
+   pip install 'graphistry[scipy]'
+
+Supported algorithm
 -------------------
 
-Use SciPy CSR matrices to run PageRank on CPU graph data.
-``to_scipy()`` builds the sparse adjacency matrix from the graph's bound node and edge tables.
-``compute_scipy()`` adds PageRank scores to the node table.
+``compute_scipy`` supports PageRank. Pass algorithm options with ``params`` or
+as keyword arguments.
 
-Install the optional dependency with ``pip install 'graphistry[scipy]'`` before calling either method.
+.. list-table:: PageRank parameters
+   :header-rows: 1
+   :widths: 18 18 64
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``damping``
+     - float, ``0.85``
+     - Probability of following an edge at each step. Values range from 0 to 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum number of iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Stop when the L1 score change falls below this positive value.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative edge weights, one value per edge.
+
+The graph argument can use pandas, Polars, or cuDF frames. Results keep the
+input frame family. Polars calls use the native Polars graph path.
+
+Python
+------
+
+Build a CSR adjacency matrix or attach PageRank scores:
 
 .. code-block:: python
 
-   g_sparse = g.to_scipy(directed=True)
-   g_ranked = g.compute_scipy(out_col="pagerank")
+   import graphistry
+   import pandas as pd
 
-Polars node and edge tables stay in Polars when ``compute_scipy()`` attaches its result.
+   edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+   g = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+   adjacency = g.to_scipy(directed=False)
+   ranked = g.compute_scipy("pagerank", directed=False, damping=0.9)
+
+For Polars input, Graphistry keeps Polars node and edge frames:
+
+.. code-block:: python
+
+   import polars as pl
+
+   polars_graph = graphistry.edges(
+       pl.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]}),
+       "src",
+       "dst",
+   ).materialize_nodes(engine="polars")
+   polars_ranked = polars_graph.compute_scipy("pagerank", directed=False)
+
+Local Cypher
+------------
+
+Bare calls return rows. Use ``.write()`` to keep the enriched graph available to
+later GFQL operations.
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
+   YIELD nodeId, pagerank
+   RETURN nodeId, pagerank
+
+   CALL graphistry.scipy.pagerank.write({out_col: 'score'})
+
+Python can run the same procedure through ``g.gfql("CALL ...")``.
+
+API reference
+-------------
 
 .. automodule:: graphistry.plugins.scipy
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. autodata:: graphistry.plugins.scipy.compute_algs

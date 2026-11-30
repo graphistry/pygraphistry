@@ -12,6 +12,8 @@ from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_den
 if TYPE_CHECKING:
     from scipy.sparse import csr_matrix
 
+compute_algs = ("pagerank",)
+
 
 def to_scipy(
     self: Plottable,
@@ -78,7 +80,7 @@ def compute_scipy(
     params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
     """Compute SciPy CSR PageRank and attach scores to the node table."""
-    if alg != "pagerank":
+    if alg not in compute_algs:
         raise ValueError("SciPy currently supports only alg='pagerank'")
     if params is not None:
         supported_params = {"damping", "max_iter", "tol", "weights"}
