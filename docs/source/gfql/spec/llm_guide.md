@@ -283,6 +283,16 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 {"type": "Call", "function": "compute_scipy", "params": {"alg": "pagerank", "directed": false}}
 ```
 
+**GraphBLAS PageRank:** `call('compute_graphblas', {'alg': 'pagerank', 'directed': false})`
+```json
+{"type": "Call", "function": "compute_graphblas", "params": {"alg": "pagerank", "directed": false}}
+```
+
+**GraphBLAS triangles:** `call('compute_graphblas', {'alg': 'triangles', 'directed': false})`
+```json
+{"type": "Call", "function": "compute_graphblas", "params": {"alg": "triangles", "directed": false}}
+```
+
 **Betweenness Centrality:** `call('compute_cugraph', {'alg': 'betweenness_centrality', 'out_col': 'bc'})`
 ```json
 {"type": "Call", "function": "compute_cugraph", "params": {"alg": "betweenness_centrality", "out_col": "bc"}}
@@ -544,7 +554,7 @@ See [Quick Example](#quick-example-fraud-detection) for full JSON example.
 
 ## Call Functions
 
-**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_igraph`, `compute_scipy` (pagerank), `get_degrees`, `get_indegrees`, `get_outdegrees`
+**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_graphblas` (pagerank, triangles), `compute_igraph`, `compute_scipy` (pagerank), `get_degrees`, `get_indegrees`, `get_outdegrees`
 
 **Transforms:** `hypergraph`, `umap`, `collapse`, `materialize_nodes`
 

@@ -15,6 +15,8 @@ from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_den
 if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
 
+compute_algs = ("pagerank", "triangles")
+
 
 def _graphblas() -> ModuleType:
     try:
@@ -119,7 +121,7 @@ def compute_graphblas(
     params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
     """Compute GraphBLAS PageRank or per-node triangle counts."""
-    if alg not in {"pagerank", "triangles"}:
+    if alg not in compute_algs:
         raise ValueError("GraphBLAS supports alg='pagerank' or alg='triangles'")
     if params is not None:
         supported_params = {"damping", "max_iter", "tol", "weights"}
