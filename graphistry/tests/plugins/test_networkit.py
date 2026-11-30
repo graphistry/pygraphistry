@@ -205,16 +205,40 @@ def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
 def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
     pytest.importorskip("networkit")
     pytest.importorskip("igraph")
-    edges = pd.DataFrame({
-        "src": ["a", "a", "b", "b", "c", "a"],
-        "dst": ["b", "b", "a", "c", "b", "c"],
-    })
     import graphistry
 
-    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
-    actual = graph.compute_networkit("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
-    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
-    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
+    edge_cases = [
+        (
+            pd.DataFrame({
+                "src": ["a", "a", "b", "b", "c", "a", "a", "a"],
+                "dst": ["b", "b", "a", "c", "b", "c", "a", "a"],
+            }),
+            None,
+        ),
+        (
+            pd.DataFrame({
+                "src": ["a", "a", "b", "b", "c", "a", "a", "a"],
+                "dst": ["b", "b", "a", "c", "b", "c", "a", "a"],
+                "weight": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0],
+            }),
+            "weight",
+        ),
+    ]
+    for edges, weights in edge_cases:
+        graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+        actual = graph.compute_networkit(
+            "pagerank", directed=False, weights=weights
+        )._nodes.set_index("id")["pagerank"]
+        oracle_kwargs = (
+            {"params": {"weights": weights}} if weights is not None else {}
+        )
+        expected = graph.compute_igraph(
+            "pagerank", directed=False, **oracle_kwargs
+        )._nodes.set_index("id")["pagerank"]
+        pd.testing.assert_series_equal(
+            actual.sort_index(), expected.sort_index(),
+            check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5,
+        )
 
 
 def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
