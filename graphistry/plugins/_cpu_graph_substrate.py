@@ -138,23 +138,35 @@ def prepare_dense_graph_input(
     if node_count != len(nodes):
         raise ValueError("invalid node ID column")
 
+    row_vids: np.ndarray
+    pairs: np.ndarray
     if use_vids:
         if node_values is None:
-            node_values = series_to_numpy(node_series)
+            if node_array is not None and pa.types.is_integer(node_array.type):
+                node_values = np.asarray(node_array.to_numpy(zero_copy_only=False))
+            else:
+                node_values = series_to_numpy(node_series)
         if node_values.dtype.kind not in "iu" or node_values.dtype.kind == "b":
             raise ValueError("use_vids=True requires dense non-negative integer node IDs")
         row_vids = node_values.astype(np.int64, copy=False)
         if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
             raise ValueError("use_vids=True requires node IDs from 0 through N-1")
-        src = series_to_numpy(edges[working._source])
-        dst = series_to_numpy(edges[working._destination])
-        if bool(pd.isna(src).any()) or bool(pd.isna(dst).any()):
-            raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
-        try:
-            src = src.astype(np.int64, copy=False)
-            dst = dst.astype(np.int64, copy=False)
-        except (TypeError, ValueError, OverflowError) as error:
-            raise ValueError("use_vids=True requires dense non-negative integer endpoint IDs") from error
+
+        def _vid_endpoints(series: "SeriesT") -> np.ndarray:
+            endpoint_array = series_to_arrow(series)
+            if endpoint_array.null_count:
+                raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+            if not pa.types.is_integer(endpoint_array.type):
+                raise TypeError(
+                    "Source and target IDs must be 0-based integers, "
+                    f"found type {endpoint_array.type}"
+                )
+            return np.asarray(endpoint_array.to_numpy(zero_copy_only=False))
+
+        src = _vid_endpoints(edges[working._source])
+        dst = _vid_endpoints(edges[working._destination])
+        src = src.astype(np.int64, copy=False)
+        dst = dst.astype(np.int64, copy=False)
         if ((src < 0) | (src >= len(row_vids))).any() or ((dst < 0) | (dst >= len(row_vids))).any():
             raise ValueError("edge endpoint ID is not present in node IDs")
         pairs = np.empty((len(src), 2), dtype=np.int64)
