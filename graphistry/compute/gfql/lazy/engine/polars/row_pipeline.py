@@ -2614,12 +2614,28 @@ def binding_rows_polars(
                 state = state.rename({_ident_col: _new_trail})
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
-            state = state.join(
-                next_node_ids,
-                left_on=WALK_CURRENT_COL,
-                right_on=node_id,
-                how="semi",
-            )
+            if sem.is_multihop:
+                # #2465: the multihop varlen expansion above never re-sort's `state`
+                # (only the single-hop branch below does), so its row order is whatever
+                # the semi-join filter emits. Polars does not guarantee semi-join output
+                # order, and on 2.0.0 the hash order diverges from the pandas oracle
+                # (pandas emits [5, 2, 5, 3, 6, 4]; polars emitted [5, 2, 3, 5, 6, 4]).
+                # Pin the semi-join to left-frame (row) order so the reachable set is
+                # emitted in deterministic traversal order, matching pandas.
+                state = state.join(
+                    next_node_ids,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=node_id,
+                    how="semi",
+                    maintain_order="left",
+                )
+            else:
+                state = state.join(
+                    next_node_ids,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=node_id,
+                    how="semi",
+                )
             if not sem.is_multihop:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name

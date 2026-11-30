@@ -68,7 +68,15 @@ def _directed_varlen_reachable_polars(
     reachable: List["pl.LazyFrame"] = [state.select(state_cols)] if min_hops == 0 else []
     current = state
     for hop in range(1, max_hops + 1):
-        current = current.join(pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+        # #2465: pin the expansion join to left-right order so each hop emits rows in
+        # deterministic traversal order (frontier order, then edge-table order within a
+        # frontier node). Polars does not guarantee inner-join output order, and the
+        # downstream multihop semi-join never re-sorts `state`, so without this the
+        # varlen row order diverges from the pandas oracle (per-hop concat, edge order).
+        current = current.join(
+            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL,
+            how="inner", maintain_order="left_right",
+        )
         if trail:
             for used_col in outer_trail + segment_trail_cols:
                 current = current.filter(
