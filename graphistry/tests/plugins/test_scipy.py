@@ -94,6 +94,21 @@ def test_compute_scipy_prepares_graph_once(monkeypatch):
     assert len(calls) == 1
 
 
+def test_scipy_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
+    pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({
+        "src": ["a", "a", "b", "b", "c", "a"],
+        "dst": ["b", "b", "a", "c", "b", "c"],
+    })
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_scipy(directed=False)._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
+
+
 @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_scipy_supports_cudf_frames():
     pytest.importorskip("scipy")
