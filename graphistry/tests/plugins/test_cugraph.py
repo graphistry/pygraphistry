@@ -512,10 +512,19 @@ class Test_cugraph_compute(NoAuthTestCase):
 
             for kind in ("Graph", "MultiGraph", "BiPartiteGraph"):
                 if kind == "BiPartiteGraph" and weight is None:
+                    import graphistry.plugins.cugraph as cugraph_plugin
+
                     with pytest.raises(ValueError, match='kind="Graph"'):
                         compute_cugraph(
                             gpu_graph, "pagerank", directed=False, kind=kind
                         )
+                    with pytest.raises(ValueError) as legacy_error:
+                        cugraph_plugin.to_cugraph_simple_graph(
+                            gpu_graph, directed=False, kind=kind
+                        )
+                    assert str(legacy_error.value) == (
+                        'Simple graph conversion requires kind="Graph"'
+                    )
                     continue
                 actual = compute_cugraph(
                     gpu_graph, "pagerank", directed=False, kind=kind
@@ -531,6 +540,22 @@ class Test_cugraph_compute(NoAuthTestCase):
                         scores, expected, check_names=False, check_dtype=False,
                         atol=1e-5, rtol=1e-5,
                         obj=f"PageRank kind={kind}, weighted={weight is not None}",
+                    )
+                else:
+                    import cugraph
+                    import graphistry.plugins.cugraph as cugraph_plugin
+
+                    legacy_graph = cugraph_plugin.to_cugraph(
+                        gpu_graph, directed=False, kind=kind
+                    )
+                    legacy_result = cugraph.pagerank(legacy_graph)
+                    legacy_scores = (
+                        legacy_result.set_index("vertex")["pagerank"]
+                        .to_pandas().sort_index()
+                    )
+                    pd.testing.assert_series_equal(
+                        scores, legacy_scores, check_names=False,
+                        check_dtype=False, atol=1e-5, rtol=1e-5,
                     )
 
     def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
