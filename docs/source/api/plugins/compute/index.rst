@@ -13,6 +13,6 @@ PyGraphistry supports a variety of frameworks for graph tasks like analytics and
    graphblas
    graphviz
    igraph
-   graphblas
+   networkit
    networkx
    scipy
