@@ -742,7 +742,7 @@ def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, 
         output.output_name: rows_df[output.source_name]
         for output in outputs
     }
-    return cast(DataFrameT, assign_columns(rows_df, projected)[[output.output_name for output in outputs]])
+    return cast(DataFrameT, rows_df.assign(**projected)[[output.output_name for output in outputs]])
 
 
 def _degree_rows(base_graph: Plottable) -> DataFrameT:
