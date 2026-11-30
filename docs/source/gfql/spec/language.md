@@ -497,6 +497,11 @@ For security and stability, Call operations are restricted to a predefined safel
 - `compute_scipy`: Run sparse CPU PageRank
 - `get_topological_levels`: Analyze DAG structure
 
+#### Local Cypher algorithm procedures
+
+- `CALL graphistry.scipy.pagerank()` returns node rows; `.write()` preserves the enriched graph.
+- Pass `out_col` and `directed` in the procedure map. Put PageRank options such as `damping` under `params`.
+
 **Filtering & Transformation**
 - `filter_nodes_by_dict`, `filter_edges_by_dict`: Filter by attributes
 - `hop`: Traverse graph with conditions
