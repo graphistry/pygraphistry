@@ -24,7 +24,7 @@ from functools import lru_cache
 import math
 import struct
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Iterable, List, Optional
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
 
 from packaging.version import InvalidVersion, Version
 
@@ -104,10 +104,14 @@ def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Option
     """
     import polars as pl
 
-    signed = {pl.Int8: (-(2**7), 2**7 - 1), pl.Int16: (-(2**15), 2**15 - 1),
-              pl.Int32: (-(2**31), 2**31 - 1), pl.Int64: (-(2**63), 2**63 - 1)}
-    unsigned = {pl.UInt8: (0, 2**8 - 1), pl.UInt16: (0, 2**16 - 1),
-                pl.UInt32: (0, 2**32 - 1), pl.UInt64: (0, 2**64 - 1)}
+    signed: Dict[PolarsDType, tuple[int, int]] = {
+        pl.Int8: (-(2**7), 2**7 - 1), pl.Int16: (-(2**15), 2**15 - 1),
+        pl.Int32: (-(2**31), 2**31 - 1), pl.Int64: (-(2**63), 2**63 - 1),
+    }
+    unsigned: Dict[PolarsDType, tuple[int, int]] = {
+        pl.UInt8: (0, 2**8 - 1), pl.UInt16: (0, 2**16 - 1),
+        pl.UInt32: (0, 2**32 - 1), pl.UInt64: (0, 2**64 - 1),
+    }
     if lhs_dtype not in signed and lhs_dtype not in unsigned and lhs_dtype not in (pl.Float32, pl.Float64):
         return None
     numeric_values: List[Optional[Real]] = []
@@ -171,7 +175,7 @@ def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Option
 
 def _integer_bounds(dtype: "PolarsDType") -> tuple[int, int]:
     import polars as pl
-    widths = {
+    widths: Dict[PolarsDType, int] = {
         pl.Int8: 8, pl.Int16: 16, pl.Int32: 32, pl.Int64: 64,
         pl.UInt8: 8, pl.UInt16: 16, pl.UInt32: 32, pl.UInt64: 64,
     }

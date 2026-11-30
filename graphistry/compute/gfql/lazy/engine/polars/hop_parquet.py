@@ -37,7 +37,7 @@ def _bounded_scan(
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: "pl.DataType") -> "pl.Expr":
+def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: Optional["pl.DataType"]) -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.

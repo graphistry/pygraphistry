@@ -2520,6 +2520,7 @@ def binding_rows_polars(
             seed_ids = sn.select(pl.col(node_id)).drop_nulls()
         # eager by construction (a LazyFrame start_nodes is collected above), but the polars
         # guard narrows to the eager-or-lazy union and cannot express "eager only"
+        assert isinstance(seed_ids, pl.DataFrame)
         if reentry_token_col is None and seed_ids.height != seed_ids.unique().height:
             seed_row_col = generate_safe_column_name_from(
                 "__gfql_seed_row__", [node_id, *sn.columns]
