@@ -59,7 +59,6 @@ from .dtypes import (
     is_stringlike as _dtype_is_stringlike,
     is_unsigned as _dtype_is_unsigned,
 )
-from .membership import ordered_joins_available
 from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
 # `varlen_rows` has no runtime module-level imports of its own (polars and the pandas
@@ -702,8 +701,7 @@ def _lower_list_literal(items: Sequence[ExprNode], columns: Sequence[str]) -> Op
 def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower ``x IN [literals]`` to a 3-valued membership test, or None to defer.
 
-    SAFE subset: non-empty, non-null literals with one category matching the lhs dtype
-    category.
+    SAFE subset: non-empty, non-null literals, single category matching the lhs dtype category.
     Cypher IN is 3-valued (NULL lhs -> NULL, not False): mask explicitly, independent of the
     polars version's ``is_in`` null handling; with no null elements the null lhs is the only
     unknown source, so the masked result is parity-equal to pandas. Null element, cross-type
@@ -716,9 +714,7 @@ def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) 
     cats = {_value_category(it.value) for it in literals}
     if len(cats) != 1 or None in cats:
         return None
-    lhs_dtype = _expr_output_dtype(left)
-    lhs_category = _dtype_category(lhs_dtype)
-    if lhs_category != next(iter(cats)):
+    if _dtype_category(_expr_output_dtype(left)) != next(iter(cats)):
         return None
     values = [it.value for it in literals]
     member_expr = left
@@ -727,9 +723,7 @@ def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) 
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]
         member_expr = _strip_utc_z_expr(left)
-    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
-        member_expr.is_in(values)
-    )
+    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(member_expr.is_in(values))
 
 
 def _is_node_binding(alias: str, columns: Sequence[str]) -> bool:
@@ -2347,9 +2341,6 @@ def _cartesian_node_bindings_polars(
     # filter_by_dict_polars is frame-polymorphic (LazyFrame in -> LazyFrame out) but
     # annotated ``pl.DataFrame``; keep the accumulator loose, as this module does.
     per_alias: List[Any] = []
-    order_cols: List[str] = []
-    projected_names: List[str] = []
-    ordered_joins = ordered_joins_available()
     for op in ops:
         if not isinstance(op, ASTNode) or op.query is not None:  # pragma: no cover - node_cartesian only routes bare ASTNode ops
             return None
@@ -2378,21 +2369,12 @@ def _cartesian_node_bindings_polars(
         # exists (unshadow parity with pandas), else a typed null (``pl.Boolean`` preserves
         # object ``None`` across pandas 2.x/3.x and avoids ``cudf_polars`` Null-dtype failure).
         prop_cols = [c for c in cols if c != node_id and c != alias]
-        projected_names.extend([alias, f"{alias}.{node_id}", f"{alias}.{alias}"])
-        projected_names.extend(f"{alias}.{c}" for c in prop_cols)
         exprs = [
             pl.col(node_id).alias(alias),
             pl.col(node_id).alias(f"{alias}.{node_id}"),
             (pl.col(alias) if alias in cols else pl.lit(None, dtype=pl.Boolean)).alias(f"{alias}.{alias}"),
         ]
         exprs.extend(pl.col(c).alias(f"{alias}.{c}") for c in prop_cols)
-        if not ordered_joins:
-            order_col = generate_safe_column_name_from(
-                "__gfql_cartesian_order__", list(nodes.columns) + projected_names + order_cols,
-            )
-            matched = matched.with_row_index(order_col)
-            exprs.append(pl.col(order_col))
-            order_cols.append(order_col)
         per_alias.append(matched.select(exprs))
 
     if not per_alias:  # pragma: no cover - defensive: ops is non-empty so per_alias is too
@@ -2400,15 +2382,9 @@ def _cartesian_node_bindings_polars(
     state = per_alias[0]
     for frame in per_alias[1:]:
         # Left-major cross join → same row order as the pandas constant-key merge.
-        state = state.join(
-            frame, how="cross",
-            **({"maintain_order": "left_right"} if ordered_joins else {}),
-        )
+        state = state.join(frame, how="cross", maintain_order="left_right")
     try:
-        if ordered_joins:
-            out_df = _lazy_collect(state)
-        else:
-            out_df = _lazy_collect(state.sort(order_cols).drop(order_cols))
+        out_df = _lazy_collect(state)
     except pl.exceptions.SchemaError:  # pragma: no cover - defensive: cross-join schema clash declines
         return None
     out = _rewrap(g, out_df)
@@ -2520,7 +2496,6 @@ def binding_rows_polars(
             seed_ids = sn.select(pl.col(node_id)).drop_nulls()
         # eager by construction (a LazyFrame start_nodes is collected above), but the polars
         # guard narrows to the eager-or-lazy union and cannot express "eager only"
-        assert isinstance(seed_ids, pl.DataFrame)
         if reentry_token_col is None and seed_ids.height != seed_ids.unique().height:
             seed_row_col = generate_safe_column_name_from(
                 "__gfql_seed_row__", [node_id, *sn.columns]

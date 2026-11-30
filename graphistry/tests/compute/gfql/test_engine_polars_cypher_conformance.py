@@ -229,6 +229,20 @@ def test_chain_dtype_mismatched_endpoints_no_crash(edges, chain_cypher):
     _assert_parity(g, chain_cypher)
 
 
+@pytest.mark.parametrize("query", [
+    "MATCH (n) WHERE EXISTS { (n)-[]->(m) } RETURN n.id",
+    "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",
+])
+def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
+    """The native semi/anti apply membership compares numeric ids by exact value."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64)})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), query)
+
+
 @pytest.mark.parametrize("cypher", [
     None,  # the AST chain from the issue
     "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",  # seeded typed-hop fast path

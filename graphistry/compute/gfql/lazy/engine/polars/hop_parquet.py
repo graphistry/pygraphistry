@@ -37,7 +37,7 @@ def _bounded_scan(
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: Optional["pl.DataType"]) -> "pl.Expr":
+def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: "pl.DataType") -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.
@@ -50,10 +50,8 @@ def _scan_membership(key: str, ids: "pl.Series", lhs_dtype: Optional["pl.DataTyp
 
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
-    node_dtype: Optional["pl.DataType"] = None,
+    node_dtype: "pl.DataType",
 ) -> "pl.Series":
-    if node_dtype is None:
-        node_dtype = nodes.collect_schema().get(key)
     lookup = nodes.filter(_scan_membership(key, ids, node_dtype)).select(key)
     found = _bounded_scan(
         lookup, min(len(ids), limits.max_nodes), "max_nodes or duplicate identities in node lookup", limits, deadline,
@@ -86,8 +84,8 @@ def _visit(
     node, src, dst, edge = keys
     node_schema = nodes.collect_schema()
     edge_schema = edges.collect_schema()
-    node_dtype = node_schema.get(node)
-    src_dtype = edge_schema.get(src)
+    node_dtype = node_schema[node]
+    src_dtype = edge_schema[src]
     visited = seeds.clear()
     frontier = _lookup_nodes(nodes, node, seeds, limits, deadline, node_dtype) if len(seeds) else seeds
     edge_ids = pl.Series(edge, [], dtype=edge_dtype)
@@ -128,7 +126,7 @@ def _rehydrate(
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
     result = _bounded_scan(
-        source.filter(_scan_membership(key, ids, schema.get(key))), len(ids),
+        source.filter(pl.col(key).is_in(id_set(ids))), len(ids),
         "rehydration rows", limits, deadline,
     )
     if result.height != len(ids) or result[key].n_unique() != len(ids):

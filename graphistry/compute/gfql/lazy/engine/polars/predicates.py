@@ -170,6 +170,7 @@ def _temporal_membership_expr(
     import polars as pl
     from graphistry.compute.ast_temporal import TemporalValue
     from graphistry.compute.filter_by_dict import _coerce_temporal_filter_scalar
+
     if not isinstance(dtype, pl.Datetime):
         return is_in_values(pl.col(col), values, dtype)
     if dtype.time_zone is None:

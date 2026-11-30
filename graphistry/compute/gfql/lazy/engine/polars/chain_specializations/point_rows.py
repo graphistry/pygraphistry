@@ -14,7 +14,9 @@ from graphistry.compute.chain_fast_paths import (
     _index_edge_rows, _index_node_rows, _record_native_seed_lane,
     _resident_node_id_index, _resident_seed_indexes, _seed_node_rows_from_index,
 )
-from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import (
+    _normalize_cross_numeric_ids, id_set, is_in_ids,
+)
 from .admission import polars_seeded_lane_admits
 
 
@@ -433,11 +435,12 @@ def _orient_toward_tail(
     order = generate_safe_column_name_from("__gfql_point_order__", taken)
     side = generate_safe_column_name_from("__gfql_point_side__", taken + [order])
     numbered = touching.lazy().with_row_index(order)
-    numbered_schema = numbered.collect_schema()
-    forward = numbered.filter(is_in_ids(pl.col(src), ids, numbered_schema.get(src))).with_columns(
+    src_ids = id_set(_normalize_cross_numeric_ids(ids, touching.schema[src]))
+    dst_ids = src_ids if touching.schema[src] == touching.schema[dst] else id_set(
+        _normalize_cross_numeric_ids(ids, touching.schema[dst])
+    )
+    forward = numbered.filter(pl.col(src).is_in(src_ids)).with_columns(
         pl.col(src).alias(from_col), pl.col(dst).alias(to_col), pl.lit(0, pl.UInt8).alias(side))
-    backward = numbered.filter(
-        is_in_ids(pl.col(dst), ids, numbered_schema.get(dst)) & (pl.col(src) != pl.col(dst))
-    ).with_columns(
+    backward = numbered.filter(pl.col(dst).is_in(dst_ids) & (pl.col(src) != pl.col(dst))).with_columns(
         pl.col(dst).alias(from_col), pl.col(src).alias(to_col), pl.lit(1, pl.UInt8).alias(side))
     return collect(pl.concat([forward, backward]).sort([order, side]).drop([order, side]))

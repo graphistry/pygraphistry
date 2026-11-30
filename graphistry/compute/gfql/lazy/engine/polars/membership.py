@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     from .dtypes import PolarsDType
 
 IMPLODED_RHS_FLOOR = Version("1.28.0")
-ORDERED_JOIN_FLOOR = Version("1.21.0")
 
 
 def imploded_rhs_supported(polars_version: str) -> bool:
@@ -50,29 +49,10 @@ def imploded_rhs_supported(polars_version: str) -> bool:
         return False
 
 
-def ordered_joins_supported(polars_version: str) -> bool:
-    """Whether joins support explicit left-then-right output ordering."""
-    try:
-        return Version(polars_version) >= ORDERED_JOIN_FLOOR
-    except InvalidVersion:
-        return False
-
-
 @lru_cache(maxsize=1)
 def _installed_polars_implodes() -> bool:
     import polars as pl
     return imploded_rhs_supported(pl.__version__)
-
-
-@lru_cache(maxsize=1)
-def _installed_ordered_joins() -> bool:
-    import polars as pl
-    return ordered_joins_supported(pl.__version__)
-
-
-register_process_singleton(
-    _installed_ordered_joins,
-    "ordered cross joins for installed polars version")
 
 
 register_process_singleton(
@@ -89,11 +69,6 @@ def id_set(ids: "pl.Series") -> "pl.Series":
     return ids
 
 
-def ordered_joins_available() -> bool:
-    """True for Polars releases with the ``maintain_order`` join option."""
-    return _installed_ordered_joins()
-
-
 def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Optional[pl.Series]":
     """Build an ``is_in`` RHS with ``lhs_dtype`` without lossy numeric coercion.
 
@@ -104,15 +79,7 @@ def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Option
     """
     import polars as pl
 
-    signed: Dict[PolarsDType, tuple[int, int]] = {
-        pl.Int8: (-(2**7), 2**7 - 1), pl.Int16: (-(2**15), 2**15 - 1),
-        pl.Int32: (-(2**31), 2**31 - 1), pl.Int64: (-(2**63), 2**63 - 1),
-    }
-    unsigned: Dict[PolarsDType, tuple[int, int]] = {
-        pl.UInt8: (0, 2**8 - 1), pl.UInt16: (0, 2**16 - 1),
-        pl.UInt32: (0, 2**32 - 1), pl.UInt64: (0, 2**64 - 1),
-    }
-    if lhs_dtype not in signed and lhs_dtype not in unsigned and lhs_dtype not in (pl.Float32, pl.Float64):
+    if not is_int(lhs_dtype) and lhs_dtype not in (pl.Float32, pl.Float64):
         return None
     numeric_values: List[Optional[Real]] = []
     for value in values:
@@ -124,11 +91,8 @@ def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Option
             numeric_values.append(value)
 
     normalized: List[object] = []
-    if lhs_dtype in signed or lhs_dtype in unsigned:
-        bounds = signed.get(lhs_dtype)
-        if bounds is None:
-            bounds = unsigned[lhs_dtype]
-        low, high = bounds
+    if is_int(lhs_dtype):
+        low, high = _integer_bounds(lhs_dtype)
         for value in numeric_values:
             if value is None:
                 normalized.append(None)
@@ -197,14 +161,7 @@ def is_in_values(
     return expr.is_in(members)
 
 
-def is_in_ids(
-    expr: "pl.Expr", ids: "pl.Series", lhs_dtype: Optional[PolarsDType] = None,
-) -> "pl.Expr":
-    """``expr`` is a member of the id set ``ids`` — spelled for the installed polars.
-
-    Set semantics on every supported version: nulls in ``expr`` are null (callers keep their
-    own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
-    """
+def _normalize_cross_numeric_ids(ids: "pl.Series", lhs_dtype: Optional[PolarsDType]) -> "pl.Series":
     if (lhs_dtype is not None and ids.dtype != lhs_dtype
             and ((is_int(lhs_dtype) and is_float(ids.dtype))
                  or (is_float(lhs_dtype) and is_int(ids.dtype)))):
@@ -212,13 +169,6 @@ def is_in_ids(
 
         value_col = "__gfql_membership_source__"
         source_frame = ids.rename(value_col).to_frame()
-        used_names = set(source_frame.columns)
-        cast_col = "__gfql_membership_cast__"
-        while cast_col in used_names:
-            cast_col += "_"
-        roundtrip_col = "__gfql_membership_roundtrip__"
-        while roundtrip_col in used_names or roundtrip_col == cast_col:
-            roundtrip_col += "_"
         source = pl.col(value_col)
         casted = source.cast(lhs_dtype, strict=False)
         roundtrip = casted.cast(ids.dtype, strict=False)
@@ -227,16 +177,23 @@ def is_in_ids(
             low, high = _integer_bounds(lhs_dtype)
             valid = (
                 valid & source.is_finite() & (source == source.floor())
-                & (source >= low) & (source < high + 1)
+                & (source >= low) & (source < float(high + 1))
             )
         elif is_int(ids.dtype) and is_float(lhs_dtype):
             low, high = _integer_bounds(ids.dtype)
-            valid = valid & (casted >= low) & (casted < high + 1)
-        normalized = (
-            source_frame
-            .with_columns(casted.alias(cast_col), roundtrip.alias(roundtrip_col))
-            .filter(valid)
-            .get_column(cast_col)
-        )
+            valid = valid & (casted >= low) & (casted < float(high + 1))
+        normalized = source_frame.filter(valid).select(casted.alias(value_col)).get_column(value_col)
         ids = normalized
+    return ids
+
+
+def is_in_ids(
+    expr: "pl.Expr", ids: "pl.Series", lhs_dtype: Optional[PolarsDType] = None,
+) -> "pl.Expr":
+    """``expr`` is a member of the id set ``ids`` — spelled for the installed polars.
+
+    Set semantics on every supported version: nulls in ``expr`` are null (callers keep their
+    own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
+    """
+    ids = _normalize_cross_numeric_ids(ids, lhs_dtype)
     return expr.is_in(id_set(ids))

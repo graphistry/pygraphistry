@@ -93,6 +93,23 @@ def test_identity_types(tmp_path: Path, dtype: str, offset: int) -> None:
     assert_frame_equal(result._edges, edges)
 
 
+def test_parquet_hop_matches_integer_seeds_to_float_node_ids(tmp_path: Path) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes = pl.DataFrame({"id": pl.Series([1.0, 2.0, 3.0], dtype=pl.Float64)})
+    edges = pl.DataFrame({
+        "src": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "dst": pl.Series([2.0, 3.0], dtype=pl.Float64),
+        "eid": pl.Series([10, 11], dtype=pl.Int64),
+    })
+    parquet_graph = _scan_graph(tmp_path, nodes, edges)
+    seeds = pl.DataFrame({"id": pl.Series([1], dtype=pl.Int64)})
+    actual = parquet_graph.hop(seeds, hops=2, limits=HopLimits())
+    expected = _graph(nodes, edges).hop(seeds, hops=2, engine="polars")
+    assert_frame_equal(actual._nodes.sort("id"), expected._nodes.sort("id"))
+    assert_frame_equal(actual._edges.sort("eid"), expected._edges.sort("eid"))
+
+
 def test_parquet_plans_filter_and_bound_every_collection(
     tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

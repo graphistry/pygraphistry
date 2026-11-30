@@ -26,7 +26,6 @@ pl = pytest.importorskip("polars")
 from graphistry.compute.gfql.lazy.engine.polars import membership  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars.membership import (  # noqa: E402
     IMPLODED_RHS_FLOOR, imploded_rhs_supported, is_in_ids,
-    ordered_joins_supported,
 )
 
 
@@ -47,14 +46,6 @@ def test_imploded_rhs_supported_falls_back_to_the_bare_rhs_on_an_unparseable_ver
     """The bare RHS is correct on every release and only warns from 1.28; the imploded one is a
     hard ComputeError below it. So an unreadable version takes the bare side."""
     assert imploded_rhs_supported(version) is False
-
-
-@pytest.mark.parametrize("version,expected", [
-    ("1.20.0", False), ("1.21.0", True), ("1.35.2", True),
-    ("2.0.0", True), ("not-a-version", False),
-])
-def test_ordered_join_support_gate(version, expected):
-    assert ordered_joins_supported(version) is expected
 
 
 def test_installed_polars_branch_matches_the_predicate():
@@ -188,9 +179,6 @@ def test_is_in_ids_normalizes_only_lossless_cross_numeric_series(
     (pl.Float64, [1.0], [1, 10**1000], [1.0]),
     (pl.Float32, [1.0], [1, 10**1000], [1.0]),
     (pl.Float32, [1.0], [1, 10**40], [1.0]),
-    (pl.Int64, [1, 2], [1.0, float("nan"), float("inf"), -float("inf")], [1]),
-    (pl.Float64, [1.0], [1, 10**1000], [1.0]),
-    (pl.Float32, [1.0], [1, 10**1000], [1.0]),
     (pl.Int64, [1, 2, 3], [None, None], []),
     (pl.Int64, [1, 2, 3], [], []),
     (pl.Float64, [float("nan"), float("inf"), -float("inf"), 0.0, None],
