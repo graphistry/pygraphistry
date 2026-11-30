@@ -379,6 +379,7 @@ class GraphistryClient(AuthManagerProtocol):
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
+                print("Timed out after {} seconds waiting for the SSO token.".format(sso_timeout))
                 print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
                 return None
         else:
