@@ -536,6 +536,31 @@ class Test_cugraph_compute(NoAuthTestCase):
             rtol=1e-5,
         )
 
+    def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self, monkeypatch):
+        import cugraph
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        calls = []
+        original = cugraph.Graph.from_dask_cudf_edgelist
+
+        def record_distributed_ingestion(graph, edges, **kwargs):
+            calls.append(type(edges).__module__)
+            return original(graph, edges, **kwargs)
+
+        monkeypatch.setattr(cugraph.Graph, "from_dask_cudf_edgelist", record_distributed_ingestion)
+        edges = dask_cudf.from_cudf(cudf.DataFrame({
+            "s": ["a", "a", "b", "b", "c"],
+            "d": ["b", "b", "a", "c", "b"],
+        }), npartitions=2)
+        graph = graphistry.edges(edges, "s", "d")
+        result = compute_cugraph(graph, "pagerank", directed=False)
+
+        assert calls
+        assert all(module.startswith("dask_cudf") for module in calls)
+        assert result._nodes is not None
+        assert result._nodes["pagerank"].notna().all()
+
     def test_directed_pagerank_uses_ordered_parallel_edge_multiplicity(self):
         import cugraph
         import cudf
