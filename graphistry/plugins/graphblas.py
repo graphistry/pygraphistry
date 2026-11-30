@@ -1,0 +1,165 @@
+"""Optional GraphBLAS sparse graph conversion and algorithms."""
+
+from __future__ import annotations
+
+from types import ModuleType
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
+
+import numpy as np
+import pandas as pd
+
+from graphistry.Engine import assign_columns
+from graphistry.Plottable import Plottable
+from graphistry.plugins._cpu_graph_substrate import prepare_dense_graph_input, simple_undirected_pairs
+
+if TYPE_CHECKING:
+    import graphblas as gb  # type: ignore[import-not-found]
+
+
+def _graphblas() -> ModuleType:
+    try:
+        import graphblas as gb
+    except ImportError as exc:
+        raise ImportError("GraphBLAS operations require python-graphblas") from exc
+    return gb
+
+
+def to_graphblas(
+    self: Plottable,
+    directed: bool = True,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+) -> gb.Matrix:
+    """Build a GraphBLAS adjacency matrix from the bound node and edge tables."""
+    if not isinstance(directed, bool):
+        raise ValueError("directed must be a bool")
+    gb = _graphblas()
+    data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
+    pairs = data.pairs
+    values = np.ones(len(pairs), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
+    sources, targets = pairs[:, 0], pairs[:, 1]
+    if not directed:
+        sources, targets = np.concatenate((sources, targets)), np.concatenate((targets, sources))
+        values = np.concatenate((values, values))
+    return gb.Matrix.from_coo(
+        sources, targets, values,
+        nrows=len(data.row_vids), ncols=len(data.row_vids),
+        dtype=gb.dtypes.FP64, dup_op=gb.binary.plus,
+    )
+
+
+def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float) -> np.ndarray:
+    gb = _graphblas()
+    n = adjacency.nrows
+    if n == 0:
+        return np.asarray([], dtype=np.float64)
+    rows, _cols, values = adjacency.to_coo(values=True)
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError("PageRank weights must be finite and non-negative")
+    out_degree = np.bincount(rows, weights=values, minlength=n)
+    active = np.flatnonzero(out_degree)
+    dangling = np.flatnonzero(out_degree == 0)
+    dangling_mask = gb.Vector.from_coo(dangling, np.ones(len(dangling)), size=n, dtype=gb.dtypes.FP64)
+    inverse = gb.Vector.from_coo(active, 1.0 / out_degree[active], size=n, dtype=gb.dtypes.FP64)
+    ids = np.arange(n)
+    rank = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
+    uniform = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
+    incoming = adjacency.T.new()
+    for _ in range(max_iter):
+        dangling_mass = 0.0
+        if len(dangling):
+            dangling_sum = rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)
+            dangling_mass = float(dangling_sum.value or 0.0)
+        weighted = rank * inverse
+        candidate = gb.Vector(gb.dtypes.FP64, n)
+        candidate.update(incoming.mxv(weighted, op=gb.semiring.plus_times))
+        candidate.update(damping * candidate)
+        candidate.update(candidate + (1.0 - damping + damping * dangling_mass) * uniform)
+        delta = (candidate - rank).apply(gb.unary.abs).reduce(gb.monoid.plus)
+        rank = candidate
+        if float(delta.value or 0.0) <= tol:
+            break
+    return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
+
+
+def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
+    gb = _graphblas()
+    masked_two_hops = gb.Matrix(gb.dtypes.FP64, adjacency.nrows, adjacency.ncols)
+    masked_two_hops(mask=adjacency.S).update(adjacency.mxm(adjacency, op=gb.semiring.plus_times))
+    edge_counts = adjacency.ewise_mult(masked_two_hops, op=gb.binary.times)
+    per_node = edge_counts.reduce_rowwise(gb.monoid.plus)
+    return np.asarray(per_node.to_dense(fill_value=0.0), dtype=np.float64) / 2.0
+
+
+def compute_graphblas(
+    self: Plottable,
+    alg: str,
+    out_col: Optional[str] = None,
+    directed: bool = True,
+    damping: float = 0.85,
+    max_iter: int = 100,
+    tol: float = 1e-6,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
+) -> Plottable:
+    """Compute GraphBLAS PageRank or per-node triangle counts."""
+    if alg not in {"pagerank", "triangles"}:
+        raise ValueError("GraphBLAS supports alg='pagerank' or alg='triangles'")
+    if params is not None:
+        supported_params = {"damping", "max_iter", "tol", "weights"}
+        unsupported = set(params) - supported_params
+        if unsupported:
+            raise ValueError(f"unsupported GraphBLAS parameters: {sorted(unsupported)}")
+        param_damping = params.get("damping", damping)
+        if not isinstance(param_damping, (int, float)) or isinstance(param_damping, bool):
+            raise ValueError("damping must be a real number")
+        damping = float(param_damping)
+        param_max_iter = params.get("max_iter", max_iter)
+        if not isinstance(param_max_iter, int) or isinstance(param_max_iter, bool):
+            raise ValueError("max_iter must be an integer")
+        max_iter = param_max_iter
+        param_tol = params.get("tol", tol)
+        if not isinstance(param_tol, (int, float)) or isinstance(param_tol, bool):
+            raise ValueError("tol must be a real number")
+        tol = float(param_tol)
+        param_weights = params.get("weights", weights)
+        if param_weights is not None and not isinstance(param_weights, (str, list, np.ndarray, pd.Series)):
+            raise ValueError("weights must be a column name or sequence")
+        weights = param_weights
+    if alg == "triangles" and (weights is not None or params):
+        raise ValueError("GraphBLAS triangle counts do not accept PageRank parameters or weights")
+    if not isinstance(out_col, (str, type(None))) or out_col == "":
+        raise ValueError("out_col must be a non-empty string or None")
+    if not isinstance(directed, bool):
+        raise ValueError("directed must be a bool")
+    if alg == "pagerank":
+        if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1:
+            raise ValueError("damping must be between 0 and 1")
+        if not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0:
+            raise ValueError("max_iter must be a positive integer")
+        if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0:
+            raise ValueError("tol must be positive and finite")
+    if alg == "triangles" and directed:
+        raise ValueError("GraphBLAS triangle counts require directed=False")
+
+    original_nodes, original_edges = self._nodes, self._edges
+    if alg == "triangles":
+        gb = _graphblas()
+        data = prepare_dense_graph_input(self, False, {}, plugin_name="GraphBLAS")
+        pairs = simple_undirected_pairs(data.pairs)
+        pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
+        adjacency = gb.Matrix.from_coo(
+            pairs[:, 0], pairs[:, 1], np.ones(len(pairs)),
+            nrows=len(data.row_vids), ncols=len(data.row_vids),
+            dtype=gb.dtypes.FP64, dup_op=gb.binary.plus,
+        )
+    else:
+        adjacency = to_graphblas(self, directed=directed, weights=weights)
+    values = _pagerank(adjacency, float(damping), max_iter, float(tol)) if alg == "pagerank" else _triangle_counts(adjacency)
+    data = prepare_dense_graph_input(self, False, {}, plugin_name="GraphBLAS")
+    nodes = data.graph._nodes
+    if nodes is None or data.graph._node is None:
+        raise ValueError("GraphBLAS algorithms require a bound node table")
+    output = out_col or alg
+    result = data.graph.nodes(assign_columns(nodes, {output: values.tolist()}), data.graph._node)
+    from graphistry.compute.engine_coercion import restore_engine
+    return restore_engine(result, original_nodes, original_edges)
