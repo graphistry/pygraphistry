@@ -1,37 +1,111 @@
 .. _networkit:
 
 NetworKit graph algorithms
---------------------------
+==========================
 
-Use upstream NetworKit for PageRank, betweenness, Louvain communities, and per-node triangle counts.
-``to_networkit()`` builds a graph with dense node IDs from the bound tables.
+Use upstream NetworKit for CPU PageRank, betweenness, Louvain communities, and
+per-node triangle counts. ``to_networkit()`` maps bound node IDs to dense row
+IDs and aggregates parallel edges because NetworKit graphs do not support them.
 
-Install the optional MIT dependency with ``pip install 'graphistry[networkit]'``.
-For Python 3.13 on Linux ARM64, install the upstream conda-forge build with
-``conda install -c conda-forge networkit``.
+Install the optional dependency with pip:
+
+.. code-block:: console
+
+   pip install 'graphistry[networkit]'
+
+For Python 3.13 on Linux ARM64, install the conda-forge package:
+
+.. code-block:: console
+
+   conda install -c conda-forge networkit
+
+Algorithms and parameters
+-------------------------
+
+``compute_networkit`` adds algorithm results to the bound node table.
+
+.. list-table:: Algorithm options
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Algorithm
+     - Parameters
+     - Description
+   * - ``pagerank``
+     - ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
+     - PageRank damping, convergence tolerance, and optional iteration limit.
+   * - ``betweenness``
+     - ``k=None``, ``normalized=False``
+     - Exact betweenness when ``k`` is omitted. Set ``k`` or ``nSamples`` for sampled betweenness.
+   * - ``louvain``
+     - none
+     - Detect communities with NetworKit PLM.
+   * - ``triangles``
+     - ``directed=False``
+     - Count triangles incident to each node in a simple undirected graph.
+
+The same options can be nested under ``params`` for GFQL and local Cypher calls.
+Betweenness ``k`` and ``nSamples`` are aliases. Specify one at a time.
+
+The graph argument can use pandas, Polars, or cuDF frames. Results keep the
+input frame family. Polars calls use the native Polars graph path. Triangle
+counts ignore self-loops and parallel edges.
+
+Python
+------
+
+Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
 
 .. code-block:: python
 
+   import graphistry
+   import pandas as pd
+
+   edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+   g = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
    graph = g.to_networkit(directed=False)
-   ranked = g.compute_networkit("pagerank", directed=False)
-   communities = g.compute_networkit("louvain", directed=False)
+   ranked = g.compute_networkit("pagerank", directed=False, damping=0.85)
+   sampled = g.compute_networkit("betweenness", directed=False, params={"k": 64})
    triangles = g.compute_networkit("triangles", directed=False)
 
-Pass PageRank options with ``params``. Use ``k`` or ``nSamples`` to select
-sampled betweenness instead of the exact ``Betweenness`` algorithm, which takes
-O(VE) time. ``normalized`` controls betweenness score normalization.
+For Polars input, results keep Polars frames:
+
+.. code-block:: python
+
+   import polars as pl
+
+   g_pl = graphistry.edges(
+       pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}),
+       "src",
+       "dst",
+   ).materialize_nodes(engine="polars")
+   ranked_pl = g_pl.compute_networkit("pagerank", directed=False)
+
+Local Cypher
+------------
+
+Bare calls return node rows. Use ``.write()`` to keep the enriched graph for
+later GFQL operations.
 
 .. code-block:: cypher
 
-   CALL graphistry.networkit.pagerank({params: {damping: 0.85, tol: 1e-8, max_iter: 100}})
+   CALL graphistry.networkit.pagerank({params: {damping: 0.85, max_iter: 100}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
 
-   CALL graphistry.networkit.betweenness({params: {k: 64, normalized: true}})
+   CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
 
-Triangle counts require an undirected graph and ignore parallel edges.
+   CALL graphistry.networkit.triangles.write({directed: false})
+
+Python can run these procedures through ``g.gfql("CALL ...")``.
+
+API reference
+-------------
 
 .. automodule:: graphistry.plugins.networkit
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. autodata:: graphistry.plugins.networkit.compute_algs

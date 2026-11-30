@@ -20,6 +20,8 @@ from graphistry.plugins._cpu_graph_substrate import (
 if TYPE_CHECKING:
     from networkit import Graph  # type: ignore[import-not-found]
 
+compute_algs = ("pagerank", "betweenness", "louvain", "triangles")
+
 
 def _networkit() -> types.ModuleType:
     try:
@@ -98,7 +100,7 @@ def compute_networkit(
     params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
     """Compute NetworKit PageRank, betweenness, Louvain, or per-node triangles."""
-    if alg not in {"pagerank", "betweenness", "louvain", "triangles"}:
+    if alg not in compute_algs:
         raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles")
     if params is not None:
         supported = {
