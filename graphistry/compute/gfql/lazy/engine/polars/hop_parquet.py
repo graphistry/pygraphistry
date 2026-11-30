@@ -53,7 +53,7 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
 def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
     import polars as pl
 
-    if len(ids) > 16:
+    if ids.is_empty() or len(ids) > 16 or ids.null_count():
         return _scan_membership(key, ids)
     column = pl.col(key)
     if column.meta.has_multiple_outputs():
