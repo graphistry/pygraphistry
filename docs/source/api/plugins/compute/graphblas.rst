@@ -33,8 +33,8 @@ counts default to ``directed=False`` and reject an explicit ``True``.
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
-     - boolean, ``True``
-     - PageRank follows edge direction. Triangle counts require ``False``.
+     - boolean or ``None``; signature default ``None``
+     - ``None`` selects the algorithm default: ``True`` for PageRank and ``False`` for triangles. Triangle counts reject explicit ``True``.
    * - ``damping``
      - float, ``0.85``
      - PageRank probability of following an edge, from 0 through 1.
