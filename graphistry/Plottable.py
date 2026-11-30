@@ -762,7 +762,7 @@ class Plottable(Protocol):
         ...
 
     def compute_networkit(
-        self, alg: str, out_col: Optional[str] = None, directed: bool = True,
+        self, alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
         damping: float = 0.85, tol: float = 1e-9,
         max_iter: Optional[int] = None, k: Optional[int] = None,
