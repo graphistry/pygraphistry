@@ -15,12 +15,14 @@ Install the backend you want to use:
    # Install graphistry and a RAPIDS/cuGraph build that matches your CUDA platform.
 
 Automatic selection uses cuGraph for ``cudf`` and ``polars-gpu``. CPU frames use
-the first installed backend in this order: GraphBLAS, SciPy, NetworKit, then
-igraph. Set ``backend`` to a supported name to choose directly.
+the first available backend in this order: GraphBLAS, SciPy, NetworKit, then
+igraph. Availability is checked before computation; failures during a selected
+backend's computation are raised and do not trigger another fallback. Set
+``backend`` to a supported name to choose directly; requesting an unavailable
+backend raises an import error.
 Dispatch exposes PageRank only. Its ``directed`` default is ``True`` and both
-``True`` and ``False`` are accepted by the selected backend; an explicitly
-chosen unavailable backend raises an import error. Louvain, triangles, and
-betweenness are not exposed through this dispatcher.
+``True`` and ``False`` are accepted by the selected backend. Louvain,
+triangles, and betweenness are not exposed through this dispatcher.
 
 .. list-table:: PageRank options
    :header-rows: 1
@@ -67,8 +69,8 @@ The result keeps the input dataframe family, including Polars frames.
    edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
    g = graphistry.edges(edges, "src", "dst").materialize_nodes()
 
-   cpu = g.compute_pagerank(backend='graphblas')
-   gpu = g.compute_pagerank(backend='cugraph', engine='cudf')
+   cpu = g.compute_pagerank(backend='graphblas', directed=False)
+   gpu = g.compute_pagerank(backend='cugraph', engine='cudf', directed=False)
 
 GFQL supports the same method. Local Cypher can select the backend in its options map:
 
