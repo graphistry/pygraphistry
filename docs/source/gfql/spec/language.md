@@ -496,6 +496,7 @@ For security and stability, Call operations are restricted to a predefined safel
 - `compute_graphblas`: Run sparse CPU PageRank and triangle counts
 - `compute_igraph`: Run CPU algorithms
 - `compute_scipy`: Run sparse CPU PageRank
+- `compute_networkit`: Run CPU PageRank, betweenness, Louvain, and triangle algorithms
 - `get_topological_levels`: Analyze DAG structure
 
 #### Local Cypher algorithm procedures
@@ -504,6 +505,8 @@ For security and stability, Call operations are restricted to a predefined safel
 - Pass `out_col` and `directed` in the procedure map. Put PageRank options such as `damping` under `params`.
 - `CALL graphistry.graphblas.pagerank()` and `CALL graphistry.graphblas.triangles()` return node rows.
 - Add `.write()` to preserve the enriched graph. PageRank options are nested under `params`.
+- `CALL graphistry.networkit.pagerank()`, `.betweenness()`, `.louvain()`, and `.triangles()` return node rows.
+- Add `.write()` to preserve the enriched graph. Algorithm options are nested under `params`.
 
 **Filtering & Transformation**
 - `filter_nodes_by_dict`, `filter_edges_by_dict`: Filter by attributes
