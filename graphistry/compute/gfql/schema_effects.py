@@ -284,8 +284,9 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg")
         if not isinstance(algorithm, str):
             return None
+        out_col = cast(Optional[str], params.get("out_col")) or algorithm
         return SchemaEffect(
-            adds_node_properties={str(params.get("out_col", algorithm)): _FLOAT64},
+            adds_node_properties={str(out_col): _property_type_for_algorithm(algorithm, table="nodes")},
             confidence="declared",
         )
     return None

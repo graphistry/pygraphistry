@@ -128,6 +128,26 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     assert written._nodes is not None and "cluster" in written._nodes.columns
 
 
+def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    nk = _fake_networkit()
+    graphs = []
+
+    class RecordingGraph(FakeGraph):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            graphs.append(self)
+
+    nk.Graph = RecordingGraph
+    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    graph = _graph()
+    graph.compute_networkit("louvain")
+    assert graphs[-1].directed is False
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("louvain", directed=True)
+
+
 def test_networkit_reports_missing_optional_dependency(monkeypatch):
     real_import = builtins.__import__
 
@@ -197,8 +217,64 @@ def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_recipro
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
+def test_networkit_undirected_pagerank_matches_igraph_with_isolated_node():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    edges = pd.DataFrame({"src": [0], "dst": [1]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    actual = graph.compute_networkit("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"]
+    pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-6)
+    assert actual.sum() == pytest.approx(1.0)
+
+
+def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": [0, 1], "dst": [1, 0], "weight": [0.0, 1.0]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(pd.DataFrame({"id": [0, 1]}), "id")
+    result = graph.compute_networkit("pagerank", directed=True, weights="weight", max_iter=100)
+    expected = graph.compute_igraph(
+        "pagerank", directed=True, params={"weights": "weight", "max_iter": 100}
+    )
+    scores = result._nodes["pagerank"].to_numpy()
+    assert np.isfinite(scores).all()
+    assert scores.sum() == pytest.approx(1.0)
+    np.testing.assert_allclose(scores, expected._nodes["pagerank"].to_numpy(), atol=1e-6)
+
+
+def test_networkit_gfql_schema_declares_output_column_and_integer_types():
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import (
+        schema_effect_for_call,
+        schema_effect_for_procedure_output,
+    )
+
+    triangle = schema_effect_for_call(
+        "compute_networkit", {"alg": "triangles", "directed": False, "out_col": None}
+    )
+    assert triangle is not None
+    assert triangle.adds_node_properties == {"triangles": ScalarType("int64")}
+
+    louvain = schema_effect_for_call("compute_networkit", {"alg": "louvain"})
+    assert louvain is not None
+    assert louvain.adds_node_properties == {"louvain": ScalarType("int64")}
+
+    written_triangles = schema_effect_for_procedure_output(
+        backend="networkit", algorithm="triangles", row_kind="node", value_columns=("triangles",)
+    )
+    assert written_triangles is not None
+    assert written_triangles.adds_node_properties == {"triangles": ScalarType("int64")}
+
+
 def test_plottable_networkit_signature_exposes_algorithm_options():
     from graphistry.Plottable import Plottable
 
     params = inspect.signature(Plottable.compute_networkit).parameters
     assert {"damping", "tol", "max_iter", "k", "normalized", "params"}.issubset(params)
+    assert params["directed"].default is None
