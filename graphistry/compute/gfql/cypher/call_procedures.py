@@ -143,6 +143,17 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             row_kind="degree",
         )
 
+    if call.procedure in {"graphistry.pagerank", "graphistry.pagerank.write"}:
+        is_write = call.procedure.endswith(".write")
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="dispatch",
+            algorithm="pagerank",
+            call_function="compute_pagerank",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
+
     parts = call.procedure.split(".")
     if len(parts) < 3 or parts[0] != "graphistry":
         raise _unsupported_call(
@@ -537,6 +548,11 @@ def _normalize_call_params(
         assert definition.call_function is not None
         try:
             return dict(validate_call_params(definition.call_function, raw_options))
+        except GFQLTypeError as exc:
+            raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
+    if definition.backend == "dispatch":
+        try:
+            return dict(validate_call_params("compute_pagerank", raw_options))
         except GFQLTypeError as exc:
             raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if definition.backend == "igraph":

@@ -9,6 +9,7 @@ PyGraphistry supports a variety of frameworks for graph tasks like analytics and
    :maxdepth: 2
 
    cugraph
+   dispatch
    Gephi (GEXF) <gexf>
    graphblas
    graphviz

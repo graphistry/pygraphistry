@@ -1,0 +1,86 @@
+Backend-neutral PageRank
+========================
+
+``compute_pagerank`` selects a PageRank implementation from the dataframe engine
+or accepts an explicit backend. The ``engine`` argument selects dataframe execution;
+the ``backend`` argument selects the graph algorithm implementation.
+
+Install the backend you want to use:
+
+.. code-block:: bash
+
+   pip install 'graphistry[scipy]'
+   pip install 'graphistry[graphblas]'
+   pip install 'graphistry[networkit]'
+   # Install graphistry and a RAPIDS/cuGraph build that matches your CUDA platform.
+
+Automatic selection uses cuGraph for ``cudf`` and ``polars-gpu``. CPU frames use
+the first installed backend in this order: GraphBLAS, SciPy, NetworKit, then
+igraph. Set ``backend`` to a supported name to choose directly.
+
+.. list-table:: PageRank options
+   :header-rows: 1
+   :widths: 20 25 55
+
+   * - Option
+     - Default
+     - Description
+   * - ``backend``
+     - ``'auto'``
+     - ``cugraph``, ``graphblas``, ``scipy``, ``networkit``, or ``igraph``.
+   * - ``engine``
+     - ``'auto'``
+     - Dataframe engine: ``pandas``, ``polars``, ``cudf``, or ``polars-gpu``.
+   * - ``out_col``
+     - ``'pagerank'``
+     - Output node column.
+   * - ``directed``
+     - ``True``
+     - Whether to follow edge direction.
+   * - ``damping``
+     - ``0.85``
+     - PageRank damping factor.
+   * - ``max_iter``
+     - ``100``
+     - Maximum iterations where supported.
+   * - ``tol``
+     - ``1e-6``
+     - Convergence tolerance where supported.
+   * - ``weights``
+     - ``None``
+     - Edge-weight column or sequence.
+   * - ``params``
+     - ``None``
+     - Backend-specific options. Values override matching common options.
+
+The result keeps the input dataframe family, including Polars frames.
+
+.. code-block:: python
+
+   import graphistry
+   import pandas as pd
+
+   edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+   g = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+   cpu = g.compute_pagerank(backend='graphblas')
+   gpu = g.compute_pagerank(backend='cugraph', engine='cudf')
+
+GFQL supports the same method. Local Cypher can select the backend in its options map:
+
+.. code-block:: python
+
+   from graphistry.compute.ast import call
+   scored = g.gfql([call('compute_pagerank', {'backend': 'scipy'})])
+
+.. code-block:: cypher
+
+   CALL graphistry.pagerank.write({backend: 'graphblas', out_col: 'score'})
+
+.. automodule:: graphistry.plugins.dispatch
+   :members: compute_pagerank
+   :undoc-members:
+
+.. autodata:: graphistry.plugins.dispatch.CPU_BACKEND_ORDER
+
+.. autodata:: graphistry.plugins.dispatch.SUPPORTED_BACKENDS
