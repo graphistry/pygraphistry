@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import pytest
 from functools import lru_cache
@@ -296,3 +297,99 @@ class TestObjectColumnNonStringCells(object):
         assert row_filter.full_mask().tolist() == expected
         rows = np.array([1, 3, 5])
         assert row_filter.mask_for(rows).tolist() == [True, False, True]
+
+
+class TestObjectStringEqualityPolish(object):
+
+    @pytest.mark.parametrize("series", [
+        pd.Series(["a", "b", pd.NA], dtype="string"),
+        pd.Series(pd.Categorical(["a", "b", None])),
+        pd.Series(["a", "b", None, pd.NA], dtype=object),
+    ])
+    def test_native_extension_and_pure_object_semantics(self, series):
+        import warnings
+        from graphistry.compute.filter_by_dict import _pandas_eq_scalar
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            actual = _pandas_eq_scalar(series, "a")
+            expected = series == "a"
+        pd.testing.assert_series_equal(actual, expected)
+
+    def test_edge_match_filter_construction_does_not_scan_column(self, monkeypatch):
+        import numpy as np
+        import warnings
+        from graphistry.Engine import Engine
+        from graphistry.compute.gfql.index.traverse import _EdgeMatchRowFilter
+
+        infer_dtype = pd.api.types.infer_dtype
+        calls = []
+
+        def counted_infer_dtype(values, *args, **kwargs):
+            calls.append(len(values))
+            return infer_dtype(values, *args, **kwargs)
+
+        monkeypatch.setattr(pd.api.types, "infer_dtype", counted_infer_dtype)
+        pure = pd.Series(["a", "b", None, pd.NA], dtype=object)
+        mixed = pd.Series(["a", np.array([1, 2]), _WarnsOnEq(), None], dtype=object)
+        pure_filter = _EdgeMatchRowFilter({"tag": pure}, [("tag", "a")], Engine.PANDAS)
+        mixed_filter = _EdgeMatchRowFilter({"tag": mixed}, [("tag", "a")], Engine.PANDAS)
+        # Building the filter is schema-level: a seeded hop must not pay an O(E) scan.
+        assert calls == []
+        assert pure_filter.mask_for(np.array([0, 1])).tolist() == [True, False]
+        assert pure_filter.mask_for(np.array([1, 2, 3])).tolist() == [False, False, False]
+        assert calls == [2, 3]
+        assert pure_filter.full_mask().tolist() == [True, False, False, False]
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message="object cell __eq__ called")
+            assert mixed_filter.mask_for(np.array([0, 1])).tolist() == [True, False]
+            assert mixed_filter.mask_for(np.array([2, 3])).tolist() == [False, False]
+            assert mixed_filter.full_mask().tolist() == [True, False, False, False]
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+class TestCudfObjectStringEqualityCallSites(object):
+
+    @staticmethod
+    def _frames():
+        import cudf
+        nodes = cudf.DataFrame({"id": [1, 2, 3], "tag": ["seed", "a", "b"]})
+        edges = cudf.DataFrame({
+            "s": [1, 1, 2], "d": [2, 3, 3], "etag": ["x", "y", "x"],
+        })
+        return nodes, edges
+
+    def test_cudf_filter_gfql_cypher_and_internal_masks(self):
+        import cupy as cp
+        from graphistry.Engine import Engine
+        from graphistry.compute.ast import e_forward, n
+        from graphistry.compute.chain_fast_paths import _verify_scalar_filters_on_hit
+        from graphistry.compute.filter_by_dict import filter_by_dict
+        from graphistry.compute.gfql.index.traverse import _EdgeMatchRowFilter
+
+        nodes, edges = self._frames()
+        assert filter_by_dict(nodes, {"tag": "a"}, engine="cudf")["id"].to_pandas().tolist() == [2]
+        graph = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        chain = graph.gfql([n({"id": 1}), e_forward(), n({"tag": "a"})], engine="cudf")
+        assert sorted(chain._nodes["id"].to_pandas().tolist()) == [1, 2]
+        matched = graph.gfql(
+            [n({"id": 1}), e_forward(edge_match={"etag": "x"}), n()], engine="cudf",
+        )
+        assert sorted(matched._nodes["id"].to_pandas().tolist()) == [1, 2]
+        cypher = graph.gfql(
+            "MATCH (s {id: 1})-->(b {tag: 'a'}) RETURN b.id AS bid", engine="cudf",
+        )
+        assert cypher._nodes["bid"].to_pandas().tolist() == [2]
+
+        hit = _verify_scalar_filters_on_hit(nodes, {"tag": "a"}, Engine.CUDF)
+        assert hit is not None
+        assert hit["id"].to_pandas().tolist() == [2]
+        row_filter = _EdgeMatchRowFilter(
+            {"etag": edges["etag"]}, [("etag", "x")], Engine.CUDF,
+        )
+        full_mask = row_filter.full_mask()
+        assert full_mask is not None
+        assert full_mask.get().tolist() == [True, False, True]
+        slice_mask = row_filter.mask_for(cp.asarray([0, 1]))
+        assert slice_mask is not None
+        assert slice_mask.get().tolist() == [True, False]
