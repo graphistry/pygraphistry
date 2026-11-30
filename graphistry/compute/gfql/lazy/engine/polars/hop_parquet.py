@@ -39,7 +39,7 @@ def _bounded_scan(
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
+def _range_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.
@@ -50,15 +50,19 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
-def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
+def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     import polars as pl
 
     if ids.is_empty() or len(ids) > 16 or ids.null_count():
-        return _scan_membership(key, ids)
+        return _range_membership(key, ids)
     column = pl.col(key)
     if column.meta.has_multiple_outputs():
-        return _scan_membership(key, ids)
+        return _range_membership(key, ids)
     return reduce(or_, (column == pl.lit(value, dtype=ids.dtype) for value in ids))
+
+
+def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
+    return _scan_membership(key, ids)
 
 
 def _lookup_nodes(
