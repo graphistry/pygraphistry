@@ -534,6 +534,51 @@ Current supported names include:
 .. note::
    For graphs with millions of edges, consider using ``compute_cugraph`` with a GPU, or :ref:`gfql-remote` if no local GPU is available.
 
+compute_scipy
+~~~~~~~~~~~~~
+
+Compute PageRank with SciPy's sparse CPU implementation. The call adds one
+score column to the bound node table and keeps the input dataframe family.
+
+.. list-table:: SciPy PageRank parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``out_col``
+     - string, ``pagerank``
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - Treat edges as directed. An undirected call uses a symmetric adjacency matrix.
+   * - ``damping``
+     - float, ``0.85``
+     - Probability of following an edge, from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive L1 convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative edge weights.
+
+.. code-block:: python
+
+   g.gfql([call("compute_scipy", {"alg": "pagerank", "directed": False})])
+
+The same options work through local Cypher. Bare procedures return node rows;
+``.write()`` keeps the enriched graph for later matching.
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+   CALL graphistry.scipy.pagerank.write({out_col: 'score'})
+
 get_degrees
 ~~~~~~~~~~~
 
