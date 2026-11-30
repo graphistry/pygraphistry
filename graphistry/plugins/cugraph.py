@@ -550,6 +550,7 @@ def to_cugraph_simple_graph(
         pairs,
         source=source,
         destination=destination,
+        store_transposed=True,
         **({'edge_attr': weight} if weight is not None else {}),
     )
     if not is_dask and include_nodes and self._node is not None and self._nodes is not None:
