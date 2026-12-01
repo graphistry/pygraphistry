@@ -4,6 +4,8 @@ from graphistry.constants import NODE
 from graphistry.Engine import (
     assign_columns,
     ensure_eager_df,
+    is_polars_df,
+    series_dtypes_equal,
     series_to_numpy,
 )
 from graphistry.plugins._cpu_graph_substrate import (
@@ -169,7 +171,7 @@ def from_igraph(self: Plottable,
             elif (
                 ('name' in nodes_df) and
                 (g._nodes is not None and g._node is not None) and
-                (g._nodes[g._node].dtype.name == nodes_df['name'].dtype.name)
+                series_dtypes_equal(g._nodes[g._node], nodes_df['name'])
             ):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
             elif ('name' in nodes_df) and (g._nodes is None):
@@ -197,7 +199,10 @@ def from_igraph(self: Plottable,
             if len(g._nodes) != len(nodes_df):
                 logger.warning('node tables do not match in length; switch merge_if_existing to False or load_nodes to False or add missing nodes')
 
-            g_nodes_trimmed = g._nodes[[x for x in g._nodes if x not in nodes_df or x == g._node]]
+            g_nodes_pandas = ensure_pandas(g._nodes) if is_polars_df(g._nodes) else g._nodes
+            g_nodes_trimmed = g_nodes_pandas[
+                [x for x in g_nodes_pandas if x not in nodes_df or x == g._node]
+            ]
             merged = nodes_df.merge(ensure_pandas(g_nodes_trimmed), how='left', on=g._node)
             # pandas < 2.1 moves the key column last when the left frame is empty
             nodes_df = merged[list(nodes_df.columns) + [c for c in merged.columns if c not in nodes_df.columns]]
@@ -221,7 +226,7 @@ def from_igraph(self: Plottable,
             node_id_col = 'name'
         #User to_igraph() with numeric IDs may swizzle id mappings (ex: sparse numeric) so try to un-swizzle
         #FIXME: how to handle dense edge case's swizzling?
-        elif g._node is not None and g._nodes[g._node].dtype.name == ig_vs_df.reset_index()['vertex ID'].dtype.name:
+        elif g._node is not None and series_dtypes_equal(g._nodes[g._node], ig_vs_df.reset_index()['vertex ID']):
             node_id_col = None
             #FIXME: This seems quite error prone... what if any fields already exist?
             for c in ['name', 'id', 'idx', NODE]:
@@ -339,8 +344,13 @@ def from_igraph(self: Plottable,
             g_indexed = g
 
             if g._edge is None:
+                g_edges_original = (
+                    ensure_pandas(g._edges) if is_polars_df(g._edges) else g._edges
+                )
                 g_indexed = g.edges(
-                    g._edges.reset_index().rename(columns={g._edges.index.name or 'index': '__edge_index__'}),
+                    g_edges_original.reset_index().rename(
+                        columns={g_edges_original.index.name or 'index': '__edge_index__'}
+                    ),
                     g._source, g._destination, '__edge_index__'
                 )
                 logger.warning('edge index g._edge not set so using edge index as ID; set g._edge via g.edges(), or change merge_if_existing to False')
@@ -349,16 +359,23 @@ def from_igraph(self: Plottable,
                 logger.warning('edge index g._edge %s missing as attribute in ig; using ig edge order for IDs', g_indexed._edge)
                 edges_df = edges_df.reset_index().rename(columns={edges_df.index.name or 'index': g_indexed._edge})
 
-            if len(g_indexed._edges.columns) == 3 and (len(g_indexed._edges) == len(edges_df)):
+            g_edges_frame = (
+                ensure_pandas(g_indexed._edges)
+                if is_polars_df(g_indexed._edges)
+                else g_indexed._edges
+            )
+            if len(g_edges_frame.columns) == 3 and (len(g_edges_frame) == len(edges_df)):
                 #opt: skip merge: no old columns
                 pass
-            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g._edges) == len(edges_df)):
+            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g_edges_frame) == len(edges_df)):
                 #opt: skip merge: no new columns
-                edges_df = g._edges
+                edges_df = g_edges_frame
             else:
-                if len(g._edges) != len(edges_df):
+                if len(g_edges_frame) != len(edges_df):
                     logger.warning('edge tables do not match in length; switch merge_if_existing to False or load_edges to False or add missing edges')
-                g_edges_trimmed = g_indexed._edges[[x for x in g_indexed._edges if x not in edges_df or x == g_indexed._edge]]
+                g_edges_trimmed = g_edges_frame[
+                    [x for x in g_edges_frame if x not in edges_df or x == g_indexed._edge]
+                ]
                 edges_df = edges_df.merge(ensure_pandas(g_edges_trimmed), how='left', on=g_indexed._edge)
 
             if g._edge is None:

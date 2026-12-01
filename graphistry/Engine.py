@@ -1054,6 +1054,21 @@ def is_series_like(s: object) -> "TypeGuard[SeriesT]":
     return isinstance(s, pd.Series) or is_cudf_series(s) or (s is not None and type(s).__module__.startswith("polars.series"))
 
 
+def series_dtypes_equal(left: "SeriesT", right: "SeriesT") -> bool:
+    """Compare Series dtype names across pandas, cuDF, and Polars engines.
+
+    Normalize Polars through an empty pandas Series so equivalent dtypes such as
+    Polars ``Int64`` and NumPy ``int64`` compare consistently without converting
+    data values. Pandas/cuDF retain their existing dtype-name comparison semantics.
+    """
+    def series_dtype_name(series: "SeriesT") -> str:
+        if is_polars_series(series):
+            return series.head(0).to_pandas().dtype.name
+        return series.dtype.name
+
+    return series_dtype_name(left) == series_dtype_name(right)
+
+
 def series_not_null_mask(s: "SeriesT") -> "SeriesT":
     """Non-null boolean mask, engine-aware (polars ``is_not_null`` vs pandas ``notna``)."""
     if is_polars_series(s):
