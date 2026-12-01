@@ -28,6 +28,88 @@ def test_auto_dispatch_fails_when_engine_has_no_supported_backend():
         _select_backend(Engine.PANDAS, "auto", ())
 
 
+def test_auto_dispatch_propagates_backend_compute_error_without_fallback(monkeypatch):
+    """Backend availability selects an implementation; compute errors stay visible."""
+    from graphistry.plugins import dispatch
+
+    class BackendFailure(RuntimeError):
+        pass
+
+    failure = BackendFailure("graphblas kernel failed")
+    fallback_calls = []
+
+    class FakeGraph:
+        _edges = object()
+        _nodes = None
+        _node = "node"
+
+        def compute_graphblas(self, *args, **kwargs):
+            raise failure
+
+        def compute_scipy(self, *args, **kwargs):
+            fallback_calls.append((args, kwargs))
+            return self
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("graphblas", "scipy"))
+    with pytest.raises(BackendFailure, match="graphblas kernel failed") as exc:
+        dispatch.compute_pagerank(FakeGraph(), engine=Engine.PANDAS)
+
+    assert exc.value is failure
+    assert fallback_calls == []
+
+
+def test_auto_dispatch_forwards_call_options_to_selected_cpu_backend(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    calls = []
+
+    class FakeGraph:
+        _edges = object()
+        _nodes = None
+        _node = "node"
+
+        def compute_graphblas(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return self
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("graphblas", "scipy"))
+    graph = FakeGraph()
+    result = dispatch.compute_pagerank(
+        graph, engine=Engine.PANDAS, directed=False, damping=0.9, max_iter=17, tol=1e-5,
+    )
+
+    assert result is graph
+    assert calls == [(("pagerank",), {
+        "out_col": None,
+        "directed": False,
+        "params": {"damping": 0.9, "tol": 1e-5, "max_iter": 17},
+    })]
+
+
+def test_explicit_backend_import_error_does_not_fall_back(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    fallback_calls = []
+
+    class FakeGraph:
+        _edges = object()
+        _nodes = None
+        _node = "node"
+
+        def compute_scipy(self, *args, **kwargs):
+            raise ImportError("scipy is unavailable")
+
+        def compute_graphblas(self, *args, **kwargs):
+            fallback_calls.append((args, kwargs))
+            return self
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("graphblas",))
+    with pytest.raises(ImportError, match="scipy is unavailable"):
+        dispatch.compute_pagerank(FakeGraph(), backend="scipy", engine=Engine.PANDAS)
+
+    assert fallback_calls == []
+
+
 def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
     pytest.importorskip("scipy")
 
@@ -179,6 +261,37 @@ def test_bare_cypher_pagerank_projects_native_polars_frames():
     assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize(
+    "backend,procedure,dependency",
+    [
+        ("graphblas", "graphistry.graphblas.pagerank", "graphblas"),
+        ("networkit", "graphistry.networkit.pagerank", "networkit"),
+    ],
+)
+def test_backend_cypher_pagerank_matches_igraph_on_native_polars(
+    backend, procedure, dependency
+):
+    pytest.importorskip(dependency)
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+    import graphistry
+
+    edges = pl.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    result = graph.gfql(
+        f"CALL {procedure}({{directed: false}}) YIELD nodeId, pagerank "
+        "RETURN nodeId, pagerank",
+        engine="polars",
+    )
+    expected = graph.compute_igraph("pagerank", directed=False)
+    assert isinstance(result._nodes, pl.DataFrame)
+    actual_scores = result._nodes.to_pandas().set_index("nodeId")["pagerank"].to_dict()
+    expected_scores = expected._nodes.to_pandas().set_index("id")["pagerank"].to_dict()
+    assert actual_scores.keys() == expected_scores.keys()
+    for node_id, score in expected_scores.items():
+        assert actual_scores[node_id] == pytest.approx(score, abs=1e-5, rel=1e-5), (backend, node_id)
+
+
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas")])
 def test_dispatch_rejects_negative_weights_before_duplicate_aggregation(backend, dependency):
     pytest.importorskip(dependency)
@@ -258,12 +371,41 @@ def test_pagerank_gpu_engine_strict_mode_does_not_fall_back_to_cpu():
         set_call_mode(None)
 
 
-def test_dispatch_boundary_parameter_matrix():
-    """Check 192 backend × engine × direction × weight × output combinations."""
-    import graphistry
+def test_dispatch_boundary_parameter_matrix(monkeypatch):
+    """Check real native-frame inputs and output contracts across 192 cases."""
+    import importlib
 
-    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"], "weight": [2.0, 1.0]})
-    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    import graphistry
+    import graphistry.plugins.dispatch as dispatch
+
+    frame_builders = {
+        "pandas": lambda: pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"], "weight": [2.0, 1.0]}),
+    }
+    try:
+        import polars as pl
+    except ImportError:
+        pl = None
+    if pl is not None:
+        frame_builders["polars"] = lambda: pl.DataFrame(
+            {"src": ["a", "b"], "dst": ["b", "a"], "weight": [2.0, 1.0]}
+        )
+        frame_builders["polars-gpu"] = frame_builders["polars"]
+    try:
+        import cudf
+        # Importability alone is insufficient: cudf can be installed on a CPU host.
+        cudf.DataFrame({"probe": [1]})
+    except ImportError:
+        cudf = None
+    except Exception as exc:
+        if type(exc).__name__ == "CUDARuntimeError" and "no cuda-capable device" in str(exc).lower():
+            cudf = None
+        else:
+            raise
+    if cudf is not None:
+        frame_builders["cudf"] = lambda: cudf.DataFrame(
+            {"src": ["a", "b"], "dst": ["b", "a"], "weight": [2.0, 1.0]}
+        )
+
     backends = ("auto", "igraph", "scipy", "graphblas", "networkit", "cugraph")
     engines = ("pandas", "polars", "cudf", "polars-gpu")
     dimensions = product(
@@ -273,50 +415,113 @@ def test_dispatch_boundary_parameter_matrix():
         (False, True),
         (False, True),
     )
-    parity_count = 0
-    named_error_count = 0
-    for backend, engine, directed, with_weights, explicit_output in dimensions:
-        output = "score" if explicit_output else None
-        weights = "weight" if with_weights else None
-        try:
-            actual = graph.compute_pagerank(
-                backend=backend,
-                engine=engine,
-                directed=directed,
-                out_col=output,
-                weights=weights,
+    computed_count = 0
+    unavailable_count = 0
+    actual_backend_by_engine = {}
+    preparation_paths = []
+    available_backends = set(dispatch._available_backends())
+
+    for cpu_backend in ("igraph", "scipy", "graphblas", "networkit"):
+        plugin = importlib.import_module(f"graphistry.plugins.{cpu_backend}")
+        original_prepare = plugin.prepare_dense_graph_input
+
+        def record_dense_preparation(graph, *args, _backend=cpu_backend, _prepare=original_prepare, **kwargs):
+            data = _prepare(graph, *args, **kwargs)
+            preparation_paths.append(
+                (_backend, type(graph._edges).__module__.split(".")[0], type(data.pairs).__module__.split(".")[0])
             )
-        except (ImportError, NotImplementedError) as exc:
-            message = str(exc).lower()
-            assert any(token in message for token in (
-                "requires", "require ", "not installed", "not available", "unavailable", "no module named",
-                "polars-gpu", "cudf", "cugraph", "gpu execution declines",
-            )), (backend, engine, directed, with_weights, explicit_output, repr(exc))
-            named_error_count += 1
+            return data
+
+        monkeypatch.setattr(plugin, "prepare_dense_graph_input", record_dense_preparation)
+    original_select_backend = dispatch._select_backend
+
+    def record_backend(engine, backend, available):
+        selected = original_select_backend(engine, backend, available)
+        actual_backend_by_engine[(engine.value, backend)] = selected
+        return selected
+
+    monkeypatch.setattr(dispatch, "_select_backend", record_backend)
+
+    for backend, engine, directed, with_weights, explicit_output in dimensions:
+        if backend != "auto" and backend not in available_backends:
+            unavailable_count += 1
             continue
-        except Exception as exc:
-            if type(exc).__name__ != "CUDARuntimeError" or "cuda" not in str(exc).lower():
-                raise
-            named_error_count += 1
+        if backend == "auto" and engine in ("cudf", "polars-gpu") and "cugraph" not in available_backends:
+            unavailable_count += 1
+            continue
+        if engine == "polars-gpu":
+            from graphistry.compute.gfql.lazy import polars_gpu_available
+            if not polars_gpu_available():
+                unavailable_count += 1
+                continue
+        elif engine == "cudf" and cudf is None:
+            unavailable_count += 1
+            continue
+        elif engine == "polars" and pl is None:
+            unavailable_count += 1
             continue
 
+        edges = frame_builders[engine]()
+        graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine=engine)
+        input_frame = graph._edges
+        assert type(input_frame).__module__.split(".")[0] == {
+            "pandas": "pandas", "polars": "polars", "cudf": "cudf", "polars-gpu": "polars",
+        }[engine]
+
+        output = "score" if explicit_output else None
+        weights = "weight" if with_weights else None
+        path_count_before = len(preparation_paths)
+        actual = graph.compute_pagerank(
+            backend=backend,
+            engine=engine,
+            directed=directed,
+            out_col=output,
+            weights=weights,
+        )
+
+        value_column = output or "pagerank"
+        selected_backend = actual_backend_by_engine[(engine, backend)]
+        expected_backend = original_select_backend(
+            dispatch.resolve_engine(engine), backend, dispatch._available_backends()
+        )
+        assert selected_backend == expected_backend
+        output_root_module = type(actual._nodes).__module__.split(".")[0]
+        edge_output_module = type(actual._edges).__module__.split(".")[0]
+        expected_output_module = "cudf" if selected_backend == "cugraph" else type(input_frame).__module__.split(".")[0]
+        assert output_root_module == expected_output_module, (
+            backend, engine, selected_backend, output_root_module, expected_output_module
+        )
+        assert edge_output_module == expected_output_module, (
+            backend, engine, selected_backend, edge_output_module, expected_output_module
+        )
+        if selected_backend in ("igraph", "scipy", "graphblas", "networkit"):
+            assert len(preparation_paths) == path_count_before + 1
+            called_backend, input_frame_module, pair_array_module = preparation_paths[-1]
+            assert called_backend == selected_backend
+            assert input_frame_module == type(input_frame).__module__.split(".")[0]
+            assert pair_array_module == "numpy"
+        else:
+            assert selected_backend == "cugraph"
         expected = graph.compute_igraph(
             "pagerank",
             out_col=output,
             directed=directed,
             params={"weights": weights} if weights is not None else {},
         )
-        value_column = output or "pagerank"
-        actual_scores = actual._nodes.set_index(actual._node)[value_column].to_dict()
-        expected_scores = expected._nodes.set_index(expected._node)[value_column].to_dict()
+        actual_nodes = actual._nodes.to_pandas() if output_root_module == "cudf" else (
+            actual._nodes.to_pandas() if output_root_module == "polars" else actual._nodes
+        )
+        expected_nodes = expected._nodes.to_pandas() if type(expected._nodes).__module__.split(".")[0] != "pandas" else expected._nodes
+        actual_scores = actual_nodes.set_index(actual._node)[value_column].to_dict()
+        expected_scores = expected_nodes.set_index(expected._node)[value_column].to_dict()
         assert actual_scores.keys() == expected_scores.keys()
         for node_id, score in expected_scores.items():
             assert actual_scores[node_id] == pytest.approx(score, abs=1e-5, rel=1e-5)
-        parity_count += 1
-    assert parity_count + named_error_count == 192
+        computed_count += 1
+    assert computed_count + unavailable_count == 192
     print(
-        f"dispatch matrix: {parity_count}/192 parity comparisons; "
-        f"{named_error_count}/192 named optional-backend/GPU errors; 0 failures"
+        f"dispatch matrix: {computed_count}/192 computed-and-compared; "
+        f"{unavailable_count}/192 expected-unavailable; 0 expected-error; 0 failures"
     )
 
 
