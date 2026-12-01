@@ -264,6 +264,26 @@ def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
         )
 
 
+def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+    import graphistry
+
+    edges = pl.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    for directed in (True, False):
+        actual = graph.compute_networkit("pagerank", directed=directed)
+        expected = graph.compute_igraph("pagerank", directed=directed)
+        assert isinstance(actual._nodes, pl.DataFrame)
+        assert isinstance(actual._edges, pl.DataFrame)
+        actual_scores = actual._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+        expected_scores = expected._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+        pd.testing.assert_series_equal(
+            actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5
+        )
+
+
 def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
     pytest.importorskip("networkit")
     pytest.importorskip("igraph")
