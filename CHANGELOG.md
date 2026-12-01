@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
+### Fixed
+
+- **Legacy type checking of the GFQL datetime search index** (#2162): `graphistry/compute/gfql/datetime_search_index.py` type-checks again with Python 3.8, NumPy 1.24 and mypy 1.14. The cache key hashes `raw.data` (the same zero-copy buffer) instead of `memoryview(raw)`, and the three returns that old NumPy stubs reject against `ArrayNamespace` / `ArrayLike` carry `# type: ignore[return-value, unused-ignore]`. No runtime change.
+
 ### Docs
 
 - **Free Colab GPU path, checked on a T4** (#2489): `docs/contributing/gfql-gpu-colab.md` now links NVIDIA's maintained RAPIDS-on-Colab page for the runtime setup instead of pinning `cudf-cu12==25.*`, which no longer matches the RAPIDS release Colab preinstalls. The page keeps our part: install a branch or pull request by number with `--no-deps` (`git fetch origin pull/<n>/head`), confirm Python imports the clone, and run the `TEST_CUDF=1 TEST_POLARS_GPU=1` tests detached with a log to poll.
