@@ -1,4 +1,5 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
+from collections import Counter
 import inspect
 import os
 
@@ -11,7 +12,7 @@ from graphistry.compute.ast import rows, select
 from graphistry.compute.gfql.index.api import index_trace, with_index_policy
 from graphistry.compute.predicates.numeric import gt
 from graphistry.tests.compute.gfql.index.test_float_property_index import assert_same_frame
-from graphistry.tests.compute.gfql.routes.switch import routes_off
+from graphistry.tests.compute.gfql.routes.switch import ROUTES, _none, _targets, routes_off
 
 SEAM = "rows_bindings_skip_traversal"
 ROUTE = "bindings-skip-traversal"
@@ -41,12 +42,12 @@ def engine(request):
 def route_context(request):
     """Run every test twice: with the default routes, and with every other fast route off so the skip is the one reached."""
     if request.param == "default":
-        yield
+        yield request.param
         return
-    from graphistry.tests.compute.gfql.routes.switch import ROUTES
 
-    with routes_off([route for route in ROUTES if route != ROUTE]):
-        yield
+    disabled_routes = [route for route in ROUTES if route != ROUTE]
+    with routes_off(disabled_routes):
+        yield request.param
 
 
 def graph(engine):
@@ -270,9 +271,67 @@ VAR_LENGTH = [
 ]
 
 
-@pytest.mark.parametrize("query", VAR_LENGTH)
-def test_variable_length_keeps_its_traversal_schema(engine, query):
-    _assert_matches_traversal(graph(engine), query, engine, len(_run(graph(engine), query, engine)._nodes))
+def _variable_length_cases():
+    for engine in ["pandas", "polars", "cudf", "polars-gpu"]:
+        for route_context in ["default", "general-path"]:
+            for query in VAR_LENGTH:
+                marks = []
+                if engine == "cudf":
+                    marks.append(pytest.mark.skipif(
+                        os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))
+                if engine == "polars-gpu":
+                    marks.append(pytest.mark.skipif(
+                        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
+                # polars-gpu shares the same unordered variable-length semi-join step.
+                if engine in ("polars", "polars-gpu") and "[*1..3]" in query:
+                    marks.append(pytest.mark.nondeterministic_order(
+                        issue=2465,
+                        reason="Polars semi-join does not guarantee variable-length result order",
+                    ))
+                query_id = "zero-to-two" if "[*0..2]" in query else "one-to-three"
+                case_id = f"{route_context}-{engine}-{query_id}"
+                yield pytest.param(engine, route_context, query, marks=marks, id=case_id)
+
+
+def _frame_rows(frame, engine):
+    if engine.startswith("polars"):
+        return frame.rows()
+    pandas_frame = frame.to_pandas() if engine == "cudf" else frame
+    return list(pandas_frame.itertuples(index=False, name=None))
+
+
+def _assert_same_frame_multiset_and_schema(actual, expected, engine):
+    assert list(actual.columns) == list(expected.columns)
+    assert [str(dtype) for dtype in actual.dtypes] == [str(dtype) for dtype in expected.dtypes]
+    assert Counter(_frame_rows(actual, engine)) == Counter(_frame_rows(expected, engine))
+
+
+@pytest.mark.parametrize(
+    "engine,route_context,query",
+    list(_variable_length_cases()),
+    indirect=["engine", "route_context"],
+)
+def test_variable_length_keeps_its_traversal_schema(engine, route_context, query, request):
+    if route_context == "general-path":
+        disabled_routes = [route for route in ROUTES if route != ROUTE]
+        assert all(getattr(module, name) is _none for module, name in _targets(disabled_routes))
+
+    g = graph(engine)
+    with routes_off([ROUTE]):
+        expected = _run(g, query, engine)
+    actual = _run(g, query, engine)
+
+    _assert_same_frame_multiset_and_schema(actual._nodes, expected._nodes, engine)
+    _assert_same_frame_multiset_and_schema(actual._edges, expected._edges, engine)
+    assert _frame_rows(actual._edges, engine) == _frame_rows(expected._edges, engine)
+
+    if request.node.get_closest_marker("nondeterministic_order") is not None:
+        request.node.add_marker(pytest.mark.xfail(
+            strict=False,
+            raises=AssertionError,
+            reason="Known order-only Polars variation in the variable-length semi-join; #2465",
+        ))
+    assert_same_frame(actual._nodes, expected._nodes, engine)
 
 
 @pytest.mark.route_engaged(ROUTE)

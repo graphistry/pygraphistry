@@ -35,7 +35,7 @@ jobs:
 
           MARKER = "<!-- pr-hygiene -->"
           FORK_CI_NOTE = "From a fork, CI workflows wait for maintainer approval — seeing 0 checks at first is expected, not a failure."
-          HUMAN_GUIDANCE = "Humans: see CONTRIBUTING.md and join Discord at https://discord.gg/wK7mMpeQVF in #general or #gfql; async PR/issue discussion is preferred."
+          HUMAN_GUIDANCE = "Humans: see CONTRIBUTING.md and join Discord at https://discord.gg/JAnyW3JqCD in #general or #gfql; async PR/issue discussion is preferred."
           AGENT_GUIDANCE = "Coding agents: read .agents/skills/contribute/SKILL.md and AGENTS.md; run ./bin/lint.sh and ./bin/check-gfql.sh, and see docs/contributing/gfql-gpu-colab.md for GPU checks."
           FEEDBACK_NOTE = "_Note: this hygiene bot is experimental — feedback on it and our contributor docs/skills is welcome here, in an issue, or on Discord._"
           ISSUE_PATTERN = re.compile(r"(^|[^A-Za-z0-9])#([0-9]+)|/issues/([0-9]+)")

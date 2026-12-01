@@ -59,6 +59,7 @@ from .dtypes import (
     is_stringlike as _dtype_is_stringlike,
     is_unsigned as _dtype_is_unsigned,
 )
+from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
 # `varlen_rows` has no runtime module-level imports of its own (polars and the pandas
 # mixin are both function-local there), so it cannot cycle back through this module.
@@ -1801,6 +1802,7 @@ def where_rows_polars(
     columns = list(table.columns)
     preds: List[Any] = []
     if filter_dict:
+        table_schema = table.collect_schema() if isinstance(table, pl.LazyFrame) else table.schema
         for col, val in filter_dict.items():
             if col not in columns or isinstance(val, dict):
                 return None  # missing column / nested-struct value -> defer (NIE)
@@ -1810,7 +1812,7 @@ def where_rows_polars(
                 # IN: `is_in` on a null cell -> null -> filter drops it, i.e. openCypher 3VL
                 # (`null IN [...]` = null -> excluded), matching the filter_by_dict membership
                 # fix. (Equality below also drops nulls: `null == v` -> null -> dropped.)
-                preds.append(pl.col(col).is_in(list(val)))
+                preds.append(is_in_values(pl.col(col), list(val), table_schema.get(col)))
             else:
                 try:
                     preds.append(pl.col(col) == val)
@@ -2380,7 +2382,7 @@ def _cartesian_node_bindings_polars(
     state = per_alias[0]
     for frame in per_alias[1:]:
         # Left-major cross join → same row order as the pandas constant-key merge.
-        state = state.join(frame, how="cross")
+        state = state.join(frame, how="cross", maintain_order="left_right")
     try:
         out_df = _lazy_collect(state)
     except pl.exceptions.SchemaError:  # pragma: no cover - defensive: cross-join schema clash declines

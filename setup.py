@@ -162,7 +162,7 @@ setup(
         "Issues": "https://github.com/graphistry/pygraphistry/issues",
         "Funding": "https://www.graphistry.com",
         "Download": "https://pypi.org/project/graphistry/#files",
-        "Slack": "https://graphistry-community.slack.com",
+        "Discord": "https://discord.gg/JAnyW3JqCD",
         "Twitter": "https://twitter.com/graphistry",
         "LinkedIn": "https://www.linkedin.com/company/graphistry",
         "Contributing": "https://github.com/graphistry/pygraphistry/blob/master/CONTRIBUTING.md",
