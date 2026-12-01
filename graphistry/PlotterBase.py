@@ -94,27 +94,17 @@ _TEXT_MAPPING_ERROR = (
     "{method} supports raw column binding only; categorical_mapping/default_mapping would create "
     "label/title complex encodings that Graphistry upload rejects"
 )
-_HYPERGRAPH_TOPOLOGY_RESET_FIELDS = (
-    "_node_embedding", "_node_encoder", "_node_features", "_node_features_raw",
-    "_node_target", "_node_target_encoder", "_node_target_raw",
-    "_edge_embedding", "_edge_encoder", "_edge_features", "_edge_features_raw",
-    "_edge_target", "_edge_target_raw",
-    "_weighted_adjacency_nodes", "_weighted_adjacency_edges", "_weighted_edges_df",
-    "_weighted_edges_df_from_nodes", "_weighted_edges_df_from_edges", "_xy",
-    "_umap", "_umap_engine", "_umap_params", "_umap_fit_kwargs", "_umap_transform_kwargs",
-    "DGL_graph", "_adjacency", "_entity_to_index", "_index_to_entity",
-    "_node2id", "_relation2id", "_id2node", "_id2relation", "_kg_embeddings",
-    "_embed_model", "_train_idx", "_test_idx", "_num_nodes", "_train_split", "_eval_flag",
-    "_build_new_embedding_model", "_triplets", "_relation", "dgl_initialized",
-    "_gfql_index_registry", "_gfql_indexed_bindings_handoff", "_gfql_rows_base_graph",
-    "_gfql_start_nodes", "_gfql_preserve_start_node_multiplicity",
-    "_gfql_rows_edge_aliases", "_gfql_rows_node_aliases",
-    "_cypher_entity_projection_kinds", "_cypher_entity_projection_presence",
-    "_cypher_entity_projection_meta",
-)
-_HYPERGRAPH_DYNAMIC_STATE_FIELDS = (
-    "_weighted_adjacency", "_dgl_graph", "_MASK", "_removed_edges_previously",
-    "_gfql_native_sp_cache",
+_HYPERGRAPH_KEEP_FIELDS = (
+    "_pygraphistry", "session", "_bolt_driver", "_tigergraph", "_height", "_render",
+    "_url_params", "_privacy", "_name", "_description", "_style", "_gfql_schema",
+    "_local_connectivity", "_metric", "_suffix", "_n_components", "_n_neighbors",
+    "_negative_sample_rate", "_min_dist", "_repulsion_strength", "_spread",
+    "_dbscan_engine", "_dbscan_params", "_use_feat", "_kg_embed_dim", "_nodes", "_edges",
+    "_source", "_destination", "_node", "_edge", "_point_title", "_point_label",
+    "_point_color", "_point_size", "_point_weight", "_point_icon", "_point_opacity",
+    "_point_x", "_point_y", "_point_longitude", "_point_latitude", "_edge_title",
+    "_edge_label", "_edge_color", "_edge_source_color", "_edge_destination_color",
+    "_edge_size", "_edge_weight", "_edge_icon", "_edge_opacity", "_complex_encodings",
 )
 
 
@@ -4269,22 +4259,31 @@ class PlotterBase(Plottable):
 
 
     def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
-        """Clear graph-derived state after hypergraph replaces both topologies."""
-        graph = copy.copy(source_graph)
-        graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- reset the tested same-class field list
+        """Keep user settings and new topology while resetting all other state."""
+        if hasattr(source_graph, "_pygraphistry"):  # hygiene-ok: dynamic-attr -- handles client-owned Plotter subclasses
+            graph = type(source_graph)(pygraphistry=source_graph._pygraphistry)
+        else:
+            graph = type(source_graph)()
+
+        source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- copy only the documented hypergraph keep-list
+        graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh construction provides defaults for all other fields
+        for attribute in _HYPERGRAPH_KEEP_FIELDS:
+            if attribute in source_state:
+                graph_state[attribute] = source_state[attribute]
+
         node_columns = set(graph._nodes.columns) if graph._nodes is not None else set()
         edge_columns = set(graph._edges.columns) if graph._edges is not None else set()
-
         for attribute in (
-            '_point_title', '_point_label', '_point_color', '_point_size', '_point_weight', '_point_icon',
-            '_point_opacity', '_point_x', '_point_y', '_point_longitude', '_point_latitude',
+            "_point_title", "_point_label", "_point_color", "_point_size", "_point_weight",
+            "_point_icon", "_point_opacity", "_point_x", "_point_y", "_point_longitude",
+            "_point_latitude",
         ):
             value = graph_state.get(attribute)
             if value is not None and value not in node_columns:
                 graph_state[attribute] = None
         for attribute in (
-            '_edge', '_edge_title', '_edge_label', '_edge_color', '_edge_source_color',
-            '_edge_destination_color', '_edge_size', '_edge_weight', '_edge_icon', '_edge_opacity',
+            "_edge", "_edge_title", "_edge_label", "_edge_color", "_edge_source_color",
+            "_edge_destination_color", "_edge_size", "_edge_weight", "_edge_icon", "_edge_opacity",
         ):
             value = graph_state.get(attribute)
             if value is not None and value not in edge_columns:
@@ -4303,26 +4302,6 @@ class PlotterBase(Plottable):
                         if isinstance(encoding_attribute, str) and encoding_attribute not in columns:
                             del encoding_values[key]
         graph._complex_encodings = encodings
-
-        graph._dataset_id = None
-        graph._url = None
-        graph._nodes_file_id = None
-        graph._edges_file_id = None
-
-        from .pygraphistry import PyGraphistry
-        fresh = PyGraphistry.bind()
-        fresh_defaults = {
-            attribute: copy.deepcopy(getattr(fresh, attribute))  # hygiene-ok: dynamic-attr -- tested reset field
-            for attribute in _HYPERGRAPH_TOPOLOGY_RESET_FIELDS
-        }
-        fresh_state = vars(fresh)  # hygiene-ok: dynamic-attr -- delete result-only topology attributes
-        for attribute in _HYPERGRAPH_TOPOLOGY_RESET_FIELDS:
-            if attribute in graph_state:
-                graph_state[attribute] = fresh_defaults[attribute]
-        for attribute in _HYPERGRAPH_DYNAMIC_STATE_FIELDS:
-            if attribute in graph_state and attribute not in fresh_state:
-                del graph_state[attribute]
-
         return graph
 
 

@@ -11,29 +11,6 @@ logger = logging.getLogger(__name__)
 
 nid = graphistry.plotter.Plotter._defaultNodeId
 
-_EXPECTED_HYPERGRAPH_RESET_FIELDS = (
-    "_node_embedding", "_node_encoder", "_node_features", "_node_features_raw",
-    "_node_target", "_node_target_encoder", "_node_target_raw",
-    "_edge_embedding", "_edge_encoder", "_edge_features", "_edge_features_raw",
-    "_edge_target", "_edge_target_raw",
-    "_weighted_adjacency_nodes", "_weighted_adjacency_edges", "_weighted_edges_df",
-    "_weighted_edges_df_from_nodes", "_weighted_edges_df_from_edges", "_xy",
-    "_umap", "_umap_engine", "_umap_params", "_umap_fit_kwargs", "_umap_transform_kwargs",
-    "DGL_graph", "_adjacency", "_entity_to_index", "_index_to_entity",
-    "_node2id", "_relation2id", "_id2node", "_id2relation", "_kg_embeddings",
-    "_embed_model", "_train_idx", "_test_idx", "_num_nodes", "_train_split", "_eval_flag",
-    "_build_new_embedding_model", "_triplets", "_relation", "dgl_initialized",
-    "_gfql_index_registry", "_gfql_indexed_bindings_handoff", "_gfql_rows_base_graph",
-    "_gfql_start_nodes", "_gfql_preserve_start_node_multiplicity",
-    "_gfql_rows_edge_aliases", "_gfql_rows_node_aliases",
-    "_cypher_entity_projection_kinds", "_cypher_entity_projection_presence",
-    "_cypher_entity_projection_meta",
-)
-_EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS = (
-    "_weighted_adjacency", "_dgl_graph", "_MASK", "_removed_edges_previously",
-    "_gfql_native_sp_cache",
-)
-
 triangleNodesDict = {
     "id": ["a", "b", "c"],
     "a1": [1, 2, 3],
@@ -407,7 +384,7 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
         .encode_edge_color("stale_edge")
         .encode_edge_size("edgeType", categorical_mapping={"old": 2})
     )
-    graph._dataset_id = None
+    graph._dataset_id = "old-dataset"
     graph._url = "old-url"
     graph._nodes_file_id = "old-node-file"
     graph._edges_file_id = "old-edge-file"
@@ -420,26 +397,9 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     graph._url_params = {"play": 0, "custom": "keep"}
     graph.search_index = object()
 
-    fresh = graphistry.bind()
-    reset_fields = getattr(
-        plotter_base, "_HYPERGRAPH_TOPOLOGY_RESET_FIELDS", _EXPECTED_HYPERGRAPH_RESET_FIELDS
-    )
-    dynamic_fields = getattr(
-        plotter_base, "_HYPERGRAPH_DYNAMIC_STATE_FIELDS", _EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS
-    )
-    assert reset_fields == _EXPECTED_HYPERGRAPH_RESET_FIELDS
-    assert dynamic_fields == _EXPECTED_HYPERGRAPH_DYNAMIC_FIELDS
-    for attribute in reset_fields:
-        assert hasattr(fresh, attribute), attribute
-        setattr(graph, attribute, object())
-    for attribute in dynamic_fields:
-        assert not hasattr(fresh, attribute), attribute
-        setattr(graph, attribute, object())
-
-    graph._gfql_search_any_categorical_columns = {
-        "nodes": frozenset({"old-node"}), "edges": frozenset({"old-edge"})
-    }
-    graph._gfql_schema = object()
+    graph._gfql_schema = {"strict": True}
+    graph._bolt_driver = object()
+    graph._tigergraph = object()
     graph._metric = "cosine"
     graph._n_neighbors = 21
     graph._min_dist = 0.25
@@ -449,18 +409,37 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     graph._repulsion_strength = 2.0
     graph._negative_sample_rate = 7
     graph._suffix = "_custom"
-
-    original_encodings = graph._complex_encodings
+    graph._dbscan_engine = "sklearn"
+    graph._dbscan_params = {"eps": 0.3}
+    graph._use_feat = True
+    graph._kg_embed_dim = 32
+    fresh = type(graph)(pygraphistry=graph._pygraphistry)
+    keep_fields = set(plotter_base._HYPERGRAPH_KEEP_FIELDS)
+    for attribute in keep_fields:
+        assert hasattr(fresh, attribute), attribute
+    for attribute in vars(fresh):
+        if attribute not in keep_fields:
+            if attribute == "_gfql_search_any_categorical_columns":
+                setattr(graph, attribute, {"nodes": frozenset({"stale"}), "edges": frozenset({"stale"})})
+            else:
+                setattr(graph, attribute, object())
+    graph._collapse_node_col = "stale-collapse-node"
+    graph._collapse_src_col = "stale-collapse-source"
+    graph._collapse_dst_col = "stale-collapse-destination"
+    graph._partition_offsets = {"stale": {0: 1.0}}
+    graph.search_index = object()
     original_nodes = graph._nodes
     original_edges = graph._edges
     original_session = graph.session
     original_auth = graph._pygraphistry
+    original_url = graph._url
+    original_nodes_file_id = graph._nodes_file_id
     events = pd.DataFrame({"kind": ["a"]})
     out = graph.hypergraph(events, entity_types=["kind"], verbose=False)
 
     assert out is not graph
     assert graph._nodes is original_nodes and graph._edges is original_edges
-    assert graph._url == "old-url" and graph._nodes_file_id == "old-node-file"
+    assert graph._url is original_url and graph._nodes_file_id is original_nodes_file_id
     assert out.session is original_session and out._pygraphistry is original_auth
     assert out._name == "same name" and out._description == "same description"
     assert out._privacy == "same privacy" and out._style == {"page": {"title": "same style"}}
@@ -471,24 +450,29 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     assert out._point_label is None and out._point_color is None and out._point_size == "type"
     assert out._edge_color is None and out._edge_size == "edgeType"
     assert "search_index" not in vars(out) and "search_index" in vars(graph)
-    assert out._complex_encodings is not original_encodings
+    assert out._complex_encodings is not graph._complex_encodings
     node_default = out._complex_encodings["node_encodings"]["default"]
     edge_default = out._complex_encodings["edge_encodings"]["default"]
     assert "pointColorEncoding" not in node_default
     assert node_default["pointSizeEncoding"]["attribute"] == "type"
     assert "edgeColorEncoding" not in edge_default
     assert edge_default["edgeSizeEncoding"]["attribute"] == "edgeType"
-    fresh = graphistry.bind()
-    for attribute in reset_fields:
-        assert getattr(out, attribute) == getattr(fresh, attribute), attribute
-    for attribute in dynamic_fields:
-        assert not hasattr(out, attribute), attribute
-    assert out._gfql_search_any_categorical_columns == {"nodes": frozenset(), "edges": frozenset()}
-    assert out._gfql_schema is graph._gfql_schema
+    assert out._gfql_schema == graph._gfql_schema
+    assert out._bolt_driver is graph._bolt_driver and out._tigergraph is graph._tigergraph
     assert out._metric == "cosine" and out._n_neighbors == 21 and out._min_dist == 0.25
     assert out._spread == 1.5 and out._n_components == 3 and out._suffix == "_custom"
     assert out._local_connectivity == 2 and out._repulsion_strength == 2.0
     assert out._negative_sample_rate == 7
+    assert out._dbscan_engine == "sklearn" and out._dbscan_params == {"eps": 0.3}
+    assert out._use_feat and out._kg_embed_dim == 32
+    assert out._collapse_node_col is None and out._collapse_src_col is None and out._collapse_dst_col is None
+    assert out._partition_offsets is None
+    fresh = type(out)(pygraphistry=out._pygraphistry)
+    missing = object()
+    for attribute in vars(graph):
+        if attribute in keep_fields:
+            continue
+        assert getattr(out, attribute, missing) == getattr(fresh, attribute, missing), attribute
 
 def test_hypergraph_all_return_keeps_other_shapes():
     out = graphistry.bind().hypergraph(
