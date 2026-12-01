@@ -61,6 +61,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Type-hygiene guard: more checks (#2387)**: `bin/ci/ci_type_hygiene_guard.py` gains `bare-type-ignore` (a `# type: ignore` without an error code) and `object-annotation` (`object` as a parameter or return annotation, top level or inside `Optional`/`Union`; a `TypeGuard`-returning function is exempt), and `dynamic-attr` now also counts `__module__` / `__dict__` access, `type(x).__name__` sniffing when the name is tested (not when it is only reported in a message), `vars()` and `except AttributeError`. Same per-file ratchet and `# hygiene-ok: <check> -- reason` suppression; existing occurrences are grandfathered in the baseline. `AGENTS.md` tells agents to run `./bin/lint.sh` before every push and states the no-dynamic-typing rule.
 - **CI required check**: `ci.yml` gains a `ci-required` aggregate job that needs every other job, fails on any failure or cancellation, and passes on success or skip, so one status can gate `develop` and `master`. The CI concurrency group now includes the event name so a PR from a branch named `master` cannot cancel a `master` run. `DEVELOP.md` names `ci-required` as the required check and records the admin fast-forward push of `master` as the promotion mechanism.
 
+### Tests
+
+- **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
+
 ### Fixed
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
@@ -396,8 +400,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Benchmark-number age rule moved to the docs lane, quotable runs only**: `docs/test_bench_numbers.py` now runs in the docs build rather than every Python test lane, and a run no board can quote no longer fails CI by aging; a page that cites one of its cells is still age-checked at the point of use.
 
 ### Tests
-
-- **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 * GFQL: `test_gfql_latency_contract.py` pins the low-latency contract for basic Cypher shapes on a wide 300k-node, 30-object-column table across pandas, polars and cuDF: a seeded typed hop with projections or a whole-entity return must be served by a fast path and cost at most 12x the plain frame ops for the same lookup (an id mask plus one join), measured interleaved; the node-only seeded lookup with projections is a recorded gap (strict xfail) so closing it flips the pin.
 
