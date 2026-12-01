@@ -1,0 +1,91 @@
+name: Contributor issue pointer
+
+# Fixed-text issue comment only. It reads the issue's live state and existing comments,
+# but never checks out files or reflects issue content into a comment.
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  group: contributor-pointer-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  pointer:
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      !endsWith(github.event.sender.login, '[bot]') &&
+      (github.event.label.name == 'help wanted' ||
+       github.event.label.name == 'good-first-issue' ||
+       github.event.label.name == 'ai-friendly')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      issues: write
+    steps:
+      - name: Comment once with fixed contributor guidance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repository = os.environ["GH_REPOSITORY"]
+          issue_number = os.environ["ISSUE_NUMBER"]
+          if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None:
+              sys.exit("Invalid repository context")
+          if not issue_number.isascii() or not issue_number.isdecimal():
+              sys.exit("Invalid issue number")
+
+          marker = "<!-- contributor-pointer -->"
+          body = """<!-- contributor-pointer -->
+
+          **Picking this up?** This issue is open for contributors and their coding agents.
+
+          - **Claim it first:** comment here before starting, so two people don't do the same work.
+          - **Humans:** read [CONTRIBUTING.md](https://github.com/graphistry/pygraphistry/blob/develop/CONTRIBUTING.md) for the path from claim to reviewed pull request. Questions are welcome here or on [Discord](https://discord.gg/JAnyW3JqCD) in #gfql.
+          - **Coding agents:** read [AGENTS.md](https://github.com/graphistry/pygraphistry/blob/develop/AGENTS.md) and [`.agents/skills/contribute/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/contribute/SKILL.md) before writing code, and self-review against [`.agents/skills/review/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/review/SKILL.md) before opening the PR.
+          - **What a PR needs:** a test that fails on `develop` and passes with the change; `./bin/lint.sh`, `./bin/typecheck.sh` and `./bin/check-gfql.sh` output; a `CHANGELOG.md` entry with a short query example; the pull request template filled in. Target the `develop` branch.
+          - **Engines:** pandas and Polars (CPU) are enough to open a PR; maintainers run the GPU engines.
+          """
+          issue_path = f"repos/{repository}/issues/{issue_number}"
+          live_state = subprocess.run(
+              ["gh", "api", issue_path, "--jq", ".state"],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout.strip()
+          if live_state != "open":
+              sys.exit(0)
+
+          comment_query = (
+              '.[] | select((.body // "") | startswith("' + marker + '")) | .id'
+          )
+          existing = subprocess.run(
+              [
+                  "gh",
+                  "api",
+                  "--paginate",
+                  f"{issue_path}/comments",
+                  "--jq",
+                  comment_query,
+              ],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout.strip()
+          if existing:
+              sys.exit(0)
+
+          subprocess.run(
+              ["gh", "api", "-X", "POST", f"{issue_path}/comments", "-f", f"body={body}"],
+              check=True,
+          )
+          PY

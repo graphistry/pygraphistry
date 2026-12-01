@@ -137,6 +137,9 @@ def _seeded_typed_return_dst_polars(
     # eager polars frames only; mixed-engine node/edge frames take the full path
     if not isinstance(nodes_df, pl.DataFrame) or not isinstance(edges_df, pl.DataFrame):
         return None
+    from graphistry.compute.gfql.lazy.engine.polars.chain import _string_vs_nonstring_endpoints
+    if _string_vs_nonstring_endpoints(g):
+        return None  # is_in cannot cross string/non-string ids: the chain raises the typed E302 (#2367)
 
     n0f = _seeded_seed_filters(n0.filter_dict, nodes_df, node)
     n2f = _seeded_scalar_filters(n2.filter_dict, nodes_df)
@@ -171,10 +174,12 @@ def _seeded_typed_return_dst_polars(
         from graphistry.Engine import Engine
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         candidates = property_candidate_frame(g, "edges", edges_df, e1.edge_match, Engine.POLARS)
-        edges = candidates.filter(is_in_ids(pl.col(from_col), from_ids))
+        # _execute_seeded_typed_hop_fast_path calls this helper outside the chain dtype guard.
+        edges = candidates.filter(is_in_ids(pl.col(from_col), from_ids, candidates.schema[from_col]))
         edges = filter_by_dict_polars(edges, e1.edge_match)
         dst_ids = edges.get_column(to_col).drop_nulls().unique()
-        dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids))
+        # _execute_seeded_typed_hop_fast_path can pass endpoint IDs with another node dtype.
+        dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids, nodes_df.schema[node]))
     assert edges is not None and dstn is not None  # both branches above assign
     if direction == "forward":
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
@@ -188,7 +193,8 @@ def _seeded_typed_return_dst_polars(
     # A sole destination was selected from the sole surviving edge.
     if not (edges.height == 1 and dstn.height == 1):
         keep_ids = dstn.get_column(node).drop_nulls()
-        edges = edges.filter(is_in_ids(pl.col(to_col), keep_ids))
+        # _execute_seeded_typed_hop_fast_path may also compare node IDs to endpoints here.
+        edges = edges.filter(is_in_ids(pl.col(to_col), keep_ids, edges.schema[to_col]))
     if dstn.height > 1:
         dstn = dstn.unique(subset=[node], maintain_order=True)
     return dstn, edges, seed_nodes, kernel_admits

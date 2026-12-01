@@ -531,10 +531,24 @@ def test_search_any_cudf_regex_guards():
                            columns=["f"]).to_pandas().tolist() == [False, False]
     assert search_any_mask(dff, "7.2500", columns=["f"]).to_pandas().tolist() == [False, True]
     assert search_any_mask(dff, "x", columns=["s"]).to_pandas().tolist() == [True, False]
-    # TEMPORAL still declines honestly — its stringification is unverified (#1695 S2)
-    dft = cudf.DataFrame({"t": cudf.to_datetime(["2024-01-02", "2024-01-03"])})
-    with pytest.raises(NotImplementedError):
-        search_any_mask(dft, "2024", columns=["t"])
+    # RAPIDS 26.02 now renders temporal columns like pandas; older cuDF keeps the honest decline.
+    stamps = ["2024-01-02", "2024-01-03"]
+    dft = cudf.DataFrame({"t": cudf.to_datetime(stamps)})
+    if int(cudf.__version__.split(".", 1)[0]) >= 26:
+        pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
+        for term, expected_values in (
+            ("2024", [True, True]),
+            # Date searches use the inspector's rendered timestamp, not ISO input syntax.
+            ("Jan 3 2024", [False, True]),
+            ("2025", [False, False]),
+        ):
+            expected = search_any_mask(pandas_df, term, columns=["t"])
+            got = search_any_mask(dft, term, columns=["t"])
+            assert expected.tolist() == expected_values
+            assert got.to_pandas().tolist() == expected_values
+    else:
+        with pytest.raises(NotImplementedError):
+            search_any_mask(dft, "2024", columns=["t"])
 
 
 def test_search_any_null_and_float_stringify():

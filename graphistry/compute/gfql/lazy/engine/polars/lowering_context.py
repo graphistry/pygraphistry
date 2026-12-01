@@ -9,7 +9,7 @@ the lowering's ambient state is discoverable rather than inlined across the exec
 polars-lowering contextvars SHOULD be added here.
 """
 import contextvars
-from typing import Mapping, Optional
+from typing import FrozenSet, Mapping, Optional
 
 from typing_extensions import Literal
 
@@ -21,6 +21,12 @@ SCHEMA: "contextvars.ContextVar[dict]" = contextvars.ContextVar("gfql_polars_sch
 #: sentinel (``same_path_types.NODE_IDENTITY_COLUMN``) to the real id column. None when unknown, so
 #: the identity sentinel then declines to an honest NIE rather than resolving to a wrong column.
 NODE_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("gfql_polars_node_id", default=None)
+
+#: Declared node bindings from the existing row execution metadata. Scalar or
+#: relationship columns must not be interpreted as nodes merely because they exist.
+NODE_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
+    "gfql_polars_node_aliases", default=frozenset()
+)
 
 #: How a dotted property read of a projected value column lowers: the pandas type error, null, or a decline.
 ValueColumnRead = Literal["type_error", "null", "decline"]
