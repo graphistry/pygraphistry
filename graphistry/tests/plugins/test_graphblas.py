@@ -157,8 +157,14 @@ def test_compute_graphblas_keeps_polars_frames_native():
     edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
     result = graph.compute_graphblas("pagerank", directed=False)
+    expected = graph.compute_igraph("pagerank", directed=False)
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
+    actual_scores = result._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+    expected_scores = expected._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+    pd.testing.assert_series_equal(
+        actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5
+    )
 
 
 @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
