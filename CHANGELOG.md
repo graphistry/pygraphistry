@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Free Colab GPU path, checked on a T4** (#2489): `docs/contributing/gfql-gpu-colab.md` now links NVIDIA's maintained RAPIDS-on-Colab page for the runtime setup instead of pinning `cudf-cu12==25.*`, which no longer matches the RAPIDS release Colab preinstalls. The page keeps our part: install a branch or pull request by number with `--no-deps` (`git fetch origin pull/<n>/head`), confirm Python imports the clone, and run the `TEST_CUDF=1 TEST_POLARS_GPU=1` tests detached with a log to poll.
+
 - **Unify community Discord invite links**: standardize the remaining Discord invite links (`CONTRIBUTING.md`, `.agents/skills/contribute/SKILL.md`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/workflows/pr-hygiene.yml`) and replace the legacy Slack link in `setup.py` `project_urls` with `https://discord.gg/JAnyW3JqCD`.
 
 - **PR-description and review-verification evidence guidance**: update `.agents/skills/{contribute,review,plan,hybrid-agent-worker,hybrid-agent-planner}/SKILL.md`, `.github/pull_request_template.md`, and `CONTRIBUTING.md` so PR descriptions (especially agent-generated ones) record exact test commands/red-first proof, cross-engine/cross-platform matrices, `tck-gfql` xfail-flip and missing-case checks, and performance assessments, and reviews explicitly state what the reviewer independently tested or audited.
