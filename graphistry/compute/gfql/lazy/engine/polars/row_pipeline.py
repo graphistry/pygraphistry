@@ -701,29 +701,32 @@ def _lower_list_literal(items: Sequence[ExprNode], columns: Sequence[str]) -> Op
 def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower ``x IN [literals]`` to a 3-valued membership test, or None to defer.
 
-    SAFE subset: non-empty, non-null literals, single category matching the lhs dtype category.
-    Cypher IN is 3-valued (NULL lhs -> NULL, not False): mask explicitly, independent of the
-    polars version's ``is_in`` null handling; with no null elements the null lhs is the only
-    unknown source, so the masked result is parity-equal to pandas. Null element, cross-type
-    list (``is_in`` would raise), or non-literal element -> decline (NIE)."""
+    SAFE subset: non-empty, non-null literals; one category matching the lhs dtype category, or
+    an all-numeric (int/float mixed) list against a numeric lhs (``is_in_values`` normalizes each
+    member losslessly). Cypher IN is 3-valued (NULL lhs -> NULL, not False): mask explicitly,
+    independent of the polars version's ``is_in`` null handling; with no null elements the null
+    lhs is the only unknown source, so the masked result is parity-equal to pandas. Null element,
+    bool/string mixed with number, or non-literal element -> decline (NIE)."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import Literal
     if not items or not all(isinstance(it, Literal) and it.value is not None for it in items):
         return None
     literals: List[Literal] = [it for it in items if isinstance(it, Literal)]
     cats = {_value_category(it.value) for it in literals}
-    if len(cats) != 1 or None in cats:
-        return None
-    if _dtype_category(_expr_output_dtype(left)) != next(iter(cats)):
+    lhs_dtype = _expr_output_dtype(left)
+    lhs_cat = _dtype_category(lhs_dtype)
+    cross_numeric = cats <= {"int", "float"} and lhs_cat in ("int", "float")
+    if not cross_numeric and (len(cats) != 1 or None in cats or lhs_cat != next(iter(cats))):
         return None
     values = [it.value for it in literals]
     member_expr = left
-    if _expr_output_dtype(left) == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
+    if lhs_dtype == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
         # Same Z-normalization as the comparison path: otherwise
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]
         member_expr = _strip_utc_z_expr(left)
-    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(member_expr.is_in(values))
+    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
+        is_in_values(member_expr, values, lhs_dtype))
 
 
 def _is_node_binding(alias: str, columns: Sequence[str]) -> bool:
