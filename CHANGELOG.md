@@ -10,7 +10,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Graphviz and Mermaid export of all-numeric frames**: `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
+- **GEXF export of all-numeric frames** (#2496): `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.
+
+- **Graphviz and Mermaid export of all-numeric frames** (#2497): `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
+
+- **Legacy type checking of the GFQL datetime search index** (#2162): `graphistry/compute/gfql/datetime_search_index.py` type-checks again with Python 3.8, NumPy 1.24 and mypy 1.14. The cache key hashes `raw.data` (the same zero-copy buffer) instead of `memoryview(raw)`, and the three returns that old NumPy stubs reject against `ArrayNamespace` / `ArrayLike` carry `# type: ignore[return-value, unused-ignore]`. No runtime change.
 
 ### Performance
 
@@ -47,6 +51,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @ansonlam23 (anson lam), who made their first contribution in #2433 (scoping `properties()` and `keys()` to each alias in one-hop GFQL Cypher `MATCH`), with thanks to @Ribeiro-MD for the review.
 - Welcome to new contributor @Sanjay-doppalapudi (Sanjay Doppalapudi), who made their first contribution in #2428 (raising the pandas/cuDF type error for Polars dotted property reads of projected values), with thanks to @Ribeiro-MD for the review.
 - Welcome to new contributor @YruLoz, who made their first contribution in #2438 (handling degenerate ring column values across continuous, categorical, and time ring layouts).
+- Welcome to new contributor @ifaizk5 (Faiz Khan), who made their first contribution in #2490 (restoring legacy Python 3.8 / NumPy 1.24 type checking of the GFQL datetime search index).
+- Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
 
 ### Added
 
@@ -77,6 +83,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 ### Fixed
+- **`plot(memoize=False)` applies to file uploads**: when a plot uploads its nodes and edges as files, `memoize=False` now also skips reuse of previously uploaded files instead of only skipping the local conversion cache.
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).
