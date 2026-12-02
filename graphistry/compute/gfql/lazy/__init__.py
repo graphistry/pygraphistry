@@ -25,6 +25,11 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 from typing_extensions import Literal
 
+from graphistry.compute.gfql.cache_registry import (
+    register_exempt as _register_exempt,
+    register_process_singleton as _register_process_singleton,
+)
+
 if TYPE_CHECKING:
     import polars as pl
 
@@ -135,6 +140,12 @@ def _polars_major_minor() -> Optional[Tuple[int, int]]:
     return (int(match.group(1)), int(match.group(2))) if match is not None else None
 
 
+_register_process_singleton(
+    _polars_major_minor,
+    "Installed Polars version is fixed for the process; resolving it once is correct.",
+)
+
+
 def _policy_engine(site: CpuCollectSite) -> Optional[CpuCollectEngine]:
     version = _polars_major_minor()
     if version is None:
@@ -161,6 +172,10 @@ def _cpu_collect_engine(
 _collect_logger = logging.getLogger(__name__)
 _collect_log_lock = threading.Lock()
 _logged_collect_choices: Set[Tuple[CpuCollectSite, str]] = set()
+_register_exempt(
+    "_logged_collect_choices",
+    "Debug log deduplication must persist across cache clears to remain once per process.",
+)
 
 
 def _log_collect_choice(
@@ -294,9 +309,6 @@ __all__ = [
     "CpuCollectSite", "CpuCollectSitePolicy", "CPU_COLLECT_SITE_POLICIES",
     "polars_gpu_available",
 ]
-
-
-from graphistry.compute.gfql.cache_registry import register_process_singleton as _register_process_singleton
 
 
 @lru_cache(maxsize=1)
