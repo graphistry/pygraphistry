@@ -80,6 +80,25 @@ def _canonical(frame):
     return out
 
 
+def _assert_canonical_frames_equal(left, right, *, rtol=1e-8, atol=1e-10):
+    assert left.columns.tolist() == right.columns.tolist()
+    assert len(left) == len(right)
+    for column in left.columns:
+        left_nulls = left[column].isna()
+        right_nulls = right[column].isna()
+        assert left_nulls.tolist() == right_nulls.tolist(), column
+        if bool(left_nulls.all()) and bool(right_nulls.all()):
+            continue
+        pd.testing.assert_series_equal(
+            left[column], right[column],
+            check_dtype=True,
+            check_exact=False,
+            rtol=rtol,
+            atol=atol,
+            check_names=True,
+        )
+
+
 @pytest.mark.parametrize("algorithm", ALGORITHMS)
 @pytest.mark.parametrize("ids", IDS, ids=["int64", "string"])
 @pytest.mark.parametrize("directed", [False, True], ids=["undirected", "directed"])
@@ -112,22 +131,8 @@ def test_compute_igraph_polars_matches_pandas(algorithm, ids, directed):
         assert directed_errors["pandas"] == directed_errors["polars"]
         return
 
-    pd.testing.assert_frame_equal(
-        _canonical(results["polars"]._nodes),
-        _canonical(results["pandas"]._nodes),
-        check_dtype=False,
-        check_exact=False,
-        rtol=1e-8,
-        atol=1e-10,
-    )
-    pd.testing.assert_frame_equal(
-        _canonical(results["polars"]._edges),
-        _canonical(results["pandas"]._edges),
-        check_dtype=False,
-        check_exact=False,
-        rtol=1e-8,
-        atol=1e-10,
-    )
+    _assert_canonical_frames_equal(_canonical(results["polars"]._nodes), _canonical(results["pandas"]._nodes))
+    _assert_canonical_frames_equal(_canonical(results["polars"]._edges), _canonical(results["pandas"]._edges))
 
 
 @pytest.mark.parametrize("shape", EDGE_SHAPES)
@@ -148,11 +153,5 @@ def test_compute_igraph_edge_shapes_match_pandas(shape, algorithm, directed):
             failures[engine] = (type(exc).__name__, str(exc))
     if failures:
         pytest.fail(f"edge shape {shape}/{algorithm}/{directed}: {failures}")
-    pd.testing.assert_frame_equal(
-        _canonical(results["polars"]._nodes), _canonical(results["pandas"]._nodes),
-        check_dtype=False, check_exact=False, rtol=1e-8, atol=1e-10,
-    )
-    pd.testing.assert_frame_equal(
-        _canonical(results["polars"]._edges), _canonical(results["pandas"]._edges),
-        check_dtype=False, check_exact=False, rtol=1e-8, atol=1e-10,
-    )
+    _assert_canonical_frames_equal(_canonical(results["polars"]._nodes), _canonical(results["pandas"]._nodes))
+    _assert_canonical_frames_equal(_canonical(results["polars"]._edges), _canonical(results["pandas"]._edges))
