@@ -1,0 +1,164 @@
+"""Shared dense-ID and sparse edge builders for optional CPU graph plugins."""
+
+import numpy as np
+import os
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.plugins._cpu_graph_substrate import (
+    edge_multiplicity,
+    prepare_dense_graph_input,
+    simple_undirected_pairs,
+    to_coo,
+    to_csr,
+    validate_pagerank_weights,
+)
+
+
+def test_validate_pagerank_weights_accepts_missing_and_valid_weights():
+    assert validate_pagerank_weights(None) is None
+    assert validate_pagerank_weights(np.asarray([0.0, 1.5])) is None
+
+
+@pytest.mark.parametrize("weights", [[-1.0], [np.nan], [np.inf], [-np.inf]])
+def test_validate_pagerank_weights_rejects_negative_or_non_finite_values(weights):
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        validate_pagerank_weights(np.asarray(weights))
+
+
+def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["z", "a", "m"]}), "id").edges(
+        pd.DataFrame({"s": ["a", "z"], "d": ["m", "a"], "w": [2.5, 4.0]}),
+        "s", "d",
+    )
+    prepared = prepare_dense_graph_input(graph, use_vids=False, params={"weights": "w"})
+
+    assert prepared.row_vids.tolist() == [0, 1, 2]
+    assert prepared.pairs.tolist() == [[1, 2], [0, 1]]
+    assert prepared.pairs.flags.c_contiguous
+    assert prepared.weight_values.tolist() == [2.5, 4.0]
+
+
+def test_prepare_dense_graph_input_validates_vids_and_weight_lengths():
+    graph = graphistry.nodes(pd.DataFrame({"id": [1, 2]}), "id").edges(
+        pd.DataFrame({"s": [1], "d": [2]}), "s", "d"
+    )
+    with pytest.raises(ValueError, match="from 0 through N-1"):
+        prepare_dense_graph_input(graph, use_vids=True, params={})
+    with pytest.raises(ValueError, match="one value per edge"):
+        prepare_dense_graph_input(graph, use_vids=False, params={"weights": [1, 2]})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_use_vids_accepts_int32_endpoints(engine):
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": pd.Series([0, 1], dtype="Int32")})
+        edges = pd.DataFrame({
+            "s": pd.Series([0], dtype="Int32"),
+            "d": pd.Series([1], dtype="Int32"),
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": pl.Series("id", [0, 1], dtype=pl.Int32)})
+        edges = pl.DataFrame({
+            "s": pl.Series("s", [0], dtype=pl.Int32),
+            "d": pl.Series("d", [1], dtype=pl.Int32),
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    prepared = prepare_dense_graph_input(graph, use_vids=True, params={})
+
+    assert prepared.row_vids.tolist() == [0, 1]
+    assert prepared.pairs.tolist() == [[0, 1]]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "endpoint_kind,exception",
+    [
+        ("fractional", TypeError),
+        ("string", TypeError),
+        ("boolean", TypeError),
+        ("null", ValueError),
+    ],
+)
+def test_use_vids_rejects_non_integer_and_null_endpoints(engine, endpoint_kind, exception):
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": np.asarray([0, 1], dtype=np.int32)})
+        source = pd.Series([0], dtype=np.int32)
+        destinations = {
+            "fractional": pd.Series([0.5], dtype=np.float64),
+            "string": pd.Series(["1"], dtype="string"),
+            "boolean": pd.Series([True], dtype=bool),
+            "null": pd.Series([pd.NA], dtype="Int32"),
+        }
+        edges = pd.DataFrame({"s": source, "d": destinations[endpoint_kind]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": pl.Series("id", [0, 1], dtype=pl.Int32)})
+        source = pl.Series("s", [0], dtype=pl.Int32)
+        destinations = {
+            "fractional": pl.Series("d", [0.5], dtype=pl.Float64),
+            "string": pl.Series("d", ["1"], dtype=pl.String),
+            "boolean": pl.Series("d", [True], dtype=pl.Boolean),
+            "null": pl.Series("d", [None], dtype=pl.Int32),
+        }
+        edges = pl.DataFrame([source, destinations[endpoint_kind]])
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    with pytest.raises(exception):
+        prepare_dense_graph_input(graph, use_vids=True, params={})
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+def test_use_vids_cudf_endpoint_dtypes():
+    import cudf
+
+    nodes = cudf.DataFrame({"id": cudf.Series([0, 1], dtype="int32")})
+    valid_edges = cudf.DataFrame({
+        "s": cudf.Series([0], dtype="int32"),
+        "d": cudf.Series([1], dtype="int32"),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d")
+    prepared = prepare_dense_graph_input(graph, use_vids=True, params={})
+    assert prepared.pairs.tolist() == [[0, 1]]
+
+    invalid_cases = [
+        (cudf.Series([0.5], dtype="float64"), TypeError),
+        (cudf.Series(["1"], dtype="str"), TypeError),
+        (cudf.Series([None], dtype="int32"), ValueError),
+    ]
+    for destination, error in invalid_cases:
+        edges = cudf.DataFrame({"s": cudf.Series([0], dtype="int32"), "d": destination})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        with pytest.raises(error):
+            prepare_dense_graph_input(graph, use_vids=True, params={})
+
+    computed = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d").compute_igraph(
+        "pagerank", use_vids=True
+    )
+    laid_out = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d").layout_igraph(
+        "circle", use_vids=True
+    )
+    assert isinstance(computed._nodes, cudf.DataFrame)
+    assert isinstance(laid_out._nodes, cudf.DataFrame)
+
+
+def test_edge_multiplicity_and_simple_undirected_builders():
+    pairs = np.asarray([[0, 1], [0, 1], [1, 0], [2, 2]], dtype=np.int64)
+    unique, counts = edge_multiplicity(pairs)
+    assert unique.tolist() == [[0, 1], [1, 0], [2, 2]]
+    assert counts.tolist() == [2, 1, 1]
+    assert simple_undirected_pairs(pairs).tolist() == [[0, 1], [2, 2]]
+
+
+def test_scipy_coo_and_csr_builders():
+    pytest.importorskip("scipy")
+    pairs = np.asarray([[0, 1], [0, 1], [1, 0]], dtype=np.int64)
+    coo = to_coo(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
+    csr = to_csr(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
+    assert coo.shape == (2, 2)
+    assert csr.toarray().tolist() == [[0.0, 5.0], [4.0, 0.0]]

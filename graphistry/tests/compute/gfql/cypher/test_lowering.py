@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import fields as dataclass_fields
 from collections import Counter
+import builtins
 from pathlib import Path
 import os
 
@@ -9498,6 +9499,7 @@ def test_cypher_to_gfql_rejects_union_programs() -> None:
     [
         ("CALL graphistry.degree()", "graphistry.degree", "rows"),
         ("CALL graphistry.igraph.pagerank()", "graphistry.igraph.pagerank", "rows"),
+        ("CALL graphistry.scipy.pagerank()", "graphistry.scipy.pagerank", "rows"),
         ("CALL graphistry.igraph.spanning_tree.write()", "graphistry.igraph.spanning_tree.write", "graph"),
         ("CALL graphistry.cugraph.louvain()", "graphistry.cugraph.louvain", "rows"),
         ("CALL graphistry.cugraph.edge_betweenness_centrality()", "graphistry.cugraph.edge_betweenness_centrality", "rows"),
@@ -9530,6 +9532,116 @@ def test_cypher_to_gfql_rejects_call_programs() -> None:
         cypher_to_gfql("CALL graphistry.degree()")
 
     assert exc_info.value.code == ErrorCode.E108
+
+
+def test_compile_cypher_call_rejects_unsupported_scipy_algorithm():
+    with pytest.raises(GFQLValidationError, match="Only graphistry.scipy.pagerank is supported"):
+        _compile_query("CALL graphistry.scipy.triangles()")
+
+
+def test_compile_cypher_call_preserves_scipy_reserved_output_option():
+    compiled = _compile_query("CALL graphistry.scipy.pagerank({out_col: 'pr'})")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {"alg": "pagerank", "out_col": "pr"}
+
+
+def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_scipy(name, *args, **kwargs):
+        if name == "scipy" or name.startswith("scipy."):
+            raise ImportError("SciPy is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_scipy)
+    with pytest.raises(GFQLValidationError, match="requires the optional 'scipy' dependency") as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.scipy.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
+
+
+def test_compile_cypher_call_rejects_unsupported_graphblas_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.graphblas procedures are pagerank and triangles",
+    ):
+        _compile_query("CALL graphistry.graphblas.betweenness_centrality()")
+
+
+def test_compile_cypher_call_preserves_graphblas_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.graphblas.pagerank({directed: false, params: {max_iter: 25}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "params": {"max_iter": 25},
+    }
+
+
+def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_graphblas(name, *args, **kwargs):
+        if name == "graphblas" or name.startswith("graphblas."):
+            raise ImportError("python-graphblas is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_graphblas)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'python-graphblas' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.graphblas.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install python-graphblas or use graphistry.scipy.pagerank."
+    )
+
+
+def test_compile_cypher_call_rejects_unsupported_networkit_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.networkit procedures are pagerank, betweenness, louvain, and triangles",
+    ):
+        _compile_query("CALL graphistry.networkit.eigenvector_centrality()")
+
+
+def test_compile_cypher_call_preserves_networkit_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.pagerank({directed: false, out_col: 'pr', params: {tol: 0.0001}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "out_col": "pr",
+        "params": {"tol": 0.0001},
+    }
+
+
+def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_networkit(name, *args, **kwargs):
+        if name == "networkit" or name.startswith("networkit."):
+            raise ImportError("upstream NetworKit is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_networkit)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'networkit' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.networkit.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install upstream NetworKit or use graphistry.igraph.* procedures."
+    )
 
 
 @pytest.mark.parametrize(
@@ -9640,6 +9752,25 @@ def test_string_cypher_executes_bare_pagerank_call_in_row_state() -> None:
     assert result._edges.empty
     assert set(result._nodes["nodeId"]) == {"a", "b", "c"}
     assert result._nodes["pagerank"].gt(0).all()
+
+
+def test_string_cypher_bare_igraph_pagerank_keeps_polars_rows_native() -> None:
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+
+    graph = _mk_simple_path_graph()
+    polars_graph = graph.nodes(pl.from_pandas(graph._nodes), graph._node).edges(
+        pl.from_pandas(graph._edges), graph._source, graph._destination
+    )
+    result = polars_graph.gfql(
+        "CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank",
+        engine="polars",
+    )
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert list(result._nodes.columns) == ["nodeId", "pagerank"]
+    assert sorted(result._nodes["nodeId"].to_list()) == ["a", "b", "c"]
+    assert all(score > 0 for score in result._nodes["pagerank"].to_list())
 
 
 def test_string_cypher_executes_graph_preserving_degree_call() -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 
-from graphistry.Engine import EngineAbstract, resolve_engine
+from graphistry.Engine import Engine, EngineAbstract, is_polars_df, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.gfql.call.validation import validate_call_params
@@ -47,11 +47,14 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphblas", "networkit", "dispatch", "index"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
+_SCIPY_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
+_GRAPHBLAS_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
+_NETWORKIT_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,17 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             row_kind="degree",
         )
 
+    if call.procedure in {"graphistry.pagerank", "graphistry.pagerank.write"}:
+        is_write = call.procedure.endswith(".write")
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="dispatch",
+            algorithm="pagerank",
+            call_function="compute_pagerank",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
+
     parts = call.procedure.split(".")
     if len(parts) < 3 or parts[0] != "graphistry":
         raise _unsupported_call(
@@ -150,7 +164,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
 
     is_write = parts[-1] == "write"
     backend_name = parts[1]
-    if backend_name not in {"igraph", "cugraph", "nx"}:
+    if backend_name not in {"igraph", "cugraph", "nx", "scipy", "graphblas", "networkit"}:
         raise _unsupported_call(
             "Unsupported Cypher CALL procedure in the local compiler",
             call=call,
@@ -165,6 +179,54 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             value=call.procedure,
         )
     algorithm = algorithm_parts[0]
+
+    if backend_name == "scipy":
+        if algorithm != "pagerank":
+            raise _unsupported_call(
+                "Only graphistry.scipy.pagerank is supported",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="scipy",
+            algorithm=algorithm,
+            call_function="compute_scipy",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
+
+    if backend_name == "graphblas":
+        if algorithm not in {"pagerank", "triangles"}:
+            raise _unsupported_call(
+                "Supported graphistry.graphblas procedures are pagerank and triangles",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="graphblas",
+            algorithm=algorithm,
+            call_function="compute_graphblas",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
+
+    if backend_name == "networkit":
+        if algorithm not in {"pagerank", "betweenness", "louvain", "triangles"}:
+            raise _unsupported_call(
+                "Supported graphistry.networkit procedures are pagerank, betweenness, louvain, and triangles",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="networkit",
+            algorithm=algorithm,
+            call_function="compute_networkit",
+            result_kind="graph" if is_write else "rows",
+            row_kind="node",
+        )
 
     if backend_name == "igraph":
         if algorithm not in _IGRAPH_COMPUTE_ALGS:
@@ -379,7 +441,7 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "degree":
         return _DEGREE_OUTPUTS[1:]
 
-    if definition.backend == "igraph":
+    if definition.backend in {"igraph", "scipy", "graphblas", "networkit", "dispatch"}:
         assert definition.algorithm is not None
         return (definition.algorithm,)
 
@@ -417,6 +479,12 @@ def _output_rename_map(frame: Any, source_columns: Tuple[str, ...], output_colum
     }
 
 
+def _rename_frame_columns(frame: DataFrameT, columns: Mapping[str, str]) -> DataFrameT:
+    if is_polars_df(frame):
+        return frame.rename(dict(columns))
+    return frame.rename(columns=dict(columns))
+
+
 def _align_computed_result_columns(
     computed_graph: Plottable,
     compiled_call: CompiledCypherProcedureCall,
@@ -442,7 +510,7 @@ def _align_computed_result_columns(
         return cast(
             Plottable,
             computed_graph.edges(
-                computed_graph._edges.rename(columns=rename_map),
+                _rename_frame_columns(computed_graph._edges, rename_map),
                 computed_graph._source,
                 computed_graph._destination,
                 computed_graph._edge,
@@ -458,7 +526,7 @@ def _align_computed_result_columns(
         return cast(
             Plottable,
             computed_graph.nodes(
-                computed_graph._nodes.rename(columns=rename_map),
+                _rename_frame_columns(computed_graph._nodes, rename_map),
                 computed_graph._node,
             ),
         )
@@ -482,8 +550,19 @@ def _normalize_call_params(
             return dict(validate_call_params(definition.call_function, raw_options))
         except GFQLTypeError as exc:
             raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
+    if definition.backend == "dispatch":
+        try:
+            return dict(validate_call_params("compute_pagerank", raw_options))
+        except GFQLTypeError as exc:
+            raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if definition.backend == "igraph":
         reserved_keys = _IGRAPH_RESERVED_KEYS
+    elif definition.backend == "scipy":
+        reserved_keys = _SCIPY_RESERVED_KEYS
+    elif definition.backend == "graphblas":
+        reserved_keys = _GRAPHBLAS_RESERVED_KEYS
+    elif definition.backend == "networkit":
+        reserved_keys = _NETWORKIT_RESERVED_KEYS
     elif definition.backend == "networkx":
         reserved_keys = _NETWORKX_RESERVED_KEYS
     else:
@@ -653,6 +732,12 @@ def _graph_row_result(base_graph: Plottable, rows_df: DataFrameT) -> Plottable:
 
 
 def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, ...]) -> DataFrameT:
+    if is_polars_df(rows_df):
+        import polars as pl
+
+        return rows_df.select([
+            pl.col(output.source_name).alias(output.output_name) for output in outputs
+        ])
     projected = {
         output.output_name: rows_df[output.source_name]
         for output in outputs
@@ -674,7 +759,12 @@ def _degree_rows(base_graph: Plottable) -> DataFrameT:
 
 
 
-def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
+def _execute_backend_call(
+    base_graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    *,
+    engine: Union[EngineAbstract, str] = EngineAbstract.AUTO,
+) -> Plottable:
     if compiled_call.backend == "degree":
         return _materialized_graph(base_graph).get_degrees()
 
@@ -691,6 +781,51 @@ def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherPr
                 suggestion="Install python-igraph or use graphistry.cugraph.* procedures.",
                 exc=exc,
             )
+
+    if compiled_call.call_function == "compute_scipy":
+        try:
+            computed = _materialized_graph(base_graph).compute_scipy(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="scipy",
+                suggestion="Install SciPy or use graphistry.igraph.* procedures.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_graphblas":
+        try:
+            computed = _materialized_graph(base_graph).compute_graphblas(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="python-graphblas",
+                suggestion="Install python-graphblas or use graphistry.scipy.pagerank.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_networkit":
+        try:
+            computed = _materialized_graph(base_graph).compute_networkit(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="networkit",
+                suggestion="Install upstream NetworKit or use graphistry.igraph.* procedures.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_pagerank":
+        call_params = dict(compiled_call.call_params)
+        call_params.setdefault("engine", Engine.CUDF if engine == Engine.POLARS_GPU else engine)
+        graph = base_graph
+        if graph._nodes is None or graph._node is None:
+            graph = _materialized_graph(graph)
+        computed = graph.compute_pagerank(**call_params)
+        return _align_computed_result_columns(computed, compiled_call)
 
     if compiled_call.call_function == "compute_cugraph":
         try:
@@ -716,7 +851,7 @@ def _node_rows(
         raise ValueError("Expected computed graph to have node rows")
     return cast(
         DataFrameT,
-        computed_graph._nodes.rename(columns={computed_graph._node: "nodeId"})[
+        _rename_frame_columns(computed_graph._nodes, {computed_graph._node: "nodeId"})[
             ["nodeId", *value_columns]
         ],
     )
@@ -735,8 +870,8 @@ def _edge_rows(
         raise ValueError("Expected computed graph to have edge rows")
     return cast(
         DataFrameT,
-        computed_graph._edges.rename(
-            columns={
+        _rename_frame_columns(computed_graph._edges,
+            {
                 computed_graph._source: "source",
                 computed_graph._destination: "destination",
             }
@@ -787,7 +922,7 @@ def execute_cypher_call(
             policy=policy, context=context,
         )
     if compiled_call.result_kind == "graph":
-        result_graph = _execute_backend_call(base_graph, compiled_call)
+        result_graph = _execute_backend_call(base_graph, compiled_call, engine=engine)
         definition = _definition_from_compiled_call(compiled_call)
         effect = schema_effect_for_procedure_output(
             backend=compiled_call.backend,
@@ -807,7 +942,7 @@ def execute_cypher_call(
         else:
             default_rows = _networkx_node_rows(base_graph, compiled_call)
     else:
-        computed = _execute_backend_call(base_graph, compiled_call)
+        computed = _execute_backend_call(base_graph, compiled_call, engine=engine)
         value_columns = _normalized_value_columns(
             _definition_from_compiled_call(compiled_call),
             compiled_call.call_params,

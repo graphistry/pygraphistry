@@ -97,6 +97,7 @@ _NODE_INT_ALGS: FrozenSet[str] = frozenset(
         "spectralBalancedCutClustering",
         "spectralModularityMaximizationClustering",
         "strongly_connected_components",
+        "triangles",
     )
 )
 _NODE_STRING_ALGS: FrozenSet[str] = frozenset(("bfs", "bfs_edges", "shortest_path", "sssp"))
@@ -194,6 +195,29 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             adds_node_properties={
                 str(out_col): _property_type_for_algorithm(algorithm, table="nodes")
             },
+            confidence="declared",
+        )
+    if function == "compute_scipy":
+        return SchemaEffect(
+            adds_node_properties={str(params.get("out_col", "pagerank")): _FLOAT64},
+            confidence="declared",
+        )
+    if function == "compute_graphblas":
+        algorithm = params.get("alg")
+        if not isinstance(algorithm, str):
+            return None
+        return SchemaEffect(
+            adds_node_properties={str(params.get("out_col", algorithm)): _FLOAT64},
+            confidence="declared",
+        )
+    if function == "compute_networkit":
+        algorithm = params.get("alg")
+        if not isinstance(algorithm, str):
+            return None
+        raw_out_col = params.get("out_col")
+        out_col = raw_out_col if isinstance(raw_out_col, str) else algorithm
+        return SchemaEffect(
+            adds_node_properties={str(out_col): _property_type_for_algorithm(algorithm, table="nodes")},
             confidence="declared",
         )
     return None

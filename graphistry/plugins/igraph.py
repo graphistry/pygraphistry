@@ -1,6 +1,17 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
+from graphistry.Engine import (
+    assign_columns,
+    ensure_eager_df,
+    is_polars_df,
+    series_dtypes_equal,
+    series_to_numpy,
+)
+from graphistry.plugins._cpu_graph_substrate import (
+    dense_endpoint_ids as _dense_endpoint_ids,
+    prepare_dense_graph_input,
+)
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
@@ -8,6 +19,8 @@ logger = setup_logger(__name__)
 if TYPE_CHECKING:
     import igraph
     import numpy as np
+    import pyarrow as pa
+    from numpy.typing import NDArray
     from pandas.api.extensions import ExtensionDtype
     from graphistry.compute.typing import DataFrameT
 
@@ -59,7 +72,7 @@ def _restore_igraph_large_nullable_ints(
     return df.assign(**repairs) if repairs else df
 
 
-def _pandas_dtype(df: Optional["DataFrameT"], col: str) -> Optional[Union["np.dtype", "ExtensionDtype"]]:
+def _pandas_dtype(df: Optional["DataFrameT"], col: str) -> Optional[Union["np.dtype[Any]", "ExtensionDtype"]]:
     """Pandas dtype of df[col] for any dataframe engine, or None when the column is absent."""
     if df is None or col not in df.columns:
         return None
@@ -72,7 +85,7 @@ DST_IGRAPH = 'target'
 NODE_IGRAPH = NODE
 RENAMED_NAME_ATTR = 'graphistry.renamed_name_attr'
 
-def from_igraph(self,
+def from_igraph(self: Plottable,
     ig: Any,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
@@ -158,7 +171,7 @@ def from_igraph(self,
             elif (
                 ('name' in nodes_df) and
                 (g._nodes is not None and g._node is not None) and
-                (g._nodes[g._node].dtype.name == nodes_df['name'].dtype.name)
+                series_dtypes_equal(g._nodes[g._node], nodes_df['name'])
             ):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
             elif ('name' in nodes_df) and (g._nodes is None):
@@ -186,7 +199,10 @@ def from_igraph(self,
             if len(g._nodes) != len(nodes_df):
                 logger.warning('node tables do not match in length; switch merge_if_existing to False or load_nodes to False or add missing nodes')
 
-            g_nodes_trimmed = g._nodes[[x for x in g._nodes if x not in nodes_df or x == g._node]]
+            g_nodes_pandas = ensure_pandas(g._nodes) if is_polars_df(g._nodes) else g._nodes
+            g_nodes_trimmed = g_nodes_pandas[
+                [x for x in g_nodes_pandas if x not in nodes_df or x == g._node]
+            ]
             merged = nodes_df.merge(ensure_pandas(g_nodes_trimmed), how='left', on=g._node)
             # pandas < 2.1 moves the key column last when the left frame is empty
             nodes_df = merged[list(nodes_df.columns) + [c for c in merged.columns if c not in nodes_df.columns]]
@@ -210,7 +226,7 @@ def from_igraph(self,
             node_id_col = 'name'
         #User to_igraph() with numeric IDs may swizzle id mappings (ex: sparse numeric) so try to un-swizzle
         #FIXME: how to handle dense edge case's swizzling?
-        elif g._node is not None and g._nodes[g._node].dtype.name == ig_vs_df.reset_index()['vertex ID'].dtype.name:
+        elif g._node is not None and series_dtypes_equal(g._nodes[g._node], ig_vs_df.reset_index()['vertex ID']):
             node_id_col = None
             #FIXME: This seems quite error prone... what if any fields already exist?
             for c in ['name', 'id', 'idx', NODE]:
@@ -244,8 +260,8 @@ def from_igraph(self,
         # endpoint columns from get_edge_dataframe(); endpoints come first,
         # rename later occurrences so attributes stay accessible.
         if edges_df.columns.duplicated().any():
-            counts: dict = {}
-            new_cols = []
+            counts: Dict[Any, int] = {}
+            new_cols: List[str] = []
             for c in edges_df.columns:
                 n = counts.get(c, 0) + 1
                 counts[c] = n
@@ -280,9 +296,15 @@ def from_igraph(self,
             )
         edges_df = _restore_igraph_large_nullable_ints(edges_df, ig.es, renamed_attrs)
 
-        if len(edges_df) == 0 and g._nodes is not None and g._node in g._nodes:
+        source_node_column = g._node
+        if (
+            len(edges_df) == 0
+            and g._nodes is not None
+            and source_node_column is not None
+            and source_node_column in g._nodes
+        ):
             # igraph exports an empty edge list's endpoints as float64
-            node_id_dtype = _pandas_dtype(g._nodes, g._node)
+            node_id_dtype = _pandas_dtype(g._nodes, source_node_column)
             edges_df = edges_df.astype({'source': node_id_dtype, 'target': node_id_dtype})
         elif ig_index_to_node_id_df is not None:
             edges_df['source'] = edges_df[['source']].merge(
@@ -322,8 +344,13 @@ def from_igraph(self,
             g_indexed = g
 
             if g._edge is None:
+                g_edges_original = (
+                    ensure_pandas(g._edges) if is_polars_df(g._edges) else g._edges
+                )
                 g_indexed = g.edges(
-                    g._edges.reset_index().rename(columns={g._edges.index.name or 'index': '__edge_index__'}),
+                    g_edges_original.reset_index().rename(
+                        columns={g_edges_original.index.name or 'index': '__edge_index__'}
+                    ),
                     g._source, g._destination, '__edge_index__'
                 )
                 logger.warning('edge index g._edge not set so using edge index as ID; set g._edge via g.edges(), or change merge_if_existing to False')
@@ -332,16 +359,23 @@ def from_igraph(self,
                 logger.warning('edge index g._edge %s missing as attribute in ig; using ig edge order for IDs', g_indexed._edge)
                 edges_df = edges_df.reset_index().rename(columns={edges_df.index.name or 'index': g_indexed._edge})
 
-            if len(g_indexed._edges.columns) == 3 and (len(g_indexed._edges) == len(edges_df)):
+            g_edges_frame = (
+                ensure_pandas(g_indexed._edges)
+                if is_polars_df(g_indexed._edges)
+                else g_indexed._edges
+            )
+            if len(g_edges_frame.columns) == 3 and (len(g_edges_frame) == len(edges_df)):
                 #opt: skip merge: no old columns
                 pass
-            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g._edges) == len(edges_df)):
+            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g_edges_frame) == len(edges_df)):
                 #opt: skip merge: no new columns
-                edges_df = g._edges
+                edges_df = g_edges_frame
             else:
-                if len(g._edges) != len(edges_df):
+                if len(g_edges_frame) != len(edges_df):
                     logger.warning('edge tables do not match in length; switch merge_if_existing to False or load_edges to False or add missing edges')
-                g_edges_trimmed = g_indexed._edges[[x for x in g_indexed._edges if x not in edges_df or x == g_indexed._edge]]
+                g_edges_trimmed = g_edges_frame[
+                    [x for x in g_edges_frame if x not in edges_df or x == g_indexed._edge]
+                ]
                 edges_df = edges_df.merge(ensure_pandas(g_edges_trimmed), how='left', on=g_indexed._edge)
 
             if g._edge is None:
@@ -426,6 +460,46 @@ def to_igraph(
     return ig
 
 
+def _igraph_graph_for_algorithm(
+    g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
+) -> Tuple[Optional["igraph.Graph"], Plottable, "NDArray[Any]", "NDArray[Any]", Optional["NDArray[Any]"]]:
+    """Use shared CPU graph inputs and add igraph-specific graph properties."""
+    prepared = prepare_dense_graph_input(g, use_vids, params)
+    working = prepared.graph
+    nodes = ensure_eager_df(working._nodes)
+    row_vids = prepared.row_vids
+    pairs = prepared.pairs
+    weight_values = prepared.weight_values
+    ig = None
+    if build_graph:
+        import igraph
+        ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
+    weight_name = params.get("weights")
+    if ig is not None and isinstance(weight_name, str):
+        assert weight_values is not None
+        ig.es[weight_name] = weight_values.tolist()
+    if ig is not None:
+        for param_name in ("layers", "types"):
+            attr_name = params.get(param_name)
+            if isinstance(attr_name, str) and attr_name in nodes.columns:
+                ig.vs[attr_name] = series_to_numpy(nodes[attr_name]).tolist()
+    return ig, working, row_vids, pairs, weight_values
+
+
+def _attach_igraph_node_values(g: Plottable, values: Sequence[object], out_col: str) -> Plottable:
+    nodes = ensure_eager_df(g._nodes)
+    return g.nodes(assign_columns(nodes, {out_col: values}), g._node)
+
+
+
+def _call_igraph_method(
+    graph: "igraph.Graph", method_name: str, params: Mapping[str, object]
+) -> Union[List[object], "igraph.Graph", "igraph.clustering.VertexClustering", "igraph.clustering.VertexDendrogram"]:
+    from operator import methodcaller
+
+    return methodcaller(method_name, **params)(graph)
+
+
 compute_algs: List[str] = [
     'articulation_points',
     'authority_score',
@@ -467,9 +541,9 @@ def compute_igraph(
     alg: str,
     out_col: Optional[str] = None,
     directed: Optional[bool] = None,
-    use_vids=False,
-    params: dict = {},
-    stringify_rich_types=True
+    use_vids: bool = False,
+    params: Dict[str, object] = {},
+    stringify_rich_types: bool = True
 ) -> Plottable:
     """Enrich or replace graph using igraph methods
 
@@ -557,47 +631,64 @@ def compute_igraph(
     original_nodes = self._nodes
     original_edges = self._edges
 
-    try:
+    graph_result_methods = {"spanning_tree", "gomory_hu_tree"}
+    if alg in graph_result_methods:
         ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
-        out = getattr(ig, alg)(**params)
-    except NotImplementedError as e:
-        if directed is None:
+        try:
+            out = _call_igraph_method(ig, alg, params)
+        except NotImplementedError:
+            if directed is not None:
+                raise
             ig = self.to_igraph(directed=False, use_vids=use_vids)
-            out = getattr(ig, alg)(**params)
-        else:
-            raise e
+            out = _call_igraph_method(ig, alg, params)
+        return restore_engine(from_igraph(self, out), original_nodes, original_edges)
+
+    try:
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
+            self, directed=True if directed is None else directed, use_vids=use_vids, params=params
+        )
+        assert ig is not None
+        out = _call_igraph_method(ig, alg, params)
+    except NotImplementedError:
+        if directed is not None:
+            raise
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        assert ig is not None
+        out = _call_igraph_method(ig, alg, params)
+
+    if isinstance(out, igraph.Graph):
+        # Preserve graph attributes for graph-returning methods.
+        full_ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
+        full_out = _call_igraph_method(full_ig, alg, params)
+        return restore_engine(from_igraph(self, full_out), original_nodes, original_edges)
 
     if isinstance(out, igraph.clustering.VertexClustering):
-        clustering = out.membership
+        result_values = out.membership
     elif isinstance(out, igraph.clustering.VertexDendrogram):
-        clustering = out.as_clustering().membership
-    elif isinstance(out, igraph.Graph):
-        return restore_engine(from_igraph(self, out), original_nodes, original_edges)
-    elif isinstance(out, list) and self._nodes is None:
+        result_values = out.as_clustering().membership
+    elif isinstance(out, list) and working._nodes is None:
         raise ValueError("No g._nodes table found; use .bind(), .nodes(), .materialize_nodes()")
     elif alg == 'articulation_points':
-        assert isinstance(out, list)  # List[int]
-        membership = [0] * len(ig.vs)
+        if not isinstance(out, list):
+            raise RuntimeError(f'Unexpected articulation point output type "{type(out)}"')
+        result_values = [0] * len(ig.vs)
         for i in out:
-            membership[i] = 1
-        clustering = membership
-    elif isinstance(out, list) and len(out) == len(self._nodes):
+            if not isinstance(i, int):
+                raise RuntimeError(f'Unexpected articulation point value type "{type(i)}"')
+            result_values[i] = 1
+    elif isinstance(out, list) and len(out) == len(working._nodes):
         if stringify_rich_types and len(out) > 0 and all((isinstance(c, igraph.Graph) for c in out)):
-            #ex: k_core
-            clustering = [str(c) for c in out]
+            result_values = [str(c) for c in out]
         else:
-            clustering = out
+            result_values = out
     else:
-        if isinstance(out, list) and len(out) > 0:
-            xtra = f" (element 0 type: {type(out[0])})"
-        else:
-            xtra = ""
-
+        xtra = f" (element 0 type: {type(out[0])})" if isinstance(out, list) and out else ""
         raise RuntimeError(f'Unexpected output type "{type(out)}"{xtra}; should be VertexClustering, VertexDendrogram, Graph, or list_<|V|>')
 
-    ig.vs[out_col] = clustering
-
-    return restore_engine(self.from_igraph(ig), original_nodes, original_edges)
+    # Map explicit dense VIDs or default row-order VIDs back to node rows.
+    result_in_row_order = [result_values[int(vid)] for vid in row_vids]
+    enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
+    return restore_engine(enriched, original_nodes, original_edges)
 
 
 layout_algs: List[str] = [
@@ -635,7 +726,7 @@ def layout_igraph(
     x_out_col: str = 'x',
     y_out_col: str = 'y',
     play: Optional[int] = 0,
-    params: dict = {}
+    params: Dict[str, object] = {}
 ) -> Plottable:
     """Compute graph layout using igraph algorithm. For a list of layouts, see layout_algs or igraph documentation.
 
@@ -707,17 +798,26 @@ def layout_igraph(
     original_edges = self._edges
 
     try:
-        ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
-        layout_df = pd.DataFrame([x for x in ig.layout(layout, **params)])
-    except NotImplementedError as e:
-        if directed is None:
-            ig = self.to_igraph(directed=False, use_vids=use_vids)
-            layout_df = pd.DataFrame([x for x in ig.layout(layout, **params)])
-        else:
-            raise e
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
+            self, directed=True if directed is None else directed, use_vids=use_vids, params=params
+        )
+        assert ig is not None
+        coordinates = ig.layout(layout, **params).coords
+    except NotImplementedError:
+        if directed is not None:
+            raise
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        assert ig is not None
+        coordinates = ig.layout(layout, **params).coords
 
-    g2 = self.from_igraph(ig)
-    g2 = g2.nodes(g2._nodes.assign(**{x_out_col: layout_df[0], y_out_col: layout_df[1]}))
+    coordinates = [coordinates[int(vid)] for vid in row_vids]
+    x_values = [point[0] for point in coordinates]
+    y_values = [point[1] for point in coordinates]
+    nodes = ensure_eager_df(working._nodes)
+    g2 = working.nodes(
+        assign_columns(nodes, {x_out_col: x_values, y_out_col: y_values}),
+        working._node,
+    )
     if bind_position:
         g2 = g2.bind(point_x=x_out_col, point_y=y_out_col)
     if play is not None:
