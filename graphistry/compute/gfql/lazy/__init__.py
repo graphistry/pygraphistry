@@ -163,7 +163,10 @@ _collect_log_lock = threading.Lock()
 _logged_collect_choices: Set[Tuple[CpuCollectSite, str]] = set()
 
 
-def _log_collect_choice(site: CpuCollectSite, engine: Any) -> None:
+def _log_collect_choice(
+    site: CpuCollectSite,
+    engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+) -> None:
     version = _polars_major_minor()
     version_label = "%d.%d" % version if version is not None else "unknown"
     engine_label = "polars-default" if engine is None else (engine if isinstance(engine, str) else "gpu")
