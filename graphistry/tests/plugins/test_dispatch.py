@@ -6,6 +6,9 @@ from inspect import signature
 from graphistry.Engine import Engine
 from graphistry.plugins.dispatch import _select_backend
 
+GPU_MATRIX_EXPECTED_BACKENDS = ("igraph", "scipy", "graphblas", "cugraph")
+GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS = ("networkit",)
+
 
 @pytest.mark.parametrize(
     "engine,available,expected",
@@ -446,6 +449,21 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     preparation_paths = []
     available_backends = set(dispatch._available_backends())
     test_cudf_enabled = os.environ.get("TEST_CUDF") == "1"
+    unavailable_by_backend = {}
+
+    if test_cudf_enabled:
+        from graphistry.compute.gfql.lazy import polars_gpu_available
+
+        assert cudf is not None, "TEST_CUDF=1 requires importable cuDF on the GPU lane"
+        assert pl is not None, "TEST_CUDF=1 requires importable Polars on the GPU lane"
+        import cugraph  # noqa: F401
+        assert polars_gpu_available(), "TEST_CUDF=1 requires an operational Polars GPU engine"
+        assert set(GPU_MATRIX_EXPECTED_BACKENDS) <= available_backends, (
+            GPU_MATRIX_EXPECTED_BACKENDS, sorted(available_backends)
+        )
+        assert set(GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS).isdisjoint(available_backends), (
+            GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS, sorted(available_backends)
+        )
 
     for cpu_backend in ("igraph", "scipy", "graphblas", "networkit"):
         plugin = importlib.import_module(f"graphistry.plugins.{cpu_backend}")
@@ -473,20 +491,29 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             unavailable_count += 1
             continue
         if backend != "auto" and backend not in available_backends:
+            if test_cudf_enabled:
+                assert backend in GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS, (
+                    backend, sorted(available_backends)
+                )
             unavailable_count += 1
+            unavailable_by_backend[backend] = unavailable_by_backend.get(backend, 0) + 1
             continue
         if backend == "auto" and engine in ("cudf", "polars-gpu") and "cugraph" not in available_backends:
+            assert not test_cudf_enabled, "TEST_CUDF=1 requires cuGraph for GPU auto dispatch"
             unavailable_count += 1
             continue
         if engine == "polars-gpu":
             from graphistry.compute.gfql.lazy import polars_gpu_available
             if not polars_gpu_available():
+                assert not test_cudf_enabled, "TEST_CUDF=1 requires an operational Polars GPU engine"
                 unavailable_count += 1
                 continue
         elif engine == "cudf" and cudf is None:
+            assert not test_cudf_enabled, "TEST_CUDF=1 requires importable cuDF on the GPU lane"
             unavailable_count += 1
             continue
         elif engine == "polars" and pl is None:
+            assert not test_cudf_enabled, "TEST_CUDF=1 requires importable Polars on the GPU lane"
             unavailable_count += 1
             continue
 
@@ -548,10 +575,22 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             assert actual_scores[node_id] == pytest.approx(score, abs=1e-5, rel=1e-5)
         computed_count += 1
     assert computed_count + unavailable_count == 192
+    if test_cudf_enabled:
+        expected_computed = (1 + len(GPU_MATRIX_EXPECTED_BACKENDS)) * len(engines) * 8
+        expected_unavailable = len(GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS) * len(engines) * 8
+        assert computed_count == expected_computed, (computed_count, expected_computed)
+        assert unavailable_count == expected_unavailable, (unavailable_count, expected_unavailable)
     print(
         f"dispatch matrix: {computed_count}/192 computed-and-compared; "
         f"{unavailable_count}/192 expected-unavailable; 0 expected-error; 0 failures"
     )
+    if test_cudf_enabled:
+        print(
+            "dispatch GPU-lane contract: "
+            f"available_backends={','.join(GPU_MATRIX_EXPECTED_BACKENDS)}; "
+            f"named_unavailable={unavailable_by_backend}; "
+            "cuDF, cuGraph, Polars, and Polars GPU imports/probes passed"
+        )
 
 
 def test_plottable_networkit_protocol_signature_matches_runtime_keywords():
