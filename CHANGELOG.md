@@ -12,11 +12,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **`hypergraph()` no longer carries over state from the calling graph (#2470)**: the returned graph is built from a fresh plotter and keeps only the client/session, connector and display settings (name, description, style, privacy, URL params, height, render), UMAP/DBSCAN parameters, the GFQL schema, and bindings and encodings whose columns exist in the new frames. Everything else is reset, including upload IDs and URL, fitted feature/UMAP/DGL/embedding models, GFQL index state, collapse and partition-layout state, and any custom attribute set on the plotter. Migration: recompute models and rebind missing columns on the result of `hypergraph()`; the calling graph is unchanged.
 
+### Performance
+
+- **GFQL CPU Polars two-star grouped-count performance** (#2472): branch-local scans for a two-star pattern with a grouped count avoid Polars 2.0.0 CSE CACHE overhead (about 2x on the measured two-star board queries). Validated on Polars 1.29.0, 1.44.2, and 2.0.0.
+
 ### Added
 
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
+
+- **Free Colab GPU path, checked on a T4** (#2489): `docs/contributing/gfql-gpu-colab.md` now links NVIDIA's maintained RAPIDS-on-Colab page for the runtime setup instead of pinning `cudf-cu12==25.*`, which no longer matches the RAPIDS release Colab preinstalls. The page keeps our part: install a branch or pull request by number with `--no-deps` (`git fetch origin pull/<n>/head`), confirm Python imports the clone, and run the `TEST_CUDF=1 TEST_POLARS_GPU=1` tests detached with a log to poll.
 
 - **Unify community Discord invite links**: standardize the remaining Discord invite links (`CONTRIBUTING.md`, `.agents/skills/contribute/SKILL.md`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/workflows/pr-hygiene.yml`) and replace the legacy Slack link in `setup.py` `project_urls` with `https://discord.gg/JAnyW3JqCD`.
 
@@ -59,6 +65,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.
 - **Quick CI guards and Windows contributor instructions (#2443)**: `bin/lint.sh` runs `ci_gpu_gate_audit.py` and `ci_cypher_surface_guard.py` by default; Windows/no-Bash docs now give the matching direct commands. `LINT_QUICK_GUARDS=0` skips the two quick checks.
 - **`Engine.is_series_like` is a real type guard**: it returns a `TypeGuard` for the engine Series and decides by type (pandas `isinstance`, the cuDF and Polars series guards) instead of probing for `.dropna`, so a DataFrame is no longer "series-like" and mypy narrows the checked value (#2383).
 - **Type-hygiene guard: `dynamic-attr` check**: `bin/ci/ci_type_hygiene_guard.py` now counts calls to the builtins `hasattr`, `getattr` and `setattr` in `graphistry/` (tests excluded) with the same per-file ratchet and `# hygiene-ok: dynamic-attr -- reason` suppression as the other checks. Existing calls are grandfathered in the baseline; new ones fail `bin/lint.sh` and should use the typed helpers in `graphistry/Engine.py`, `isinstance`, or a `Protocol`.
