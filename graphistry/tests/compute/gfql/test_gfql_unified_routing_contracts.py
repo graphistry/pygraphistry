@@ -250,16 +250,17 @@ def test_fused_two_star_lane_never_reaches_the_gpu_engine_off_polars_gpu(engine)
 
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
-def test_fused_two_star_cpu_site_selects_in_memory_and_honors_streaming(streaming, expected):
-    from graphistry.compute.gfql.lazy import set_cpu_streaming
+def test_fused_two_star_cpu_site_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    from graphistry.compute.gfql import lazy
 
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
     try:
-        set_cpu_streaming(streaming)
+        lazy.set_cpu_streaming(streaming)
         engines, _ = _fused_lane_collect_engines(Q_TWO_STAR, "polars")
         assert engines
         assert set(engines) == {expected}, engines
     finally:
-        set_cpu_streaming(None)
+        lazy.set_cpu_streaming(None)
 
 
 # --- the policied-AUTO -> pandas predicate --------------------------------------------------

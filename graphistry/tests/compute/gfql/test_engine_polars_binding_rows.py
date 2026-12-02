@@ -787,8 +787,9 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
     import polars as pl
-    from graphistry.compute.gfql.lazy import set_cpu_streaming
+    from graphistry.compute.gfql import lazy
 
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
     seen = []
     original = pl.LazyFrame.collect
 
@@ -798,21 +799,22 @@ def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, 
 
     monkeypatch.setattr(pl.LazyFrame, "collect", spy)
     try:
-        set_cpu_streaming(streaming)
+        lazy.set_cpu_streaming(streaming)
         out = BASE.gfql("MATCH (a)-[e]->(b) RETURN a.id AS src, b.id AS dst", engine="polars")
         assert len(out._nodes) > 0
         assert expected in seen, seen
         if streaming:
             assert "in-memory" not in seen, seen
     finally:
-        set_cpu_streaming(None)
+        lazy.set_cpu_streaming(None)
 
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_chain_collect_all_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
     import polars as pl
-    from graphistry.compute.gfql.lazy import set_cpu_streaming
+    from graphistry.compute.gfql import lazy
 
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
     seen = []
     original = pl.collect_all
 
@@ -822,20 +824,21 @@ def test_chain_collect_all_selects_in_memory_and_honors_streaming(monkeypatch, s
 
     monkeypatch.setattr(pl, "collect_all", spy)
     try:
-        set_cpu_streaming(streaming)
+        lazy.set_cpu_streaming(streaming)
         out = BASE.gfql("MATCH (a)-[*1..2]->(b) RETURN b.id AS id", engine="polars")
         assert len(out._nodes) > 0
         assert expected in seen, seen
         if streaming:
             assert set(seen) == {"streaming"}, seen
     finally:
-        set_cpu_streaming(None)
+        lazy.set_cpu_streaming(None)
 
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_variable_length_collect_uses_typed_policy_site(monkeypatch, streaming, expected):
     from graphistry.compute.gfql import lazy
 
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
     seen = []
     original = lazy._cpu_collect_engine
 

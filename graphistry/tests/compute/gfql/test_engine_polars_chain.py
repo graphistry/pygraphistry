@@ -503,9 +503,7 @@ def test_lazy_collect_cpu_and_engine_polars_helpers():
     assert df_to_engine(pdf, Engine.POLARS).shape[0] == 2       # df_to_engine POLARS branch
 
 
-def test_cpu_collect_site_policy_and_streaming_override(monkeypatch):
-    """Pin the full measured map and ensure streaming takes precedence at every site."""
-    import polars as pl
+def test_cpu_collect_site_policy_tracks_verified_polars_versions(monkeypatch):
     from graphistry.compute.gfql import lazy
 
     expected = {
@@ -514,48 +512,119 @@ def test_cpu_collect_site_policy_and_streaming_override(monkeypatch):
         lazy.CpuCollectSite.VARIABLE_LENGTH: "in-memory",
         lazy.CpuCollectSite.ROW_FINISH: "in-memory",
     }
-    assert lazy.CPU_COLLECT_SITE_ENGINES == expected
+    assert tuple(site for site in lazy.CpuCollectSite) == tuple(expected)
+    assert all(isinstance(row, lazy.CpuCollectSitePolicy) for row in lazy.CPU_COLLECT_SITE_POLICIES)
+    assert tuple(row.site for row in lazy.CPU_COLLECT_SITE_POLICIES) == (
+        lazy.CpuCollectSite.CHAIN,
+        lazy.CpuCollectSite.VARIABLE_LENGTH,
+        lazy.CpuCollectSite.ROW_FINISH,
+    )
+    assert all(row.min_version == (2, 0) and row.max_version is None for row in lazy.CPU_COLLECT_SITE_POLICIES)
+    assert all(row.engine == "in-memory" and row.verified_versions == ("2.0.0",) and row.issue_ref == "#2472"
+               for row in lazy.CPU_COLLECT_SITE_POLICIES)
 
     monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
     lazy.set_cpu_streaming(False)
-    for site, engine in expected.items():
-        assert lazy._cpu_collect_engine(site) == engine
-
-    lf = pl.DataFrame({"a": [1, 2]}).lazy()
-    seen = []
-    seen_all = []
-    original_collect = pl.LazyFrame.collect
-    original_collect_all = pl.collect_all
-
-    def capture_collect(frame, *args, **kwargs):
-        seen.append(kwargs.get("engine", "<polars-default>"))
-        return original_collect(frame, *args, **kwargs)
-
-    def capture_collect_all(frames, *args, **kwargs):
-        seen_all.append(kwargs.get("engine", "<polars-default>"))
-        return original_collect_all(frames, *args, **kwargs)
-
-    monkeypatch.setattr(pl.LazyFrame, "collect", capture_collect)
-    monkeypatch.setattr(pl, "collect_all", capture_collect_all)
-    for site, engine in expected.items():
-        lazy.collect(lf, site=site)
-        lazy.collect_all([lf], site=site)
-        expected_engine = engine if engine is not None else "<polars-default>"
-        assert seen[-1] == expected_engine
-        assert seen_all[-1] == expected_engine
+    for version, should_select in [((1, 44), False), ((2, 0), True), ((2, 1), True), (None, False)]:
+        monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
+        for site, engine in expected.items():
+            actual = lazy._cpu_collect_engine(site)
+            assert actual == (engine if should_select else None)
 
     lazy.set_cpu_streaming(True)
     for site in expected:
         assert lazy._cpu_collect_engine(site) == "streaming"
-        lazy.collect(lf, site=site)
-        lazy.collect_all([lf], site=site)
-    assert set(seen[-len(expected):]) == {"streaming"}
-    assert set(seen_all[-len(expected):]) == {"streaming"}
-
+        assert lazy._cpu_collect_engine(site, "auto") == "auto"
     lazy.set_cpu_streaming(None)
     monkeypatch.setenv("GFQL_POLARS_CPU_STREAMING", "1")
     for site in expected:
         assert lazy._cpu_collect_engine(site) == "streaming"
+
+
+def test_installed_polars_version_selects_only_matching_policy():
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+
+    version = lazy._polars_major_minor()
+    selected = "in-memory" if version is not None and version >= (2, 0) else None
+    lazy.set_cpu_streaming(False)
+    try:
+        for site in lazy.CpuCollectSite:
+            expected = selected if site in {
+                lazy.CpuCollectSite.CHAIN,
+                lazy.CpuCollectSite.VARIABLE_LENGTH,
+                lazy.CpuCollectSite.ROW_FINISH,
+            } else None
+            assert lazy._cpu_collect_engine(site) == expected, (pl.__version__, site)
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+def test_polars_version_parser_reads_leading_major_minor(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(pl, "__version__", "2.1.0rc1")
+    lazy._polars_major_minor.cache_clear()
+    assert lazy._polars_major_minor() == (2, 1)
+    monkeypatch.setattr(pl, "__version__", "not-a-version")
+    lazy._polars_major_minor.cache_clear()
+    assert lazy._polars_major_minor() is None
+    lazy._polars_major_minor.cache_clear()
+
+
+def test_collect_choice_precedence_and_single_debug_log(monkeypatch, caplog):
+    import logging
+    from graphistry.compute.gfql import lazy
+
+    gpu_engine = object()
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    site = lazy.CpuCollectSite.CHAIN
+    try:
+        lazy.set_cpu_streaming(False)
+        assert lazy._collect_engine(lazy.ExecutionTarget.CPU, site, "auto") == "auto"
+        lazy.set_cpu_streaming(True)
+        assert lazy._collect_engine(lazy.ExecutionTarget.CPU, site, None) == "streaming"
+        assert lazy._collect_engine(lazy.ExecutionTarget.GPU, site, "auto") == "auto"
+        assert lazy._collect_engine(lazy.ExecutionTarget.GPU, site, None) is gpu_engine
+        lazy.set_cpu_streaming(False)
+        assert lazy._collect_engine(lazy.ExecutionTarget.GPU, site, None) is gpu_engine
+        lazy._logged_collect_choices.clear()
+        with caplog.at_level(logging.DEBUG, logger=lazy.__name__):
+            lazy._log_collect_choice(site, None)
+            lazy._log_collect_choice(site, None)
+        messages = [record.getMessage() for record in caplog.records if "GFQL Polars collect site=" in record.getMessage()]
+        assert len(messages) == 1
+        assert "site=chain" in messages[0] and "version=2.0" in messages[0] and "engine=polars-default" in messages[0]
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+def test_gfql_product_collects_use_central_helper():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[4] / "graphistry" / "compute" / "gfql"
+    helper = Path("lazy/__init__.py")
+    allowlist = {}
+    violations = []
+    for path in root.rglob("*.py"):
+        relative = path.relative_to(root)
+        if relative == helper:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            direct_collect = node.func.attr == "collect"
+            collect_all = node.func.attr == "collect_all" and isinstance(node.func.value, ast.Name) and node.func.value.id == "pl"
+            if direct_collect or collect_all:
+                key = relative.as_posix()
+                if key not in allowlist:
+                    violations.append("%s:%s" % (key, node.lineno))
+    assert not violations, "GFQL collect calls must use lazy/__init__.py: " + ", ".join(violations)
 
 
 def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
@@ -581,9 +650,13 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
 
     monkeypatch.setattr(pl, "collect_all", collect_all_with_engine)
     frame = FakeLazyFrame()
-    with target_mode(ExecutionTarget.GPU):
-        assert collect(frame) == "collected"
-        assert collect_all([frame]) == ["collected"]
+    lazy.set_cpu_streaming(True)
+    try:
+        with target_mode(ExecutionTarget.GPU):
+            assert collect(frame, site=lazy.CpuCollectSite.CHAIN) == "collected"
+            assert collect_all([frame], site=lazy.CpuCollectSite.CHAIN) == ["collected"]
+    finally:
+        lazy.set_cpu_streaming(None)
     assert captured == [gpu_engine, gpu_engine]
 
 
