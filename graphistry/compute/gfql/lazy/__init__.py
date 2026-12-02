@@ -21,8 +21,9 @@ import re
 import threading
 from dataclasses import dataclass
 from enum import Enum
+from types import TracebackType
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
 
 from graphistry.compute.gfql.cache_registry import (
@@ -39,6 +40,11 @@ class ExecutionTarget(Enum):
     GPU = "gpu"  # polars GPU backend (cudf_polars)
 
 
+class CollectProfile(Enum):
+    RESIDENT = "resident"
+    OUT_OF_CORE = "out-of-core"
+
+
 _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
     "gfql_lazy_target", default=ExecutionTarget.CPU
 )
@@ -46,6 +52,36 @@ _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
 
 def active_target() -> ExecutionTarget:
     return _TARGET.get()
+
+
+_COLLECT_PROFILE: "contextvars.ContextVar[CollectProfile]" = contextvars.ContextVar(
+    "gfql_collect_profile", default=CollectProfile.RESIDENT
+)
+
+
+def collect_profile() -> CollectProfile:
+    return _COLLECT_PROFILE.get()
+
+
+class collect_profile_mode:
+    """Context manager selecting a collect profile for an enclosed GFQL query."""
+
+    def __init__(self, profile: CollectProfile) -> None:
+        self._profile = profile
+        self._token: Optional[contextvars.Token] = None
+
+    def __enter__(self) -> "collect_profile_mode":
+        self._token = _COLLECT_PROFILE.set(self._profile)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_value: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        if self._token is not None:
+            _COLLECT_PROFILE.reset(self._token)
 
 
 class target_mode:
@@ -93,6 +129,7 @@ class CpuCollectSite(Enum):
 
 @dataclass(frozen=True)
 class CpuCollectSitePolicy:
+    profile: CollectProfile
     site: CpuCollectSite
     min_version: Tuple[int, int]
     max_version: Optional[Tuple[int, int]]
@@ -108,9 +145,15 @@ class CpuCollectSitePolicy:
 # These are workarounds for measured 2.0.0 behavior; remeasure each new Polars minor and add an
 # upper bound only after evidence says a later release no longer benefits.
 CPU_COLLECT_SITE_POLICIES: Tuple[CpuCollectSitePolicy, ...] = (
-    CpuCollectSitePolicy(CpuCollectSite.CHAIN, (2, 0), None, "in-memory", ("2.0.0",), "#2472"),
-    CpuCollectSitePolicy(CpuCollectSite.VARIABLE_LENGTH, (2, 0), None, "in-memory", ("2.0.0",), "#2472"),
-    CpuCollectSitePolicy(CpuCollectSite.ROW_FINISH, (2, 0), None, "in-memory", ("2.0.0",), "#2472"),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.CHAIN, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.VARIABLE_LENGTH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.ROW_FINISH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
 )
 
 
@@ -146,12 +189,14 @@ _register_process_singleton(
 )
 
 
-def _policy_engine(site: CpuCollectSite) -> Optional[CpuCollectEngine]:
+def _policy_engine(
+    site: CpuCollectSite, profile: CollectProfile = CollectProfile.RESIDENT,
+) -> Optional[CpuCollectEngine]:
     version = _polars_major_minor()
     if version is None:
         return None
     for policy in CPU_COLLECT_SITE_POLICIES:
-        if policy.site != site or version < policy.min_version:
+        if policy.profile != profile or policy.site != site or version < policy.min_version:
             continue
         if policy.max_version is None or version < policy.max_version:
             return policy.engine
@@ -164,14 +209,17 @@ def _cpu_collect_engine(
 ) -> Optional[PolarsCollectEngine]:
     if engine is not None:
         return engine
+    profile = collect_profile()
+    if profile == CollectProfile.OUT_OF_CORE:
+        return "streaming"
     if cpu_streaming():
         return "streaming"
-    return _policy_engine(site)
+    return _policy_engine(site, profile)
 
 
 _collect_logger = logging.getLogger(__name__)
 _collect_log_lock = threading.Lock()
-_logged_collect_choices: Set[Tuple[CpuCollectSite, str]] = set()
+_logged_collect_choices: Set[Tuple[CollectProfile, CpuCollectSite, str]] = set()
 _register_exempt(
     "_logged_collect_choices",
     "Debug log deduplication must persist across cache clears to remain once per process.",
@@ -181,18 +229,20 @@ _register_exempt(
 def _log_collect_choice(
     site: CpuCollectSite,
     engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+    profile: Optional[CollectProfile] = None,
 ) -> None:
     version = _polars_major_minor()
     version_label = "%d.%d" % version if version is not None else "unknown"
     engine_label = "polars-default" if engine is None else (engine if isinstance(engine, str) else "gpu")
-    choice = (site, engine_label)
+    resolved_profile = collect_profile() if profile is None else profile
+    choice = (resolved_profile, site, engine_label)
     with _collect_log_lock:
         if choice in _logged_collect_choices:
             return
         _logged_collect_choices.add(choice)
         _collect_logger.debug(
-            "GFQL Polars collect site=%s version=%s engine=%s",
-            site.value, version_label, engine_label,
+            "GFQL Polars collect profile=%s site=%s version=%s engine=%s",
+            resolved_profile.value, site.value, version_label, engine_label,
         )
 
 
@@ -302,7 +352,9 @@ def set_call_mode(value: Optional[str]) -> None:
 # validators/accessors; a types module is deferred until a 2nd lazy backend (duckdb)
 # needs to share ExecutionTarget (mirrors the lazy-restructure defer).
 __all__ = [
-    "ExecutionTarget", "active_target", "target_mode", "collect", "collect_cpu", "collect_all",
+    "ExecutionTarget", "active_target", "target_mode",
+    "CollectProfile", "collect_profile", "collect_profile_mode",
+    "collect", "collect_cpu", "collect_all",
     "GpuExecutor", "GPU_EXECUTORS", "gpu_executor", "set_gpu_executor",
     "CallMode", "CALL_MODES", "call_mode", "set_call_mode",
     "cpu_streaming", "set_cpu_streaming",

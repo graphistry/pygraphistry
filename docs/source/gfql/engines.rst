@@ -155,7 +155,11 @@ GFQL chooses the CPU collect engine from one site policy and the installed Polar
 The selected traversal and finished-row sites currently request the in-memory engine starting
 with Polars 2.0. Earlier versions, including versions whose string cannot be parsed, use
 Polars' default engine. The policy records its verified versions and should be remeasured when
-Polars adds a minor release.
+Polars adds a minor release. These site policies apply to resident graph queries.
+
+Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
+through a per-query out-of-core collect scope. This scope does not imply bounded support for
+``chain()`` or lowering.
 
 For CPU runs with a tighter memory budget, set ``GFQL_POLARS_CPU_STREAMING=1`` or call
 ``set_cpu_streaming(True)`` before the query. Streaming and in-memory return the same rows, but
