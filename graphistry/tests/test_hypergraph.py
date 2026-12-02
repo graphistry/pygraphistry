@@ -5,6 +5,7 @@ import pytest
 
 import graphistry, graphistry.plotter
 import graphistry.PlotterBase as plotter_base
+from graphistry.plotter_fields import PLOTTER_FIELDS, PlotterFieldRole
 from common import NoAuthTestCase
 
 logger = logging.getLogger(__name__)
@@ -414,7 +415,10 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
     graph._use_feat = True
     graph._kg_embed_dim = 32
     fresh = type(graph)(pygraphistry=graph._pygraphistry)
-    keep_fields = set(plotter_base._HYPERGRAPH_KEEP_FIELDS)
+    keep_fields = {
+        name for name, field in PLOTTER_FIELDS.items()
+        if field.role is not PlotterFieldRole.DERIVED
+    }
     for attribute in keep_fields:
         assert hasattr(fresh, attribute), attribute
     for attribute in vars(fresh):
@@ -473,6 +477,19 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
         if attribute in keep_fields:
             continue
         assert getattr(out, attribute, missing) == getattr(fresh, attribute, missing), attribute
+
+def test_plotter_field_registry_covers_fresh_instances():
+    from graphistry.PlotterBase import PlotterBase
+
+    fresh_graphs = (PlotterBase(), graphistry.bind())
+    observed_fields = set().union(*(set(vars(graph)) for graph in fresh_graphs))
+    registered_fields = set(PLOTTER_FIELDS)
+    unregistered_fields = sorted(observed_fields - registered_fields)
+    missing_fields = sorted(registered_fields - observed_fields)
+
+    assert not unregistered_fields, "unregistered plotter fields: {}".format(unregistered_fields)
+    assert not missing_fields, "registered fields absent from fresh instances: {}".format(missing_fields)
+
 
 def test_hypergraph_all_return_keeps_other_shapes():
     out = graphistry.bind().hypergraph(

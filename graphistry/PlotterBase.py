@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Union, Tuple, cast, overload, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -49,6 +49,7 @@ from .util import (
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
+from graphistry.plotter_fields import PlotterFieldRole, PLOTTER_FIELDS, fields_for_role
 
 from .bolt_util import (
     bolt_graph_to_edges_dataframe,
@@ -94,19 +95,6 @@ _TEXT_MAPPING_ERROR = (
     "{method} supports raw column binding only; categorical_mapping/default_mapping would create "
     "label/title complex encodings that Graphistry upload rejects"
 )
-_HYPERGRAPH_KEEP_FIELDS = (
-    "_pygraphistry", "session", "_bolt_driver", "_tigergraph", "_height", "_render",
-    "_url_params", "_privacy", "_name", "_description", "_style", "_gfql_schema",
-    "_local_connectivity", "_metric", "_suffix", "_n_components", "_n_neighbors",
-    "_negative_sample_rate", "_min_dist", "_repulsion_strength", "_spread",
-    "_dbscan_engine", "_dbscan_params", "_use_feat", "_kg_embed_dim", "_nodes", "_edges",
-    "_source", "_destination", "_node", "_edge", "_point_title", "_point_label",
-    "_point_color", "_point_size", "_point_weight", "_point_icon", "_point_opacity",
-    "_point_x", "_point_y", "_point_longitude", "_point_latitude", "_edge_title",
-    "_edge_label", "_edge_color", "_edge_source_color", "_edge_destination_color",
-    "_edge_size", "_edge_weight", "_edge_icon", "_edge_opacity", "_complex_encodings",
-)
-
 
 def _upload_otel_attrs(
     self: Plottable,
@@ -4259,51 +4247,59 @@ class PlotterBase(Plottable):
 
 
     def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
-        """Keep user settings and new topology while resetting all other state."""
-        if hasattr(source_graph, "_pygraphistry"):  # hygiene-ok: dynamic-attr -- handles client-owned Plotter subclasses
-            graph = type(source_graph)(pygraphistry=source_graph._pygraphistry)
-        else:
+        """Copy declared user fields and new topology onto a fresh plotter."""
+        source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- only registry fields are carried
+        client = next(
+            ((name, spec) for name, spec in PLOTTER_FIELDS.items()
+             if spec.constructor_kwarg is not None and name in source_state),
+            None,
+        )
+        if client is None:
             graph = type(source_graph)()
+        else:
+            name, spec = client
+            constructor_kwarg = spec.constructor_kwarg
+            assert constructor_kwarg is not None
+            graph = type(source_graph)(**{constructor_kwarg: source_state[name]})
 
-        source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- copy only the documented hypergraph keep-list
-        graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh construction provides defaults for all other fields
-        for attribute in _HYPERGRAPH_KEEP_FIELDS:
-            if attribute in source_state:
+        graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh defaults reset unregistered fields
+        for attribute, field in PLOTTER_FIELDS.items():
+            if field.role is not PlotterFieldRole.DERIVED and attribute in source_state:
                 graph_state[attribute] = source_state[attribute]
 
-        node_columns = set(graph._nodes.columns) if graph._nodes is not None else set()
-        edge_columns = set(graph._edges.columns) if graph._edges is not None else set()
-        for attribute in (
-            "_point_title", "_point_label", "_point_color", "_point_size", "_point_weight",
-            "_point_icon", "_point_opacity", "_point_x", "_point_y", "_point_longitude",
-            "_point_latitude",
-        ):
-            value = graph_state.get(attribute)
-            if value is not None and value not in node_columns:
-                graph_state[attribute] = None
-        for attribute in (
-            "_edge", "_edge_title", "_edge_label", "_edge_color", "_edge_source_color",
-            "_edge_destination_color", "_edge_size", "_edge_weight", "_edge_icon", "_edge_opacity",
-        ):
-            value = graph_state.get(attribute)
-            if value is not None and value not in edge_columns:
-                graph_state[attribute] = None
+        def frame_columns(role: PlotterFieldRole) -> Set[object]:
+            frame_name = next(
+                name for name, field in PLOTTER_FIELDS.items()
+                if field.role is PlotterFieldRole.TOPOLOGY and field.frame_role is role
+            )
+            frame = graph_state.get(frame_name)
+            return set(frame.columns) if frame is not None else set()
 
-        encodings = copy.deepcopy(graph._complex_encodings)
-        for values, columns in (
-            (encodings["node_encodings"], node_columns),
-            (encodings["edge_encodings"], edge_columns),
+        node_columns = frame_columns(PlotterFieldRole.NODE_BINDING)
+        edge_columns = frame_columns(PlotterFieldRole.EDGE_BINDING)
+        for role, columns in (
+            (PlotterFieldRole.NODE_BINDING, node_columns),
+            (PlotterFieldRole.EDGE_BINDING, edge_columns),
         ):
+            for attribute, field in PLOTTER_FIELDS.items():
+                if field.role is role and attribute in graph_state:
+                    value = graph_state[attribute]
+                    if value is not None and value not in columns:
+                        graph_state[attribute] = None
+
+        encoding_name, encoding_field = fields_for_role(PlotterFieldRole.ENCODINGS)[0]
+        encodings = copy.deepcopy(graph_state[encoding_name])
+        for group, role in encoding_field.nested_roles:
+            columns = node_columns if role is PlotterFieldRole.NODE_BINDING else edge_columns
             for mode in ("current", "default"):
-                encoding_values = values[mode]
+                encoding_values = encodings[group][mode]
                 for key, encoding in list(encoding_values.items()):
                     if isinstance(encoding, dict):
-                        encoding_attribute = encoding.get("attribute")
-                        if isinstance(encoding_attribute, str) and encoding_attribute not in columns:
+                        encoded_attribute = encoding.get("attribute")
+                        if isinstance(encoded_attribute, str) and encoded_attribute not in columns:
                             del encoding_values[key]
-        graph._complex_encodings = encodings
+        graph_state[encoding_name] = encodings
         return graph
-
 
     def layout_settings(
         self,

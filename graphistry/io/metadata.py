@@ -28,6 +28,7 @@ from graphistry.io.contracts.graphistry_server.dataset import (
 )
 from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsDict
 from graphistry.validate import normalize_url_params
+from graphistry.plotter_fields import PlotterFieldRole, fields_for_binding_role
 
 if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
@@ -69,18 +70,9 @@ def serialize_node_bindings(g: 'Plottable') -> Dict[str, str]:
         # {'node': 'id', 'node_color': 'category', ...}
     """
     return serialize_bindings(g, [
-        ['_node', 'node'],
-        ['_point_color', 'node_color'],
-        ['_point_label', 'node_label'],
-        ['_point_opacity', 'node_opacity'],
-        ['_point_size', 'node_size'],
-        ['_point_title', 'node_title'],
-        ['_point_weight', 'node_weight'],
-        ['_point_icon', 'node_icon'],
-        ['_point_x', 'node_x'],
-        ['_point_y', 'node_y'],
-        ['_point_longitude', 'node_longitude'],
-        ['_point_latitude', 'node_latitude']
+        [name, field.wire_name]
+        for name, field in fields_for_binding_role(PlotterFieldRole.NODE_BINDING)
+        if field.wire_name is not None
     ])
 
 
@@ -101,17 +93,9 @@ def serialize_edge_bindings(g: 'Plottable') -> Dict[str, str]:
         # {'source': 'src', 'destination': 'dst', ...}
     """
     return serialize_bindings(g, [
-        ['_source', 'source'],
-        ['_destination', 'destination'],
-        ['_edge_color', 'edge_color'],
-        ['_edge_source_color', 'edge_source_color'],
-        ['_edge_destination_color', 'edge_destination_color'],
-        ['_edge_label', 'edge_label'],
-        ['_edge_opacity', 'edge_opacity'],
-        ['_edge_size', 'edge_size'],
-        ['_edge_title', 'edge_title'],
-        ['_edge_weight', 'edge_weight'],
-        ['_edge_icon', 'edge_icon']
+        [name, field.wire_name]
+        for name, field in fields_for_binding_role(PlotterFieldRole.EDGE_BINDING)
+        if field.wire_name is not None
     ])
 
 
