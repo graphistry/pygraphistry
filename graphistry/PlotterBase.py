@@ -234,6 +234,22 @@ def _warn_unused_nodes_edges_args(
     warnings.warn(msg, FutureWarning, stacklevel=3)
 
 
+
+
+def _clear_fields_for_role(
+    graph: object, role: PlotterFieldRole,  # hygiene-ok: object-annotation -- supports any registry plotter
+) -> None:
+    """Clear registered fields for a role, respecting any registered guard."""
+    state = vars(graph)  # hygiene-ok: dynamic-attr -- names come from the field registry
+    fields = tuple((name, field) for name, field in PLOTTER_FIELDS.items() if field.role is role)
+    guards = tuple((name, field) for name, field in fields if field.clear_guard)
+    if guards and not any(state.get(name) is not None for name, _ in guards):
+        return
+    for name, _ in fields:
+        if name in state:
+            state[name] = None
+
+
 class PlotterBase(Plottable):
     """Graph plotting class.
 
@@ -1930,11 +1946,7 @@ class PlotterBase(Plottable):
         if hasattr(res, 'search_index'):
             delattr(res, 'search_index')  # reset so that g.search will rebuild index
 
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
 
         return res
 
@@ -2052,11 +2064,7 @@ class PlotterBase(Plottable):
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }
 
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
 
         return res
 
@@ -2106,11 +2114,7 @@ class PlotterBase(Plottable):
         res._gfql_search_any_categorical_columns = {
             "nodes": frozenset(), "edges": frozenset(),
         }
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
         return res
 
 
@@ -4248,7 +4252,6 @@ class PlotterBase(Plottable):
             result['graph'] = self._reset_hypergraph_carryover(result['graph'])
         return result
 
-
     def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
         """Copy declared user fields and new topology onto a fresh plotter."""
         source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- only registry fields are carried
@@ -4261,7 +4264,7 @@ class PlotterBase(Plottable):
 
         graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh defaults reset unregistered fields
         for attribute, field in PLOTTER_FIELDS.items():
-            if field.role is not PlotterFieldRole.DERIVED and attribute in source_state:
+            if field.role not in (PlotterFieldRole.DERIVED, PlotterFieldRole.UPLOAD_IDENTITY) and attribute in source_state:
                 graph_state[attribute] = source_state[attribute]
 
         def frame_columns(entity: PlotterEntity) -> Set[object]:
@@ -4283,7 +4286,7 @@ class PlotterBase(Plottable):
 
         encoding_name, encoding_field = fields_for_role(PlotterFieldRole.ENCODINGS)[0]
         encodings = copy.deepcopy(graph_state[encoding_name])
-        for group, entity in encoding_field.nested_roles:
+        for group, entity in encoding_field.nested_entities:
             columns = node_columns if entity is PlotterEntity.NODE else edge_columns
             for mode in ("current", "default"):
                 encoding_values = encodings[group][mode]

@@ -493,6 +493,30 @@ def test_plotter_field_registry_covers_fresh_instances():
     assert not missing_fields, "registered fields absent from fresh instances: {}".format(missing_fields)
 
 
+def test_upload_identity_role_clears_only_registered_fields():
+    graph = graphistry.bind()
+    state = vars(graph)  # hygiene-ok: dynamic-attr -- seed registry fields for helper coverage
+    fields = [
+        name for name, spec in PLOTTER_FIELDS.items()
+        if spec.role is PlotterFieldRole.UPLOAD_IDENTITY
+    ]
+    assert fields
+    for name in fields:
+        state[name] = "stale"
+    graph._name = "retained"
+
+    plotter_base._clear_fields_for_role(graph, PlotterFieldRole.UPLOAD_IDENTITY)
+
+    assert all(state[name] is None for name in fields)
+    assert graph._name == "retained"
+
+    for name in fields:
+        state[name] = "guarded"
+    state["_dataset_id"] = None
+    plotter_base._clear_fields_for_role(graph, PlotterFieldRole.UPLOAD_IDENTITY)
+    assert all(state[name] == "guarded" for name in fields if name != "_dataset_id")
+
+
 def test_hypergraph_all_return_keeps_other_shapes():
     out = graphistry.bind().hypergraph(
         pd.DataFrame({"kind": ["a"]}), entity_types=["kind"], verbose=False, return_as="all"

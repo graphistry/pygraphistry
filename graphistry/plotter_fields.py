@@ -19,6 +19,7 @@ class PlotterFieldRole(Enum):
     TOPOLOGY = "topology"
     BINDING = "binding"
     ENCODINGS = "encodings"
+    UPLOAD_IDENTITY = "upload_identity"
     DERIVED = "derived"
 
 
@@ -35,7 +36,8 @@ class PlotterField:
     role: PlotterFieldRole
     wire_name: Optional[str] = None
     entity: Optional[PlotterEntity] = None
-    nested_roles: Tuple[Tuple[str, PlotterEntity], ...] = ()
+    nested_entities: Tuple[Tuple[str, PlotterEntity], ...] = ()
+    clear_guard: bool = False
 
 
 # Registry order preserves metadata binding serialization order.
@@ -99,7 +101,7 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_edge_icon": PlotterField(PlotterFieldRole.BINDING, "edge_icon", entity=PlotterEntity.EDGE),
     "_complex_encodings": PlotterField(
         PlotterFieldRole.ENCODINGS,
-        nested_roles=(
+        nested_entities=(
             ("node_encodings", PlotterEntity.NODE),
             ("edge_encodings", PlotterEntity.EDGE),
         ),
@@ -112,7 +114,7 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_cypher_entity_projection_kinds": PlotterField(PlotterFieldRole.DERIVED),
     "_cypher_entity_projection_meta": PlotterField(PlotterFieldRole.DERIVED),
     "_cypher_entity_projection_presence": PlotterField(PlotterFieldRole.DERIVED),
-    "_dataset_id": PlotterField(PlotterFieldRole.DERIVED),
+    "_dataset_id": PlotterField(PlotterFieldRole.UPLOAD_IDENTITY, clear_guard=True),
     "_dbscan_edges": PlotterField(PlotterFieldRole.DERIVED),
     "_dbscan_nodes": PlotterField(PlotterFieldRole.DERIVED),
     "_edge_embedding": PlotterField(PlotterFieldRole.DERIVED),
@@ -121,7 +123,7 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_edge_features_raw": PlotterField(PlotterFieldRole.DERIVED),
     "_edge_target": PlotterField(PlotterFieldRole.DERIVED),
     "_edge_target_raw": PlotterField(PlotterFieldRole.DERIVED),
-    "_edges_file_id": PlotterField(PlotterFieldRole.DERIVED),
+    "_edges_file_id": PlotterField(PlotterFieldRole.UPLOAD_IDENTITY),
     "_entity_to_index": PlotterField(PlotterFieldRole.DERIVED),
     "_gfql_search_any_categorical_columns": PlotterField(PlotterFieldRole.DERIVED),
     "_index_to_entity": PlotterField(PlotterFieldRole.DERIVED),
@@ -132,7 +134,7 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_node_target": PlotterField(PlotterFieldRole.DERIVED),
     "_node_target_encoder": PlotterField(PlotterFieldRole.DERIVED),
     "_node_target_raw": PlotterField(PlotterFieldRole.DERIVED),
-    "_nodes_file_id": PlotterField(PlotterFieldRole.DERIVED),
+    "_nodes_file_id": PlotterField(PlotterFieldRole.UPLOAD_IDENTITY),
     "_partition_offsets": PlotterField(PlotterFieldRole.DERIVED),
     "_relation": PlotterField(PlotterFieldRole.DERIVED),
     "_triplets": PlotterField(PlotterFieldRole.DERIVED),
@@ -141,7 +143,7 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_umap_fit_kwargs": PlotterField(PlotterFieldRole.DERIVED),
     "_umap_params": PlotterField(PlotterFieldRole.DERIVED),
     "_umap_transform_kwargs": PlotterField(PlotterFieldRole.DERIVED),
-    "_url": PlotterField(PlotterFieldRole.DERIVED),
+    "_url": PlotterField(PlotterFieldRole.UPLOAD_IDENTITY),
     "_weighted_adjacency_edges": PlotterField(PlotterFieldRole.DERIVED),
     "_weighted_adjacency_nodes": PlotterField(PlotterFieldRole.DERIVED),
     "_weighted_edges_df": PlotterField(PlotterFieldRole.DERIVED),
