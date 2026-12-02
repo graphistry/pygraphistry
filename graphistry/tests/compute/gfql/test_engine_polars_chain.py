@@ -529,21 +529,24 @@ def test_cpu_collect_site_policy_tracks_verified_polars_versions(monkeypatch):
                for row in lazy.CPU_COLLECT_SITE_POLICIES)
 
     monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
-    lazy.set_cpu_streaming(False)
-    for version, should_select in [((1, 44), False), ((2, 0), True), ((2, 1), True), (None, False)]:
-        monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
-        for site, engine in expected.items():
-            actual = lazy._cpu_collect_engine(site)
-            assert actual == (engine if should_select else None)
+    try:
+        lazy.set_cpu_streaming(False)
+        for version, should_select in [((1, 44), False), ((2, 0), True), ((2, 1), True), (None, False)]:
+            monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
+            for site, engine in expected.items():
+                actual = lazy._cpu_collect_engine(site)
+                assert actual == (engine if should_select else None)
 
-    lazy.set_cpu_streaming(True)
-    for site in expected:
-        assert lazy._cpu_collect_engine(site) == "streaming"
-        assert lazy._cpu_collect_engine(site, "auto") == "auto"
-    lazy.set_cpu_streaming(None)
-    monkeypatch.setenv("GFQL_POLARS_CPU_STREAMING", "1")
-    for site in expected:
-        assert lazy._cpu_collect_engine(site) == "streaming"
+        lazy.set_cpu_streaming(True)
+        for site in expected:
+            assert lazy._cpu_collect_engine(site) == "streaming"
+            assert lazy._cpu_collect_engine(site, "auto") == "auto"
+        lazy.set_cpu_streaming(None)
+        monkeypatch.setenv("GFQL_POLARS_CPU_STREAMING", "1")
+        for site in expected:
+            assert lazy._cpu_collect_engine(site) == "streaming"
+    finally:
+        lazy.set_cpu_streaming(None)
 
 
 def test_out_of_core_profile_overrides_site_policy_without_changing_resident(monkeypatch):
@@ -584,7 +587,7 @@ def test_out_of_core_profile_honors_matching_policy_row(monkeypatch):
 
     monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
     monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
-    lazy.set_cpu_streaming(False)
+    monkeypatch.setattr(lazy, "_cpu_streaming_override", False)
     resident_policies = lazy.CPU_COLLECT_SITE_POLICIES
     out_of_core_chain = lazy.CpuCollectSitePolicy(
         lazy.CollectProfile.OUT_OF_CORE,
