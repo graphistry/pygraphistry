@@ -36,6 +36,7 @@ Where to start
    about
    overview
    Betweenness Centrality Benchmark <benchmark_betweenness>
+   Speedup Case Study <benchmark_filter_pagerank>
 
 .. toctree::
    :maxdepth: 1

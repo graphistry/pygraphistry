@@ -58,7 +58,7 @@ PageRank implementation:
 The following calls show the procedure options used by the SciPy, GraphBLAS,
 and cuGraph rows:
 
-.. code-block:: cypher
+.. code-block:: text
 
    CALL graphistry.pagerank.write({backend: 'graphblas', directed: false, damping: 0.85, max_iter: 100, tol: 1e-6})
    CALL graphistry.pagerank.write({backend: 'scipy', directed: false, damping: 0.85, max_iter: 100, tol: 1e-6})
