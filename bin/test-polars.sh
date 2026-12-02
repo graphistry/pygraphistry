@@ -295,6 +295,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/test_scipy_polars_amplification.py
     # Plugin-NetworKit adds native Polars PageRank coverage.
     graphistry/tests/plugins/test_networkit.py
+    # Dispatch branch Polars-shape regression suites.
+    graphistry/tests/plugins/test_dispatch.py
+    graphistry/tests/plugins/test_dispatch_polars_shape_amplification.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

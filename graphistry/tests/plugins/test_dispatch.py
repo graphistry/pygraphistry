@@ -305,22 +305,46 @@ def test_dispatch_rejects_negative_weights_before_duplicate_aggregation(backend,
 
 def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
+    from types import ModuleType
 
     real_import = dispatch.importlib.import_module
     imported = []
+    scipy_stub = ModuleType("scipy")
 
     def import_with_broken_graphblas(module):
         imported.append(module)
         if module == "graphblas":
             raise ImportError("broken optional backend")
-        if module in {"scipy", "igraph"}:
+        if module == "scipy":
+            return scipy_stub
+        if module == "igraph":
             return real_import(module)
         raise ImportError("not installed")
 
     monkeypatch.setattr(dispatch.importlib, "import_module", import_with_broken_graphblas)
-    assert dispatch._available_backends() == ("scipy", "igraph")
+    available = dispatch._available_backends()
+    assert available == ("scipy", "igraph")
     assert "graphblas" in imported
-    assert dispatch._select_backend(Engine.PANDAS, "auto", dispatch._available_backends()) == "scipy"
+    assert "scipy" in imported
+    assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "scipy"
+
+
+def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monkeypatch):
+    import graphistry.plugins.dispatch as dispatch
+
+    real_import = dispatch.importlib.import_module
+
+    def import_without_graphblas_or_scipy(module):
+        if module in {"graphblas", "scipy"}:
+            raise ImportError(f"{module} intentionally unavailable in this test")
+        if module == "igraph":
+            return real_import(module)
+        raise ImportError("not installed")
+
+    monkeypatch.setattr(dispatch.importlib, "import_module", import_without_graphblas_or_scipy)
+    available = dispatch._available_backends()
+    assert available == ("igraph",)
+    assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "igraph"
 
 
 def test_cypher_pagerank_forwards_polars_gpu_engine_to_dispatch(monkeypatch):
@@ -374,6 +398,7 @@ def test_pagerank_gpu_engine_strict_mode_does_not_fall_back_to_cpu():
 def test_dispatch_boundary_parameter_matrix(monkeypatch):
     """Check real native-frame inputs and output contracts across 192 cases."""
     import importlib
+    import os
 
     import graphistry
     import graphistry.plugins.dispatch as dispatch
@@ -420,6 +445,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     actual_backend_by_engine = {}
     preparation_paths = []
     available_backends = set(dispatch._available_backends())
+    test_cudf_enabled = os.environ.get("TEST_CUDF") == "1"
 
     for cpu_backend in ("igraph", "scipy", "graphblas", "networkit"):
         plugin = importlib.import_module(f"graphistry.plugins.{cpu_backend}")
@@ -443,6 +469,9 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     monkeypatch.setattr(dispatch, "_select_backend", record_backend)
 
     for backend, engine, directed, with_weights, explicit_output in dimensions:
+        if not test_cudf_enabled and (backend == "cugraph" or engine in ("cudf", "polars-gpu")):
+            unavailable_count += 1
+            continue
         if backend != "auto" and backend not in available_backends:
             unavailable_count += 1
             continue
