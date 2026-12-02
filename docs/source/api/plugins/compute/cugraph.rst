@@ -24,6 +24,7 @@ collects node identifiers and unique edge endpoints on one GPU. The node set
 must fit on that GPU.
 
 .. automodule:: graphistry.plugins.cugraph
+   :no-index:
    :members:
    :undoc-members:
    :show-inheritance:
