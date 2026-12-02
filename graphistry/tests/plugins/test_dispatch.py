@@ -310,9 +310,9 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
     from types import ModuleType
 
-    real_import = dispatch.importlib.import_module
     imported = []
     scipy_stub = ModuleType("scipy")
+    igraph_stub = ModuleType("igraph")
 
     def import_with_broken_graphblas(module):
         imported.append(module)
@@ -321,7 +321,7 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
         if module == "scipy":
             return scipy_stub
         if module == "igraph":
-            return real_import(module)
+            return igraph_stub
         raise ImportError("not installed")
 
     monkeypatch.setattr(dispatch.importlib, "import_module", import_with_broken_graphblas)
@@ -334,14 +334,15 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
 
 def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
+    from types import ModuleType
 
-    real_import = dispatch.importlib.import_module
+    igraph_stub = ModuleType("igraph")
 
     def import_without_graphblas_or_scipy(module):
         if module in {"graphblas", "scipy"}:
             raise ImportError(f"{module} intentionally unavailable in this test")
         if module == "igraph":
-            return real_import(module)
+            return igraph_stub
         raise ImportError("not installed")
 
     monkeypatch.setattr(dispatch.importlib, "import_module", import_without_graphblas_or_scipy)
@@ -465,6 +466,40 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS, sorted(available_backends)
         )
 
+    if not available_backends:
+        no_backend_unavailable = 0
+        graph = graphistry.edges(
+            pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"], "weight": [2.0, 1.0]}),
+            "src", "dst",
+        ).materialize_nodes()
+        for _backend, engine, directed, with_weights, explicit_output in dimensions:
+            with pytest.raises(ImportError) as exc_info:
+                graph.compute_pagerank(
+                    backend="auto",
+                    engine=engine,
+                    directed=directed,
+                    out_col="score" if explicit_output else None,
+                    weights="weight" if with_weights else None,
+                )
+            message = str(exc_info.value)
+            if engine in ("cudf", "polars-gpu"):
+                assert "GPU PageRank requires cuGraph" in message
+                assert "install RAPIDS" in message
+            else:
+                assert "CPU PageRank requires" in message
+                assert "install at least one optional backend" in message
+                assert "pygraphistry[scipy]" in message
+            no_backend_unavailable += 1
+        assert computed_count == 0
+        unavailable_count = no_backend_unavailable
+        assert computed_count + unavailable_count == 192
+        assert unavailable_count == 192
+        print(
+            "dispatch matrix: 0/192 computed-and-compared; "
+            "192/192 expected-unavailable; 0 expected-error; reason=no backend installed"
+        )
+        return
+
     for cpu_backend in ("igraph", "scipy", "graphblas", "networkit"):
         plugin = importlib.import_module(f"graphistry.plugins.{cpu_backend}")
         original_prepare = plugin.prepare_dense_graph_input
@@ -536,7 +571,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         )
 
         value_column = output or "pagerank"
-        selected_backend = actual_backend_by_engine[(engine, backend)]
+        selected_backend = actual_backend_by_engine[(dispatch.resolve_engine(engine).value, backend)]
         expected_backend = original_select_backend(
             dispatch.resolve_engine(engine), backend, dispatch._available_backends()
         )
