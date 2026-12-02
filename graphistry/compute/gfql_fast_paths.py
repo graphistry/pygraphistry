@@ -812,11 +812,9 @@ def _connected_join_two_star_fused_polars(
     for _, prop in group_prop_refs:
         if prop not in nodes.columns:
             return None
-    lf_nodes = nodes.lazy()
-    lf_edges = edges.lazy()
-
+    # Branch-local scans avoid Polars 2.x CSE CACHE overhead (about 2x here).
     def _alias_nodes_lf(fds: List[Optional[dict]], r_alias: str) -> "pl.LazyFrame":
-        lf = lf_nodes
+        lf = nodes.lazy()
         for fd in fds:
             fe = filter_expr_by_dict_polars(nodes, fd)
             if fe is not None:
@@ -832,8 +830,8 @@ def _connected_join_two_star_fused_polars(
     second_leaf_ids_lf = second_leaf_lf.select(node_col).unique()
     fe1 = filter_expr_by_dict_polars(edges, first_edge_match)
     fe2 = filter_expr_by_dict_polars(edges, second_edge_match)
-    first_edges_lf = lf_edges.filter(fe1) if fe1 is not None else lf_edges
-    second_edges_lf = lf_edges.filter(fe2) if fe2 is not None else lf_edges
+    first_edges_lf = edges.lazy().filter(fe1) if fe1 is not None else edges.lazy()
+    second_edges_lf = edges.lazy().filter(fe2) if fe2 is not None else edges.lazy()
     # Left arm: no shared-domain semi-join -- subsumed by the final inner join on the shared key (pinned).
     left_arm_lf = first_edges_lf.join(first_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi")
     left_counts_lf = left_arm_lf.group_by(src_col).len("__left_count__").rename({src_col: shared_alias})
