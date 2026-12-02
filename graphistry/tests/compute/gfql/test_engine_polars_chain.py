@@ -592,6 +592,7 @@ def test_collect_choice_precedence_and_single_debug_log(monkeypatch, caplog):
         lazy.set_cpu_streaming(False)
         assert lazy._collect_engine(lazy.ExecutionTarget.GPU, site, None) is gpu_engine
         lazy._logged_collect_choices.clear()
+        caplog.clear()
         with caplog.at_level(logging.DEBUG, logger=lazy.__name__):
             lazy._log_collect_choice(site, None)
             lazy._log_collect_choice(site, None)
