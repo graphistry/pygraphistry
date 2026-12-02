@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Union, Tuple, cast, overload, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -49,6 +49,10 @@ from .util import (
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
+from graphistry.plotter_fields import (
+    PlotterEntity, PlotterFieldRole, PLOTTER_FIELDS, PLOTTER_CLIENT_FIELD,
+    PLOTTER_CLIENT_CONSTRUCTOR_KWARG, fields_for_role,
+)
 
 from .bolt_util import (
     bolt_graph_to_edges_dataframe,
@@ -94,7 +98,6 @@ _TEXT_MAPPING_ERROR = (
     "{method} supports raw column binding only; categorical_mapping/default_mapping would create "
     "label/title complex encodings that Graphistry upload rejects"
 )
-
 
 def _upload_otel_attrs(
     self: Plottable,
@@ -229,6 +232,22 @@ def _warn_unused_nodes_edges_args(
         msg += " To set bindings, use .bind(" + ", ".join(f"{k}=..." for k in bindings) + ")."
     msg += " These arguments are currently ignored; passing them is deprecated and will raise TypeError in a future release. See https://github.com/graphistry/pygraphistry/issues/2280."
     warnings.warn(msg, FutureWarning, stacklevel=3)
+
+
+
+
+def _clear_fields_for_role(
+    graph: object, role: PlotterFieldRole,  # hygiene-ok: object-annotation -- supports any registry plotter
+) -> None:
+    """Clear registered fields for a role, respecting any registered guard."""
+    state = vars(graph)  # hygiene-ok: dynamic-attr -- names come from the field registry
+    fields = tuple((name, field) for name, field in PLOTTER_FIELDS.items() if field.role is role)
+    guards = tuple((name, field) for name, field in fields if field.clear_guard)
+    if guards and not any(state.get(name) is not None for name, _ in guards):
+        return
+    for name, _ in fields:
+        if name in state:
+            state[name] = None
 
 
 class PlotterBase(Plottable):
@@ -1927,11 +1946,7 @@ class PlotterBase(Plottable):
         if hasattr(res, 'search_index'):
             delattr(res, 'search_index')  # reset so that g.search will rebuild index
 
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
 
         return res
 
@@ -2049,11 +2064,7 @@ class PlotterBase(Plottable):
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }
 
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
 
         return res
 
@@ -2103,11 +2114,7 @@ class PlotterBase(Plottable):
         res._gfql_search_any_categorical_columns = {
             "nodes": frozenset(), "edges": frozenset(),
         }
-        if res._dataset_id is not None:
-            res._dataset_id = None
-            res._url = None
-            res._nodes_file_id = None
-            res._edges_file_id = None
+        _clear_fields_for_role(res, PlotterFieldRole.UPLOAD_IDENTITY)
         return res
 
 
@@ -4233,13 +4240,63 @@ class PlotterBase(Plottable):
 
         """
         from . import hyper
-        return hyper.Hypergraph().hypergraph(
+        result = hyper.Hypergraph().hypergraph(
             self, raw_events,
             entity_types=entity_types, opts=opts, drop_na=drop_na, drop_edge_attrs=drop_edge_attrs,
             verbose=verbose, direct=direct,
             engine=engine, npartitions=npartitions, chunksize=chunksize,
             from_edges=from_edges, return_as=return_as)
+        if return_as == 'graph' and isinstance(result, PlotterBase):
+            return self._reset_hypergraph_carryover(result)
+        if return_as == 'all' and isinstance(result['graph'], PlotterBase):
+            result['graph'] = self._reset_hypergraph_carryover(result['graph'])
+        return result
 
+    def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
+        """Copy declared user fields and new topology onto a fresh plotter."""
+        source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- only registry fields are carried
+        if PLOTTER_CLIENT_FIELD in source_state:
+            graph = type(source_graph)(
+                **{PLOTTER_CLIENT_CONSTRUCTOR_KWARG: source_state[PLOTTER_CLIENT_FIELD]}
+            )
+        else:
+            graph = type(source_graph)()
+
+        graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh defaults reset unregistered fields
+        for attribute, field in PLOTTER_FIELDS.items():
+            if field.role not in (PlotterFieldRole.DERIVED, PlotterFieldRole.UPLOAD_IDENTITY) and attribute in source_state:
+                graph_state[attribute] = source_state[attribute]
+
+        def frame_columns(entity: PlotterEntity) -> Set[object]:
+            frame_name = next(
+                name for name, field in fields_for_role(PlotterFieldRole.FRAME)
+                if field.entity is entity
+            )
+            frame = graph_state.get(frame_name)
+            return set(frame.columns) if frame is not None else set()
+
+        node_columns = frame_columns(PlotterEntity.NODE)
+        edge_columns = frame_columns(PlotterEntity.EDGE)
+        for attribute, field in PLOTTER_FIELDS.items():
+            if field.role is PlotterFieldRole.BINDING and attribute in graph_state:
+                columns = node_columns if field.entity is PlotterEntity.NODE else edge_columns
+                value = graph_state[attribute]
+                if value is not None and value not in columns:
+                    graph_state[attribute] = None
+
+        encoding_name, encoding_field = fields_for_role(PlotterFieldRole.ENCODINGS)[0]
+        encodings = copy.deepcopy(graph_state[encoding_name])
+        for group, entity in encoding_field.nested_entities:
+            columns = node_columns if entity is PlotterEntity.NODE else edge_columns
+            for mode in ("current", "default"):
+                encoding_values = encodings[group][mode]
+                for key, encoding in list(encoding_values.items()):
+                    if isinstance(encoding, dict):
+                        encoded_attribute = encoding.get("attribute")
+                        if isinstance(encoded_attribute, str) and encoded_attribute not in columns:
+                            del encoding_values[key]
+        graph_state[encoding_name] = encodings
+        return graph
 
     def layout_settings(
         self,

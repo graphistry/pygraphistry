@@ -4,6 +4,8 @@ import datetime as dt, logging, pandas as pd, pyarrow as pa
 import pytest
 
 import graphistry, graphistry.plotter
+import graphistry.PlotterBase as plotter_base
+from graphistry.plotter_fields import PLOTTER_FIELDS, PlotterFieldRole
 from common import NoAuthTestCase
 
 logger = logging.getLogger(__name__)
@@ -363,3 +365,162 @@ class TestHypergraphPlain(NoAuthTestCase):
         edges_err = pa.Table.from_pandas(hg["graph"]._edges)
         assert len(hg["graph"]._edges) == 9
         assert len(edges_err) == 9
+
+
+@pytest.mark.parametrize("client_owned", [False, True])
+def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
+    owner = graphistry.client().bind() if client_owned else graphistry.bind()
+    old_nodes = pd.DataFrame({"id": [1], "stale_node": ["red"], "type": ["old"]})
+    old_edges = pd.DataFrame({"src": [1], "dst": [1], "stale_edge": ["red"], "edgeType": ["old"]})
+    graph = (
+        owner.bind(
+            source="src", destination="dst", node="id",
+            point_label="stale_label", point_color="stale_node", point_size="type",
+            edge_color="stale_edge", edge_size="edgeType",
+        )
+        .edges(old_edges)
+        .nodes(old_nodes)
+        .encode_point_color("stale_node")
+        .encode_point_size("type", categorical_mapping={"old": 2})
+        .encode_edge_color("stale_edge")
+        .encode_edge_size("edgeType", categorical_mapping={"old": 2})
+    )
+    graph._dataset_id = "old-dataset"
+    graph._url = "old-url"
+    graph._nodes_file_id = "old-node-file"
+    graph._edges_file_id = "old-edge-file"
+    graph._name = "same name"
+    graph._description = "same description"
+    graph._privacy = "same privacy"
+    graph._style = {"page": {"title": "same style"}}
+    graph._height = 840
+    graph._render = "url"
+    graph._url_params = {"play": 0, "custom": "keep"}
+    graph.search_index = object()
+
+    graph._gfql_schema = {"strict": True}
+    graph._bolt_driver = object()
+    graph._tigergraph = object()
+    graph._metric = "cosine"
+    graph._n_neighbors = 21
+    graph._min_dist = 0.25
+    graph._spread = 1.5
+    graph._n_components = 3
+    graph._local_connectivity = 2
+    graph._repulsion_strength = 2.0
+    graph._negative_sample_rate = 7
+    graph._suffix = "_custom"
+    graph._dbscan_engine = "sklearn"
+    graph._dbscan_params = {"eps": 0.3}
+    graph._use_feat = True
+    graph._kg_embed_dim = 32
+    fresh = type(graph)(pygraphistry=graph._pygraphistry)
+    keep_fields = {
+        name for name, field in PLOTTER_FIELDS.items()
+        if field.role is not PlotterFieldRole.DERIVED
+    }
+    for attribute in keep_fields:
+        assert hasattr(fresh, attribute), attribute
+    for attribute in vars(fresh):
+        if attribute not in keep_fields:
+            if attribute == "_gfql_search_any_categorical_columns":
+                setattr(graph, attribute, {"nodes": frozenset({"stale"}), "edges": frozenset({"stale"})})
+            else:
+                setattr(graph, attribute, object())
+    graph._collapse_node_col = "stale-collapse-node"
+    graph._collapse_src_col = "stale-collapse-source"
+    graph._collapse_dst_col = "stale-collapse-destination"
+    graph._partition_offsets = {"stale": {0: 1.0}}
+    graph.search_index = object()
+    original_nodes = graph._nodes
+    original_edges = graph._edges
+    original_session = graph.session
+    original_auth = graph._pygraphistry
+    original_url = graph._url
+    original_nodes_file_id = graph._nodes_file_id
+    events = pd.DataFrame({"kind": ["a"]})
+    out = graph.hypergraph(events, entity_types=["kind"], verbose=False)
+
+    assert out is not graph
+    assert graph._nodes is original_nodes and graph._edges is original_edges
+    assert graph._url is original_url and graph._nodes_file_id is original_nodes_file_id
+    assert out.session is original_session and out._pygraphistry is original_auth
+    assert out._name == "same name" and out._description == "same description"
+    assert out._privacy == "same privacy" and out._style == {"page": {"title": "same style"}}
+    assert out._height == 840 and out._render == "url"
+    assert out._url_params == {"play": 0, "custom": "keep"}
+    assert out._dataset_id is None
+    assert out._url is None and out._nodes_file_id is None and out._edges_file_id is None
+    assert out._point_label is None and out._point_color is None and out._point_size == "type"
+    assert out._edge_color is None and out._edge_size == "edgeType"
+    assert "search_index" not in vars(out) and "search_index" in vars(graph)
+    assert out._complex_encodings is not graph._complex_encodings
+    node_default = out._complex_encodings["node_encodings"]["default"]
+    edge_default = out._complex_encodings["edge_encodings"]["default"]
+    assert "pointColorEncoding" not in node_default
+    assert node_default["pointSizeEncoding"]["attribute"] == "type"
+    assert "edgeColorEncoding" not in edge_default
+    assert edge_default["edgeSizeEncoding"]["attribute"] == "edgeType"
+    assert out._gfql_schema == graph._gfql_schema
+    assert out._bolt_driver is graph._bolt_driver and out._tigergraph is graph._tigergraph
+    assert out._metric == "cosine" and out._n_neighbors == 21 and out._min_dist == 0.25
+    assert out._spread == 1.5 and out._n_components == 3 and out._suffix == "_custom"
+    assert out._local_connectivity == 2 and out._repulsion_strength == 2.0
+    assert out._negative_sample_rate == 7
+    assert out._dbscan_engine == "sklearn" and out._dbscan_params == {"eps": 0.3}
+    assert out._use_feat and out._kg_embed_dim == 32
+    assert out._collapse_node_col is None and out._collapse_src_col is None and out._collapse_dst_col is None
+    assert out._partition_offsets is None
+    fresh = type(out)(pygraphistry=out._pygraphistry)
+    missing = object()
+    for attribute in vars(graph):
+        if attribute in keep_fields:
+            continue
+        assert getattr(out, attribute, missing) == getattr(fresh, attribute, missing), attribute
+
+
+
+def test_plotter_field_registry_covers_fresh_instances():
+    from graphistry.PlotterBase import PlotterBase
+
+    fresh_graphs = (PlotterBase(), graphistry.bind())
+    observed_fields = set().union(*(set(vars(graph)) for graph in fresh_graphs))
+    registered_fields = set(PLOTTER_FIELDS)
+    unregistered_fields = sorted(observed_fields - registered_fields)
+    missing_fields = sorted(registered_fields - observed_fields)
+
+    assert not unregistered_fields, "unregistered plotter fields: {}".format(unregistered_fields)
+    assert not missing_fields, "registered fields absent from fresh instances: {}".format(missing_fields)
+
+
+def test_upload_identity_role_clears_only_registered_fields():
+    graph = graphistry.bind()
+    state = vars(graph)  # hygiene-ok: dynamic-attr -- seed registry fields for helper coverage
+    fields = [
+        name for name, spec in PLOTTER_FIELDS.items()
+        if spec.role is PlotterFieldRole.UPLOAD_IDENTITY
+    ]
+    assert fields
+    for name in fields:
+        state[name] = "stale"
+    graph._name = "retained"
+
+    plotter_base._clear_fields_for_role(graph, PlotterFieldRole.UPLOAD_IDENTITY)
+
+    assert all(state[name] is None for name in fields)
+    assert graph._name == "retained"
+
+    for name in fields:
+        state[name] = "guarded"
+    state["_dataset_id"] = None
+    plotter_base._clear_fields_for_role(graph, PlotterFieldRole.UPLOAD_IDENTITY)
+    assert all(state[name] == "guarded" for name in fields if name != "_dataset_id")
+
+
+def test_hypergraph_all_return_keeps_other_shapes():
+    out = graphistry.bind().hypergraph(
+        pd.DataFrame({"kind": ["a"]}), entity_types=["kind"], verbose=False, return_as="all"
+    )
+    assert set(out) == {"entities", "events", "edges", "nodes", "graph"}
+    assert isinstance(out["graph"]._nodes, pd.DataFrame)
+    assert len(out["nodes"]) == len(out["graph"]._nodes)

@@ -108,6 +108,28 @@ class TestGFQLHypergraph:
         assert len(result._nodes) > 0, "Hypergraph should have non-empty nodes"
         assert len(result._edges) > 0, "Hypergraph should have non-empty edges"
 
+    def test_hypergraph_top_level_call_resets_nonstandard_plotter(self):
+        """Reset graph state when GFQL invokes hypergraph on a custom PlotterBase."""
+        events_df = pd.DataFrame({
+            'user': ['alice', 'bob'],
+            'product': ['laptop', 'phone'],
+        })
+        graph = CGFull().nodes(events_df)
+        graph._node_features = pd.DataFrame({'stale': [1]})
+        graph._url = 'stale-url'
+
+        result = graph.gfql(call('hypergraph', {
+            'entity_types': ['user', 'product'],
+            'direct': True,
+            'engine': 'pandas',
+        }))
+
+        assert isinstance(result, CGFull)
+        assert result._node_features is None
+        assert result._url is None
+        assert graph._node_features is not None
+        assert graph._url == 'stale-url'
+
     def test_hypergraph_basic_with_let(self):
         """Test basic hypergraph call through GFQL using let/DAG approach."""
         # Create events data

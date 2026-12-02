@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Breaking
+
+- **`hypergraph()` no longer carries over state from the calling graph (#2470)**: the returned graph is built from a fresh plotter and keeps only the client/session, connector and display settings (name, description, style, privacy, URL params, height, render), UMAP/DBSCAN parameters, the GFQL schema, and bindings and encodings whose columns exist in the new frames. Everything else is reset, including upload IDs and URL, fitted feature/UMAP/DGL/embedding models, GFQL index state, collapse and partition-layout state, and any custom attribute set on the plotter. Migration: recompute models and rebind missing columns on the result of `hypergraph()`; the calling graph is unchanged.
+
 ### Performance
 
 - **GFQL CPU Polars two-star grouped-count performance** (#2472): branch-local scans for a two-star pattern with a grouped count avoid Polars 2.0.0 CSE CACHE overhead (about 2x on the measured two-star board queries). Validated on Polars 1.29.0, 1.44.2, and 2.0.0.
@@ -73,6 +77,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 ### Fixed
+- **Hypergraph replaces stale graph state**: when `g.hypergraph()` replaces both data frames, it clears upload IDs and models built from the previous graph. Encodings remain when their columns exist in the new frames, and UMAP settings are preserved.
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).
