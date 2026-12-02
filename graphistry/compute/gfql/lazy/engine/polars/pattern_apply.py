@@ -96,8 +96,8 @@ def rows_binding_ops_polars(
         # Normalize to EAGER: an eager.join(LazyFrame) raises and would silently
         # decline the whole wavefront-constrained case (wave-2 W2-3).
         if isinstance(start_nodes, pl.LazyFrame):
-            from graphistry.compute.gfql.lazy import collect_cpu as collect
-            sn = collect(start_nodes)
+            from graphistry.compute.gfql.lazy import collect_cpu
+            sn = collect_cpu(start_nodes)
         else:
             sn = start_nodes
         try:

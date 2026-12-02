@@ -29,10 +29,10 @@ def _check_running(limits: HopLimits, deadline: float) -> None:
 def _bounded_scan(
     plan: "pl.LazyFrame", rows: int, limit_name: str, limits: HopLimits, deadline: float,
 ) -> "pl.DataFrame":
-    from graphistry.compute.gfql.lazy import collect
+    from graphistry.compute.gfql.lazy import collect_cpu
 
     _check_running(limits, deadline)
-    result = collect(plan.limit(rows + 1), engine="streaming")
+    result = collect_cpu(plan.limit(rows + 1), engine="streaming")
     _check_running(limits, deadline)
     if result.height > rows:
         raise HopLimitError(f"Parquet hop exceeded {limit_name}")
