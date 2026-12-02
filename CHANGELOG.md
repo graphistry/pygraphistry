@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **Graphviz and Mermaid export of all-numeric frames**: `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
+
 ### Performance
 
 - **GFQL CPU Polars two-star grouped-count performance** (#2472): branch-local scans for a two-star pattern with a grouped count avoid Polars 2.0.0 CSE CACHE overhead (about 2x on the measured two-star board queries). Validated on Polars 1.29.0, 1.44.2, and 2.0.0.
