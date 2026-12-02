@@ -9595,6 +9595,47 @@ def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatc
     assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
 
 
+def test_compile_cypher_call_rejects_unsupported_graphblas_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.graphblas procedures are pagerank and triangles",
+    ):
+        _compile_query("CALL graphistry.graphblas.betweenness_centrality()")
+
+
+def test_compile_cypher_call_preserves_graphblas_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.graphblas.pagerank({directed: false, params: {max_iter: 25}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "params": {"max_iter": 25},
+    }
+
+
+def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_graphblas(name, *args, **kwargs):
+        if name == "graphblas" or name.startswith("graphblas."):
+            raise ImportError("python-graphblas is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_graphblas)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'python-graphblas' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.graphblas.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install python-graphblas or use graphistry.scipy.pagerank."
+    )
+
+
 @pytest.mark.parametrize(
     ("module_name", "query", "expected_rows", "expected_columns"),
     [

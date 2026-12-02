@@ -166,6 +166,18 @@ def test_scipy_registry_schema_helpers_cover_output_kinds():
         "distance": "float64",
     }
     assert scipy_output_column_types("unknown") == {}
+def test_schema_effect_for_graphblas_algorithm_declares_output_property():
+    effect = schema_effect_for_call(
+        "compute_graphblas", {"alg": "pagerank", "out_col": "rank"}
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"rank": ScalarType("float64")}
+    assert effect.confidence == "declared"
+
+
+def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
+    assert schema_effect_for_call("compute_graphblas", {}) is None
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
