@@ -27,6 +27,38 @@ def _assert_arrow_safe_range_index(restored: pd.DataFrame) -> None:
 
 test_cugraph = "TEST_CUGRAPH" in os.environ and os.environ["TEST_CUGRAPH"] == "1"
 
+
+@pytest.fixture(scope="module")
+def _dask_cugraph_client():
+    """Provide Dask-cuGraph resources for direct pytest and wrapped runs."""
+    pytest.importorskip("distributed")
+    pytest.importorskip("cugraph.dask.comms")
+    from distributed import Client, get_client
+    from cugraph.dask.comms import comms
+
+    try:
+        client = get_client()
+        owns_client = False
+    except ValueError:
+        client = Client(
+            processes=False,
+            n_workers=1,
+            threads_per_worker=2,
+            dashboard_address=None,
+        )
+        owns_client = True
+
+    owns_comms = not comms.is_initialized()
+    try:
+        if owns_comms:
+            comms.initialize()
+        yield client
+    finally:
+        if owns_comms:
+            comms.destroy()
+        if owns_client:
+            client.close()
+
 ####################
 
 @lru_cache(maxsize=1)
@@ -668,6 +700,7 @@ class Test_cugraph_compute(NoAuthTestCase):
             rtol=1e-5,
         )
 
+    @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_undirected_pagerank_aggregates_multiplicity(self):
         import cudf
         dask_cudf = pytest.importorskip("dask_cudf")
@@ -697,6 +730,7 @@ class Test_cugraph_compute(NoAuthTestCase):
             rtol=1e-5,
         )
 
+    @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_pagerank_preserves_isolated_nodes(self):
         import cudf
         import numpy as np
@@ -744,6 +778,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 rtol=1e-5,
             )
 
+    @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_weighted_pagerank_preserves_isolates_and_loop_parity(self):
         import cudf
         import numpy as np
@@ -819,6 +854,7 @@ class Test_cugraph_compute(NoAuthTestCase):
             },
         ]
 
+    @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self):
         import cugraph
         import cudf
@@ -878,6 +914,7 @@ class Test_cugraph_compute(NoAuthTestCase):
         simple_scores = simple_scores.set_index("vertex")["pagerank"].to_pandas().sort_index()
         assert not actual_scores.round(6).equals(simple_scores.round(6))
 
+    @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_directed_pagerank_aggregates_multiplicity(self):
         import cudf
         dask_cudf = pytest.importorskip("dask_cudf")
@@ -1577,6 +1614,17 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
             self.edge_attr = edge_attr
             self.store_transposed = store_transposed
             self.nodes = sorted(set(frame[source]) | set(frame[destination]))
+
+        def from_dask_cudf_edgelist(
+            self, frame, source, destination, edge_attr=None, store_transposed=False
+        ):
+            self.from_cudf_edgelist(
+                frame,
+                source,
+                destination,
+                edge_attr=edge_attr,
+                store_transposed=store_transposed,
+            )
 
         def add_nodes_from(self, values):
             self.nodes = list(values)
