@@ -350,7 +350,7 @@ def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypat
     assert "networkit" in imported
     with pytest.raises(
         ImportError,
-        match=r"install at least one optional backend, for example pygraphistry\[scipy\]",
+        match=r"install at least one optional backend, for example graphistry\[scipy\]",
     ):
         dispatch._select_backend(Engine.PANDAS, "auto", available)
 
@@ -518,7 +518,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             else:
                 assert "CPU PageRank requires" in message
                 assert "install at least one optional backend" in message
-                assert "pygraphistry[scipy]" in message
+                assert "graphistry[scipy]" in message
             no_backend_unavailable += 1
         assert computed_count == 0
         unavailable_count = no_backend_unavailable
