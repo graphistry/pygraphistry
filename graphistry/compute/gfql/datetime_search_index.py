@@ -56,7 +56,7 @@ def _array_module(s: SeriesT) -> ArrayNamespace:
         import cupy
         return cupy
     import numpy
-    return numpy
+    return numpy  # type: ignore[return-value, unused-ignore]
 
 
 def _values(s: SeriesT) -> ArrayLike:
@@ -182,7 +182,7 @@ def _module_of(array: ArrayLike) -> ArrayNamespace:
         import cupy
         return cupy
     import numpy
-    return numpy
+    return numpy  # type: ignore[return-value, unused-ignore]
 
 
 def _zone_codes(localized: SeriesT) -> Tuple[ArrayLike, List[str]]:
@@ -191,7 +191,7 @@ def _zone_codes(localized: SeriesT) -> Tuple[ArrayLike, List[str]]:
     import pandas as pd
 
     if len(localized) == 0:
-        return np.zeros(0, dtype=np.int8), []
+        return np.zeros(0, dtype=np.int8), []  # type: ignore[return-value, unused-ignore]
     offset = localized.dt.tz_localize(None).astype("int64") - localized.astype("int64")
     codes, uniques = pd.factorize(offset)
     labels = []
@@ -253,7 +253,7 @@ def _cache_key(s: SeriesT, tz: str) -> Optional[_CacheKey]:
             raw = np.ascontiguousarray(s.values.view("int64").get())
         else:
             raw = np.ascontiguousarray(s.to_numpy()).view(np.int64)
-        digest = hashlib.sha256(memoryview(raw)).digest()[:16]
+        digest = hashlib.sha256(raw.data).digest()[:16]
     except (TypeError, ValueError, AttributeError):
         return None
     # same bytes on host and device are the same instants but not the same arrays

@@ -4,6 +4,7 @@ Everything here is differential: the render in ``wysiwyg`` is the oracle, and th
 allowed to reach the same answer by another route, never a different one.
 """
 
+import hashlib
 import itertools
 import warnings
 
@@ -138,6 +139,19 @@ class TestCache:
         assert nanos.iloc[0].year != micros.iloc[0].year, (
             "same bytes, different unit, so they are different instants")
         assert index_for(nanos, "UTC") is not index_for(micros, "UTC")
+
+    @pytest.mark.parametrize("shape", ["three years of seconds", "some rows null"])
+    def test_the_digest_is_the_sha256_of_the_column_bytes(self, shape):
+        """Pins the digest to the column's int64 bytes.
+
+        How the buffer is handed to ``hashlib`` may change (``raw.data`` replaced
+        ``memoryview(raw)`` in #2162); what is hashed must not.
+        """
+        s = SHAPES[shape]
+        raw = np.ascontiguousarray(s.to_numpy()).view(np.int64)
+        key = dsi._cache_key(s, "UTC")
+        assert key is not None
+        assert key[0] == hashlib.sha256(raw.tobytes()).digest()[:16]
 
     def test_a_different_zone_does_not_hit(self):
         clear_cache()
