@@ -53,7 +53,7 @@ def _select_backend(engine: Engine, backend: str, available: Sequence[str]) -> s
             return candidate
     raise ImportError(
         "CPU PageRank requires graphblas, scipy, networkit, or igraph; "
-        "install at least one optional backend, for example pygraphistry[scipy]"
+        "install at least one optional backend, for example graphistry[scipy]"
     )
 
 
