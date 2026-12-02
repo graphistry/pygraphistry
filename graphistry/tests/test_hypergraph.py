@@ -478,6 +478,8 @@ def test_hypergraph_resets_only_returned_graph_topology_state(client_owned):
             continue
         assert getattr(out, attribute, missing) == getattr(fresh, attribute, missing), attribute
 
+
+
 def test_plotter_field_registry_covers_fresh_instances():
     from graphistry.PlotterBase import PlotterBase
 

@@ -1,4 +1,9 @@
-"""Declarative roles for instance fields on PlotterBase and Plotter."""
+"""Declarative roles for PlotterBase and Plotter instance fields.
+
+When adding an instance attribute, register it here with its lifecycle role and
+entity when applicable. Hypergraph reset carries registered non-derived fields;
+DERIVED fields reset to fresh defaults, and unregistered fields also reset.
+"""
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, Optional, Tuple
@@ -10,26 +15,32 @@ class PlotterFieldRole(Enum):
     DISPLAY_SETTING = "display_setting"
     QUERY_SETTING = "query_setting"
     ALGORITHM_PARAMETER = "algorithm_parameter"
+    FRAME = "frame"
     TOPOLOGY = "topology"
-    NODE_BINDING = "node_binding"
-    EDGE_BINDING = "edge_binding"
+    BINDING = "binding"
     ENCODINGS = "encodings"
     DERIVED = "derived"
 
+
+class PlotterEntity(Enum):
+    NODE = "node"
+    EDGE = "edge"
+
+
+PLOTTER_CLIENT_FIELD = "_pygraphistry"
+PLOTTER_CLIENT_CONSTRUCTOR_KWARG = "pygraphistry"
 
 @dataclass(frozen=True)
 class PlotterField:
     role: PlotterFieldRole
     wire_name: Optional[str] = None
-    constructor_kwarg: Optional[str] = None
-    nested_roles: Tuple[Tuple[str, PlotterFieldRole], ...] = ()
-    binding_role: Optional[PlotterFieldRole] = None
-    frame_role: Optional[PlotterFieldRole] = None
+    entity: Optional[PlotterEntity] = None
+    nested_roles: Tuple[Tuple[str, PlotterEntity], ...] = ()
 
 
 # Registry order preserves metadata binding serialization order.
 PLOTTER_FIELDS: Dict[str, PlotterField] = {
-    "_pygraphistry": PlotterField(PlotterFieldRole.CLIENT_SESSION, constructor_kwarg="pygraphistry"),
+    PLOTTER_CLIENT_FIELD: PlotterField(PlotterFieldRole.CLIENT_SESSION),
     "session": PlotterField(PlotterFieldRole.CLIENT_SESSION),
     "_bolt_driver": PlotterField(PlotterFieldRole.CONNECTOR),
     "_tigergraph": PlotterField(PlotterFieldRole.CONNECTOR),
@@ -54,43 +65,43 @@ PLOTTER_FIELDS: Dict[str, PlotterField] = {
     "_dbscan_params": PlotterField(PlotterFieldRole.ALGORITHM_PARAMETER),
     "_use_feat": PlotterField(PlotterFieldRole.ALGORITHM_PARAMETER),
     "_kg_embed_dim": PlotterField(PlotterFieldRole.ALGORITHM_PARAMETER),
-    "_nodes": PlotterField(PlotterFieldRole.TOPOLOGY, frame_role=PlotterFieldRole.NODE_BINDING),
-    "_edges": PlotterField(PlotterFieldRole.TOPOLOGY, frame_role=PlotterFieldRole.EDGE_BINDING),
+    "_nodes": PlotterField(PlotterFieldRole.FRAME, entity=PlotterEntity.NODE),
+    "_edges": PlotterField(PlotterFieldRole.FRAME, entity=PlotterEntity.EDGE),
     "_node": PlotterField(
-        PlotterFieldRole.TOPOLOGY, "node", binding_role=PlotterFieldRole.NODE_BINDING
+        PlotterFieldRole.TOPOLOGY, "node", entity=PlotterEntity.NODE
     ),
-    "_point_color": PlotterField(PlotterFieldRole.NODE_BINDING, "node_color"),
-    "_point_label": PlotterField(PlotterFieldRole.NODE_BINDING, "node_label"),
-    "_point_opacity": PlotterField(PlotterFieldRole.NODE_BINDING, "node_opacity"),
-    "_point_size": PlotterField(PlotterFieldRole.NODE_BINDING, "node_size"),
-    "_point_title": PlotterField(PlotterFieldRole.NODE_BINDING, "node_title"),
-    "_point_weight": PlotterField(PlotterFieldRole.NODE_BINDING, "node_weight"),
-    "_point_icon": PlotterField(PlotterFieldRole.NODE_BINDING, "node_icon"),
-    "_point_x": PlotterField(PlotterFieldRole.NODE_BINDING, "node_x"),
-    "_point_y": PlotterField(PlotterFieldRole.NODE_BINDING, "node_y"),
-    "_point_longitude": PlotterField(PlotterFieldRole.NODE_BINDING, "node_longitude"),
-    "_point_latitude": PlotterField(PlotterFieldRole.NODE_BINDING, "node_latitude"),
+    "_point_color": PlotterField(PlotterFieldRole.BINDING, "node_color", entity=PlotterEntity.NODE),
+    "_point_label": PlotterField(PlotterFieldRole.BINDING, "node_label", entity=PlotterEntity.NODE),
+    "_point_opacity": PlotterField(PlotterFieldRole.BINDING, "node_opacity", entity=PlotterEntity.NODE),
+    "_point_size": PlotterField(PlotterFieldRole.BINDING, "node_size", entity=PlotterEntity.NODE),
+    "_point_title": PlotterField(PlotterFieldRole.BINDING, "node_title", entity=PlotterEntity.NODE),
+    "_point_weight": PlotterField(PlotterFieldRole.BINDING, "node_weight", entity=PlotterEntity.NODE),
+    "_point_icon": PlotterField(PlotterFieldRole.BINDING, "node_icon", entity=PlotterEntity.NODE),
+    "_point_x": PlotterField(PlotterFieldRole.BINDING, "node_x", entity=PlotterEntity.NODE),
+    "_point_y": PlotterField(PlotterFieldRole.BINDING, "node_y", entity=PlotterEntity.NODE),
+    "_point_longitude": PlotterField(PlotterFieldRole.BINDING, "node_longitude", entity=PlotterEntity.NODE),
+    "_point_latitude": PlotterField(PlotterFieldRole.BINDING, "node_latitude", entity=PlotterEntity.NODE),
     "_source": PlotterField(
-        PlotterFieldRole.TOPOLOGY, "source", binding_role=PlotterFieldRole.EDGE_BINDING
+        PlotterFieldRole.TOPOLOGY, "source", entity=PlotterEntity.EDGE
     ),
     "_destination": PlotterField(
-        PlotterFieldRole.TOPOLOGY, "destination", binding_role=PlotterFieldRole.EDGE_BINDING
+        PlotterFieldRole.TOPOLOGY, "destination", entity=PlotterEntity.EDGE
     ),
-    "_edge": PlotterField(PlotterFieldRole.EDGE_BINDING),
-    "_edge_color": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_color"),
-    "_edge_source_color": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_source_color"),
-    "_edge_destination_color": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_destination_color"),
-    "_edge_label": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_label"),
-    "_edge_opacity": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_opacity"),
-    "_edge_size": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_size"),
-    "_edge_title": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_title"),
-    "_edge_weight": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_weight"),
-    "_edge_icon": PlotterField(PlotterFieldRole.EDGE_BINDING, "edge_icon"),
+    "_edge": PlotterField(PlotterFieldRole.BINDING, entity=PlotterEntity.EDGE),
+    "_edge_color": PlotterField(PlotterFieldRole.BINDING, "edge_color", entity=PlotterEntity.EDGE),
+    "_edge_source_color": PlotterField(PlotterFieldRole.BINDING, "edge_source_color", entity=PlotterEntity.EDGE),
+    "_edge_destination_color": PlotterField(PlotterFieldRole.BINDING, "edge_destination_color", entity=PlotterEntity.EDGE),
+    "_edge_label": PlotterField(PlotterFieldRole.BINDING, "edge_label", entity=PlotterEntity.EDGE),
+    "_edge_opacity": PlotterField(PlotterFieldRole.BINDING, "edge_opacity", entity=PlotterEntity.EDGE),
+    "_edge_size": PlotterField(PlotterFieldRole.BINDING, "edge_size", entity=PlotterEntity.EDGE),
+    "_edge_title": PlotterField(PlotterFieldRole.BINDING, "edge_title", entity=PlotterEntity.EDGE),
+    "_edge_weight": PlotterField(PlotterFieldRole.BINDING, "edge_weight", entity=PlotterEntity.EDGE),
+    "_edge_icon": PlotterField(PlotterFieldRole.BINDING, "edge_icon", entity=PlotterEntity.EDGE),
     "_complex_encodings": PlotterField(
         PlotterFieldRole.ENCODINGS,
         nested_roles=(
-            ("node_encodings", PlotterFieldRole.NODE_BINDING),
-            ("edge_encodings", PlotterFieldRole.EDGE_BINDING),
+            ("node_encodings", PlotterEntity.NODE),
+            ("edge_encodings", PlotterEntity.EDGE),
         ),
     ),
     "DGL_graph": PlotterField(PlotterFieldRole.DERIVED),
@@ -161,12 +172,10 @@ def fields_for_role(role: PlotterFieldRole) -> Tuple[Tuple[str, PlotterField], .
     return tuple((name, spec) for name, spec in PLOTTER_FIELDS.items() if spec.role is role)
 
 
-def fields_for_binding_role(
-    role: PlotterFieldRole,
-) -> Tuple[Tuple[str, PlotterField], ...]:
-    """Return fields represented in a node or edge binding table."""
+def fields_for_wire_entity(entity: PlotterEntity) -> Tuple[Tuple[str, PlotterField], ...]:
+    """Return wire-serialized bindings for an entity, preserving registry order."""
     return tuple(
         (name, spec)
         for name, spec in PLOTTER_FIELDS.items()
-        if spec.role is role or spec.binding_role is role
+        if spec.entity is entity and spec.wire_name is not None
     )

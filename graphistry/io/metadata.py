@@ -28,7 +28,7 @@ from graphistry.io.contracts.graphistry_server.dataset import (
 )
 from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsDict
 from graphistry.validate import normalize_url_params
-from graphistry.plotter_fields import PlotterFieldRole, fields_for_binding_role
+from graphistry.plotter_fields import PlotterEntity, fields_for_wire_entity
 
 if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
@@ -71,7 +71,7 @@ def serialize_node_bindings(g: 'Plottable') -> Dict[str, str]:
     """
     return serialize_bindings(g, [
         [name, field.wire_name]
-        for name, field in fields_for_binding_role(PlotterFieldRole.NODE_BINDING)
+        for name, field in fields_for_wire_entity(PlotterEntity.NODE)
         if field.wire_name is not None
     ])
 
@@ -94,7 +94,7 @@ def serialize_edge_bindings(g: 'Plottable') -> Dict[str, str]:
     """
     return serialize_bindings(g, [
         [name, field.wire_name]
-        for name, field in fields_for_binding_role(PlotterFieldRole.EDGE_BINDING)
+        for name, field in fields_for_wire_entity(PlotterEntity.EDGE)
         if field.wire_name is not None
     ])
 

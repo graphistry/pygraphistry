@@ -49,7 +49,10 @@ from .util import (
     cache_coercion, cache_coercion_helper, WeakValueWrapper
 )
 from graphistry.otel import otel_traced, otel_detail_enabled
-from graphistry.plotter_fields import PlotterFieldRole, PLOTTER_FIELDS, fields_for_role
+from graphistry.plotter_fields import (
+    PlotterEntity, PlotterFieldRole, PLOTTER_FIELDS, PLOTTER_CLIENT_FIELD,
+    PLOTTER_CLIENT_CONSTRUCTOR_KWARG, fields_for_role,
+)
 
 from .bolt_util import (
     bolt_graph_to_edges_dataframe,
@@ -4249,48 +4252,39 @@ class PlotterBase(Plottable):
     def _reset_hypergraph_carryover(self, source_graph: "PlotterBase") -> "PlotterBase":
         """Copy declared user fields and new topology onto a fresh plotter."""
         source_state = vars(source_graph)  # hygiene-ok: dynamic-attr -- only registry fields are carried
-        client = next(
-            ((name, spec) for name, spec in PLOTTER_FIELDS.items()
-             if spec.constructor_kwarg is not None and name in source_state),
-            None,
-        )
-        if client is None:
-            graph = type(source_graph)()
+        if PLOTTER_CLIENT_FIELD in source_state:
+            graph = type(source_graph)(
+                **{PLOTTER_CLIENT_CONSTRUCTOR_KWARG: source_state[PLOTTER_CLIENT_FIELD]}
+            )
         else:
-            name, spec = client
-            constructor_kwarg = spec.constructor_kwarg
-            assert constructor_kwarg is not None
-            graph = type(source_graph)(**{constructor_kwarg: source_state[name]})
+            graph = type(source_graph)()
 
         graph_state = vars(graph)  # hygiene-ok: dynamic-attr -- fresh defaults reset unregistered fields
         for attribute, field in PLOTTER_FIELDS.items():
             if field.role is not PlotterFieldRole.DERIVED and attribute in source_state:
                 graph_state[attribute] = source_state[attribute]
 
-        def frame_columns(role: PlotterFieldRole) -> Set[object]:
+        def frame_columns(entity: PlotterEntity) -> Set[object]:
             frame_name = next(
-                name for name, field in PLOTTER_FIELDS.items()
-                if field.role is PlotterFieldRole.TOPOLOGY and field.frame_role is role
+                name for name, field in fields_for_role(PlotterFieldRole.FRAME)
+                if field.entity is entity
             )
             frame = graph_state.get(frame_name)
             return set(frame.columns) if frame is not None else set()
 
-        node_columns = frame_columns(PlotterFieldRole.NODE_BINDING)
-        edge_columns = frame_columns(PlotterFieldRole.EDGE_BINDING)
-        for role, columns in (
-            (PlotterFieldRole.NODE_BINDING, node_columns),
-            (PlotterFieldRole.EDGE_BINDING, edge_columns),
-        ):
-            for attribute, field in PLOTTER_FIELDS.items():
-                if field.role is role and attribute in graph_state:
-                    value = graph_state[attribute]
-                    if value is not None and value not in columns:
-                        graph_state[attribute] = None
+        node_columns = frame_columns(PlotterEntity.NODE)
+        edge_columns = frame_columns(PlotterEntity.EDGE)
+        for attribute, field in PLOTTER_FIELDS.items():
+            if field.role is PlotterFieldRole.BINDING and attribute in graph_state:
+                columns = node_columns if field.entity is PlotterEntity.NODE else edge_columns
+                value = graph_state[attribute]
+                if value is not None and value not in columns:
+                    graph_state[attribute] = None
 
         encoding_name, encoding_field = fields_for_role(PlotterFieldRole.ENCODINGS)[0]
         encodings = copy.deepcopy(graph_state[encoding_name])
-        for group, role in encoding_field.nested_roles:
-            columns = node_columns if role is PlotterFieldRole.NODE_BINDING else edge_columns
+        for group, entity in encoding_field.nested_roles:
+            columns = node_columns if entity is PlotterEntity.NODE else edge_columns
             for mode in ("current", "default"):
                 encoding_values = encodings[group][mode]
                 for key, encoding in list(encoding_values.items()):
