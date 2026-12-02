@@ -449,6 +449,8 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     actual_backend_by_engine = {}
     preparation_paths = []
     available_backends = set(dispatch._available_backends())
+    if cudf is None:
+        available_backends.discard("cugraph")
     test_cudf_enabled = os.environ.get("TEST_CUDF") == "1"
     unavailable_by_backend = {}
 
@@ -516,15 +518,12 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
 
     def record_backend(engine, backend, available):
         selected = original_select_backend(engine, backend, available)
-        actual_backend_by_engine[(engine.value, backend)] = selected
+        actual_backend_by_engine[(engine, backend)] = selected
         return selected
 
     monkeypatch.setattr(dispatch, "_select_backend", record_backend)
 
     for backend, engine, directed, with_weights, explicit_output in dimensions:
-        if not test_cudf_enabled and (backend == "cugraph" or engine in ("cudf", "polars-gpu")):
-            unavailable_count += 1
-            continue
         if backend != "auto" and backend not in available_backends:
             if test_cudf_enabled:
                 assert backend in GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS, (
@@ -571,7 +570,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         )
 
         value_column = output or "pagerank"
-        selected_backend = actual_backend_by_engine[(dispatch.resolve_engine(engine).value, backend)]
+        selected_backend = actual_backend_by_engine[(dispatch.resolve_engine(engine), backend)]
         expected_backend = original_select_backend(
             dispatch.resolve_engine(engine), backend, dispatch._available_backends()
         )
