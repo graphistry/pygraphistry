@@ -450,7 +450,8 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     preparation_paths = []
 
     def engine_key(engine):
-        return engine.value if isinstance(engine, Engine) else engine
+        value = engine.value if isinstance(engine, Engine) else engine
+        return Engine.CUDF.value if value == Engine.POLARS_GPU.value else value
 
     available_backends = set(dispatch._available_backends())
     if cudf is None:
