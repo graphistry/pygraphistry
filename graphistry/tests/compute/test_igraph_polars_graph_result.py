@@ -60,6 +60,28 @@ def test_compute_igraph_graph_result_preserves_edge_id(engine):
     assert len(result._edges) == 2
 
 
+@pytest.mark.parametrize("ids", [[0, 1, 2, 3, 4], ["a", "b", "c", "d", "e"]], ids=["int64", "string"])
+def test_gomory_hu_polars_all_null_carried_weight_keeps_input_dtype(ids):
+    pl = pytest.importorskip("polars")
+    pytest.importorskip("igraph")
+    edge_rows = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 2), (2, 4)]
+    edges = pl.DataFrame(
+        {
+            "src": [ids[src] for src, _ in edge_rows],
+            "dst": [ids[dst] for _, dst in edge_rows],
+            "weight": pl.Series("weight", [1.0, 2.0, 1.5, 3.0, 0.5, 2.5], dtype=pl.Float64),
+        }
+    )
+    nodes = pl.DataFrame({"id": ids})
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").compute_igraph(
+        "gomory_hu_tree", directed=False
+    )
+
+    assert result._edges.schema["weight"] == pl.Float64
+    assert result._edges["weight"].null_count() == len(result._edges)
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("ids", [[0, 1, 2], ["a", "b", "c"]], ids=["int64", "string"])
 def test_from_igraph_load_edges_without_nodes_compares_polars_dtype(engine, ids):
