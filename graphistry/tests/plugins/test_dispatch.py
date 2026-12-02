@@ -595,7 +595,8 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             assert len(preparation_paths) == path_count_before + 1
             called_backend, input_frame_module, pair_array_module = preparation_paths[-1]
             assert called_backend == selected_backend
-            assert input_frame_module == type(input_frame).__module__.split(".")[0]
+            expected_backend_input_module = "cudf" if engine == "polars-gpu" else type(input_frame).__module__.split(".")[0]
+            assert input_frame_module == expected_backend_input_module
             assert pair_array_module == "numpy"
         else:
             assert selected_backend == "cugraph"
