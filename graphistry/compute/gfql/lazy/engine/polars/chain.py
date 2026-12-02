@@ -1118,7 +1118,9 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         if seeded is not None:
             return seeded
     if plain_shape is not None:
-        return _plain_single_hop_polars(self, ops)
+        direct = _plain_single_hop_polars(self, ops)
+        if direct is not None:
+            return direct
 
     if start_nodes is not None:
         from graphistry.Engine import Engine, df_to_engine
