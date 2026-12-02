@@ -77,6 +77,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 ### Fixed
+- **`plot(memoize=False)` applies to file uploads**: when a plot uploads its nodes and edges as files, `memoize=False` now also skips reuse of previously uploaded files instead of only skipping the local conversion cache.
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).
