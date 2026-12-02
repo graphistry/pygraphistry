@@ -12,7 +12,19 @@ from graphistry.plugins._cpu_graph_substrate import (
     simple_undirected_pairs,
     to_coo,
     to_csr,
+    validate_pagerank_weights,
 )
+
+
+def test_validate_pagerank_weights_accepts_missing_and_valid_weights():
+    assert validate_pagerank_weights(None) is None
+    assert validate_pagerank_weights(np.asarray([0.0, 1.5])) is None
+
+
+@pytest.mark.parametrize("weights", [[-1.0], [np.nan], [np.inf], [-np.inf]])
+def test_validate_pagerank_weights_rejects_negative_or_non_finite_values(weights):
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        validate_pagerank_weights(np.asarray(weights))
 
 
 def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():

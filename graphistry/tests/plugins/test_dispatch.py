@@ -141,6 +141,41 @@ def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
     assert written._edges is not None and len(written._edges) == 3
 
 
+def test_cypher_pagerank_dispatch_routes_to_selected_backend_and_aligns_results(monkeypatch):
+    import graphistry
+    import graphistry.plugins.dispatch as dispatch
+
+    calls = []
+
+    def compute_scipy(self, alg, *, out_col=None, directed=True, params=None):
+        calls.append((alg, out_col, directed, params))
+        assert self._nodes is not None
+        return self.nodes(
+            self._nodes.assign(**{out_col or alg: [0.75, 0.25]}), self._node
+        )
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
+    graph = graphistry.edges(
+        pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]}), "src", "dst"
+    ).materialize_nodes()
+    monkeypatch.setattr(type(graph), "compute_scipy", compute_scipy)
+
+    rows = graph.gfql(
+        "CALL graphistry.pagerank({backend: 'scipy', out_col: 'rank', directed: false, "
+        "damping: 0.9, max_iter: 17, tol: 0.0001}) "
+        "YIELD nodeId, rank RETURN nodeId, rank ORDER BY nodeId"
+    )
+
+    assert rows._nodes is not None
+    assert rows._nodes.to_dict(orient="records") == [
+        {"nodeId": "a", "rank": 0.75},
+        {"nodeId": "b", "rank": 0.25},
+    ]
+    assert calls == [
+        ("pagerank", "rank", False, {"damping": 0.9, "tol": 0.0001, "max_iter": 17})
+    ]
+
+
 def test_compute_pagerank_uses_igraph_supported_parameters():
     pytest.importorskip("igraph")
 
