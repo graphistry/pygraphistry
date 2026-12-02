@@ -51,7 +51,10 @@ def _select_backend(engine: Engine, backend: str, available: Sequence[str]) -> s
     for candidate in CPU_BACKEND_ORDER:
         if candidate in available:
             return candidate
-    raise ImportError("CPU PageRank requires graphblas, scipy, networkit, or igraph")
+    raise ImportError(
+        "CPU PageRank requires graphblas, scipy, networkit, or igraph; "
+        "install at least one optional backend, for example pygraphistry[scipy]"
+    )
 
 
 def compute_pagerank(
