@@ -1,4 +1,7 @@
 import logging
+import sys
+import types
+
 import pandas as pd
 import pytest
 
@@ -205,3 +208,27 @@ def test_plot_static_mermaid_keeps_int_ids_next_to_float_columns(numeric_g: Plot
     assert '    1 --> 2' in mermaid.splitlines()
     assert '    2 --> 3' in mermaid.splitlines()
     assert '1.0 -->' not in mermaid
+
+
+class _RecordingAGraph:
+    """Stand-in for ``pygraphviz.AGraph`` that keys nodes and edges by ``str()``."""
+
+    def __init__(self, directed: bool = False, strict: bool = True) -> None:
+        self.node_names: list = []
+        self.edge_names: list = []
+
+    def add_node(self, n, **attrs) -> None:
+        if str(n) not in self.node_names:
+            self.node_names.append(str(n))
+
+    def add_edge(self, u, v, **attrs) -> None:
+        self.add_node(u)
+        self.add_node(v)
+        self.edge_names.append((str(u), str(v)))
+
+
+def test_g_to_pgv_keeps_int_ids_next_to_float_columns_without_pygraphviz(numeric_g: Plottable, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, 'pygraphviz', types.SimpleNamespace(AGraph=_RecordingAGraph))
+    ag = g_to_pgv(numeric_g)
+    assert ag.node_names == ['1', '2', '3']
+    assert ag.edge_names == [('1', '2'), ('2', '3')]
