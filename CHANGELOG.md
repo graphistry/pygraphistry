@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GEXF export of all-numeric frames**: `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.
+
 ### Performance
 
 - **GFQL CPU Polars two-star grouped-count performance** (#2472): branch-local scans for a two-star pattern with a grouped count avoid Polars 2.0.0 CSE CACHE overhead (about 2x on the measured two-star board queries). Validated on Polars 1.29.0, 1.44.2, and 2.0.0.

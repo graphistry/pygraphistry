@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Hashable, Iterable, List, Mapping, Optional, Tuple, Union
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -87,7 +87,7 @@ def _write_attr_defs(graph_elem: ET.Element, gexf_ns: str, class_name: str, df: 
     for col, (attr_id, attr_type) in attr_defs.items():
         ET.SubElement(attrs_elem, f"{{{gexf_ns}}}attribute", attrib={"id": attr_id, "title": col, "type": attr_type})
     return attr_defs
-def _write_attvalues(elem: ET.Element, gexf_ns: str, row: pd.Series, attr_defs: AttrExportDef) -> None:
+def _write_attvalues(elem: ET.Element, gexf_ns: str, row: Mapping[Hashable, object], attr_defs: AttrExportDef) -> None:
     if not attr_defs:
         return
     attvalues = [(attr_id, value) for col, (attr_id, attr_type) in attr_defs.items() if (value := _format_attr_value(row.get(col), attr_type)) is not None]
@@ -99,7 +99,7 @@ def _write_attvalues(elem: ET.Element, gexf_ns: str, row: pd.Series, attr_defs: 
 def _write_viz(
     elem: ET.Element,
     viz_ns: str,
-    row: pd.Series,
+    row: Mapping[Hashable, object],
     *,
     color_col: Optional[str],
     opacity_col: Optional[str],
@@ -245,7 +245,7 @@ def to_gexf(
     edge_attr_defs = _write_attr_defs(graph_elem, gexf_ns, "edge", edges_df, edge_attr_cols)
 
     nodes_elem = ET.SubElement(graph_elem, f"{{{gexf_ns}}}nodes")
-    for _, row in nodes_df.iterrows():
+    for row in nodes_df.to_dict("records"):
         node_attrib = {"id": str(row[node_col])}
         if node_label_col is not None:
             label_val = row.get(node_label_col)
@@ -269,7 +269,7 @@ def to_gexf(
         _write_attvalues(node_elem, gexf_ns, row, node_attr_defs)
 
     edges_elem = ET.SubElement(graph_elem, f"{{{gexf_ns}}}edges")
-    for idx, row in edges_df.iterrows():
+    for idx, row in zip(edges_df.index, edges_df.to_dict("records")):
         edge_id = row.get(edge_id_col) if edge_id_col is not None else idx
         edge_attrib = {"id": str(edge_id), "source": str(row[g._source]), "target": str(row[g._destination])}
         if edge_label_col is not None:
