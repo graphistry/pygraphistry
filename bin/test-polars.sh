@@ -283,6 +283,12 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    # These modules were added by WS1a and are otherwise collection-skipped when Polars
+    # is absent from the core lane.
+    graphistry/tests/compute/test_igraph_polars_amplification.py
+    graphistry/tests/compute/test_igraph_polars_cypher_amplification.py
+    graphistry/tests/compute/test_igraph_polars_graph_result.py
+    graphistry/tests/layout/test_igraph_polars_layout_amplification.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out
