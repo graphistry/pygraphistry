@@ -332,6 +332,29 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
     assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "scipy"
 
 
+def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypatch):
+    import graphistry.plugins.dispatch as dispatch
+
+    imported = []
+
+    def import_with_broken_networkit(module):
+        imported.append(module)
+        if module == "networkit":
+            raise ImportError("libnetworkit.so is unavailable")
+        raise ImportError("optional backend is not installed")
+
+    monkeypatch.setattr(dispatch.importlib, "import_module", import_with_broken_networkit)
+    available = dispatch._available_backends()
+
+    assert available == ()
+    assert "networkit" in imported
+    with pytest.raises(
+        ImportError,
+        match=r"install at least one optional backend, for example pygraphistry\[scipy\]",
+    ):
+        dispatch._select_backend(Engine.PANDAS, "auto", available)
+
+
 def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
     from types import ModuleType
