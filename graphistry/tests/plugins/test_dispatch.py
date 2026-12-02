@@ -582,9 +582,10 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         assert selected_backend == expected_backend
         output_root_module = type(actual._nodes).__module__.split(".")[0]
         edge_output_module = type(actual._edges).__module__.split(".")[0]
+        input_frame_module = type(input_frame).__module__.split(".")[0]
         expected_output_module = (
-            "polars" if engine == "polars-gpu" else "cudf"
-        ) if selected_backend == "cugraph" else type(input_frame).__module__.split(".")[0]
+            input_frame_module if input_frame_module == "polars" else "cudf"
+        ) if selected_backend == "cugraph" else input_frame_module
         assert output_root_module == expected_output_module, (
             backend, engine, selected_backend, output_root_module, expected_output_module
         )
