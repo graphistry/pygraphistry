@@ -503,7 +503,7 @@ class TestGEXF(NoAuthTestCase):
 
     def test_to_gexf_keeps_integer_values_next_to_float_columns(self):
         nodes = pd.DataFrame({"id": [1, 2, 3], "count": [7, 8, 9], "score": [0.5, 1.5, 2.5]})
-        edges = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [0.1, 0.2]})
+        edges = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [0.1, 0.2], "k": [4, 5]})
         g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
 
         root = ET.fromstring(g.to_gexf(version="1.2draft"))
@@ -516,3 +516,34 @@ class TestGEXF(NoAuthTestCase):
             for v in n.iterfind(".//g:attvalue[@for='0']", ns)
         ]
         assert count_values == ["7", "8", "9"]
+        k_values = [
+            v.get("value")
+            for e in root.iterfind(".//g:edge", ns)
+            for v in e.iterfind(".//g:attvalue[@for='1']", ns)
+        ]
+        assert k_values == ["4", "5"]
+
+    def test_to_gexf_keeps_integer_values_next_to_missing_values(self):
+        nodes = pd.DataFrame(
+            {
+                "id": [1, 2, 3],
+                "count": [7, 8, 9],
+                "score": [0.5, float("nan"), 2.5],
+                "rank": pd.array([1, None, 3], dtype="Int64"),
+            }
+        )
+        edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+        g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+        root = ET.fromstring(g.to_gexf(version="1.2draft"))
+        ns = {"g": "http://www.gexf.net/1.2draft"}
+        assert [n.get("id") for n in root.iterfind(".//g:node", ns)] == ["1", "2", "3"]
+        node_values = [
+            {v.get("for"): v.get("value") for v in n.iterfind(".//g:attvalue", ns)}
+            for n in root.iterfind(".//g:node", ns)
+        ]
+        assert node_values == [
+            {"0": "7", "1": "0.5", "2": "1"},
+            {"0": "8"},
+            {"0": "9", "1": "2.5", "2": "3"},
+        ]
