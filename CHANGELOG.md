@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Breaking
+
+- **`hypergraph()` no longer carries over state from the calling graph (#2470)**: the returned graph is built from a fresh plotter and keeps only the client/session, connector and display settings (name, description, style, privacy, URL params, height, render), UMAP/DBSCAN parameters, the GFQL schema, and bindings and encodings whose columns exist in the new frames. Everything else is reset, including upload IDs and URL, fitted feature/UMAP/DGL/embedding models, GFQL index state, collapse and partition-layout state, and any custom attribute set on the plotter. Migration: recompute models and rebind missing columns on the result of `hypergraph()`; the calling graph is unchanged.
+
 ### Added
 
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
