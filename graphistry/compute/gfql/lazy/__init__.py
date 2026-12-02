@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import contextvars
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from typing_extensions import Literal
 
 if TYPE_CHECKING:
@@ -68,6 +68,32 @@ _gpu_executor_override: "Optional[GpuExecutor]" = None
 #: Valid cudf-polars GPU collect executors (public; see :func:`set_gpu_executor`).
 GPU_EXECUTORS = ("in-memory", "streaming")
 GpuExecutor = Literal["in-memory", "streaming"]
+CpuCollectEngine = Literal["in-memory", "streaming"]
+PolarsCollectEngine = Literal["auto", "in-memory", "streaming", "gpu"]
+
+
+class CpuCollectSite(Enum):
+    """Measured GFQL CPU collect-site categories used by the central engine policy."""
+
+    DEFAULT = "default"
+    CHAIN = "chain"
+    VARIABLE_LENGTH = "variable-length"
+    ROW_FINISH = "row-finish"
+
+
+# Measured at Polars 1.44.2 (1.x: no material engine effect) and 2.0.0 (2.0.x: in-memory
+# wins at the selected sites); 1.29.0 was lane-tested only. CHAIN recovers q5-q7, q9-20k, and
+# q10; VARIABLE_LENGTH improves all three measured varlen sizes; ROW_FINISH improves measured
+# one-hop sizes and varlen 1m. DEFAULT retains Polars' default because degrees loses on protected
+# cells, hop shows no material gain, and Cartesian regresses. These workarounds reflect measured
+# Polars 2.0.0 behavior; remeasure on each new Polars minor. Revert all sites in one line with
+# {site: None for site in CpuCollectSite}.
+CPU_COLLECT_SITE_ENGINES: Dict[CpuCollectSite, Optional[CpuCollectEngine]] = {
+    CpuCollectSite.DEFAULT: None,
+    CpuCollectSite.CHAIN: "in-memory",
+    CpuCollectSite.VARIABLE_LENGTH: "in-memory",
+    CpuCollectSite.ROW_FINISH: "in-memory",
+}
 
 
 def cpu_streaming() -> bool:
@@ -87,6 +113,20 @@ def set_cpu_streaming(value: Optional[bool]) -> None:
     """Enable/disable the CPU streaming-collect from Python. ``None`` resets to env/default."""
     global _cpu_streaming_override
     _cpu_streaming_override = None if value is None else bool(value)
+
+
+def _cpu_collect_engine(
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> Optional[PolarsCollectEngine]:
+    """Resolve the measured site policy; remeasure this Polars 2.0.0 workaround each minor.
+
+    ``None`` leaves Polars' default engine. The global CPU streaming override wins for every
+    site. ``engine`` is reserved for explicit streaming scans such as the Parquet hop.
+    """
+    if cpu_streaming():
+        return "streaming"
+    return engine if engine is not None else CPU_COLLECT_SITE_ENGINES[site]
 
 
 def gpu_executor() -> GpuExecutor:
@@ -267,9 +307,20 @@ def _gpu_raise(exc: Exception) -> "NotImplementedError":
     )
 
 
-def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
-    """Collect one polars LazyFrame on the active target (CPU/GPU)."""
-    eng = _engine_for(active_target())
+def collect(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect on the active target using the centralized CPU site policy."""
+    target = active_target()
+    if target == ExecutionTarget.CPU:
+        cpu_engine = _cpu_collect_engine(site, engine)
+        return lf.collect(engine=cpu_engine) if cpu_engine is not None else lf.collect()
+    if engine is not None:
+        return lf.collect(engine=engine)
+    eng = _engine_for(target)
     if eng is not None:
         try:
             return lf.collect(engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
@@ -277,27 +328,35 @@ def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
             raise
         except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
             raise _gpu_raise(ex) from ex
-    return lf.collect(engine="streaming") if cpu_streaming() else lf.collect()
+    return lf.collect()
 
 
-def collect_all(lfs: "List[pl.LazyFrame]") -> "List[pl.DataFrame]":
+def collect_all(
+    lfs: "List[pl.LazyFrame]",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+) -> "List[pl.DataFrame]":
     """Collect several LazyFrames in ONE pass on the active target: common subplans (e.g. the
-    edge table) materialize/transfer once — the whole point of going lazy on GPU. Falls back to
+    edge table) materialize/transfer once — the whole point of going lazy on GPU. A CPU engine
+    override applies only to CPU and the streaming setting takes precedence. Falls back to
     per-frame collect if the installed polars lacks ``collect_all``."""
     import polars as pl
-    eng = _engine_for(active_target())
+    target = active_target()
+    eng = _engine_for(target)
+    if target == ExecutionTarget.CPU:
+        eng = _cpu_collect_engine(site)
     if hasattr(pl, "collect_all"):
         try:
             if eng is not None:
                 return pl.collect_all(lfs, engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            return pl.collect_all(lfs, engine="streaming") if cpu_streaming() else pl.collect_all(lfs)
+            return pl.collect_all(lfs)
         except TypeError:
             # older signature without engine= — collect individually on target
             pass
         except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
             raise
         except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            if eng is not None:
+            if target == ExecutionTarget.GPU and eng is not None:
                 raise _gpu_raise(ex) from ex
             raise
-    return [collect(lf) for lf in lfs]
+    return [collect(lf, site=site) for lf in lfs]

@@ -119,7 +119,8 @@ def _single_direction_degree_polars(g: Plottable, key_col: str, col: str) -> Plo
     nodes, edges = g._nodes, g._edges
 
     if is_lazy(edges):
-        edges_empty = edges.select(pl.len()).collect().item() == 0
+        from graphistry.compute.gfql.lazy import collect
+        edges_empty = collect(edges.select(pl.len())).item() == 0
     else:
         edges_empty = edges.height == 0
     if edges_empty:

@@ -14,12 +14,14 @@ def _with_every_lazy_input_collected(
     self: Plottable, nodes: Optional[DataFrameT],
 ) -> Tuple[Plottable, Optional[DataFrameT]]:
     """Polars joins refuse to mix a LazyFrame with an eager frame."""
+    from graphistry.compute.gfql.lazy import collect
+
     if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(self._nodes.collect(), self._node)
+        self = self.nodes(collect(self._nodes), self._node)
     if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(self._edges.collect(), self._source, self._destination)
+        self = self.edges(collect(self._edges), self._source, self._destination)
     if nodes is not None and is_lazy(nodes):
-        nodes = nodes.collect()
+        nodes = collect(nodes)
     return self, nodes
 
 

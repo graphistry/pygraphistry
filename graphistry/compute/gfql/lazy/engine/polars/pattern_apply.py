@@ -95,7 +95,11 @@ def rows_binding_ops_polars(
         # start-nodes constrain the scan like the pandas prev_node_wavefront does.
         # Normalize to EAGER: an eager.join(LazyFrame) raises and would silently
         # decline the whole wavefront-constrained case (wave-2 W2-3).
-        sn = start_nodes.collect() if isinstance(start_nodes, pl.LazyFrame) else start_nodes
+        if isinstance(start_nodes, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect
+            sn = collect(start_nodes)
+        else:
+            sn = start_nodes
         try:
             nodes = nodes.join(sn.select(node_id), on=node_id, how="semi")  # polars op on a DataFrameT-typed seed
         except Exception:

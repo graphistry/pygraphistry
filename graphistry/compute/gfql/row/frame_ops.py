@@ -375,8 +375,9 @@ def count_table(
             count_expr = pl.len()
         res = table_df.select(count_expr.alias(alias))
         # eager DataFrame.select -> DataFrame (no collect); LazyFrame.select -> LazyFrame.
-        if hasattr(res, "collect"):
-            res = res.collect()
+        if isinstance(res, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect
+            res = collect(res)
         n = int(res.item())
         return row_table(ctx, pl.DataFrame({alias: [n]}))
 

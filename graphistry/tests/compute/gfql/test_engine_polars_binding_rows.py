@@ -783,3 +783,108 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
         ]),
     )
     assert one is not None and one._nodes.height == 0
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import set_cpu_streaming
+
+    seen = []
+    original = pl.LazyFrame.collect
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+    try:
+        set_cpu_streaming(streaming)
+        out = BASE.gfql("MATCH (a)-[e]->(b) RETURN a.id AS src, b.id AS dst", engine="polars")
+        assert len(out._nodes) > 0
+        assert expected in seen, seen
+        if streaming:
+            assert "in-memory" not in seen, seen
+    finally:
+        set_cpu_streaming(None)
+
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_chain_collect_all_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import set_cpu_streaming
+
+    seen = []
+    original = pl.collect_all
+
+    def spy(frames, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(frames, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "collect_all", spy)
+    try:
+        set_cpu_streaming(streaming)
+        out = BASE.gfql("MATCH (a)-[*1..2]->(b) RETURN b.id AS id", engine="polars")
+        assert len(out._nodes) > 0
+        assert expected in seen, seen
+        if streaming:
+            assert set(seen) == {"streaming"}, seen
+    finally:
+        set_cpu_streaming(None)
+
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_variable_length_collect_uses_typed_policy_site(monkeypatch, streaming, expected):
+    from graphistry.compute.gfql import lazy
+
+    seen = []
+    original = lazy._cpu_collect_engine
+
+    def spy(site=lazy.CpuCollectSite.DEFAULT, engine=None):
+        resolved = original(site, engine)
+        seen.append((site, resolved))
+        return resolved
+
+    monkeypatch.setattr(lazy, "_cpu_collect_engine", spy)
+    try:
+        lazy.set_cpu_streaming(streaming)
+        from graphistry.compute.ast import n as node
+        from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import binding_rows_polars
+
+        pandas_graph = _reply_chain_graph()
+        graph = graphistry.nodes(pl.from_pandas(pandas_graph._nodes), pandas_graph._node).edges(
+            pl.from_pandas(pandas_graph._edges), pandas_graph._source, pandas_graph._destination
+        )
+        bindings = binding_rows_polars(
+            graph,
+            serialize_binding_ops([
+                node(name="message"),
+                e_forward({"type": "REPLY_OF"}, min_hops=0, to_fixed_point=True),
+                node(name="ancestor"),
+            ]),
+        )
+        assert bindings is not None and len(bindings._nodes) > 0
+        variable_sites = [engine for site, engine in seen if site == lazy.CpuCollectSite.VARIABLE_LENGTH]
+        assert variable_sites and set(variable_sites) == {expected}, seen
+    finally:
+        lazy.set_cpu_streaming(None)
+
+
+def test_cartesian_row_binding_keeps_polars_default_engine(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import set_cpu_streaming
+
+    seen = []
+    original = pl.LazyFrame.collect
+
+    def spy(self, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+    try:
+        set_cpu_streaming(False)
+        out = BASE.gfql("MATCH (a), (b), (c) RETURN a.id AS ai, b.id AS bi, c.id AS ci", engine="polars")
+        assert len(out._nodes) == len(NODES) ** 3
+        assert seen and set(seen) == {"<polars-default>"}, seen
+    finally:
+        set_cpu_streaming(None)

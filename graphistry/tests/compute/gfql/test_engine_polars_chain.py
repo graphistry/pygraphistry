@@ -503,6 +503,137 @@ def test_lazy_collect_cpu_and_engine_polars_helpers():
     assert df_to_engine(pdf, Engine.POLARS).shape[0] == 2       # df_to_engine POLARS branch
 
 
+def test_cpu_collect_site_policy_and_streaming_override(monkeypatch):
+    """Pin the full measured map and ensure streaming takes precedence at every site."""
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+
+    expected = {
+        lazy.CpuCollectSite.DEFAULT: None,
+        lazy.CpuCollectSite.CHAIN: "in-memory",
+        lazy.CpuCollectSite.VARIABLE_LENGTH: "in-memory",
+        lazy.CpuCollectSite.ROW_FINISH: "in-memory",
+    }
+    assert lazy.CPU_COLLECT_SITE_ENGINES == expected
+
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    lazy.set_cpu_streaming(False)
+    for site, engine in expected.items():
+        assert lazy._cpu_collect_engine(site) == engine
+
+    lf = pl.DataFrame({"a": [1, 2]}).lazy()
+    seen = []
+    seen_all = []
+    original_collect = pl.LazyFrame.collect
+    original_collect_all = pl.collect_all
+
+    def capture_collect(frame, *args, **kwargs):
+        seen.append(kwargs.get("engine", "<polars-default>"))
+        return original_collect(frame, *args, **kwargs)
+
+    def capture_collect_all(frames, *args, **kwargs):
+        seen_all.append(kwargs.get("engine", "<polars-default>"))
+        return original_collect_all(frames, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", capture_collect)
+    monkeypatch.setattr(pl, "collect_all", capture_collect_all)
+    for site, engine in expected.items():
+        lazy.collect(lf, site=site)
+        lazy.collect_all([lf], site=site)
+        expected_engine = engine if engine is not None else "<polars-default>"
+        assert seen[-1] == expected_engine
+        assert seen_all[-1] == expected_engine
+
+    lazy.set_cpu_streaming(True)
+    for site in expected:
+        assert lazy._cpu_collect_engine(site) == "streaming"
+        lazy.collect(lf, site=site)
+        lazy.collect_all([lf], site=site)
+    assert set(seen[-len(expected):]) == {"streaming"}
+    assert set(seen_all[-len(expected):]) == {"streaming"}
+
+    lazy.set_cpu_streaming(None)
+    monkeypatch.setenv("GFQL_POLARS_CPU_STREAMING", "1")
+    for site in expected:
+        assert lazy._cpu_collect_engine(site) == "streaming"
+
+
+def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
+    """The CPU engine default must not replace the explicit active GPU engine."""
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import (
+        ExecutionTarget, collect, collect_all, target_mode,
+    )
+
+    gpu_engine = object()
+    captured = []
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
+
+    class FakeLazyFrame:
+        def collect(self, engine=None):
+            captured.append(engine)
+            return "collected"
+
+    def collect_all_with_engine(frames, engine=None):
+        captured.append(engine)
+        return ["collected"] * len(frames)
+
+    monkeypatch.setattr(pl, "collect_all", collect_all_with_engine)
+    frame = FakeLazyFrame()
+    with target_mode(ExecutionTarget.GPU):
+        assert collect(frame) == "collected"
+        assert collect_all([frame]) == ["collected"]
+    assert captured == [gpu_engine, gpu_engine]
+
+
+def test_cpu_collect_is_used_for_lazy_reentry_and_count_table():
+    """Lazy reentry tables and row counts use the shared CPU collect helper."""
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.cypher.reentry.execution import _serving_engine_base_graph
+    from graphistry.compute.gfql.row.frame_ops import count_table
+
+    nodes = pl.DataFrame({"id": [0, 1]}).lazy()
+    edges = pl.DataFrame({"src": [0], "dst": [1]}).lazy()
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+    served = _serving_engine_base_graph(graph, Engine.POLARS)
+    assert isinstance(served._nodes, pl.DataFrame)
+    assert isinstance(served._edges, pl.DataFrame)
+
+    counted = count_table(graph, table="nodes", alias="n")
+    assert counted._nodes.to_dicts() == [{"n": 2}]
+
+
+def test_cpu_collect_covers_remaining_lazy_polars_paths():
+    """The shared CPU collector handles lazy degrees, row seeds, and empty-row filling."""
+    from graphistry.compute.ast import n as node
+    from graphistry.compute.chain import serialize_binding_ops
+    from graphistry.compute.gfql.lazy.engine.polars.degrees import get_indegrees_polars
+    from graphistry.compute.gfql.lazy.engine.polars.pattern_apply import rows_binding_ops_polars
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import fill_empty_row_polars
+
+    empty_edges = pl.DataFrame(
+        schema={"src": pl.Int64, "dst": pl.Int64},
+    ).lazy()
+    degree_graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id").edges(
+        empty_edges, "src", "dst",
+    )
+    degree_graph = get_indegrees_polars(degree_graph)
+    assert degree_graph._nodes.get_column("degree_in").to_list() == [0, 0]
+
+    seed_graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id")
+    seed_graph._gfql_start_nodes = pl.DataFrame({"id": [1]}).lazy()
+    seeded_rows = rows_binding_ops_polars(
+        seed_graph, serialize_binding_ops([node(name="a")]),
+    )
+    assert seeded_rows._nodes.get_column("id").to_list() == [1]
+
+    empty_nodes = graphistry.nodes(pl.DataFrame(schema={"id": pl.Int64}).lazy(), "id")
+    filled = fill_empty_row_polars(empty_nodes, {"id": 0, "count": 0})
+    assert filled._nodes.to_dicts() == [{"id": 0, "count": 0}]
+
+
 def test_gpu_target_raises_not_silent_cpu_fallback():
     """NO-CHEATING: a non-GPU-executable plan node must RAISE (NIE naming engine='polars'),
     never silently run on CPU as a "GPU result". No real GPU in CI, so a fake LazyFrame whose
