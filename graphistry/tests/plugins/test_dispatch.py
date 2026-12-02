@@ -448,6 +448,10 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     unavailable_count = 0
     actual_backend_by_engine = {}
     preparation_paths = []
+
+    def engine_key(engine):
+        return engine.value if isinstance(engine, Engine) else engine
+
     available_backends = set(dispatch._available_backends())
     if cudf is None:
         available_backends.discard("cugraph")
@@ -518,7 +522,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
 
     def record_backend(engine, backend, available):
         selected = original_select_backend(engine, backend, available)
-        actual_backend_by_engine[(engine, backend)] = selected
+        actual_backend_by_engine[(engine_key(engine), backend)] = selected
         return selected
 
     monkeypatch.setattr(dispatch, "_select_backend", record_backend)
@@ -570,7 +574,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         )
 
         value_column = output or "pagerank"
-        selected_backend = actual_backend_by_engine[(dispatch.resolve_engine(engine), backend)]
+        selected_backend = actual_backend_by_engine[(engine_key(dispatch.resolve_engine(engine)), backend)]
         expected_backend = original_select_backend(
             dispatch.resolve_engine(engine), backend, dispatch._available_backends()
         )
