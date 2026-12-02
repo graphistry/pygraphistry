@@ -302,7 +302,7 @@ def set_call_mode(value: Optional[str]) -> None:
 # validators/accessors; a types module is deferred until a 2nd lazy backend (duckdb)
 # needs to share ExecutionTarget (mirrors the lazy-restructure defer).
 __all__ = [
-    "ExecutionTarget", "active_target", "target_mode", "collect", "collect_all",
+    "ExecutionTarget", "active_target", "target_mode", "collect", "collect_cpu", "collect_all",
     "GpuExecutor", "GPU_EXECUTORS", "gpu_executor", "set_gpu_executor",
     "CallMode", "CALL_MODES", "call_mode", "set_call_mode",
     "cpu_streaming", "set_cpu_streaming",
@@ -411,6 +411,22 @@ def collect(
     return lf.collect()
 
 
+def collect_cpu(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect on CPU without consulting the active target or GPU engine.
+
+    Precedence: explicit engine > CPU streaming override > CPU site policy > Polars default.
+    Use for inputs that were CPU-collected directly before the shared target-aware helper.
+    """
+    eng = _cpu_collect_engine(site, engine)
+    _log_collect_choice(site, eng)
+    return lf.collect(engine=eng) if eng is not None else lf.collect()
+
+
 def collect_all(
     lfs: "List[pl.LazyFrame]",
     *,
@@ -427,7 +443,7 @@ def collect_all(
     if hasattr(pl, "collect_all"):
         try:
             if eng is not None:
-                return pl.collect_all(lfs, engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
+                return pl.collect_all(lfs, engine=eng)
             return pl.collect_all(lfs)
         except TypeError:
             # older signature without engine= — collect individually on target

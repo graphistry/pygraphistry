@@ -1776,8 +1776,8 @@ def fill_empty_row_polars(g: Plottable, row: Dict[str, Any]) -> Plottable:  # hy
     from .dtypes import is_lazy
     table = _active_table(g)
     if is_lazy(table):
-        from graphistry.compute.gfql.lazy import collect
-        table = collect(table)
+        from graphistry.compute.gfql.lazy import collect_cpu
+        table = collect_cpu(table)
     if table.height > 0:
         return g
     return _rewrap(g, pl.DataFrame({key: [value] for key, value in row.items()}))
@@ -2436,7 +2436,7 @@ def binding_rows_polars(
     """
     import polars as pl
     from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, from_json as ast_from_json
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from .predicates import filter_by_dict_polars
@@ -2487,7 +2487,7 @@ def binding_rows_polars(
             REENTRY_ROW_TOKEN_OUTPUT,
             _reentry_hidden_column_name,
         )
-        sn = _lazy_collect(start_nodes) if isinstance(start_nodes, pl.LazyFrame) else start_nodes
+        sn = _lazy_collect_cpu(start_nodes) if isinstance(start_nodes, pl.LazyFrame) else start_nodes
         if not _is_polars(sn):
             sn = _df_to_engine(sn, _Engine.POLARS)
         if node_id not in sn.columns:
@@ -2662,7 +2662,7 @@ def binding_rows_polars(
                 _endpoint_casts.append(pl.col(_endpoint).cast(_node_dtype))
             elif _dtype_is_float(_e_dtype) and _dtype_is_int(_node_dtype):
                 _nonintegral = bool(
-                    _lazy_collect(edges_lf.select(
+                    _lazy_collect_cpu(edges_lf.select(
                         (
                             pl.col(_endpoint).is_not_null()
                             & (pl.col(_endpoint) != pl.col(_endpoint).round(0))
@@ -2686,11 +2686,11 @@ def binding_rows_polars(
         seed_nodes = filter_by_dict_polars(nodes_lf, first_op.filter_dict)
         if reentry_token_col is not None:
             # Require a unique entity/token key for each reentry occurrence.
-            seed_identity = _lazy_collect(seed_nodes.select([node_id, reentry_token_col]))
+            seed_identity = _lazy_collect_cpu(seed_nodes.select([node_id, reentry_token_col]))
             if seed_identity.height != seed_identity.unique().height:
                 return None
         if seed_row_col is not None:
-            _duplicate_source_ids = bool(_lazy_collect(
+            _duplicate_source_ids = bool(_lazy_collect_cpu(
                 seed_nodes.select(pl.col(node_id).is_duplicated().any())
             ).item())
             if _duplicate_source_ids:

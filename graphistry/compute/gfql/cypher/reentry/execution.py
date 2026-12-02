@@ -82,12 +82,12 @@ def _serving_engine_base_graph(base_graph: Plottable, engine: Union[EngineAbstra
     if g._nodes is not None and _is_polars_df(g._nodes):
         from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
         if is_lazy(g._nodes):
-            from graphistry.compute.gfql.lazy import collect
+            from graphistry.compute.gfql.lazy import collect_cpu as collect
             g = g.nodes(collect(g._nodes), g._node)
     if g._edges is not None and _is_polars_df(g._edges):
         from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
         if is_lazy(g._edges):
-            from graphistry.compute.gfql.lazy import collect
+            from graphistry.compute.gfql.lazy import collect_cpu as collect
             g = g.edges(collect(g._edges), g._source, g._destination)
     if source_categorical_columns["nodes"] or source_categorical_columns["edges"]:
         g = g.bind()

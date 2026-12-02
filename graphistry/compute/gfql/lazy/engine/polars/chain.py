@@ -830,7 +830,7 @@ def _try_native_row_op(g_cur, op):
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-    from graphistry.compute.gfql.lazy import collect
+    from graphistry.compute.gfql.lazy import collect_cpu as collect
 
     # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
     # traversal joins user frames against eager wavefronts throughout.

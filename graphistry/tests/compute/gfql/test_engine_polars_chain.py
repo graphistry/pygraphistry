@@ -660,6 +660,43 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     assert captured == [gpu_engine, gpu_engine]
 
 
+def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
+    """Former direct CPU input materialization must not inherit the GPU engine."""
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql.lazy.engine.polars.hop import _with_every_lazy_input_collected
+
+    gpu_engine = object()
+    captured = []
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
+    original_collect = pl.LazyFrame.collect
+
+    def collect_spy(frame, *args, **kwargs):
+        engine = kwargs.get("engine")
+        captured.append(engine)
+        if engine is gpu_engine:
+            return original_collect(frame)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect_spy)
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}).lazy(), "id").edges(
+        pl.DataFrame({"src": [0], "dst": [1]}).lazy(), "src", "dst",
+    )
+    start_nodes = pl.DataFrame({"id": [0]}).lazy()
+    lazy.set_cpu_streaming(True)
+    try:
+        with target_mode(ExecutionTarget.GPU):
+            normalized, normalized_seeds = _with_every_lazy_input_collected(graph, start_nodes)
+    finally:
+        lazy.set_cpu_streaming(None)
+
+    assert isinstance(normalized._nodes, pl.DataFrame)
+    assert isinstance(normalized._edges, pl.DataFrame)
+    assert isinstance(normalized_seeds, pl.DataFrame)
+    assert captured == ["streaming", "streaming", "streaming"]
+
+
 def test_cpu_collect_is_used_for_lazy_reentry_and_count_table():
     """Lazy reentry tables and row counts use the shared CPU collect helper."""
     from graphistry.Engine import Engine

@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **GFQL CPU Polars selective collection** (#2472, #2494): keep Polars’ default engine for general queries; use in-memory at measured chain, variable-length, and finished binding-row sites while Cartesian binding stays on the default. For example, `MATCH (a)-[*1..2]->(b) RETURN b.id` uses the selected traversal path. `GFQL_POLARS_CPU_STREAMING=1` and `set_cpu_streaming(True)` still force streaming at every site. Together with #2494’s branch-local two-star scans, the measured q5–q7 recovery appears with selected in-memory chain collection; #2494 alone has no measurable effect under the Polars 2.0.0 default.
+- **GFQL CPU Polars selective collection** (#2472, #2494): keep Polars’ default engine for general queries; use in-memory at measured chain, variable-length, and finished binding-row sites while Cartesian binding stays on the default. For example, `MATCH (a)-[*1..2]->(b) RETURN b.id` uses the selected traversal path. Formerly direct CPU input materialization and checks now stay on CPU even during GPU-target queries, and now honor `GFQL_POLARS_CPU_STREAMING=1` / `set_cpu_streaming(True)` as a memory escape; these results remain the same, while row order without `ORDER BY` may vary by engine. Together with #2494’s branch-local two-star scans, the measured q5–q7 recovery appears with selected in-memory chain collection; #2494 alone has no measurable effect under the Polars 2.0.0 default.
 
 ### Added
 
