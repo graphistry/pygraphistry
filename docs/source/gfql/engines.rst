@@ -159,7 +159,7 @@ Polars adds a minor release. These site policies apply to resident graph queries
 
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
-``chain()`` or lowering.
+``chain()`` or Cypher queries.
 
 For CPU runs with a tighter memory budget, set ``GFQL_POLARS_CPU_STREAMING=1`` or call
 ``set_cpu_streaming(True)`` before the query. Streaming and in-memory return the same rows, but

@@ -211,7 +211,7 @@ def _cpu_collect_engine(
         return engine
     profile = collect_profile()
     if profile == CollectProfile.OUT_OF_CORE:
-        return "streaming"
+        return _policy_engine(site, profile) or "streaming"
     if cpu_streaming():
         return "streaming"
     return _policy_engine(site, profile)

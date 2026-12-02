@@ -579,6 +579,40 @@ def test_out_of_core_profile_overrides_site_policy_without_changing_resident(mon
         lazy.set_cpu_streaming(None)
 
 
+def test_out_of_core_profile_honors_matching_policy_row(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    lazy.set_cpu_streaming(False)
+    resident_policies = lazy.CPU_COLLECT_SITE_POLICIES
+    out_of_core_chain = lazy.CpuCollectSitePolicy(
+        lazy.CollectProfile.OUT_OF_CORE,
+        lazy.CpuCollectSite.CHAIN,
+        (2, 0),
+        None,
+        "in-memory",
+        ("2.0.0",),
+        "test",
+    )
+    monkeypatch.setattr(lazy, "CPU_COLLECT_SITE_POLICIES", resident_policies + (out_of_core_chain,))
+    expected_resident = {
+        lazy.CpuCollectSite.DEFAULT: None,
+        lazy.CpuCollectSite.CHAIN: "in-memory",
+        lazy.CpuCollectSite.VARIABLE_LENGTH: "in-memory",
+        lazy.CpuCollectSite.ROW_FINISH: "in-memory",
+    }
+
+    for site, expected in expected_resident.items():
+        assert lazy._cpu_collect_engine(site) == expected
+    with lazy.collect_profile_mode(lazy.CollectProfile.OUT_OF_CORE):
+        for site in lazy.CpuCollectSite:
+            expected = "in-memory" if site is lazy.CpuCollectSite.CHAIN else "streaming"
+            assert lazy._cpu_collect_engine(site) == expected
+    for site, expected in expected_resident.items():
+        assert lazy._cpu_collect_engine(site) == expected
+
+
 def test_out_of_core_profile_resets_on_exception_and_is_context_local(monkeypatch):
     import contextvars
     from graphistry.compute.gfql import lazy
@@ -726,12 +760,14 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     lazy.set_cpu_streaming(True)
     try:
         with target_mode(ExecutionTarget.GPU):
+            assert collect(frame, site=lazy.CpuCollectSite.CHAIN) == "collected"
+            assert collect_all([frame], site=lazy.CpuCollectSite.CHAIN) == ["collected"]
             with collect_profile_mode(CollectProfile.OUT_OF_CORE):
                 assert collect(frame, site=lazy.CpuCollectSite.CHAIN) == "collected"
                 assert collect_all([frame], site=lazy.CpuCollectSite.CHAIN) == ["collected"]
     finally:
         lazy.set_cpu_streaming(None)
-    assert captured == [gpu_engine, gpu_engine]
+    assert captured == [gpu_engine, gpu_engine, gpu_engine, gpu_engine]
 
 
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
