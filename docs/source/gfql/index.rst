@@ -19,7 +19,7 @@ Where to start
 --------------
 
 - **New to GFQL**: :doc:`about` (10 minutes), :doc:`overview`, then the
-  :doc:`speedup case study <benchmark_filter_pagerank>`.
+  :doc:`betweenness benchmark <benchmark_betweenness>`.
 - **Coming from Cypher**: :doc:`cypher` and :doc:`quick`, then
   :doc:`spec/cypher_mapping`.
 - **Need speed**: :doc:`engines` picks the engine. ``engine='polars'`` is the
@@ -35,7 +35,8 @@ Where to start
 
    about
    overview
-   Speedup Case Study: vs Neo4j <benchmark_filter_pagerank>
+   Betweenness Centrality Benchmark <benchmark_betweenness>
+   Speedup Case Study <benchmark_filter_pagerank>
 
 .. toctree::
    :maxdepth: 1

@@ -3346,6 +3346,12 @@
       "decimals": 2,
       "disclosures": [],
       "engine": "GFQL CPU (pandas + igraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.995,
+        "directed": false,
+        "pagerank_quantile": 0.9995,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-059-20260904",
       "status": "ok",
@@ -3361,6 +3367,12 @@
         "Its selected-node set differs from the GFQL CPU (pandas + igraph) arm's on gplus (Jaccard 0.91065, gate 0.95); this is a direct pipeline time, not a comparison."
       ],
       "engine": "GFQL GPU (cuDF + cuGraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.995,
+        "directed": false,
+        "pagerank_quantile": 0.9995,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-059-20260904",
       "status": "ok",
@@ -3389,6 +3401,12 @@
       "decimals": 2,
       "disclosures": [],
       "engine": "GFQL CPU (pandas + igraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-059-20260904",
       "status": "ok",
@@ -3402,6 +3420,12 @@
       "decimals": 2,
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-resident-in-process",
       "run": "filter-pagerank-059-20260904",
       "status": "ok",
@@ -3415,6 +3439,12 @@
       "decimals": 1,
       "disclosures": [],
       "engine": "GFQL GPU (cuDF + cuGraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-resident-in-process",
       "operands": [
         "pagerank.twitter.gfql_gpu",
@@ -3435,6 +3465,12 @@
         "The Twitter Neo4j + GDS arm was measured on 2026-07-28 and is reused unchanged; the GFQL arms were re-measured on 2026-09-04 at PyGraphistry 0.59.0 under the pinned PageRank contract."
       ],
       "engine": "Neo4j + GDS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      },
       "measurement_profile": "filter-pagerank-server-roundtrip-projection-per-iteration",
       "run": "filter-pagerank-059-20260904",
       "status": "ok",
@@ -4375,12 +4411,11 @@
       "workload": "LDBC SNB-derived aligned queries sf1 seed-lookup"
     }
   },
-  "contract_version": 4,
-  "generated_at": "2026-10-04T12:53:58Z",
-  "generated_by": "graphistry/pyg-bench 2f7d574a scripts/export_docs_numbers.py",
+  "contract_version": 5,
+  "generated_at": "2026-11-30T08:45:11Z",
+  "generated_by": "graphistry/pyg-bench e1fe59e6 scripts/export_docs_numbers.py",
   "policy": {
     "accepted_regressions": [],
-    "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
     "drift_waivers": {
       "filter-pagerank-059-20260904": "Measured at the 0.59.0-era heads (pygraphistry 3fb216dd); the 0.60 stack landed since (#2055 #2056 #2054 #2062) changes chain RESULT contracts (binding-name alias declines, duplicate-id collapse, internal-column scoping) and the route dispatch layout, not the hop/PageRank kernels these rungs time; its perf receipts (sentinel at every head, q1-q9 and SNB re-measured at master 1a4107924 on 2026-09-07) moved within run-to-run spread. The GraphFrames/Spark ladder and the GPlus/Twitter PageRank pipelines are multi-hour dgx campaigns not re-run in this close-out; re-measure scheduled for the 0.60 release board.",
       "filter-pagerank-gplus-locked-20260830": "Competitor-only cells: this run publishes the Neo4j + GDS GPlus pipeline time (pagerank.gplus.neo4j_gds), which does not depend on graphistry/compute; the GFQL GPlus arms are re-measured at 0.59.0 in filter-pagerank-059-20260904. Re-measure Neo4j only when its own version or the pipeline contract changes.",
@@ -4409,7 +4444,8 @@
     ],
     "max_age_days": 60,
     "max_compute_commit_drift": 12,
-    "max_unexplained_regression_pct": 25
+    "max_unexplained_regression_pct": 25,
+    "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338"
   },
   "runs": {
     "filter-pagerank-059-20260904": {
