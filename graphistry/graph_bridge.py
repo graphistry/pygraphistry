@@ -59,6 +59,28 @@ def _restore_binding_dtypes(
     return df.with_columns(restored) if restored else df
 
 
+def _restore_all_null_carried_dtypes(
+    df: "pl.DataFrame", original: "PolarsFrame", binding_cols: Sequence[Optional[str]]
+) -> "pl.DataFrame":
+    """Restore input dtypes for non-binding result columns that are entirely null."""
+    from polars.exceptions import PolarsError
+
+    before = dict(original.collect_schema())
+    binding = set(binding_cols)
+    restored = []
+    for col, input_dtype in before.items():
+        if col in binding or col not in df.columns or df.schema[col] == input_dtype:
+            continue
+        current = df.get_column(col)
+        if len(current) == 0 or current.null_count() != len(current):
+            continue
+        try:
+            restored.append(current.cast(input_dtype, strict=True))
+        except (PolarsError, TypeError, ValueError, OverflowError):
+            continue
+    return df.with_columns(restored) if restored else df
+
+
 def _has_engine_param(fn: Callable[..., object]) -> bool:
     try:
         return "engine" in inspect.signature(fn).parameters
@@ -125,10 +147,14 @@ def bridge_polars_graph(
                 if result._nodes is not None and is_polars_df(g._nodes):
                     result = result.nodes(_restore_binding_dtypes(result._nodes, g._nodes, [result._node]), result._node)
                 if result._edges is not None and is_polars_df(g._edges):
+                    edges = _restore_binding_dtypes(
+                        result._edges, g._edges, [result._source, result._destination, result._edge]
+                    )
+                    edges = _restore_all_null_carried_dtypes(
+                        edges, g._edges, [result._source, result._destination, result._edge]
+                    )
                     result = result.edges(
-                        _restore_binding_dtypes(
-                            result._edges, g._edges, [result._source, result._destination, result._edge]
-                        ),
+                        edges,
                         result._source, result._destination, edge=result._edge,
                     )
                 return result
@@ -145,10 +171,14 @@ def bridge_polars_graph(
             if result._nodes is not None and is_polars_df(g._nodes):
                 result = result.nodes(_restore_binding_dtypes(result._nodes, g._nodes, [result._node]), result._node)
             if result._edges is not None and is_polars_df(g._edges):
+                edges = _restore_binding_dtypes(
+                    result._edges, g._edges, [result._source, result._destination, result._edge]
+                )
+                edges = _restore_all_null_carried_dtypes(
+                    edges, g._edges, [result._source, result._destination, result._edge]
+                )
                 result = result.edges(
-                    _restore_binding_dtypes(
-                        result._edges, g._edges, [result._source, result._destination, result._edge]
-                    ),
+                    edges,
                     result._source, result._destination, edge=result._edge,
                 )
             return result
