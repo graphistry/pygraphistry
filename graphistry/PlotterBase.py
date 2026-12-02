@@ -2989,10 +2989,10 @@ class PlotterBase(Plottable):
             nodes_df = g_render._nodes
             edges_df = g_render._edges
             # Add edges
-            for _, row in edges_df.iterrows():
+            for row in edges_df.to_dict("records"):
                 lines.append(f"    {row[g_render._source]} --> {row[g_render._destination]}")
             if use_positions and x_col and y_col:
-                for _, row in nodes_df.iterrows():
+                for row in nodes_df.to_dict("records"):
                     lines.append(f"    %% pos {row[g_render._node]}: {row[x_col]},{row[y_col]}")
             mermaid_text = "\n".join(lines)
             if path is not None:
