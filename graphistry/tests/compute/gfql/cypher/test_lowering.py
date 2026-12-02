@@ -9659,6 +9659,48 @@ def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkey
     )
 
 
+def test_compile_cypher_call_rejects_unsupported_networkit_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.networkit procedures are pagerank, betweenness, louvain, and triangles",
+    ):
+        _compile_query("CALL graphistry.networkit.eigenvector_centrality()")
+
+
+def test_compile_cypher_call_preserves_networkit_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.pagerank({directed: false, out_col: 'pr', params: {tol: 0.0001}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "out_col": "pr",
+        "params": {"tol": 0.0001},
+    }
+
+
+def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_networkit(name, *args, **kwargs):
+        if name == "networkit" or name.startswith("networkit."):
+            raise ImportError("upstream NetworKit is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_networkit)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'networkit' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.networkit.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install upstream NetworKit or use graphistry.igraph.* procedures."
+    )
+
+
 @pytest.mark.parametrize(
     ("module_name", "query", "expected_rows", "expected_columns"),
     [

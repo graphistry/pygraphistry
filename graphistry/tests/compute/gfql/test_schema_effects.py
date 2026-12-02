@@ -227,6 +227,18 @@ def test_graphblas_synthetic_schema_effects_replace_stale_labels_and_types():
     assert graph_only._gfql_schema.node_types[0].properties == {}
     assert graph_only._gfql_schema.node_types[0].labels == frozenset()
     assert graph_only._gfql_schema.edge_types == ()
+def test_schema_effect_for_networkit_algorithm_declares_output_property():
+    effect = schema_effect_for_call(
+        "compute_networkit", {"alg": "louvain", "out_col": "community"}
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"community": ScalarType("int64")}
+    assert effect.confidence == "declared"
+
+
+def test_schema_effect_for_networkit_without_algorithm_is_unknown():
+    assert schema_effect_for_call("compute_networkit", {}) is None
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
