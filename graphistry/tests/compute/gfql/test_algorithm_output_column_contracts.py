@@ -29,7 +29,7 @@ RUNTIME_CASES = [
     if function not in {"compute_cugraph", "compute_pagerank"}
 ]
 RUNTIME_CASES.extend(
-    ("compute_pagerank", "dispatch", "pagerank", backend)
+    ("dispatch", "compute_pagerank", "pagerank", backend)
     for backend in ("igraph", "scipy", "graphblas", "networkit")
 )
 
