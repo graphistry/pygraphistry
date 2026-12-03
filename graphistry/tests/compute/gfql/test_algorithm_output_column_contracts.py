@@ -24,7 +24,7 @@ ALGORITHM_CASES = [
     *(("compute_pagerank", backend, "pagerank", "pagerank") for backend in ("igraph", "scipy", "graphblas", "networkit", "cugraph")),
 ]
 RUNTIME_CASES = [
-    (function, backend, algorithm, backend)
+    (backend, function, algorithm, backend)
     for function, backend, algorithm, _default_name in ALGORITHM_CASES
     if function not in {"compute_cugraph", "compute_pagerank"}
 ]
