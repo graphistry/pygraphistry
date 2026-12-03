@@ -99,6 +99,7 @@ _NODE_INT_ALGS: FrozenSet[str] = frozenset(
         "spectralBalancedCutClustering",
         "spectralModularityMaximizationClustering",
         "strongly_connected_components",
+        "triangles",
     )
 )
 _NODE_STRING_ALGS: FrozenSet[str] = frozenset(("bfs", "bfs_edges", "shortest_path", "sssp"))
