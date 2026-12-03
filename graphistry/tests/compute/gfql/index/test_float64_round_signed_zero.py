@@ -37,7 +37,7 @@ def round_query(input_value, precision):
     result = graph.gfql(
         f"MATCH (n) RETURN round(n.value, {precision}) AS x", engine=engine
     )._nodes
-    value = float(result["x"][0] if engine == "polars" else result["x"].iloc[0])
+    value = float(result["x"][0] if engine in {"polars", "polars-gpu"} else result["x"].iloc[0])
     assert math.copysign(1.0, value) == 1.0, (engine, input_value, precision, value)
 
 def round_queries():
@@ -53,14 +53,21 @@ else:
 """
 
 
-@pytest.mark.parametrize("engine", ["cudf", "pandas", "polars"])
+@pytest.mark.parametrize("engine", ["cudf", "pandas", "polars", "polars-gpu"])
 def test_float64_index_and_round_preserve_positive_zero_in_both_orders(engine):
     if engine == "cudf":
         if os.environ.get("TEST_CUDF") != "1":
             pytest.skip("cuDF process-state case runs in the GPU lane")
         pytest.importorskip("cudf")
-    elif engine == "polars":
+    elif engine in {"polars", "polars-gpu"}:
         pytest.importorskip("polars")
+        if engine == "polars-gpu":
+            pytest.importorskip("cudf")
+            pytest.importorskip("cudf_polars")
+            from graphistry.compute.gfql.lazy import polars_gpu_available
+
+            if not polars_gpu_available():
+                pytest.skip("polars-gpu execution is unavailable")
 
     root = Path(__file__).resolve().parents[5]
     env = os.environ.copy()
