@@ -35,6 +35,7 @@ CallMethodName = Literal[
     'collapse',
     'compute_cugraph',
     'compute_igraph',
+    'compute_scipy',
     'circle_layout',
     'description',
     'drop_nodes',
