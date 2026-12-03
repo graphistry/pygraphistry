@@ -233,7 +233,7 @@ def to_coo(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = N
     """Build an optional SciPy COO adjacency matrix from dense edge pairs."""
     from scipy.sparse import coo_matrix
 
-    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights)
+    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
     return coo_matrix((values, (pairs[:, 0], pairs[:, 1])), shape=(node_count, node_count))
 
 
