@@ -849,9 +849,12 @@ def _node_rows(
 ) -> DataFrameT:
     if computed_graph._nodes is None or computed_graph._node is None:
         raise ValueError("Expected computed graph to have node rows")
+    # Restrict the projection before renaming: a user payload column named
+    # ``nodeId`` must not collide with the procedure's internal node ID alias.
+    selected = computed_graph._nodes[[computed_graph._node, *value_columns]]
     return cast(
         DataFrameT,
-        _rename_frame_columns(computed_graph._nodes, {computed_graph._node: "nodeId"})[
+        _rename_frame_columns(selected, {computed_graph._node: "nodeId"})[
             ["nodeId", *value_columns]
         ],
     )
