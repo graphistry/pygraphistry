@@ -28,6 +28,19 @@ class DenseGraphInput:
     weight_values: Optional[np.ndarray]
 
 
+def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
+    """Reject PageRank output that would replace the effective node ID column.
+
+    Edges-only graphs acquire their node binding during materialization, so the
+    collision check must use that effective graph rather than the original binding.
+    """
+    effective_graph = graph
+    if effective_graph._nodes is None or effective_graph._node is None:
+        effective_graph = effective_graph.materialize_nodes()
+    if out_col == effective_graph._node:
+        raise ValueError(f"PageRank output column {out_col!r} cannot overwrite the node ID column")
+
+
 def dense_endpoint_ids(
     node_series: "SeriesT",
     endpoint_series: "SeriesT",
