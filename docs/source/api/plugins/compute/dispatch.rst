@@ -59,7 +59,28 @@ triangles, and betweenness are not exposed through this dispatcher.
      - ``None``
      - Backend-specific options. Values override matching common options.
 
-The result keeps the input dataframe family, including Polars frames.
+The result dataframe family depends on the input and ``engine`` values.
+
+.. list-table:: PageRank result dataframe family
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * - Input frames
+     - ``engine='auto'``
+     - ``engine='pandas'``
+     - ``engine='polars'``
+   * - pandas
+     - pandas
+     - pandas
+     - pandas
+   * - Polars
+     - Polars
+     - pandas
+     - Polars
+
+cuDF and ``polars-gpu`` use the GPU engine and return GPU frames. A pandas
+input stays pandas when ``engine='polars'``. A Polars input converts to pandas
+when ``engine='pandas'``.
 
 .. code-block:: python
 
