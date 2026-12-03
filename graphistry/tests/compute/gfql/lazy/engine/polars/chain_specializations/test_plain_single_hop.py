@@ -57,6 +57,23 @@ def _ops(direction, aliases, filters):
     return args
 
 
+def _endpoint_match_ops(direction):
+    if direction == "reverse":
+        start_degree, source_degree, destination_degree, target_degree = 1, 1, 2, 2
+    else:
+        start_degree, source_degree, destination_degree, target_degree = 2, 2, 1, 1
+    edge_ctor = {"forward": e_forward, "reverse": e_reverse, "undirected": e_undirected}[direction]
+    return [
+        n({"degree": start_degree}, name="source"),
+        edge_ctor(
+            {"payload": 1}, name="rel",
+            source_node_match={"degree": source_degree},
+            destination_node_match={"degree": destination_degree},
+        ),
+        n({"degree": target_degree}, name="target"),
+    ]
+
+
 def _frame_rows(frame):
     if hasattr(frame, "to_pandas"):
         frame = frame.to_pandas()
@@ -98,18 +115,11 @@ def test_four_engine_generalized_one_hop_parity(engine, direction, aliases, filt
 
 @pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
 def test_endpoint_match_filters_compose_with_node_and_edge_filters(direction):
-    edge_ctor = {"forward": e_forward, "reverse": e_reverse, "undirected": e_undirected}[direction]
-    ops = [
-        n({"degree": 2}, name="source"),
-        edge_ctor(
-            {"payload": 2}, name="rel",
-            source_node_match={"degree": 2}, destination_node_match={"degree": 1},
-        ),
-        n({"degree": 1}, name="target"),
-    ]
+    ops = _endpoint_match_ops(direction)
     reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
     actual = hot._plain_single_hop_polars(_graph("polars"), ops)
     assert actual is not None
+    assert actual._edges is not None and len(actual._edges) > 0
     assert _signature(actual) == _signature(reference)
 
 
@@ -133,17 +143,24 @@ def test_edge_alias_shadowing_declines_to_canonical_combine():
 @pytest.mark.route_engaged("polars-plain")
 def test_polars_plain_route_dispatches_general_undirected_shape(monkeypatch):
     graph = _graph("polars")
-    ops = _ops("undirected", aliases=7, filters=7)
+    ops = _endpoint_match_ops("undirected")
     called = []
+    responses = []
     original = pchain._plain_single_hop_polars
 
     def record(*args, **kwargs):
         called.append(True)
-        return original(*args, **kwargs)
+        result = original(*args, **kwargs)
+        responses.append(result)
+        return result
 
     monkeypatch.setattr(pchain, "_plain_single_hop_polars", record)
-    graph.gfql(ops, engine="polars", index_policy="off")
+    actual = graph.gfql(ops, engine="polars", index_policy="off")
+    reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
     assert called
+    assert responses and responses[0] is not None
+    assert actual._edges is not None and len(actual._edges) > 0
+    assert _signature(actual) == _signature(reference)
 
 
 def test_no_narrow_undirected_route_remains():
