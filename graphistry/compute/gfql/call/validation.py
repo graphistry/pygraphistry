@@ -860,7 +860,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run upstream NetworKit graph algorithms',
         schema_effects=_schema_effects(
-            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'], empty_is_default=False)]
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
         ),
     ),
 
