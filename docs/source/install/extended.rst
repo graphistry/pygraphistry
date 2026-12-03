@@ -33,6 +33,11 @@ To enable GPU acceleration for DataFrames and graph analytics, install **cuDF**,
 
 Follow the instructions at the `NVIDIA RAPIDS Installation Guide <https://rapids.ai/start.html>`_.
 
+GFQL on cuDF is tested on RAPIDS 25.02 and 26.02. **RAPIDS 25.04 or newer is recommended.** RAPIDS 25.02 is supported with these known issues:
+
+- cuDF 25.02 can abort the whole Python process when a Cypher query builds a map or list value holding ``null`` or ``NaN`` (for example ``RETURN {k: null}``) after earlier cuDF work in the same process. The error is a C++ ``Invalid type_id`` that Python cannot catch. `rapidsai/cudf#18117 <https://github.com/rapidsai/cudf/pull/18117>`_ made it a catchable exception in cuDF 25.04. On 25.02, avoid such values in queries run on cuDF, or run those queries with ``engine='pandas'``.
+- The GFQL ``polars-gpu`` engine is not available on RAPIDS 25.02, which pins a Polars version older than GFQL's minimum (`#2167 <https://github.com/graphistry/pygraphistry/issues/2167>`_). The ``cudf`` engine is unaffected.
+
 Additional Optional Dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
