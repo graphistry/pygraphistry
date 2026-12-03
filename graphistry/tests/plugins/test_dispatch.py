@@ -770,7 +770,10 @@ def test_compute_pagerank_rejects_bool_max_iter(monkeypatch):
     from graphistry.plugins import dispatch
 
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
-    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+    graph = type("Graph", (), {
+        "_edges": object(), "_nodes": None, "_node": "node",
+        "_source": "src", "_destination": "dst",
+    })()
 
     with pytest.raises(ValueError, match="max_iter must be an integer, not bool"):
         dispatch.compute_pagerank(graph, max_iter=True, engine=Engine.PANDAS)
