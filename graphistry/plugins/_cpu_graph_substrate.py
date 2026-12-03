@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from graphistry.compute.typing import SeriesT
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 
 
@@ -29,16 +30,14 @@ class DenseGraphInput:
 
 
 def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
-    """Reject PageRank output that would replace the effective node ID column.
-
-    Edges-only graphs acquire their node binding during materialization, so the
-    collision check must use that effective graph rather than the original binding.
-    """
-    effective_graph = graph
-    if effective_graph._nodes is None or effective_graph._node is None:
-        effective_graph = effective_graph.materialize_nodes()
-    if out_col == effective_graph._node:
-        raise ValueError(f"PageRank output column {out_col!r} cannot overwrite the node ID column")
+    """Reject PageRank output that replaces the node ID or an edge endpoint."""
+    node_id = graph._node if graph._node is not None else DEFAULT_NODE_ID_COLUMN
+    reserved_columns = {node_id, graph._source, graph._destination}
+    if out_col in reserved_columns:
+        raise ValueError(
+            f"PageRank output column {out_col!r} cannot overwrite the node ID column "
+            "or an edge endpoint binding"
+        )
 
 
 def dense_endpoint_ids(
