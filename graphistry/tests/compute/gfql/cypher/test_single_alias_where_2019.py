@@ -100,14 +100,15 @@ def test_projecting_the_edge_alias_declines_or_answers_the_frame_truth(engine, q
 
 
 def test_string_ids_cannot_be_indexed_on_cudf_yet():
-    # measured on a GB10 with cudf 26.02: gfql_index_all() over a string-keyed cuDF graph raises a
-    # raw `TypeError: cupy does not support object` instead of declining, so the pins above run
-    # unindexed there. The plain query answers normally. Unchanged from master.
+    # measured on a GB10 with cudf 26.02/26.10: gfql_index_all() over a string-keyed cuDF graph
+    # raises a raw TypeError instead of declining, so the pins above run unindexed there. The plain
+    # query answers normally. Unchanged from master.
     cudf = pytest.importorskip("cudf")
     pytest.importorskip("cupy")
     g = graphistry.edges(cudf.from_pandas(_EDGES), "src", "dst").nodes(cudf.from_pandas(_NODES), "id")
     assert _ids(g.gfql("MATCH (a)-[e]->(t) WHERE t.type IN ['transaction'] RETURN a.id AS id", engine="cudf")) == ["a", "tx1"]
     with pytest.raises(
-        TypeError, match=r"String arrays are not supported by cupy|cupy does not support object"
+        TypeError,
+        match=r"String arrays are not supported by cupy|cupy does not support object|cupy does not support str",
     ):
         g.gfql_index_all()
