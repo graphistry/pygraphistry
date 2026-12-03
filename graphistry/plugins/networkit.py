@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from graphistry._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
@@ -199,7 +200,7 @@ def compute_networkit(
         {} if alg == "triangles" else {"weights": weights},
         plugin_name="NetworKit",
     )
-    output = out_col or alg
+    output = resolve_output_column(out_col, alg)
     if alg == "pagerank":
         guard_pagerank_output_column(prepared.graph, output)
     if prepared.row_vids.size == 0:

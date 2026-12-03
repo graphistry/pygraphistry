@@ -859,7 +859,9 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             'params': is_dict,
         },
         description='Run upstream NetworKit graph algorithms',
-        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
+        schema_effects=_schema_effects(
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'], empty_is_default=False)]
+        ),
     ),
 
     # Layout operations
