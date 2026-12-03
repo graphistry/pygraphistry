@@ -92,8 +92,11 @@ Graph layout and analytics
 
 * :ref:`cugraph <cugraph>`: GPU-accelerated graph analytics
 * :ref:`graphviz <graphviz>`: CPU graph analytics and layouts
+* :ref:`graphblas <graphblas>`: sparse CPU graph algorithms
 * :ref:`igraph <igraph>`: CPU graph analytics and layouts
+* :ref:`networkit <networkit>`: CPU graph analytics with upstream NetworKit
 * :ref:`networkx <networkx>`: CPU graph analytics and layouts
+* :ref:`scipy <scipy>`: CPU PageRank with SciPy sparse matrices
 
 
 Tools
