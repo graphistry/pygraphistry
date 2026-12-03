@@ -29,6 +29,21 @@ def test_to_scipy_and_pagerank_match_igraph():
     pd.testing.assert_series_equal(scipy_result.sort_index(), igraph_result.sort_index(), check_names=False, atol=1e-5)
 
 
+@pytest.mark.parametrize(("algorithm", "expected_type"), [("pagerank", "float64")])
+def test_scipy_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
+    pytest.importorskip("scipy")
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
+
+    result = _graph().compute_scipy(algorithm)
+    assert result._nodes is not None
+    effect = schema_effect_for_call("compute_scipy", {"alg": algorithm})
+    assert effect is not None
+    actual_dtype = str(result._nodes[algorithm].dtype)
+    assert actual_dtype == expected_type
+    assert effect.adds_node_properties[algorithm] == ScalarType(actual_dtype)
+
+
 def test_compute_scipy_reports_missing_optional_dependency(monkeypatch):
     graph = _graph()
     real_import = builtins.__import__
