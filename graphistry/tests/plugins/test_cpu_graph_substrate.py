@@ -15,6 +15,26 @@ from graphistry.plugins._cpu_graph_substrate import (
 )
 
 
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("edges_only", [False, True])
+def test_guard_pagerank_output_column_rejects_effective_node_binding(engine, edges_only):
+    from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
+
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": ["a", "b"]})
+        edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": ["a", "b"]})
+        edges = pl.DataFrame({"src": ["a"], "dst": ["b"]})
+    graph = graphistry.edges(edges, "src", "dst") if edges_only else graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    effective = graph.materialize_nodes() if edges_only else graph
+    assert effective._node is not None
+
+    with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
+        guard_pagerank_output_column(graph, effective._node)
+
+
 def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():
     graph = graphistry.nodes(pd.DataFrame({"id": ["z", "a", "m"]}), "id").edges(
         pd.DataFrame({"s": ["a", "z"], "d": ["m", "a"], "w": [2.5, 4.0]}),
