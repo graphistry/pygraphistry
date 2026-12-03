@@ -209,7 +209,11 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             confidence="declared",
         )
     if function == "compute_pagerank":
-        out_col = resolve_output_column(cast(Optional[str], params.get("out_col")), "pagerank")
+        out_col = resolve_output_column(
+            cast(Optional[str], params.get("out_col")),
+            "pagerank",
+            empty_is_default=params.get("backend") not in {"igraph", "cugraph"},
+        )
         return SchemaEffect(
             adds_node_properties={out_col: _FLOAT64},
             confidence="declared",
