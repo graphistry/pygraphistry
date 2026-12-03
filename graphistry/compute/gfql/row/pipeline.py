@@ -21,7 +21,6 @@ from graphistry.Engine import (
     Engine,
     EngineAbstract,
     is_series_like,
-    is_polars_series,
     resolve_engine,
     s_cons,
     s_to_numeric,
@@ -2189,16 +2188,12 @@ class RowPipelineMixin:
                 if is_series_like(inner):
                     null_mask = self._gfql_null_mask(table_df, inner)
                     f = inner.astype(float)
+                    import numpy as np
 
                     def _floor_series(s: Any) -> Any:
-                        import numpy as np
-                        if is_cudf_series(s):  # cuDF 26.02 has no Series.floor(); NumPy dispatches to cuDF
-                            return np.floor(s)
-                        if is_polars_series(s):
-                            return s.floor()
+                        # NumPy dispatches floor on cuDF Series.
                         return np.floor(s)
 
-                    import numpy as np
                     with np.errstate(over="ignore", invalid="ignore"):
                         # ±inf input makes the tie subtract inf-inf=NaN on EITHER
                         # branch, and p>0's scale multiply may overflow to inf —
