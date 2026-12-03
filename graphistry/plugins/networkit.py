@@ -13,6 +13,7 @@ from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
     edge_multiplicity,
+    guard_pagerank_output_column,
     prepare_dense_graph_input,
     simple_undirected_pairs,
 )
@@ -38,10 +39,12 @@ def _networkit_graph(
     *,
     simple: bool = False,
     pagerank: bool = False,
+    unweighted_betweenness: bool = False,
+    prepared_data: Optional[DenseGraphInput] = None,
 ) -> Tuple["Graph", DenseGraphInput]:
     nk = _networkit()
     params = {} if simple else {"weights": weights}
-    data = prepare_dense_graph_input(self, False, params, plugin_name="NetworKit")
+    data = prepared_data or prepare_dense_graph_input(self, False, params, plugin_name="NetworKit")
     pairs = data.pairs
     edge_weights = data.weight_values
     if simple:
@@ -54,7 +57,7 @@ def _networkit_graph(
     if edge_weights is None:
         unique_pairs, multiplicity = edge_multiplicity(pairs)
         pairs = unique_pairs
-        if multiplicity.size and bool((multiplicity != 1).any()):
+        if not unweighted_betweenness and multiplicity.size and bool((multiplicity != 1).any()):
             edge_weights = multiplicity.astype(np.float64)
     else:
         values = np.asarray(edge_weights, dtype=np.float64)
@@ -174,10 +177,36 @@ def compute_networkit(
     if alg == "louvain" and directed:
         raise ValueError("NetworKit Louvain requires directed=False")
 
-    nk = _networkit()
     original_nodes, original_edges = self._nodes, self._edges
+    prepared = prepare_dense_graph_input(
+        self,
+        False,
+        {} if alg == "triangles" else {"weights": weights},
+        plugin_name="NetworKit",
+    )
+    output = out_col or alg
+    if alg == "pagerank":
+        guard_pagerank_output_column(prepared.graph, output)
+    if prepared.row_vids.size == 0:
+        nodes = prepared.graph._nodes
+        if nodes is None or prepared.graph._node is None:
+            raise ValueError("NetworKit algorithms require a bound node table")
+        dtype = np.float64 if alg in {"pagerank", "betweenness"} else np.int64
+        result = prepared.graph.nodes(
+            assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
+        )
+        from graphistry.compute.engine_coercion import restore_engine
+        return restore_engine(result, original_nodes, original_edges)
+
+    nk = _networkit()
     graph, data = _networkit_graph(
-        self, directed, weights, simple=alg == "triangles", pagerank=alg == "pagerank"
+        self,
+        directed,
+        weights,
+        simple=alg == "triangles",
+        pagerank=alg == "pagerank",
+        unweighted_betweenness=alg == "betweenness" and weights is None,
+        prepared_data=prepared,
     )
     if alg == "pagerank":
         pagerank = nk.centrality.PageRank(graph, damp=float(damping), tol=float(tol))
@@ -202,7 +231,6 @@ def compute_networkit(
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
         raise ValueError("NetworKit algorithms require a bound node table")
-    output = out_col or alg
     result = data.graph.nodes(assign_columns(nodes, {output: list(values)}), data.graph._node)
     from graphistry.compute.engine_coercion import restore_engine
     return restore_engine(result, original_nodes, original_edges)
