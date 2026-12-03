@@ -278,22 +278,22 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 {"type": "Call", "function": "compute_cugraph", "params": {"alg": "pagerank", "out_col": "score"}}
 ```
 
-**SciPy PageRank:** `call('compute_scipy', {'alg': 'pagerank', 'directed': false})`
+**SciPy PageRank:** `call('compute_scipy', {'alg': 'pagerank', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_scipy", "params": {"alg": "pagerank", "directed": false}}
 ```
 
-**GraphBLAS PageRank:** `call('compute_graphblas', {'alg': 'pagerank', 'directed': false})`
+**GraphBLAS PageRank:** `call('compute_graphblas', {'alg': 'pagerank', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_graphblas", "params": {"alg": "pagerank", "directed": false}}
 ```
 
-**GraphBLAS triangles:** `call('compute_graphblas', {'alg': 'triangles', 'directed': false})`
+**GraphBLAS triangles:** `call('compute_graphblas', {'alg': 'triangles', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_graphblas", "params": {"alg": "triangles", "directed": false}}
 ```
 
-**NetworKit PageRank:** `call('compute_networkit', {'alg': 'pagerank', 'directed': false})`
+**NetworKit PageRank:** `call('compute_networkit', {'alg': 'pagerank', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_networkit", "params": {"alg": "pagerank", "directed": false}}
 ```
