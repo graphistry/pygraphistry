@@ -2182,7 +2182,7 @@ class RowPipelineMixin:
                         null_mask = self._gfql_null_mask(table_df, inner_id)
                         identity = inner_id.astype(float)
                         identity = identity.where(identity != 0.0, identity.abs())
-                        return True, identity.where(~null_mask, pd.NA)  # type: ignore[call-overload, unused-ignore]
+                        return True, identity.where(~null_mask)
                     if is_null_scalar(inner_id):
                         return True, None
                     return True, float(inner_id) + 0.0
