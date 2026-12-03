@@ -115,33 +115,52 @@ def test_explicit_backend_import_error_does_not_fall_back(monkeypatch):
 
 def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
     pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
 
     import graphistry
     from graphistry.compute.ast import call
 
     edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    expected = g.compute_igraph("pagerank")
     result = g.compute_pagerank(backend="scipy")
     assert result._nodes is not None
-    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
+    pd.testing.assert_series_equal(
+        result._nodes.set_index("id")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
     automatic = g.compute_pagerank()
     assert automatic._nodes is not None
-    assert automatic._nodes["pagerank"].sum() == pytest.approx(1.0)
+    pd.testing.assert_series_equal(
+        automatic._nodes.set_index("id")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
     rows = g.gfql([call("compute_pagerank", {"backend": "scipy"})])
     assert rows._nodes is not None
-    assert rows._nodes["pagerank"].sum() == pytest.approx(1.0)
+    pd.testing.assert_series_equal(
+        rows._nodes.set_index("id")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
     cypher = g.gfql("CALL graphistry.pagerank({backend: 'scipy'}) YIELD nodeId, pagerank RETURN nodeId, pagerank")
     assert cypher._nodes is not None and len(cypher._nodes) == 3
     assert set(cypher._nodes.columns) == {"nodeId", "pagerank"}
+    cypher_scores = cypher._nodes.set_index("nodeId")["pagerank"].sort_index()
+    expected_scores = expected._nodes.set_index("id")["pagerank"].sort_index()
+    pd.testing.assert_series_equal(
+        cypher_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
     written = g.gfql("CALL graphistry.pagerank.write({backend: 'scipy'})")
     assert written._edges is not None and len(written._edges) == 3
 
 
-def test_cypher_pagerank_dispatch_routes_to_selected_backend_and_aligns_results(monkeypatch):
+def test_cypher_pagerank_dispatch_routes_options_to_selected_backend(monkeypatch):
     import graphistry
     import graphistry.plugins.dispatch as dispatch
 
@@ -160,17 +179,12 @@ def test_cypher_pagerank_dispatch_routes_to_selected_backend_and_aligns_results(
     ).materialize_nodes()
     monkeypatch.setattr(type(graph), "compute_scipy", compute_scipy)
 
-    rows = graph.gfql(
+    graph.gfql(
         "CALL graphistry.pagerank({backend: 'scipy', out_col: 'rank', directed: false, "
         "damping: 0.9, max_iter: 17, tol: 0.0001}) "
         "YIELD nodeId, rank RETURN nodeId, rank ORDER BY nodeId"
     )
 
-    assert rows._nodes is not None
-    assert rows._nodes.to_dict(orient="records") == [
-        {"nodeId": "a", "rank": 0.75},
-        {"nodeId": "b", "rank": 0.25},
-    ]
     assert calls == [
         ("pagerank", "rank", False, {"damping": 0.9, "tol": 0.0001, "max_iter": 17})
     ]
@@ -185,7 +199,12 @@ def test_compute_pagerank_uses_igraph_supported_parameters():
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = g.compute_pagerank(backend="igraph")
     assert result._nodes is not None
-    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
+    expected = g.compute_igraph("pagerank")
+    pd.testing.assert_series_equal(
+        result._nodes.set_index("id")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
     with pytest.raises(ValueError, match="does not support parameters.*tol"):
         g.compute_pagerank(backend="igraph", params={"tol": 1e-8})
@@ -201,6 +220,7 @@ def test_compute_pagerank_uses_igraph_supported_parameters():
 )
 def test_compute_pagerank_uses_each_explicit_cpu_backend(backend, dependency):
     pytest.importorskip(dependency)
+    pytest.importorskip("igraph")
 
     import graphistry
 
@@ -208,7 +228,12 @@ def test_compute_pagerank_uses_each_explicit_cpu_backend(backend, dependency):
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = g.compute_pagerank(backend=backend)
     assert result._nodes is not None
-    assert result._nodes["pagerank"].sum() == pytest.approx(1.0, rel=1e-5)
+    expected = g.compute_igraph("pagerank")
+    pd.testing.assert_series_equal(
+        result._nodes.set_index("id")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5,
+    )
 
 
 @pytest.mark.skipif(
@@ -235,6 +260,7 @@ def test_compute_pagerank_cugraph_binds_weight_column():
 def test_compute_pagerank_polars_gfql_does_not_bridge(monkeypatch):
     pytest.importorskip("polars")
     pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
 
     import polars as pl
     import graphistry
@@ -250,7 +276,12 @@ def test_compute_pagerank_polars_gfql_does_not_bridge(monkeypatch):
     monkeypatch.setattr(executor, "_bridge_graph_for_offengine_call", reject_bridge)
     result = g.gfql([call("compute_pagerank", {"backend": "scipy"})], engine="polars")
     assert isinstance(result._nodes, pl.DataFrame)
-    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
+    expected = g.compute_igraph("pagerank")
+    pd.testing.assert_series_equal(
+        result._nodes.to_pandas().set_index("id")["pagerank"].sort_index(),
+        expected._nodes.to_pandas().set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
 
 def test_compute_pagerank_rejects_cugraph_weight_sequences():
@@ -285,6 +316,7 @@ def test_dispatch_rejects_node_id_collision_and_backend_independent_types():
 def test_bare_cypher_pagerank_projects_native_polars_frames():
     pytest.importorskip("polars")
     pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
 
     import polars as pl
     import graphistry
@@ -296,7 +328,12 @@ def test_bare_cypher_pagerank_projects_native_polars_frames():
         engine="polars",
     )
     assert isinstance(result._nodes, pl.DataFrame)
-    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
+    expected = graph.compute_igraph("pagerank")
+    pd.testing.assert_series_equal(
+        result._nodes.to_pandas().set_index("nodeId")["pagerank"].sort_index(),
+        expected._nodes.to_pandas().set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )
 
 
 @pytest.mark.parametrize(
@@ -708,3 +745,161 @@ def test_plottable_networkit_protocol_signature_matches_runtime_keywords():
     assert protocol_signature.parameters["max_iter"].default is None
     assert protocol_signature.parameters["k"].default is None
     assert protocol_signature.parameters["normalized"].default is False
+
+
+def test_compute_pagerank_rejects_unknown_backend_with_supported_values(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
+    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+
+    with pytest.raises(ValueError, match="backend must be one of .*got 'mystery'"):
+        dispatch.compute_pagerank(graph, backend="mystery", engine=Engine.PANDAS)
+
+
+def test_compute_pagerank_rejects_bool_max_iter(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
+    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+
+    with pytest.raises(ValueError, match="max_iter must be an integer, not bool"):
+        dispatch.compute_pagerank(graph, max_iter=True, engine=Engine.PANDAS)
+
+
+def test_compute_pagerank_routes_to_explicit_networkit_without_importing_backend(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ())
+    calls = []
+
+    class Graph:
+        _edges = object()
+        _nodes = None
+        _node = "node"
+
+        def compute_networkit(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return self
+
+    graph = Graph()
+    result = dispatch.compute_pagerank(graph, backend="networkit", engine=Engine.PANDAS)
+
+    assert result is graph
+    assert calls == [(("pagerank",), {
+        "out_col": None,
+        "directed": True,
+        "params": {"damping": 0.85, "tol": 1e-6, "max_iter": 100},
+    })]
+
+
+@pytest.mark.parametrize(
+    "input_family,engine,expected_family",
+    [
+        ("pandas", "auto", "pandas"),
+        ("pandas", "pandas", "pandas"),
+        ("pandas", "polars", "pandas"),
+        ("polars", "auto", "polars"),
+        ("polars", "pandas", "pandas"),
+        ("polars", "polars", "polars"),
+    ],
+)
+def test_pagerank_frame_family_by_input_and_engine(monkeypatch, input_family, engine, expected_family):
+    """Pin the CPU-reachable frame-family contract at the PageRank entry point."""
+    import graphistry
+    from graphistry.Plottable import Plottable
+    from graphistry.plugins import dispatch
+
+    if input_family == "polars":
+        pl = pytest.importorskip("polars")
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
+    compute_input_families = []
+
+    def compute_scipy(self, *args, **kwargs):
+        compute_input_families.append(
+            "polars" if "polars" in type(self._nodes).__module__ else "pandas"
+        )
+        return self
+
+    monkeypatch.setattr(Plottable, "compute_scipy", compute_scipy)
+    if input_family == "polars":
+        nodes = pl.DataFrame({"id": ["a", "b"]})
+        edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]})
+    else:
+        nodes = pd.DataFrame({"id": ["a", "b"]})
+        edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+    result = graph.compute_pagerank(engine=engine)
+
+    result_family = "polars" if "polars" in type(result._nodes).__module__ else "pandas"
+    assert result_family == expected_family
+    assert compute_input_families == [expected_family]
+
+
+@pytest.mark.parametrize("input_family", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    ("node_binding", "out_col"),
+    [(None, "id"), ("id", "id"), ("src", "src"), ("dst", "dst")],
+    ids=["edges-only-materialized-id", "bound-id", "bound-source", "bound-destination"],
+)
+def test_pagerank_dispatch_rejects_effective_node_id_output_column(
+    input_family, node_binding, out_col
+):
+    pytest.importorskip("scipy")
+    import graphistry
+
+    pl = pytest.importorskip("polars") if input_family == "polars" else None
+    edges = {"src": ["a", "b"], "dst": ["b", "a"]}
+    nodes = {node_binding: ["a", "b"]} if node_binding is not None else None
+    if input_family == "polars":
+        edges = pl.DataFrame(edges)
+        nodes = pl.DataFrame(nodes) if nodes is not None else None
+    else:
+        edges = pd.DataFrame(edges)
+        nodes = pd.DataFrame(nodes) if nodes is not None else None
+
+    graph = graphistry.edges(edges, "src", "dst")
+    if nodes is not None:
+        graph = graph.nodes(nodes, node_binding)
+
+    with pytest.raises(
+        ValueError,
+        match=rf"PageRank output column '{out_col}' cannot overwrite the node ID column",
+    ):
+        graph.compute_pagerank(backend="scipy", out_col=out_col)
+
+
+def test_compute_pagerank_rejects_unhandled_backend_selection(monkeypatch):
+    from graphistry.plugins import dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: ())
+    monkeypatch.setattr(dispatch, "_select_backend", lambda *args, **kwargs: "mystery")
+    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+
+    with pytest.raises(AssertionError, match="Unhandled PageRank backend: mystery"):
+        dispatch.compute_pagerank(graph, engine=Engine.PANDAS)
+
+
+@pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas")])
+def test_cypher_direct_cpu_pagerank_procedure_matches_igraph(backend, dependency):
+    pytest.importorskip(dependency)
+    pytest.importorskip("igraph")
+    import graphistry
+    edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "a", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+    rows = graph.gfql(
+        f"CALL graphistry.{backend}.pagerank() YIELD nodeId, pagerank "
+        "RETURN nodeId, pagerank ORDER BY nodeId"
+    )
+    expected = graph.compute_igraph("pagerank")
+
+    assert rows._nodes is not None
+    assert rows._nodes["nodeId"].tolist() == ["a", "b", "c"]
+    pd.testing.assert_series_equal(
+        rows._nodes.set_index("nodeId")["pagerank"].sort_index(),
+        expected._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
+    )

@@ -87,6 +87,40 @@ def test_schema_effect_for_graphblas_triangles_declares_integer_output():
     assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
 
 
+@pytest.mark.parametrize(
+    ("function", "params", "expected_column", "expected_type"),
+    [
+        ("compute_scipy", {"out_col": None}, "pagerank", "float64"),
+        ("compute_graphblas", {"alg": "pagerank", "out_col": None}, "pagerank", "float64"),
+        ("compute_graphblas", {"alg": "triangles", "out_col": None}, "triangles", "int64"),
+        ("compute_pagerank", {"out_col": None}, "pagerank", "float64"),
+    ],
+)
+def test_none_out_col_schema_effect_uses_algorithm_default(
+    function: str,
+    params: dict[str, Any],
+    expected_column: str,
+    expected_type: str,
+) -> None:
+    effect = schema_effect_for_call(function, params)
+
+    assert effect is not None
+    assert effect.adds_node_properties == {expected_column: ScalarType(expected_type)}
+
+
+def test_pagerank_ast_call_declared_type_matches_returned_column():
+    pytest.importorskip("scipy")
+    from graphistry.compute.ast import call
+
+    result = _bound_graph().gfql(
+        [call("compute_pagerank", {"backend": "scipy"})], engine=Engine.PANDAS
+    )
+
+    assert result._nodes is not None
+    assert result._nodes["pagerank"].dtype == "float64"
+    _assert_node_property_validates(result, "pagerank")
+
+
 def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
     assert schema_effect_for_call("compute_graphblas", {}) is None
 

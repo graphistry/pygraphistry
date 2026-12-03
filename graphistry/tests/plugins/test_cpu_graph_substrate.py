@@ -197,3 +197,75 @@ def test_guard_pagerank_output_column_rejects_default_id_without_materializing(e
 
     with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
         guard_pagerank_output_column(graph, "id")
+
+
+@pytest.mark.parametrize(
+    "nodes,ends,message",
+    [
+        (["a", "a"], ["a"], "duplicate node IDs are not supported by test"),
+        (["a", None], ["a"], "test cannot preserve null node IDs"),
+        (["a", "b"], ["a", None], "test cannot preserve null edge endpoint IDs"),
+        (["a", "b"], ["missing"], "unknown endpoint IDs"),
+    ],
+)
+def test_dense_endpoint_ids_fallback_preserves_validation_contract(monkeypatch, nodes, ends, message):
+    from graphistry.plugins import _cpu_graph_substrate as substrate
+
+    import pyarrow as pa
+
+    def unsupported_arrow_conversion(_series):
+        raise pa.ArrowNotImplementedError("exercise pandas fallback")
+
+    monkeypatch.setattr(substrate, "series_to_arrow", unsupported_arrow_conversion)
+
+    with pytest.raises(ValueError, match=message):
+        substrate.dense_endpoint_ids(pd.Series(nodes), pd.Series(ends), plugin_name="test")
+
+def test_prepare_dense_graph_input_reports_missing_weight_column():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+
+    with pytest.raises(ValueError, match="weight column 'missing' is missing"):
+        prepare_dense_graph_input(graph, use_vids=False, params={"weights": "missing"})
+
+def test_edge_multiplicity_rejects_non_pair_array():
+    with pytest.raises(ValueError, match=r"edge pairs must have shape \(E, 2\)"):
+        edge_multiplicity(np.asarray([0, 1], dtype=np.int64))
+
+@pytest.mark.parametrize(
+    "nodes,ends,message",
+    [
+        (["a", "a"], ["a"], "duplicate node IDs are not supported by test"),
+        (["a", None], ["a"], "test cannot preserve null node IDs"),
+        (["a", "b"], ["a", None], "test cannot preserve null edge endpoint IDs"),
+        (["a", "b"], ["missing"], "unknown endpoint IDs"),
+    ],
+)
+def test_dense_endpoint_ids_arrow_validation_contract(nodes, ends, message):
+    from graphistry.plugins._cpu_graph_substrate import dense_endpoint_ids
+
+    with pytest.raises(ValueError, match=message):
+        dense_endpoint_ids(pd.Series(nodes), pd.Series(ends), plugin_name="test")
+
+def test_prepare_dense_graph_input_requires_both_bound_tables():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a"]}), "id")
+
+    with pytest.raises(ValueError, match="require bound node and edge tables"):
+        prepare_dense_graph_input(graph, use_vids=False, params={})
+
+def test_prepare_dense_graph_input_rejects_non_integer_node_ids_when_using_vids():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+
+    with pytest.raises(ValueError, match="use_vids=True requires dense non-negative integer node IDs"):
+        prepare_dense_graph_input(graph, use_vids=True, params={})
+
+def test_prepare_dense_graph_input_rejects_unknown_dense_vid_endpoint():
+    graph = graphistry.nodes(pd.DataFrame({"id": [0, 1]}), "id").edges(
+        pd.DataFrame({"s": [0], "d": [2]}), "s", "d"
+    )
+
+    with pytest.raises(ValueError, match="edge endpoint ID is not present in node IDs"):
+        prepare_dense_graph_input(graph, use_vids=True, params={})

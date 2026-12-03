@@ -1342,3 +1342,66 @@ def test_compute_igraph_and_layout_roundtrip_real_cudf_frames():
     assert isinstance(laid_out._nodes, cudf.DataFrame)
     assert computed._nodes["pagerank"].notna().all()
     assert laid_out._nodes[["x", "y"]].notna().all().all()
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_default_retries_undirected_only_after_capability_decline(monkeypatch):
+    import graphistry.plugins.igraph as igraph_plugin
+
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d"
+    )
+    calls = []
+
+    def method(igraph_graph, _name, _params):
+        directed = igraph_graph.is_directed()
+        calls.append(directed)
+        if directed:
+            raise NotImplementedError("algorithm requires an undirected graph")
+        return [0, 1, 1]
+
+    monkeypatch.setattr(igraph_plugin, "_call_igraph_method", method)
+    result = graph.compute_igraph("community_fastgreedy")
+
+    assert calls == [True, False]
+    assert result._nodes is not None
+    assert result._nodes.set_index("id")["community_fastgreedy"].to_dict() == {"a": 0, "b": 1, "c": 1}
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_rejects_invalid_articulation_output_values(monkeypatch):
+    import numpy as np
+    import graphistry.plugins.igraph as igraph_plugin
+
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    monkeypatch.setattr(igraph_plugin, "_call_igraph_method", lambda *_args, **_kwargs: [np.int64(0)])
+
+    with pytest.raises(RuntimeError, match="Unexpected articulation point value type"):
+        graph.compute_igraph("articulation_points")
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_rejects_unexpected_result_shape(monkeypatch):
+    import graphistry.plugins.igraph as igraph_plugin
+
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    monkeypatch.setattr(igraph_plugin, "_call_igraph_method", lambda *_args, **_kwargs: ["only-one"])
+
+    with pytest.raises(RuntimeError, match="Unexpected output type"):
+        graph.compute_igraph("pagerank")
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_gomory_hu_tree_returns_edge_graph():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d"
+    )
+
+    result = graph.compute_igraph("gomory_hu_tree", directed=False)
+
+    assert result._edges is not None
+    assert len(result._edges) == 2

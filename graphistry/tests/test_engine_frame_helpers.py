@@ -379,3 +379,17 @@ class TestInputSurfacesAcceptPolarsUnderAuto:
         else:
             assert "resolve_input_engine" in src
         assert "resolve_engine(" not in src.replace("resolve_input_engine(", "")
+
+
+def test_arrow_and_polars_series_conversion_and_iterable_assignment():
+    import pyarrow as pa
+
+    from graphistry.Engine import series_to_numpy
+
+    values = pa.array([4, 9])
+    assert series_to_numpy(values).tolist() == [4, 9]
+    assert series_to_arrow(values).to_pylist() == [4, 9]
+    assert assign_columns(pd.DataFrame({"id": [1, 2]}), {"value": iter([3, 5])})["value"].tolist() == [3, 5]
+
+    if _HAS_POLARS:
+        assert series_to_numpy(pl.Series("value", [6, 7])).tolist() == [6, 7]

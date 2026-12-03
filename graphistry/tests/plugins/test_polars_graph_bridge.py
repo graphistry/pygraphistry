@@ -307,3 +307,65 @@ def test_cugraph_on_polars_matches_pandas(lazy: bool, method: str, arg: str) -> 
     assert got_nodes["id"].tolist() == ref_nodes["id"].tolist()
     if method == "compute_cugraph":
         pd.testing.assert_series_equal(got_nodes["pagerank"], ref_nodes["pagerank"], check_dtype=False, atol=1e-6)
+
+
+def test_native_polars_gpu_analytic_routes_through_polars_frames() -> None:
+    from graphistry.Engine import Engine
+    from graphistry.graph_bridge import bridge_polars_graph
+
+    calls = []
+
+    @bridge_polars_graph(
+        native_polars=True,
+        native_polars_engines=(Engine.POLARS, Engine.POLARS_GPU),
+    )
+    def analytic(graph: Any, engine: str = "auto") -> Any:
+        calls.append((isinstance(graph._nodes, pl.DataFrame), engine))
+        return graph
+
+    graph = graphistry.nodes(pl.DataFrame({"id": [1]}), "id").edges(
+        pl.DataFrame({"src": [1], "dst": [1]}), "src", "dst"
+    )
+    result = analytic(graph, engine="polars-gpu")
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert result._nodes.to_dicts() == [{"id": 1}]
+    assert calls == [(True, "polars-gpu")]
+
+
+def test_native_polars_bridge_restores_all_null_carried_dtypes() -> None:
+    from graphistry.graph_bridge import _restore_all_null_carried_dtypes
+
+    original = pl.DataFrame({"src": [1], "dst": [2], "weight": pl.Series([None], dtype=pl.Int64)})
+    result = pl.DataFrame({"src": [1], "dst": [2], "weight": pl.Series([None], dtype=pl.Null)})
+
+    restored = _restore_all_null_carried_dtypes(result, original, ["src", "dst"])
+
+    assert restored.schema["weight"] == pl.Int64
+    assert restored["weight"].to_list() == [None]
+
+
+def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: Any) -> None:
+    from graphistry.Plottable import Plottable
+
+    def compute_scipy(self: Any, alg: str, out_col: Any = None, **kwargs: Any) -> Any:
+        assert alg == "pagerank"
+        return self.nodes(
+            self._nodes.with_columns(pl.Series(out_col or alg, [0.75, 0.25])), self._node
+        )
+
+    monkeypatch.setattr(Plottable, "compute_scipy", compute_scipy)
+    graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pl.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]}), "src", "dst"
+    )
+
+    rows = graph.gfql(
+        "CALL graphistry.scipy.pagerank() YIELD nodeId, pagerank "
+        "RETURN nodeId, pagerank ORDER BY nodeId"
+    )
+
+    assert isinstance(rows._nodes, pl.DataFrame)
+    assert rows._nodes.to_dicts() == [
+        {"nodeId": "a", "pagerank": 0.75},
+        {"nodeId": "b", "pagerank": 0.25},
+    ]
