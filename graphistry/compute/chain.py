@@ -1381,7 +1381,12 @@ def _chain_impl(
             if added_edge_index:
                 final_edges_df = g_out._edges.drop(columns=[g._edge])
                 called = g_out
-                g_out = self.nodes(g_out._nodes).edges(final_edges_df, edge=original_edge)
+                # Rebuild from the caller to remove the temporary edge binding,
+                # while carrying schema effects produced by the call.
+                result_schema = getattr(g_out, "_gfql_schema", None)
+                g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
+                    final_edges_df, edge=original_edge
+                )
                 # A call such as create_index attaches an index registry to ITS result; rebuilding
                 # from `self` would lose it. Migrate it onto the de-indexed edge frame (same rows).
                 from graphistry.compute.gfql.index import get_registry, set_registry

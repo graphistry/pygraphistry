@@ -1,6 +1,7 @@
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
+from graphistry._output_column import resolve_output_column
 from graphistry.Engine import (
     assign_columns,
     ensure_eager_df,
@@ -653,8 +654,7 @@ def compute_igraph(
     if alg not in compute_algs:
         raise ValueError(f'Unexpected parameter alg "{alg}" does not correspond to a known igraph graph.*() algorithm like "pagerank"')
 
-    if out_col is None:
-        out_col = alg
+    out_col = resolve_output_column(out_col, alg)
 
     original_nodes = self._nodes
     original_edges = self._edges

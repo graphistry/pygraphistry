@@ -84,6 +84,13 @@ def test_igraph_call_schema_survives_temporary_edge_id_cleanup() -> None:
     _assert_node_property_validates(result, "pagerank")
 
 
+def test_output_column_resolver_keeps_empty_string_contracts() -> None:
+    from graphistry._output_column import resolve_output_column
+
+    assert resolve_output_column(None, "pagerank") == "pagerank"
+    assert resolve_output_column("", "pagerank") == ""
+
+
 def test_execute_call_cugraph_edge_write_updates_bound_schema_for_chain_continuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
