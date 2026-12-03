@@ -150,3 +150,18 @@ def test_scipy_coo_and_csr_builders():
     csr = to_csr(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
     assert coo.shape == (2, 2)
     assert csr.toarray().tolist() == [[0.0, 5.0], [4.0, 0.0]]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_guard_pagerank_output_column_rejects_default_id_without_materializing(engine):
+    from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
+
+    if engine == "pandas":
+        edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    else:
+        pl = pytest.importorskip("polars")
+        edges = pl.DataFrame({"src": ["a"], "dst": ["b"]})
+    graph = graphistry.edges(edges, "src", "dst")
+
+    with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
+        guard_pagerank_output_column(graph, "id")
