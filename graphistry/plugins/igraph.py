@@ -482,24 +482,26 @@ def _igraph_graph_for_algorithm(
         ig.vs["name"] = names
     if ig is not None:
         edge_attrs = ensure_eager_df(working._edges)
-        for param_name in ("weights", "edge_weights"):
-            attr_name = params.get(param_name)
-            if not isinstance(attr_name, str) or attr_name not in edge_attrs.columns:
-                continue
-            values = (
-                weight_values
-                if param_name == "weights" and weight_values is not None
-                else series_to_numpy(edge_attrs[attr_name])
-            )
-            ig.es[attr_name] = values.tolist()
-        for param_name in ("initial", "fixed", "layers", "types", "vertex_weights"):
-            attr_name = params.get(param_name)
-            if isinstance(attr_name, str) and attr_name in nodes.columns:
+        requested_attrs = set()
+        for value in params.values():
+            if isinstance(value, str):
+                requested_attrs.add(value)
+            elif isinstance(value, (list, tuple)):
+                requested_attrs.update(item for item in value if isinstance(item, str))
+        for attr_name in requested_attrs:
+            if attr_name in nodes.columns:
                 values = series_to_numpy(nodes[attr_name])
                 by_vid: List[Optional[object]] = [None] * len(nodes)
                 for row, vid in enumerate(row_vids):
                     by_vid[int(vid)] = values[row]
                 ig.vs[attr_name] = by_vid
+            if attr_name in edge_attrs.columns:
+                values = (
+                    weight_values
+                    if attr_name == params.get("weights") and weight_values is not None
+                    else series_to_numpy(edge_attrs[attr_name])
+                )
+                ig.es[attr_name] = values.tolist()
     return ig, working, row_vids, pairs, weight_values
 
 
