@@ -480,22 +480,19 @@ def _igraph_graph_for_algorithm(
         for row, vid in enumerate(row_vids):
             names[int(vid)] = node_ids[row]
         ig.vs["name"] = names
-    weight_name = params.get("weights")
-    if ig is not None and isinstance(weight_name, str):
-        assert weight_values is not None
-        ig.es[weight_name] = weight_values.tolist()
     if ig is not None:
-        # Igraph's DataFrame adapter handles attribute-to-vertex alignment for
-        # attribute-dependent algorithms. Keep the dense edge path for algorithms
-        # that do not need those columns; otherwise preserve the full named graph.
-        if any(
-            isinstance(params.get(param_name), str)
-            and params[param_name] in nodes.columns
-            for param_name in ("layers", "types")
-        ):
-            ig = g.to_igraph(directed=directed, use_vids=use_vids)
-            return ig, working, row_vids, pairs, weight_values
-        for param_name in ("layers", "types"):
+        edge_attrs = ensure_eager_df(working._edges)
+        for param_name in ("weights", "edge_weights"):
+            attr_name = params.get(param_name)
+            if not isinstance(attr_name, str) or attr_name not in edge_attrs.columns:
+                continue
+            values = (
+                weight_values
+                if param_name == "weights" and weight_values is not None
+                else series_to_numpy(edge_attrs[attr_name])
+            )
+            ig.es[attr_name] = values.tolist()
+        for param_name in ("initial", "fixed", "layers", "types", "vertex_weights"):
             attr_name = params.get(param_name)
             if isinstance(attr_name, str) and attr_name in nodes.columns:
                 values = series_to_numpy(nodes[attr_name])
