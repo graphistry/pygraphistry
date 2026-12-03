@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Signed-zero query isolation** (#2498): preserve `-0.0` versus `+0.0` in compiled-query cache keys and normalize cuDF rounded zero without relying on scalar addition after a float64 index query. For example, `MATCH (n) RETURN round(n.value, 1) AS x` over `n.value = -0.04` returns `+0.0` even after an earlier float64 index lookup for `-0.0`.
 - **GEXF export of all-numeric frames** (#2496): `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.
 
 - **Graphviz and Mermaid export of all-numeric frames** (#2497): `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
