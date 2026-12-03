@@ -22,6 +22,12 @@ if TYPE_CHECKING:
     from networkit import Graph  # type: ignore[import-not-found]
 
 compute_algs = ("pagerank", "betweenness", "louvain", "triangles")
+ALGORITHM_WEIGHT_MEANINGS = {
+    "pagerank": "strength",
+    "betweenness": "distance",
+    "louvain": "strength",
+    "triangles": None,
+}
 
 
 def _networkit() -> types.ModuleType:
@@ -40,7 +46,7 @@ def _networkit_graph(
     simple: bool = False,
     pagerank: bool = False,
     unweighted_betweenness: bool = False,
-    weighted_betweenness: bool = False,
+    aggregate_parallel_edges: bool = True,
     prepared_data: Optional[DenseGraphInput] = None,
 ) -> Tuple["Graph", DenseGraphInput]:
     nk = _networkit()
@@ -65,7 +71,7 @@ def _networkit_graph(
         values = np.asarray(edge_weights, dtype=np.float64)
         if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
             raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows")
-        if weighted_betweenness:
+        if not aggregate_parallel_edges:
             edge_weights = values
         else:
             unique_pairs, inverse = np.unique(pairs, axis=0, return_inverse=True)
@@ -215,7 +221,9 @@ def compute_networkit(
         simple=alg == "triangles",
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
-        weighted_betweenness=alg == "betweenness" and weights is not None,
+        aggregate_parallel_edges=not (
+            weights is not None and ALGORITHM_WEIGHT_MEANINGS[alg] == "distance"
+        ),
         prepared_data=prepared,
     )
     if alg == "pagerank":
