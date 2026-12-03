@@ -100,6 +100,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **CPU PageRank node IDs**: reject output columns that would replace the node ID column.
 - **Igraph layouts with vertex attributes**: preserve vertex names and align layer and type values with their vertex IDs.
 - **SciPy PageRank duplicate weights**: sum narrow integer and boolean edge weights as float64 before combining duplicate edges.
+- **NetworKit unweighted betweenness**: treat parallel edges as one unit-cost connection.
+- **NetworKit empty graphs**: return empty result columns with the algorithm's declared dtype.
 
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
