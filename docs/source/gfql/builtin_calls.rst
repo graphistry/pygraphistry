@@ -429,6 +429,59 @@ Current categories include:
 .. note::
    For workloads taking 5 seconds to 5 hours on CPU, consider using :ref:`gfql-remote` to offload computation to a GPU-enabled server.
 
+compute_graphblas
+~~~~~~~~~~~~~~~~~
+
+Run sparse CPU PageRank or per-node triangle counts with python-graphblas.
+Node results retain the input dataframe family, including Polars frames.
+
+.. list-table:: GraphBLAS parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``alg``
+     - string
+     - ``pagerank`` or ``triangles``.
+   * - ``out_col``
+     - string, algorithm name
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - PageRank follows edge direction. Triangle counts require ``False``.
+   * - ``damping``
+     - float, ``0.85``
+     - PageRank damping factor from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive PageRank convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional PageRank weights. Triangle counts reject weights.
+
+Triangle counts use a simple undirected graph. They ignore self-loops and
+parallel edges.
+
+.. doc-test: skip
+
+.. code-block:: python
+
+   g.gfql([call("compute_graphblas", {"alg": "pagerank", "directed": False})])
+   g.gfql([call("compute_graphblas", {"alg": "triangles", "directed": False})])
+
+Local Cypher supports row-returning calls and graph-preserving ``.write()`` calls:
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+   CALL graphistry.graphblas.triangles.write({directed: false})
+
 compute_igraph
 ~~~~~~~~~~~~~~
 
@@ -533,6 +586,53 @@ Current supported names include:
 
 .. note::
    For graphs with millions of edges, consider using ``compute_cugraph`` with a GPU, or :ref:`gfql-remote` if no local GPU is available.
+
+compute_scipy
+~~~~~~~~~~~~~
+
+Compute PageRank with SciPy's sparse CPU implementation. The call adds one
+score column to the bound node table and keeps the input dataframe family.
+
+.. list-table:: SciPy PageRank parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``out_col``
+     - string, ``pagerank``
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - Treat edges as directed. An undirected call uses a symmetric adjacency matrix.
+   * - ``damping``
+     - float, ``0.85``
+     - Probability of following an edge, from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive L1 convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative edge weights.
+
+.. doc-test: skip
+
+.. code-block:: python
+
+   g.gfql([call("compute_scipy", {"alg": "pagerank", "directed": False})])
+
+The same options work through local Cypher. Bare procedures return node rows;
+``.write()`` keeps the enriched graph for later matching.
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+   CALL graphistry.scipy.pagerank.write({out_col: 'score'})
 
 get_degrees
 ~~~~~~~~~~~
