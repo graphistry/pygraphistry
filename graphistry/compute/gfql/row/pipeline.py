@@ -2177,7 +2177,7 @@ class RowPipelineMixin:
                 if ndigits > 308:
                     # Beyond 308 decimals, rounding is identity except signed-zero normalization.
                     inner_id = values[0]
-                    if hasattr(inner_id, "astype"):
+                    if is_series_like(inner_id):
                         null_mask = self._gfql_null_mask(table_df, inner_id)
                         identity = inner_id.astype(float)
                         identity = identity.where(identity != 0.0, identity.abs())
@@ -2185,12 +2185,12 @@ class RowPipelineMixin:
                     if is_null_scalar(inner_id):
                         return True, None
                     return True, float(inner_id) + 0.0
-                if hasattr(inner, "astype"):
+                if is_series_like(inner):
                     null_mask = self._gfql_null_mask(table_df, inner)
                     f = inner.astype(float)
 
                     def _floor_series(s: Any) -> Any:
-                        if hasattr(s, "floor"):  # cuDF native
+                        if is_cudf_series(s):  # cuDF native
                             return s.floor()
                         import numpy as np
                         return np.floor(s)
