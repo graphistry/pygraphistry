@@ -55,10 +55,11 @@ def _networkit_graph(
         pairs = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
 
     if edge_weights is None:
-        unique_pairs, multiplicity = edge_multiplicity(pairs)
-        pairs = unique_pairs
-        if not unweighted_betweenness and multiplicity.size and bool((multiplicity != 1).any()):
-            edge_weights = multiplicity.astype(np.float64)
+        if not unweighted_betweenness:
+            unique_pairs, multiplicity = edge_multiplicity(pairs)
+            pairs = unique_pairs
+            if multiplicity.size and bool((multiplicity != 1).any()):
+                edge_weights = multiplicity.astype(np.float64)
     else:
         values = np.asarray(edge_weights, dtype=np.float64)
         if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
