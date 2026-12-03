@@ -85,7 +85,17 @@ class DatetimeSearchIndex:
             from graphistry.compute.gfql.wysiwyg import CudfTemporalTzUnsupported
             raise CudfTemporalTzUnsupported(tz)
         if on_gpu:
-            localized = s
+            from pandas import DatetimeTZDtype
+
+            if isinstance(s.dtype, DatetimeTZDtype):
+                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+
+                localized = (
+                    s.dt.tz_convert(tz).dt.tz_localize(None)
+                    if uses_legacy_cudf_apis() else s
+                )
+            else:
+                localized = s
         else:
             localized = (
                 s.dt.tz_localize("UTC").dt.tz_convert(tz) if s.dt.tz is None else s.dt.tz_convert(tz)
@@ -250,7 +260,13 @@ def _cache_key(s: SeriesT, tz: str) -> Optional[_CacheKey]:
     try:
         if _is_cudf(s):
             # digested on a host copy; a device digest would need a table larger than the index
-            raw = np.ascontiguousarray(s.values.view("int64").get())
+            from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+
+            if uses_legacy_cudf_apis():
+                # Legacy cuDF datetime values lack a timezone-aware view, so extract int64 ticks.
+                raw = np.ascontiguousarray(s.astype("int64").values.get())  # type: ignore[union-attr]
+            else:
+                raw = np.ascontiguousarray(s.values.view("int64").get())
         else:
             raw = np.ascontiguousarray(s.to_numpy()).view(np.int64)
         digest = hashlib.sha256(raw.data).digest()[:16]

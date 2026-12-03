@@ -107,5 +107,7 @@ def test_string_ids_cannot_be_indexed_on_cudf_yet():
     pytest.importorskip("cupy")
     g = graphistry.edges(cudf.from_pandas(_EDGES), "src", "dst").nodes(cudf.from_pandas(_NODES), "id")
     assert _ids(g.gfql("MATCH (a)-[e]->(t) WHERE t.type IN ['transaction'] RETURN a.id AS id", engine="cudf")) == ["a", "tx1"]
-    with pytest.raises(TypeError, match="cupy does not support object"):
+    with pytest.raises(
+        TypeError, match=r"String arrays are not supported by cupy|cupy does not support object"
+    ):
         g.gfql_index_all()

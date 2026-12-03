@@ -7142,13 +7142,17 @@ def test_string_cypher_two_stage_collect_reentry_empty_global_aggregate_identity
         f"RETURN {aggregate}"
     )
     result = graph.gfql(query, params=params, engine=engine)
-    output = _to_pandas_df(result._nodes)
+    output = (
+        result._nodes.to_pandas()
+        if engine == "cudf" and aggregate.startswith("collect(")
+        else _to_pandas_df(result._nodes)
+    )
     [output_alias] = output.columns
     [expected_alias] = expected_row
     assert list(output.columns) == list(expected_row)
     assert len(output) == 1
     if output_alias == "postIds":
-        assert list(output.iloc[0][output_alias]) == []
+        assert list(output[output_alias].iloc[0]) == []
     elif expected_row[expected_alias] is None:
         assert pd.isna(output.iloc[0][output_alias])
     else:

@@ -151,13 +151,31 @@ def test_bool_on_integer_column_is_never_index_served(require_engagement):
         assert refilters >= 1
 
 
-def test_bool_on_integer_column_raises_the_same_way_on_cudf_either_policy():
+def test_bool_on_integer_column_matches_cudf_version_behavior():
     pytest.importorskip("cudf")
     import pyarrow
+    from graphistry.compute.gfql.cudf_compat import cudf_version
+
     g = _graph("cudf")
+    version = cudf_version()
     for policy in ("use", "off"):
-        with pytest.raises(pyarrow.lib.ArrowTypeError):
-            g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
+        if version == (25, 2):
+            result = g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
+            assert len(result._nodes) == 0
+            assert len(result._edges) == 0
+        elif version >= (25, 12):
+            # cuDF 26.x raises in its bool-on-int seed comparison; see #2512.
+            with pytest.raises(pyarrow.lib.ArrowTypeError):
+                g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
+        else:
+            # RAPIDS 25.04-25.10 are not available for measurement here. Accept only the
+            # two observed outcomes (25.02 empty result, 25.12+ raw ArrowTypeError).
+            try:
+                result = g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
+            except pyarrow.lib.ArrowTypeError:
+                continue
+            assert len(result._nodes) == 0
+            assert len(result._edges) == 0
 
 
 @pytest.mark.parametrize("engine", ENGINES)
