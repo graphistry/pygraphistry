@@ -16,9 +16,20 @@ collect loses on GPU (repeated H2D) — so backends accumulate a plan and call
 from __future__ import annotations
 
 import contextvars
+import logging
+import re
+import threading
+from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, List, Optional
+from types import TracebackType
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
+
+from graphistry.compute.gfql.cache_registry import (
+    register_exempt as _register_exempt,
+    register_process_singleton as _register_process_singleton,
+)
 
 if TYPE_CHECKING:
     import polars as pl
@@ -29,6 +40,11 @@ class ExecutionTarget(Enum):
     GPU = "gpu"  # polars GPU backend (cudf_polars)
 
 
+class CollectProfile(Enum):
+    RESIDENT = "resident"
+    OUT_OF_CORE = "out-of-core"
+
+
 _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
     "gfql_lazy_target", default=ExecutionTarget.CPU
 )
@@ -36,6 +52,36 @@ _TARGET: "contextvars.ContextVar[ExecutionTarget]" = contextvars.ContextVar(
 
 def active_target() -> ExecutionTarget:
     return _TARGET.get()
+
+
+_COLLECT_PROFILE: "contextvars.ContextVar[CollectProfile]" = contextvars.ContextVar(
+    "gfql_collect_profile", default=CollectProfile.RESIDENT
+)
+
+
+def collect_profile() -> CollectProfile:
+    return _COLLECT_PROFILE.get()
+
+
+class collect_profile_mode:
+    """Context manager selecting a collect profile for an enclosed GFQL query."""
+
+    def __init__(self, profile: CollectProfile) -> None:
+        self._profile = profile
+        self._token: Optional[contextvars.Token] = None
+
+    def __enter__(self) -> "collect_profile_mode":
+        self._token = _COLLECT_PROFILE.set(self._profile)
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_value: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        if self._token is not None:
+            _COLLECT_PROFILE.reset(self._token)
 
 
 class target_mode:
@@ -68,6 +114,47 @@ _gpu_executor_override: "Optional[GpuExecutor]" = None
 #: Valid cudf-polars GPU collect executors (public; see :func:`set_gpu_executor`).
 GPU_EXECUTORS = ("in-memory", "streaming")
 GpuExecutor = Literal["in-memory", "streaming"]
+CpuCollectEngine = Literal["in-memory", "streaming"]
+PolarsCollectEngine = Literal["auto", "in-memory", "streaming", "gpu"]
+
+
+class CpuCollectSite(Enum):
+    """Kinds of CPU collect sites; kinds absent from the policy use Polars' default."""
+
+    DEFAULT = "default"
+    CHAIN = "chain"
+    VARIABLE_LENGTH = "variable-length"
+    ROW_FINISH = "row-finish"
+
+
+@dataclass(frozen=True)
+class CpuCollectSitePolicy:
+    profile: CollectProfile
+    site: CpuCollectSite
+    min_version: Tuple[int, int]
+    max_version: Optional[Tuple[int, int]]
+    engine: CpuCollectEngine
+    verified_versions: Tuple[str, ...]
+    issue_ref: str
+
+
+# guard-ok: comment-block -- per-site measurements and version provenance are policy inputs.
+# Measured at 1.44.2 (1.x: no material engine effect) and 2.0.0 (2.0.0: selected sites win); 1.29.0 lane-tested only.
+# CHAIN covers q5-q7, q9-20k, q10; VARIABLE_LENGTH covers the measured variable-length cases;
+# ROW_FINISH covers measured one-hop cases and varlen 1m. Degrees, hop, and Cartesian stay default.
+# These are workarounds for measured 2.0.0 behavior; remeasure each new Polars minor and add an
+# upper bound only after evidence says a later release no longer benefits.
+CPU_COLLECT_SITE_POLICIES: Tuple[CpuCollectSitePolicy, ...] = (
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.CHAIN, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.VARIABLE_LENGTH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+    CpuCollectSitePolicy(
+        CollectProfile.RESIDENT, CpuCollectSite.ROW_FINISH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
+    ),
+)
 
 
 def cpu_streaming() -> bool:
@@ -87,6 +174,96 @@ def set_cpu_streaming(value: Optional[bool]) -> None:
     """Enable/disable the CPU streaming-collect from Python. ``None`` resets to env/default."""
     global _cpu_streaming_override
     _cpu_streaming_override = None if value is None else bool(value)
+
+
+@lru_cache(maxsize=1)
+def _polars_major_minor() -> Optional[Tuple[int, int]]:
+    import polars as pl
+    match = re.match(r"^(\d+)\.(\d+)", pl.__version__)
+    return (int(match.group(1)), int(match.group(2))) if match is not None else None
+
+
+_register_process_singleton(
+    _polars_major_minor,
+    "Installed Polars version is fixed for the process; resolving it once is correct.",
+)
+
+
+def _policy_engine(
+    site: CpuCollectSite, profile: CollectProfile = CollectProfile.RESIDENT,
+) -> Optional[CpuCollectEngine]:
+    version = _polars_major_minor()
+    if version is None:
+        return None
+    for policy in CPU_COLLECT_SITE_POLICIES:
+        if policy.profile != profile or policy.site != site or version < policy.min_version:
+            continue
+        if policy.max_version is None or version < policy.max_version:
+            return policy.engine
+    return None
+
+
+def _cpu_collect_engine(
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> Optional[PolarsCollectEngine]:
+    if engine is not None:
+        return engine
+    profile = collect_profile()
+    if profile == CollectProfile.OUT_OF_CORE:
+        return _policy_engine(site, profile) or "streaming"
+    if cpu_streaming():
+        return "streaming"
+    return _policy_engine(site, profile)
+
+
+_collect_logger = logging.getLogger(__name__)
+_collect_log_lock = threading.Lock()
+_logged_collect_choices: Set[Tuple[CollectProfile, CpuCollectSite, str]] = set()
+_register_exempt(
+    "_logged_collect_choices",
+    "Debug log deduplication must persist across cache clears to remain once per process.",
+)
+
+
+def _log_collect_choice(
+    site: CpuCollectSite,
+    engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+    profile: Optional[CollectProfile] = None,
+) -> None:
+    version = _polars_major_minor()
+    version_label = "%d.%d" % version if version is not None else "unknown"
+    engine_label = "polars-default" if engine is None else (engine if isinstance(engine, str) else "gpu")
+    resolved_profile = collect_profile() if profile is None else profile
+    choice = (resolved_profile, site, engine_label)
+    with _collect_log_lock:
+        if choice in _logged_collect_choices:
+            return
+        _logged_collect_choices.add(choice)
+        _collect_logger.debug(
+            "GFQL Polars collect profile=%s site=%s version=%s engine=%s",
+            resolved_profile.value, site.value, version_label, engine_label,
+        )
+
+
+def _collect_engine(
+    target: ExecutionTarget,
+    site: CpuCollectSite,
+    engine: Optional[PolarsCollectEngine],
+) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
+    """Resolve explicit engine, GPU target, CPU streaming override, site policy, then default.
+
+    CPU streaming and site policies affect CPU-target collects only; GPU keeps its existing
+    executor and fallback behavior.
+    """
+    if target == ExecutionTarget.CPU:
+        resolved = _cpu_collect_engine(site, engine)
+    elif engine is not None:
+        resolved = engine
+    else:
+        resolved = _engine_for(target)
+    _log_collect_choice(site, resolved)
+    return resolved
 
 
 def gpu_executor() -> GpuExecutor:
@@ -175,17 +352,15 @@ def set_call_mode(value: Optional[str]) -> None:
 # validators/accessors; a types module is deferred until a 2nd lazy backend (duckdb)
 # needs to share ExecutionTarget (mirrors the lazy-restructure defer).
 __all__ = [
-    "ExecutionTarget", "active_target", "target_mode", "collect", "collect_all",
+    "ExecutionTarget", "active_target", "target_mode",
+    "CollectProfile", "collect_profile", "collect_profile_mode",
+    "collect", "collect_cpu", "collect_all",
     "GpuExecutor", "GPU_EXECUTORS", "gpu_executor", "set_gpu_executor",
     "CallMode", "CALL_MODES", "call_mode", "set_call_mode",
     "cpu_streaming", "set_cpu_streaming",
+    "CpuCollectSite", "CpuCollectSitePolicy", "CPU_COLLECT_SITE_POLICIES",
     "polars_gpu_available",
 ]
-
-
-from functools import lru_cache
-
-from graphistry.compute.gfql.cache_registry import register_process_singleton as _register_process_singleton
 
 
 @lru_cache(maxsize=1)
@@ -267,9 +442,17 @@ def _gpu_raise(exc: Exception) -> "NotImplementedError":
     )
 
 
-def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
-    """Collect one polars LazyFrame on the active target (CPU/GPU)."""
-    eng = _engine_for(active_target())
+def collect(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect on the active target using the centralized policy."""
+    target = active_target()
+    eng = _collect_engine(target, site, engine)
+    if target == ExecutionTarget.CPU:
+        return lf.collect(engine=eng) if eng is not None else lf.collect()
     if eng is not None:
         try:
             return lf.collect(engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
@@ -277,27 +460,50 @@ def collect(lf: "pl.LazyFrame") -> "pl.DataFrame":
             raise
         except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
             raise _gpu_raise(ex) from ex
-    return lf.collect(engine="streaming") if cpu_streaming() else lf.collect()
+    return lf.collect()
 
 
-def collect_all(lfs: "List[pl.LazyFrame]") -> "List[pl.DataFrame]":
+def collect_cpu(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect on CPU without consulting the active target or GPU engine.
+
+    Precedence: explicit engine > CPU streaming override > CPU site policy > Polars default.
+    Use for inputs that were CPU-collected directly before the shared target-aware helper.
+    """
+    eng = _cpu_collect_engine(site, engine)
+    _log_collect_choice(site, eng)
+    return lf.collect(engine=eng) if eng is not None else lf.collect()
+
+
+def collect_all(
+    lfs: "List[pl.LazyFrame]",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "List[pl.DataFrame]":
     """Collect several LazyFrames in ONE pass on the active target: common subplans (e.g. the
-    edge table) materialize/transfer once — the whole point of going lazy on GPU. Falls back to
-    per-frame collect if the installed polars lacks ``collect_all``."""
+    edge table) materialize/transfer once — the whole point of going lazy on GPU. A CPU engine
+    site policy applies to CPU; explicit engine and streaming overrides are resolved centrally.
+    Falls back to per-frame collect if the installed polars lacks ``collect_all``."""
     import polars as pl
-    eng = _engine_for(active_target())
+    target = active_target()
+    eng = _collect_engine(target, site, engine)
     if hasattr(pl, "collect_all"):
         try:
             if eng is not None:
-                return pl.collect_all(lfs, engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            return pl.collect_all(lfs, engine="streaming") if cpu_streaming() else pl.collect_all(lfs)
+                return pl.collect_all(lfs, engine=eng)
+            return pl.collect_all(lfs)
         except TypeError:
             # older signature without engine= — collect individually on target
             pass
         except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
             raise
         except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            if eng is not None:
+            if target == ExecutionTarget.GPU and eng is not None:
                 raise _gpu_raise(ex) from ex
             raise
-    return [collect(lf) for lf in lfs]
+    return [collect(lf, site=site, engine=engine) for lf in lfs]
