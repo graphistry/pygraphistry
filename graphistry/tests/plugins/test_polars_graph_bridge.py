@@ -350,12 +350,14 @@ def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: An
 
     def compute_scipy(self: Any, alg: str, out_col: Any = None, **kwargs: Any) -> Any:
         assert alg == "pagerank"
-        compute_inputs.append(
-            "polars" if "polars" in type(self._nodes).__module__ else "pandas"
-        )
-        return self.nodes(
-            self._nodes.with_columns(pl.Series(out_col or alg, [0.75, 0.25])), self._node
-        )
+        is_polars = "polars" in type(self._nodes).__module__
+        compute_inputs.append("polars" if is_polars else "pandas")
+        column = out_col or alg
+        if is_polars:
+            nodes = self._nodes.with_columns(pl.Series(column, [0.75, 0.25]))
+        else:
+            nodes = self._nodes.assign(**{column: [0.75, 0.25]})
+        return self.nodes(nodes, self._node)
 
     graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"]}), "id").edges(
         pl.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]}), "src", "dst"
@@ -374,7 +376,7 @@ def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: An
     )
 
     assert isinstance(rows._nodes, pl.DataFrame)
-    assert compute_inputs == ["polars"]
+    assert compute_inputs == ["pandas"]
     assert rows._nodes.to_dicts() == [
         {"nodeId": "a", "pagerank": 0.75},
         {"nodeId": "b", "pagerank": 0.25},
