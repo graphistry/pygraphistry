@@ -21,6 +21,7 @@ from graphistry.Engine import (
     Engine,
     EngineAbstract,
     is_series_like,
+    is_polars_series,
     resolve_engine,
     s_cons,
     s_to_numeric,
@@ -2189,10 +2190,12 @@ class RowPipelineMixin:
                     null_mask = self._gfql_null_mask(table_df, inner)
                     f = inner.astype(float)
 
-                    def _floor_series(s: Any) -> Any:
-                        if is_cudf_series(s):  # cuDF native
-                            return s.floor()
+                    def _floor_series(s: SeriesT) -> SeriesT:
                         import numpy as np
+                        if is_cudf_series(s):  # cuDF 26.02 has no Series.floor(); NumPy dispatches to cuDF
+                            return np.floor(s)
+                        if is_polars_series(s):
+                            return s.floor()
                         return np.floor(s)
 
                     import numpy as np
