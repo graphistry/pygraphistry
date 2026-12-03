@@ -236,6 +236,50 @@ def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
     np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
 
 
+def _unweighted_multigraph_fixtures():
+    fixtures = []
+    for seed in range(25):
+        rng = random.Random(seed)
+        node_count = 4 + seed % 5
+        pairs = [(node, node + 1) for node in range(node_count - 1)]
+        pairs.extend((rng.randrange(node_count), rng.randrange(node_count)) for _ in range(2 * node_count))
+        duplicate = pairs[rng.randrange(len(pairs))]
+        pairs.extend([duplicate, duplicate])
+        if seed < 5:
+            pairs.append((seed % node_count, seed % node_count))
+        fixtures.append((seed, pairs))
+    return fixtures
+
+
+@pytest.mark.parametrize(
+    ("seed", "pairs"),
+    _unweighted_multigraph_fixtures(),
+    ids=[f"seed-{seed}" for seed, _pairs in _unweighted_multigraph_fixtures()],
+)
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_unweighted_betweenness_matches_igraph_on_seeded_multigraphs(
+    seed, pairs, directed, normalized
+):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit(
+        "betweenness", directed=directed, normalized=normalized
+    )._nodes
+    oracle = graph.compute_igraph("betweenness", directed=directed)._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    if normalized:
+        node_count = len(expected_values)
+        factor = 1.0 if directed else 2.0
+        expected_values = expected_values * factor / ((node_count - 1) * (node_count - 2))
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8, err_msg=f"seed={seed}")
+
+
 def _weighted_betweenness_fixtures():
     fixtures = [
         (
