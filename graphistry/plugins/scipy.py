@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from graphistry._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
@@ -130,7 +131,7 @@ def compute_scipy(
 
     original_nodes, original_edges = self._nodes, self._edges
     matrix, data = _to_scipy_with_data(self, directed, weights, validate_pagerank=True)
-    output = out_col or "pagerank"
+    output = resolve_output_column(out_col, "pagerank")
     guard_pagerank_output_column(data.graph, output)
     scores = _pagerank(matrix, float(damping), max_iter, float(tol), directed=directed)
     nodes = data.graph._nodes
