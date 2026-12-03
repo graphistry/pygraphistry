@@ -3,6 +3,7 @@
 import builtins
 import inspect
 import json
+import random
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -233,6 +234,61 @@ def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
     actual = graph.compute_networkit("betweenness", directed=False)._nodes.set_index("id")["betweenness"]
     expected = graph.compute_igraph("betweenness", directed=False)._nodes.set_index("id")["betweenness"]
     np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
+
+
+def _weighted_betweenness_fixtures():
+    fixtures = [
+        (
+            "diamond",
+            [("s", "a"), ("s", "a"), ("a", "t"), ("s", "b"), ("b", "t")],
+            [2.0, 5.0, 1.0, 3.0, 4.0],
+        )
+    ]
+    for seed in range(10):
+        rng = random.Random(1000 + seed)
+        node_count = 4 + seed % 5
+        pairs = [(node, node + 1) for node in range(node_count - 1)]
+        weights = [float(rng.randrange(1, 10)) for _ in pairs]
+        for _ in range(2 * node_count):
+            pairs.append((rng.randrange(node_count), rng.randrange(node_count)))
+            weights.append(float(rng.randrange(1, 10)))
+        duplicate_index = rng.randrange(len(pairs))
+        pairs.append(pairs[duplicate_index])
+        weights.append(float(rng.randrange(1, 10)))
+        fixtures.append((f"seed-{seed}", pairs, weights))
+    return fixtures
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "pairs", "weights"),
+    _weighted_betweenness_fixtures(),
+    ids=[fixture[0] for fixture in _weighted_betweenness_fixtures()],
+)
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_weighted_betweenness_matches_igraph_with_parallel_edges(
+    fixture_name, pairs, weights, directed, normalized
+):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    edges["weight"] = weights
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit(
+        "betweenness", directed=directed, normalized=normalized, weights="weight"
+    )._nodes
+    oracle = graph.compute_igraph(
+        "betweenness", directed=directed, params={"weights": "weight"}
+    )._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    if normalized:
+        node_count = len(expected_values)
+        factor = 1.0 if directed else 2.0
+        expected_values = expected_values * factor / ((node_count - 1) * (node_count - 2))
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8)
 
 
 @pytest.mark.parametrize(
