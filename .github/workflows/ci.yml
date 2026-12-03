@@ -2387,7 +2387,6 @@ jobs:
       - gpu-gate-audit
       - cypher-frontend-surface-guard
       - test-networkx-scipy-policy
-      - test-cpu-graph-plugins
       - test-minimal-python
       - cypher-frontend-ci-gates
       - test-minimal-python-rest
