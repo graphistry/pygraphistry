@@ -220,6 +220,8 @@ def compute_networkit(
         else:
             algorithm = nk.centrality.EstimateBetweenness(graph, nSamples=k, normalized=normalized)
         values = algorithm.run().scores()
+        if not directed and not normalized:
+            values = [value * 0.5 for value in values]
     elif alg == "louvain":
         values = nk.community.PLM(graph).run().getPartition().getVector()
     else:

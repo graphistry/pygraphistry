@@ -183,6 +183,41 @@ def test_networkit_betweenness_matches_igraph_on_simple_graphs(fixture_name, dir
     np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    ("fixture_name", "pairs", "expected"),
+    [
+        (
+            "path4",
+            [("a", "b"), ("b", "c"), ("c", "d")],
+            {"a": 0.0, "b": 2.0, "c": 2.0, "d": 0.0},
+        ),
+        (
+            "diamond",
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": 0.5, "b": 0.5, "s": 0.5, "t": 0.5},
+        ),
+        (
+            "star5",
+            [("c", leaf) for leaf in ("a", "b", "d", "e")],
+            {"a": 0.0, "b": 0.0, "c": 6.0, "d": 0.0, "e": 0.0},
+        ),
+    ],
+)
+def test_networkit_undirected_raw_betweenness_matches_igraph(fixture_name, pairs, expected):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit("betweenness", directed=False, normalized=False)._nodes
+    oracle = graph.compute_igraph("betweenness", directed=False)._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    oracle_values = oracle.set_index("id")["betweenness"].sort_index()
+    assert oracle_values.to_dict() == expected, fixture_name
+    np.testing.assert_allclose(actual_values, oracle_values, rtol=1e-6, atol=1e-8)
+
+
 def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
     pytest.importorskip("networkit")
     pytest.importorskip("igraph")

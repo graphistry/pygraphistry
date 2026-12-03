@@ -100,6 +100,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **CPU PageRank node IDs**: reject output columns that would replace the node ID column.
 - **Igraph layouts with vertex attributes**: preserve vertex names and align layer and type values with their vertex IDs.
 - **SciPy PageRank duplicate weights**: sum narrow integer and boolean edge weights as float64 before combining duplicate edges.
+- **NetworKit undirected betweenness**: use igraph's raw score scale when normalization is disabled.
 - **NetworKit unweighted betweenness**: treat parallel edges as one unit-cost connection.
 - **NetworKit empty graphs**: return empty result columns with the algorithm's declared dtype.
 
