@@ -152,6 +152,72 @@ def test_scipy_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
+@pytest.mark.parametrize("input_family", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    ("node_binding", "out_col"),
+    [(None, "id"), ("id", "id"), ("src", "src"), ("dst", "dst")],
+    ids=["edges-only-materialized-id", "bound-id", "bound-source", "bound-destination"],
+)
+def test_scipy_pagerank_rejects_node_id_output_column(input_family, node_binding, out_col):
+    pytest.importorskip("scipy")
+    import graphistry
+
+    edges = {"src": ["a", "b"], "dst": ["b", "a"]}
+    nodes = {node_binding: ["a", "b"]} if node_binding is not None else None
+    if input_family == "polars":
+        pl = pytest.importorskip("polars")
+        edges = pl.DataFrame(edges)
+        nodes = pl.DataFrame(nodes) if nodes is not None else None
+    else:
+        edges = pd.DataFrame(edges)
+        nodes = pd.DataFrame(nodes) if nodes is not None else None
+
+    graph = graphistry.edges(edges, "src", "dst")
+    if nodes is not None:
+        graph = graph.nodes(nodes, node_binding)
+
+    effective = graph.materialize_nodes() if graph._nodes is None else graph
+    original = effective._nodes[out_col]
+    before = original.to_list() if hasattr(original, "to_list") else original.tolist()
+    try:
+        result = graph.compute_scipy(out_col=out_col)
+    except ValueError as exc:
+        assert f"PageRank output column '{out_col}' cannot overwrite the node ID column" in str(exc)
+    else:
+        overwritten = result._nodes[out_col]
+        after = overwritten.to_list() if hasattr(overwritten, "to_list") else overwritten.tolist()
+        pytest.fail(f"node ID was overwritten: column={out_col!r}, before={before!r}, after={after!r}")
+
+
+@pytest.mark.parametrize(
+    ("weight_dtype", "weight_values"),
+    [
+        ("int8", [100, 60, 1, 1, 1]),
+        ("uint8", [200, 100, 1, 1, 1]),
+        ("bool", [True, True, True, True, True]),
+    ],
+)
+def test_scipy_pagerank_narrow_weight_aggregation_matches_igraph(weight_dtype, weight_values):
+    pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
+    import graphistry
+    import numpy as np
+
+    edges = pd.DataFrame(
+        {
+            "src": ["a", "a", "a", "b", "c"],
+            "dst": ["b", "b", "c", "a", "a"],
+            "weight": np.asarray(weight_values, dtype=weight_dtype),
+        }
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+    actual = graph.compute_scipy("pagerank", weights="weight")._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", params={"weights": "weight"})._nodes.set_index("id")["pagerank"]
+
+    np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
+
+
 @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_scipy_supports_cudf_frames():
     pytest.importorskip("scipy")
