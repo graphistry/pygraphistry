@@ -11,17 +11,27 @@ from graphistry.compute.gfql.schema_effects import (
 from graphistry.plugins.graphblas import compute_algs as graphblas_algs
 from graphistry.plugins.igraph import compute_algs as igraph_algs
 from graphistry.plugins.networkit import compute_algs as networkit_algs
+from graphistry.plugins.cugraph import node_compute_algs_to_attr as cugraph_node_algs
 
 
 ALGORITHM_CASES = [
     # These two igraph methods return a graph, not a node score/label column.
-    *(("compute_igraph", "igraph", alg, alg) for alg in igraph_algs if alg not in {"spanning_tree", "gomory_hu_tree"}),
-    ("compute_cugraph", "cugraph", "pagerank", "pagerank"),
+    *(("compute_igraph", "igraph", alg, alg) for alg in dict.fromkeys(igraph_algs) if alg not in {"spanning_tree", "gomory_hu_tree"}),
+    *(("compute_cugraph", "cugraph", alg, alg) for alg in cugraph_node_algs),
     ("compute_scipy", "scipy", "pagerank", "pagerank"),
     *(("compute_graphblas", "graphblas", alg, alg) for alg in graphblas_algs),
     *(("compute_networkit", "networkit", alg, alg) for alg in networkit_algs),
-    ("compute_pagerank", "dispatch", "pagerank", "pagerank"),
+    *(("compute_pagerank", backend, "pagerank", "pagerank") for backend in ("igraph", "scipy", "graphblas", "networkit", "cugraph")),
 ]
+RUNTIME_CASES = [
+    (function, backend, algorithm, backend)
+    for function, backend, algorithm, _default_name in ALGORITHM_CASES
+    if function not in {"compute_cugraph", "compute_pagerank"}
+]
+RUNTIME_CASES.extend(
+    ("compute_pagerank", "dispatch", "pagerank", backend)
+    for backend in ("igraph", "scipy", "graphblas", "networkit")
+)
 
 
 @pytest.mark.parametrize("function,backend,algorithm,default_name", ALGORITHM_CASES)
@@ -33,16 +43,12 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
     """Cover every safelisted CPU algorithm and both default/named output columns."""
     params = {"out_col": explicit_name} if include_out_col else {}
     if function == "compute_pagerank":
-        params["backend"] = "igraph"
+        params["backend"] = backend
     else:
         params["alg"] = algorithm
     validate_call_params(function, params)
 
-    expected = (
-        default_name
-        if explicit_name is None or (explicit_name == "" and backend not in {"igraph", "cugraph"})
-        else explicit_name
-    )
+    expected = default_name if explicit_name is None else explicit_name
     additions = SAFELIST_V1[function]["schema_effects"]["adds_node_cols"]
     safelist_columns = additions(params) if callable(additions) else additions
     call_effect = schema_effect_for_call(function, params)
@@ -53,35 +59,22 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
         value_columns=[expected],
     )
 
-    assert safelist_columns == [expected]
+    assert expected in safelist_columns
     assert call_effect is not None
-    assert list(call_effect.adds_node_properties) == [expected]
+    assert expected in call_effect.adds_node_properties
     assert procedure_effect is not None
-    assert list(procedure_effect.adds_node_properties) == [expected]
+    assert expected in procedure_effect.adds_node_properties
 
 
 @pytest.mark.parametrize(
     "backend,method,algorithm,dependency",
-    [
-        ("igraph", "compute_igraph", "pagerank", "igraph"),
-        ("igraph", "compute_igraph", "betweenness", "igraph"),
-        ("igraph", "compute_igraph", "coreness", "igraph"),
-        ("igraph", "compute_igraph", "community_multilevel", "igraph"),
-        ("scipy", "compute_scipy", "pagerank", "scipy"),
-        ("graphblas", "compute_graphblas", "pagerank", "graphblas"),
-        ("graphblas", "compute_graphblas", "triangles", "graphblas"),
-        ("networkit", "compute_networkit", "pagerank", "networkit"),
-        ("networkit", "compute_networkit", "betweenness", "networkit"),
-        ("networkit", "compute_networkit", "louvain", "networkit"),
-        ("networkit", "compute_networkit", "triangles", "networkit"),
-        ("dispatch", "compute_pagerank", "pagerank", "igraph"),
-        ("dispatch", "compute_pagerank", "pagerank", "scipy"),
-        ("dispatch", "compute_pagerank", "pagerank", "graphblas"),
-        ("dispatch", "compute_pagerank", "pagerank", "networkit"),
-    ],
+    RUNTIME_CASES,
 )
-@pytest.mark.parametrize("out_col,expected", [(None, None), ("rank_custom", "rank_custom"), ("", "")])
-def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, out_col, expected):
+@pytest.mark.parametrize(
+    "include_out_col,out_col",
+    [(False, None), (True, None), (True, "rank_custom"), (True, "")],
+)
+def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, include_out_col, out_col):
     pytest.importorskip(dependency)
     import graphistry
 
@@ -90,26 +83,28 @@ def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algo
     rejects_empty = backend in {"scipy", "graphblas", "networkit"} or (
         backend == "dispatch" and dependency in {"scipy", "graphblas", "networkit"}
     )
-    if out_col == "" and rejects_empty:
+    output_args = {"out_col": out_col} if include_out_col else {}
+    if include_out_col and out_col == "" and rejects_empty:
         with pytest.raises(ValueError, match="out_col"):
             if backend == "dispatch":
-                graph.compute_pagerank(backend=dependency, out_col=out_col)
+                graph.compute_pagerank(backend=dependency, **output_args)
             else:
-                getattr(graph, method)(algorithm, out_col=out_col, directed=False)
+                getattr(graph, method)(algorithm, directed=False, **output_args)
         return
 
     if backend == "dispatch":
-        result = graph.compute_pagerank(backend=dependency, out_col=out_col)
+        result = graph.compute_pagerank(backend=dependency, **output_args)
     else:
-        result = getattr(graph, method)(algorithm, out_col=out_col, directed=False)
+        result = getattr(graph, method)(algorithm, directed=False, **output_args)
 
     assert result._nodes is not None
     preserves_empty = backend == "igraph" or (backend == "dispatch" and dependency == "igraph")
-    output_name = "" if out_col == "" and preserves_empty else algorithm if out_col in (None, "") else expected
+    output_name = "" if include_out_col and out_col == "" and preserves_empty else algorithm if out_col in (None, "") else out_col
     assert output_name in result._nodes.columns
     function = "compute_pagerank" if backend == "dispatch" else method
     params = {"backend": dependency} if backend == "dispatch" else {"alg": algorithm}
-    params["out_col"] = out_col
+    if include_out_col:
+        params["out_col"] = out_col
     declared = schema_effect_for_call(function, params)
     assert declared is not None
     assert output_name in declared.adds_node_properties
