@@ -38,6 +38,25 @@ PageRank defaults to ``directed=True``; ``directed=False`` is also supported.
    * - ``weights``
      - column name or sequence
      - Optional non-negative edge weights, one value per edge.
+   * - ``out_col``
+     - string or ``None``; default ``None``
+     - Node output column. ``None`` uses ``pagerank``.
+
+Output and graph semantics
+--------------------------
+
+PageRank adds a float64 node column named ``pagerank`` by default. Set
+``out_col`` to choose another name. The plugin rejects an output name that
+matches the node ID or either edge endpoint column.
+
+SciPy follows edge direction by default. Set ``directed=False`` to treat each
+edge as undirected. Weights are strengths: parallel edges are summed before
+PageRank runs. Self-loops remain in the adjacency matrix. Invalid, negative,
+or non-finite weights raise ``ValueError``.
+
+Pandas, Polars, and cuDF input frames are supported. The result uses the input
+frame family. The plugin also works through GFQL and local Cypher, as shown
+below.
 
 The graph argument can use pandas, Polars, or cuDF frames. Results keep the
 input frame family. Polars calls use the native Polars graph path.
