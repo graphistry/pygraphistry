@@ -861,13 +861,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run PageRank with an engine-selected backend',
         schema_effects=_schema_effects(
-            adds_node_cols=lambda p: [
-                resolve_output_column(
-                    p.get('out_col'),
-                    'pagerank',
-                    empty_is_default=p.get('backend') not in {'igraph', 'cugraph'},
-                )
-            ]
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), 'pagerank')]
         ),
     ),
 

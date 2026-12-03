@@ -120,3 +120,33 @@ def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algo
     )
     assert procedure is not None
     assert list(procedure.adds_node_properties) == [output_name]
+
+
+@pytest.mark.parametrize(
+    "selected_backend,raises",
+    [("igraph", False), ("graphblas", True)],
+)
+def test_auto_dispatch_empty_name_uses_one_schema_rule(monkeypatch, selected_backend, raises):
+    """Auto dispatch preserves the requested empty name regardless of selection."""
+    pytest.importorskip(selected_backend)
+    import graphistry
+    import graphistry.plugins.dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: (selected_backend,))
+    params = {"backend": "auto", "out_col": ""}
+    validate_call_params("compute_pagerank", params)
+    additions = SAFELIST_V1["compute_pagerank"]["schema_effects"]["adds_node_cols"]
+    assert additions(params) == [""]
+    effect = schema_effect_for_call("compute_pagerank", params)
+    assert effect is not None
+    assert list(effect.adds_node_properties) == [""]
+
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    if raises:
+        with pytest.raises(ValueError, match="out_col"):
+            graph.compute_pagerank(backend="auto", out_col="")
+    else:
+        result = graph.compute_pagerank(backend="auto", out_col="")
+        assert result._nodes is not None
+        assert "" in result._nodes.columns
