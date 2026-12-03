@@ -49,6 +49,12 @@ input for these algorithms. Triangle counts also reject edge weights.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
+   * - All algorithms
+     - ``out_col=None``
+     - Use the algorithm name as the output node column unless a name is supplied.
+   * - PageRank, betweenness, Louvain
+     - ``weights=None``
+     - Optional edge-weight column or sequence. PageRank and Louvain treat weights as strength; betweenness treats them as distance.
 
 The same options can be nested under ``params`` for GFQL and local Cypher calls.
 Betweenness ``k`` and ``nSamples`` are aliases. Specify one at a time.
@@ -56,6 +62,21 @@ Betweenness ``k`` and ``nSamples`` are aliases. Specify one at a time.
 The graph argument can use pandas, Polars, or cuDF frames. Results keep the
 input frame family. Polars calls use the native Polars graph path. Triangle
 counts ignore self-loops and parallel edges.
+
+Output and graph semantics
+--------------------------
+
+Results use the algorithm name as the node column unless ``out_col`` is set.
+PageRank and betweenness columns use float64 values. Louvain community labels
+and triangle counts use int64 values. PageRank rejects an output name that
+matches the node ID or an edge endpoint column.
+
+PageRank and betweenness follow edge direction by default. Louvain and
+triangles require ``directed=False``. PageRank and Louvain weights represent
+edge strength, so parallel weights are summed. Betweenness weights represent
+distance; parallel weighted edges remain separate paths. Triangle counts
+reject weights and ignore self-loops and parallel edges. Invalid PageRank
+weights raise ``ValueError``.
 
 Python
 ------
