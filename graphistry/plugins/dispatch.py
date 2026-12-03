@@ -11,6 +11,7 @@ import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
+from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
 
 compute_algs = ("pagerank",)
 CPU_BACKEND_ORDER = ("graphblas", "scipy", "networkit", "igraph")
@@ -86,8 +87,7 @@ def compute_pagerank(
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     output_column = "pagerank" if out_col is None else out_col
-    if output_column == self._node:
-        raise ValueError(f"PageRank output column {output_column!r} cannot overwrite the node ID column")
+    guard_pagerank_output_column(self, output_column)
     for name in ("damping", "tol"):
         value = options[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
