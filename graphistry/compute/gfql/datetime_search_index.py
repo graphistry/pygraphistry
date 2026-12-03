@@ -264,7 +264,7 @@ def _cache_key(s: SeriesT, tz: str) -> Optional[_CacheKey]:
 
             if uses_legacy_cudf_apis():
                 # Legacy cuDF datetime values lack a timezone-aware view, so extract int64 ticks.
-                raw = np.ascontiguousarray(s.astype("int64").values.get())  # type: ignore[union-attr]
+                raw = np.ascontiguousarray(s.astype("int64").values.get())
             else:
                 raw = np.ascontiguousarray(s.values.view("int64").get())
         else:
