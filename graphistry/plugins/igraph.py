@@ -467,6 +467,7 @@ def _igraph_graph_for_algorithm(
     prepared = prepare_dense_graph_input(g, use_vids, params)
     working = prepared.graph
     nodes = ensure_eager_df(working._nodes)
+    assert working._node is not None
     row_vids = prepared.row_vids
     pairs = prepared.pairs
     weight_values = prepared.weight_values
@@ -474,15 +475,34 @@ def _igraph_graph_for_algorithm(
     if build_graph:
         import igraph
         ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
+        node_ids = series_to_numpy(nodes[working._node])
+        names: List[Optional[object]] = [None] * len(nodes)
+        for row, vid in enumerate(row_vids):
+            names[int(vid)] = node_ids[row]
+        ig.vs["name"] = names
     weight_name = params.get("weights")
     if ig is not None and isinstance(weight_name, str):
         assert weight_values is not None
         ig.es[weight_name] = weight_values.tolist()
     if ig is not None:
+        # Igraph's DataFrame adapter handles attribute-to-vertex alignment for
+        # attribute-dependent algorithms. Keep the dense edge path for algorithms
+        # that do not need those columns; otherwise preserve the full named graph.
+        if any(
+            isinstance(params.get(param_name), str)
+            and params[param_name] in nodes.columns
+            for param_name in ("layers", "types")
+        ):
+            ig = g.to_igraph(directed=directed, use_vids=use_vids)
+            return ig, working, row_vids, pairs, weight_values
         for param_name in ("layers", "types"):
             attr_name = params.get(param_name)
             if isinstance(attr_name, str) and attr_name in nodes.columns:
-                ig.vs[attr_name] = series_to_numpy(nodes[attr_name]).tolist()
+                values = series_to_numpy(nodes[attr_name])
+                by_vid: List[Optional[object]] = [None] * len(nodes)
+                for row, vid in enumerate(row_vids):
+                    by_vid[int(vid)] = values[row]
+                ig.vs[attr_name] = by_vid
     return ig, working, row_vids, pairs, weight_values
 
 
