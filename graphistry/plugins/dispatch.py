@@ -11,6 +11,7 @@ import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
+from graphistry._output_column import resolve_output_column
 from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
 
 compute_algs = ("pagerank",)
@@ -86,7 +87,7 @@ def compute_pagerank(
 
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
-    output_column = "pagerank" if out_col is None else out_col
+    output_column = resolve_output_column(out_col, "pagerank")
     guard_pagerank_output_column(self, output_column)
     for name in ("damping", "tol"):
         value = options[name]
