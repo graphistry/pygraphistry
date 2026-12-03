@@ -2251,22 +2251,18 @@ def _has_edge_destination_disambiguated_nodes(
         if not cand_dup:
             return None
         return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))
+    legacy_cudf = False
     if engine is Engine.CUDF:
         from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
-        if uses_legacy_cudf_apis():
-            if not bool(nodes[node_col].duplicated(keep=False).any()):
-                return None
-            start_ids = start_nodes[node_col].drop_duplicates()
-            candidate_sources = edges[src_col].isin(start_ids)
-            candidate_ids = edges[dst_col][candidate_sources].drop_duplicates()
-            candidates = nodes[nodes[node_col].isin(candidate_ids)]
-            if not bool(candidates[node_col].duplicated(keep=False).any()):
-                return None
-            return nodes[nodes[label_col].fillna(False).astype(bool)]
+        legacy_cudf = uses_legacy_cudf_apis()
     if not bool(nodes[node_col].duplicated(keep=False).any()):
         return None
     start_ids = start_nodes[node_col].drop_duplicates()
-    cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
+    candidate_sources = edges[src_col].isin(start_ids)
+    candidate_destinations = (
+        edges[dst_col][candidate_sources] if legacy_cudf else edges.loc[candidate_sources, dst_col]
+    )
+    cand_ids = candidate_destinations.drop_duplicates()
     cand = nodes[nodes[node_col].isin(cand_ids)]
     if not bool(cand[node_col].duplicated(keep=False).any()):
         return None

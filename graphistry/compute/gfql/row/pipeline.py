@@ -3532,7 +3532,7 @@ class RowPipelineMixin:
 
                     try:
                         inferred_type = pa.array([value]).type
-                    except Exception:
+                    except (pa.ArrowException, pa.ArrowInvalid):
                         inferred_type = None
                     if inferred_type is not None and RowPipelineMixin._gfql_arrow_type_has_null_leaf(
                         inferred_type, pa

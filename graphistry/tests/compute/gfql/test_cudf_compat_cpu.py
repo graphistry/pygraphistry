@@ -108,36 +108,43 @@ def test_datetime_index_keeps_naive_cudf_dtype_on_legacy_path(monkeypatch):
 
 
 class _FakeDeviceArray:
-    def __init__(self, values):
+    def __init__(self, values, calls):
         self.values = np.asarray(values)
+        self.calls = calls
 
     def get(self):
         return self.values
 
     def view(self, dtype):
-        return _FakeDeviceArray(self.values.view(dtype))
+        self.calls.append(("view", dtype))
+        return _FakeDeviceArray(self.values.view(dtype), self.calls)
 
 
 class _FakeCacheSeries:
     __module__ = "cudf.core.series"
 
-    def __init__(self, values):
-        self.values = _FakeDeviceArray(values)
+    def __init__(self, values, calls=None):
+        self.calls = [] if calls is None else calls
+        self.values = _FakeDeviceArray(values, self.calls)
         self.dtype = "datetime64[ns, UTC]"
 
     def __len__(self):
         return len(self.values.values)
 
     def astype(self, dtype):
-        return _FakeCacheSeries(self.values.values.astype(dtype))
+        self.calls.append(("astype", dtype))
+        return _FakeCacheSeries(self.values.values.astype(dtype), self.calls)
 
 
 @pytest.mark.parametrize("legacy", [True, False])
 def test_datetime_cache_key_selects_legacy_or_modern_device_extraction(monkeypatch, legacy):
     monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: legacy)
-    key = datetime_search_index._cache_key(_FakeCacheSeries([1, 2]), "UTC")
+    series = _FakeCacheSeries([1, 2])
+    key = datetime_search_index._cache_key(series, "UTC")
     assert key is not None
     assert key[1:] == ("datetime64[ns, UTC]", "UTC", 2, "cudf")
+    expected_calls = [("astype", "int64")] if legacy else [("view", "int64")]
+    assert series.calls == expected_calls
 
 
 def test_nested_null_leaf_detection_and_arrow_type_concretization():
