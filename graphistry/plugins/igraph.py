@@ -463,7 +463,7 @@ def to_igraph(
 def _igraph_graph_for_algorithm(
     g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
 ) -> Tuple[Optional["igraph.Graph"], Plottable, "NDArray[Any]", "NDArray[Any]", Optional["NDArray[Any]"]]:
-    """Use shared CPU graph inputs and add igraph-specific graph properties."""
+    """Use shared CPU graph inputs; use ``to_igraph`` for named attrs with ``use_vids``."""
     prepared = prepare_dense_graph_input(g, use_vids, params)
     working = prepared.graph
     nodes = ensure_eager_df(working._nodes)
@@ -471,24 +471,33 @@ def _igraph_graph_for_algorithm(
     row_vids = prepared.row_vids
     pairs = prepared.pairs
     weight_values = prepared.weight_values
+    requested_attrs = set()
+    for value in params.values():
+        if isinstance(value, str):
+            requested_attrs.add(value)
+        elif isinstance(value, (list, tuple)):
+            requested_attrs.update(item for item in value if isinstance(item, str))
+    edge_attrs = ensure_eager_df(working._edges)
+    matched_attrs = {
+        attr_name for attr_name in requested_attrs
+        if attr_name in nodes.columns or attr_name in edge_attrs.columns
+    }
     ig = None
+    used_fallback = False
     if build_graph:
-        import igraph
-        ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
-        node_ids = series_to_numpy(nodes[working._node])
-        names: List[Optional[object]] = [None] * len(nodes)
-        for row, vid in enumerate(row_vids):
-            names[int(vid)] = node_ids[row]
-        ig.vs["name"] = names
-    if ig is not None:
-        edge_attrs = ensure_eager_df(working._edges)
-        requested_attrs = set()
-        for value in params.values():
-            if isinstance(value, str):
-                requested_attrs.add(value)
-            elif isinstance(value, (list, tuple)):
-                requested_attrs.update(item for item in value if isinstance(item, str))
-        for attr_name in requested_attrs:
+        if use_vids and matched_attrs:
+            ig = working.to_igraph(directed=directed, use_vids=use_vids)
+            used_fallback = True
+        else:
+            import igraph
+            ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
+            node_ids = series_to_numpy(nodes[working._node])
+            names: List[Optional[object]] = [None] * len(nodes)
+            for row, vid in enumerate(row_vids):
+                names[int(vid)] = node_ids[row]
+            ig.vs["name"] = names
+    if ig is not None and not used_fallback:
+        for attr_name in matched_attrs:
             if attr_name in nodes.columns:
                 values = series_to_numpy(nodes[attr_name])
                 by_vid: List[Optional[object]] = [None] * len(nodes)
