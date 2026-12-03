@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from graphistry._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
@@ -188,7 +189,7 @@ def compute_graphblas(
         adjacency, data = _to_graphblas_with_data(
             self, directed, weights, validate_pagerank=alg == "pagerank"
         )
-    output = out_col or alg
+    output = resolve_output_column(out_col, alg)
     if alg == "pagerank":
         guard_pagerank_output_column(data.graph, output)
     values = _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed) if alg == "pagerank" else _triangle_counts(adjacency)
