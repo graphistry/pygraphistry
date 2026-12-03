@@ -14,6 +14,15 @@ def _graph():
     return graphistry.edges(edges, "src", "dst").materialize_nodes()
 
 
+def test_graphblas_signature_documents_automatic_direction_default():
+    import inspect
+    from graphistry.Plottable import Plottable
+    from graphistry.plugins.graphblas import compute_graphblas
+
+    assert inspect.signature(Plottable.compute_graphblas).parameters["directed"].default is None
+    assert inspect.signature(compute_graphblas).parameters["directed"].default is None
+
+
 def test_graphblas_pagerank_matches_igraph():
     pytest.importorskip("graphblas")
     pytest.importorskip("igraph")
@@ -79,13 +88,36 @@ def test_graphblas_matrix_conversion_preserves_general_signed_weights(monkeypatc
 def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = graph.compute_graphblas("triangles")
     counts = result._nodes.set_index("id")["triangles"].to_dict()
-    assert counts == {"a": 1.0, "b": 1.0, "c": 1.0}
+    assert counts == {"a": 1, "b": 1, "c": 1}
     assert result._nodes["triangles"].dtype == "int64"
+    effect = schema_effect_for_call("compute_graphblas", {"alg": "triangles"})
+    assert effect is not None
+    assert effect.adds_node_properties["triangles"] == ScalarType(str(result._nodes["triangles"].dtype))
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "expected_type"),
+    [("pagerank", "float64"), ("triangles", "int64")],
+)
+def test_graphblas_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
+    pytest.importorskip("graphblas")
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
+
+    result = _graph().compute_graphblas(algorithm)
+    assert result._nodes is not None
+    effect = schema_effect_for_call("compute_graphblas", {"alg": algorithm})
+    assert effect is not None
+    actual_dtype = str(result._nodes[algorithm].dtype)
+    assert actual_dtype == expected_type
+    assert effect.adds_node_properties[algorithm] == ScalarType(actual_dtype)
 
 
 def test_graphblas_triangle_count_ignores_self_loops():
