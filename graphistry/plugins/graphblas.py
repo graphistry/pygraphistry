@@ -12,6 +12,7 @@ from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
+    guard_pagerank_output_column,
     prepare_dense_graph_input,
     simple_undirected_pairs,
     validate_pagerank_weights,
@@ -187,11 +188,13 @@ def compute_graphblas(
         adjacency, data = _to_graphblas_with_data(
             self, directed, weights, validate_pagerank=alg == "pagerank"
         )
+    output = out_col or alg
+    if alg == "pagerank":
+        guard_pagerank_output_column(data.graph, output)
     values = _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed) if alg == "pagerank" else _triangle_counts(adjacency)
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
         raise ValueError("GraphBLAS algorithms require a bound node table")
-    output = out_col or alg
     result = data.graph.nodes(assign_columns(nodes, {output: values}), data.graph._node)
     from graphistry.compute.engine_coercion import restore_engine
     return restore_engine(result, original_nodes, original_edges)
