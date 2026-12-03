@@ -45,6 +45,8 @@ def test_auto_dispatch_propagates_backend_compute_error_without_fallback(monkeyp
         _edges = object()
         _nodes = None
         _node = "node"
+        _source = "src"
+        _destination = "dst"
 
         def compute_graphblas(self, *args, **kwargs):
             raise failure
@@ -70,6 +72,8 @@ def test_auto_dispatch_forwards_call_options_to_selected_cpu_backend(monkeypatch
         _edges = object()
         _nodes = None
         _node = "node"
+        _source = "src"
+        _destination = "dst"
 
         def compute_graphblas(self, *args, **kwargs):
             calls.append((args, kwargs))
@@ -98,6 +102,8 @@ def test_explicit_backend_import_error_does_not_fall_back(monkeypatch):
         _edges = object()
         _nodes = None
         _node = "node"
+        _source = "src"
+        _destination = "dst"
 
         def compute_scipy(self, *args, **kwargs):
             raise ImportError("scipy is unavailable")
@@ -751,7 +757,10 @@ def test_compute_pagerank_rejects_unknown_backend_with_supported_values(monkeypa
     from graphistry.plugins import dispatch
 
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
-    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+    graph = type("Graph", (), {
+        "_edges": object(), "_nodes": None, "_node": "node",
+        "_source": "src", "_destination": "dst",
+    })()
 
     with pytest.raises(ValueError, match="backend must be one of .*got 'mystery'"):
         dispatch.compute_pagerank(graph, backend="mystery", engine=Engine.PANDAS)
@@ -777,6 +786,8 @@ def test_compute_pagerank_routes_to_explicit_networkit_without_importing_backend
         _edges = object()
         _nodes = None
         _node = "node"
+        _source = "src"
+        _destination = "dst"
 
         def compute_networkit(self, *args, **kwargs):
             calls.append((args, kwargs))
@@ -882,7 +893,10 @@ def test_compute_pagerank_rejects_unhandled_backend_selection(monkeypatch):
 
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ())
     monkeypatch.setattr(dispatch, "_select_backend", lambda *args, **kwargs: "mystery")
-    graph = type("Graph", (), {"_edges": object(), "_nodes": None, "_node": "node"})()
+    graph = type("Graph", (), {
+        "_edges": object(), "_nodes": None, "_node": "node",
+        "_source": "src", "_destination": "dst",
+    })()
 
     with pytest.raises(AssertionError, match="Unhandled PageRank backend: mystery"):
         dispatch.compute_pagerank(graph, engine=Engine.PANDAS)

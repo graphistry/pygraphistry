@@ -346,18 +346,27 @@ def test_native_polars_bridge_restores_all_null_carried_dtypes() -> None:
 
 
 def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: Any) -> None:
-    from graphistry.Plottable import Plottable
+    compute_inputs = []
 
     def compute_scipy(self: Any, alg: str, out_col: Any = None, **kwargs: Any) -> Any:
         assert alg == "pagerank"
+        compute_inputs.append(
+            "polars" if "polars" in type(self._nodes).__module__ else "pandas"
+        )
         return self.nodes(
             self._nodes.with_columns(pl.Series(out_col or alg, [0.75, 0.25])), self._node
         )
 
-    monkeypatch.setattr(Plottable, "compute_scipy", compute_scipy)
     graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"]}), "id").edges(
         pl.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]}), "src", "dst"
     )
+    resolved = type(graph).compute_scipy
+    assert resolved.__qualname__ == "compute_scipy"
+    assert resolved.__module__ == "graphistry.plugins.scipy"
+    monkeypatch.setattr(type(graph), "compute_scipy", compute_scipy)
+    graph.compute_scipy("pagerank")
+    assert compute_inputs == ["polars"]
+    compute_inputs.clear()
 
     rows = graph.gfql(
         "CALL graphistry.scipy.pagerank() YIELD nodeId, pagerank "
@@ -365,6 +374,7 @@ def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: An
     )
 
     assert isinstance(rows._nodes, pl.DataFrame)
+    assert compute_inputs == ["polars"]
     assert rows._nodes.to_dicts() == [
         {"nodeId": "a", "pagerank": 0.75},
         {"nodeId": "b", "pagerank": 0.25},
