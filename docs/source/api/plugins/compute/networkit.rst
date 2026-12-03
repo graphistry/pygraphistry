@@ -5,7 +5,9 @@ NetworKit graph algorithms
 
 Use upstream NetworKit for CPU PageRank, betweenness, Louvain communities, and
 per-node triangle counts. ``to_networkit()`` maps bound node IDs to dense row
-IDs and aggregates parallel edges because NetworKit graphs do not support them.
+IDs and aggregates parallel edges for conversion. Weighted betweenness keeps
+parallel edges as separate paths to match igraph; upstream multi-edge support is
+inconsistent, so this parity is test-pinned on NetworKit 11.3.
 
 Install the optional dependency with pip:
 

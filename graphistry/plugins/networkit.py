@@ -40,6 +40,7 @@ def _networkit_graph(
     simple: bool = False,
     pagerank: bool = False,
     unweighted_betweenness: bool = False,
+    weighted_betweenness: bool = False,
     prepared_data: Optional[DenseGraphInput] = None,
 ) -> Tuple["Graph", DenseGraphInput]:
     nk = _networkit()
@@ -64,10 +65,13 @@ def _networkit_graph(
         values = np.asarray(edge_weights, dtype=np.float64)
         if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
             raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows")
-        unique_pairs, inverse = np.unique(pairs, axis=0, return_inverse=True)
-        summed = np.zeros(len(unique_pairs), dtype=np.float64)
-        np.add.at(summed, inverse, values)
-        pairs, edge_weights = unique_pairs, summed
+        if weighted_betweenness:
+            edge_weights = values
+        else:
+            unique_pairs, inverse = np.unique(pairs, axis=0, return_inverse=True)
+            summed = np.zeros(len(unique_pairs), dtype=np.float64)
+            np.add.at(summed, inverse, values)
+            pairs, edge_weights = unique_pairs, summed
 
     if pagerank:
         if not directed:
@@ -95,7 +99,7 @@ def to_networkit(
     directed: bool = True,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
 ) -> Graph:
-    """Build a NetworKit graph with dense node IDs and aggregated parallel edges."""
+    """Build a NetworKit graph with dense IDs; weighted betweenness keeps parallel edges."""
     if not isinstance(directed, bool):
         raise ValueError("directed must be a bool")
     graph, _data = _networkit_graph(self, directed, weights)
@@ -115,7 +119,11 @@ def compute_networkit(
     normalized: bool = False,
     params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
-    """Compute NetworKit PageRank, betweenness, Louvain, or per-node triangles."""
+    """Compute NetworKit algorithms.
+
+    Weighted betweenness keeps parallel edges as separate paths to match igraph.
+    NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
+    """
     if alg not in compute_algs:
         raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles")
     if directed is None:
@@ -207,6 +215,7 @@ def compute_networkit(
         simple=alg == "triangles",
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
+        weighted_betweenness=alg == "betweenness" and weights is not None,
         prepared_data=prepared,
     )
     if alg == "pagerank":
