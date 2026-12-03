@@ -807,7 +807,6 @@ def test_compute_pagerank_routes_to_explicit_networkit_without_importing_backend
 def test_pagerank_frame_family_by_input_and_engine(monkeypatch, input_family, engine, expected_family):
     """Pin the CPU-reachable frame-family contract at the PageRank entry point."""
     import graphistry
-    from graphistry.PlotterBase import PlotterBase
     from graphistry.plugins import dispatch
 
     if input_family == "polars":
@@ -822,7 +821,6 @@ def test_pagerank_frame_family_by_input_and_engine(monkeypatch, input_family, en
         )
         return self
 
-    monkeypatch.setattr(PlotterBase, "compute_scipy", compute_scipy)
     if input_family == "polars":
         nodes = pl.DataFrame({"id": ["a", "b"]})
         edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]})
@@ -830,6 +828,14 @@ def test_pagerank_frame_family_by_input_and_engine(monkeypatch, input_family, en
         nodes = pd.DataFrame({"id": ["a", "b"]})
         edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "a"]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+    resolved = type(graph).compute_scipy
+    assert resolved.__qualname__ == "compute_scipy"
+    assert resolved.__module__ == "graphistry.plugins.scipy"
+    monkeypatch.setattr(type(graph), "compute_scipy", compute_scipy)
+    graph.compute_scipy()
+    assert compute_input_families == [input_family]
+    compute_input_families.clear()
 
     result = graph.compute_pagerank(engine=engine)
 
