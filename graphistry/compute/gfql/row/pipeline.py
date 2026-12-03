@@ -2175,10 +2175,7 @@ class RowPipelineMixin:
                     # neo4j raises on negative precision; decline (no silent wrong value).
                     return False, None
                 if ndigits > 308:
-                    # 10.0**p overflows at p>=309 (CPython pow raises); rounding a float64
-                    # beyond 308 decimals is the identity anyway — return the input as
-                    # float with positive-zero normalization, matching polars' native behavior
-                    # at large precision (dgx-repro'd).
+                    # Beyond 308 decimals, rounding is identity except signed-zero normalization.
                     inner_id = values[0]
                     if hasattr(inner_id, "astype"):
                         null_mask = self._gfql_null_mask(table_df, inner_id)
@@ -2215,9 +2212,7 @@ class RowPipelineMixin:
                             mag = fl + ((a - fl) >= 0.5).astype(float)  # ties away
                             sig = (shifted > 0).astype(float) - (shifted < 0).astype(float)
                             out = mag * sig / scale
-                            # Do not add a +0.0 scalar here: after an earlier
-                            # float64 comparison, cuDF can leave this result negative.
-                            # `mag` is already positive zero when rounding reaches zero.
+                            # Select positive magnitude at zero; cuDF scalar addition can retain a negative sign after float64 comparisons.
                             out = out.where(mag != 0.0, mag)
                             # scaled overflow (|x·10^p| = inf): rounding is the identity
                             out = out.where(a != float("inf"), f)

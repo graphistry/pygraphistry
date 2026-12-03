@@ -2292,9 +2292,7 @@ def _compile_cache_value_key(value: Any) -> Optional[Any]:
     if isinstance(value, int):
         return ("int", value)
     if isinstance(value, float):
-        # Python float equality/hash treats -0.0 and +0.0 as identical, but a
-        # compiled query can preserve the sign. Special-case zero so all other
-        # float keys retain their existing identity and behavior.
+        # Python aliases signed zeros as keys although compiled literals can preserve their sign.
         if value == 0.0:
             return ("float", value.hex())
         return ("float", value)
