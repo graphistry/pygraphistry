@@ -2180,9 +2180,9 @@ class RowPipelineMixin:
                     inner_id = values[0]
                     if is_series_like(inner_id):
                         null_mask = self._gfql_null_mask(table_df, inner_id)
-                        identity: Any = cast(Any, inner_id.astype(float))
-                        identity = cast(Any, identity).where(identity != 0.0, identity.abs())
-                        return True, cast(Any, identity).where(~null_mask, pd.NA)
+                        identity = inner_id.astype(float)
+                        identity = identity.where(identity != 0.0, identity.abs())
+                        return True, identity.where(~null_mask, pd.NA)  # type: ignore[call-overload]
                     if is_null_scalar(inner_id):
                         return True, None
                     return True, float(inner_id) + 0.0
@@ -2219,7 +2219,7 @@ class RowPipelineMixin:
                             out = out.where(mag != 0.0, mag)
                             # scaled overflow (|x·10^p| = inf): rounding is the identity
                             out = out.where(a != float("inf"), f)
-                    return True, cast(Any, out).where(~null_mask, pd.NA)
+                    return True, out.where(~null_mask, pd.NA)
                 if is_null_scalar(inner):
                     return True, None
                 x = float(inner)
