@@ -256,6 +256,19 @@ def test_spatial_homogenous_na():
 
 
 @pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_leading_na():
+    # a null in the first row (e.g. an optional property) must not break flattening
+    df = pd.DataFrame({
+        "c": [None, neo4j.spatial.CartesianPoint([1, 2]), neo4j.spatial.CartesianPoint([3, 4])],
+    })
+    df2 = neo_df_to_pd_df(df)
+    assert df2["c"].tolist()[1:] == ["POINT(1.0 2.0)", "POINT(3.0 4.0)"]
+    assert df2["c_x"].tolist()[1:] == [1., 3.]
+    assert df2["c_y"].tolist()[1:] == [2., 4.]
+    assert pd.isna(df2["c"].iloc[0]) and pd.isna(df2["c_x"].iloc[0])
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
 def test_spatial_heterogeneous():
     recs = {
         "p": [neo4j.spatial.Point([1, 2, 3, 4]), 1],
