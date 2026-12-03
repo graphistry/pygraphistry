@@ -221,7 +221,7 @@ def _fused_lane_collect_engines(query, engine):
     def _spy(self, *args, **kwargs):
         if any(f.name == "_connected_join_two_star_fused_polars"
                for f in traceback.extract_stack()):
-            seen.append(type(kwargs.get("engine")).__name__)
+            seen.append(kwargs.get("engine", "<polars-default>"))
         return original(self, *args, **kwargs)
 
     pl.LazyFrame.collect = _spy
@@ -237,8 +237,8 @@ def test_fused_two_star_lane_collects_on_the_gpu_engine_when_polars_gpu_requeste
     """The fused lane's collect carries a GPUEngine, and its values equal the CPU lane's."""
     gpu_engines, gpu_rows = _fused_lane_collect_engines(Q_TWO_STAR, "polars-gpu")
     cpu_engines, cpu_rows = _fused_lane_collect_engines(Q_TWO_STAR, "polars")
-    assert "GPUEngine" in gpu_engines, gpu_engines
-    assert "GPUEngine" not in cpu_engines, cpu_engines
+    assert any(type(engine).__name__ == "GPUEngine" for engine in gpu_engines), gpu_engines
+    assert all(type(engine).__name__ != "GPUEngine" for engine in cpu_engines), cpu_engines
     assert gpu_rows == cpu_rows
 
 
@@ -246,7 +246,21 @@ def test_fused_two_star_lane_collects_on_the_gpu_engine_when_polars_gpu_requeste
 def test_fused_two_star_lane_never_reaches_the_gpu_engine_off_polars_gpu(engine):
     engines, _ = _fused_lane_collect_engines(Q_TWO_STAR, engine)
     assert engines, "the fused two-star lane never collected"
-    assert "GPUEngine" not in engines, engines
+    assert all(type(engine).__name__ != "GPUEngine" for engine in engines), engines
+
+
+@pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
+def test_fused_two_star_cpu_site_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 0))
+    try:
+        lazy.set_cpu_streaming(streaming)
+        engines, _ = _fused_lane_collect_engines(Q_TWO_STAR, "polars")
+        assert engines
+        assert set(engines) == {expected}, engines
+    finally:
+        lazy.set_cpu_streaming(None)
 
 
 # --- the policied-AUTO -> pandas predicate --------------------------------------------------

@@ -830,13 +830,14 @@ def _try_native_row_op(g_cur, op):
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
+    from graphistry.compute.gfql.lazy import collect_cpu
 
     # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
     # traversal joins user frames against eager wavefronts throughout.
     if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(self._nodes.collect(), self._node)
+        self = self.nodes(collect_cpu(self._nodes), self._node)
     if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(self._edges.collect(), self._source, self._destination)
+        self = self.edges(collect_cpu(self._edges), self._source, self._destination)
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -1236,7 +1237,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     # materialized). Stable order columns restore the eager g._nodes/g._edges order (lazy joins
     # don't preserve it) so a trailing row pipeline's LIMIT/SKIP is unaffected.
     from graphistry.compute.util import generate_safe_column_name
-    from graphistry.compute.gfql.lazy import collect_all
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect_all
     NORD = generate_safe_column_name("__gfql_norder__", g._nodes, prefix="__gfql_", suffix="__")
     if added_edge_index:
         # EID was attached above as `with_row_index` over THIS frame in THIS order, so it
@@ -1268,7 +1269,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     # Distinct names on the eager side: `final_nodes` is statically a LazyFrame all the way
     # down this block, and `collect_all` hands back DataFrames — rebinding would be a type
     # error, and silencing it would cost the lazy/eager distinction the shim exists to keep.
-    final_edges_eager, final_nodes_eager = collect_all([final_edges, final_nodes])
+    final_edges_eager, final_nodes_eager = collect_all([final_edges, final_nodes], site=CpuCollectSite.CHAIN)
     final_edges_eager = _restore_edge_dtypes(final_edges_eager, src, dst, _endpoint_restore)
     seed_carry_cols = [
         col for col in (start_nodes.columns if start_nodes is not None else [])
