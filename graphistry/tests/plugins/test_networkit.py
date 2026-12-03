@@ -115,6 +115,29 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
     assert result._nodes["triangles"].tolist() == [1, 1, 1]
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "expected_type"),
+    [
+        ("pagerank", "float64"),
+        ("betweenness", "float64"),
+        ("louvain", "int64"),
+        ("triangles", "int64"),
+    ],
+)
+def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
+    pytest.importorskip("networkit")
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
+
+    result = _graph().compute_networkit(algorithm)
+    assert result._nodes is not None
+    effect = schema_effect_for_call("compute_networkit", {"alg": algorithm})
+    assert effect is not None
+    actual_dtype = str(result._nodes[algorithm].dtype)
+    assert actual_dtype == expected_type
+    assert effect.adds_node_properties[algorithm] == ScalarType(actual_dtype)
+
+
 def test_networkit_cypher_call_and_write(monkeypatch):
     from graphistry.plugins import networkit as plugin
 
