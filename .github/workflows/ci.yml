@@ -1198,6 +1198,96 @@ jobs:
         ./bin/test-minimal.sh -n auto
 
 
+  # Keep each CPU graph backend's plugin tests in one optional-dependency job.
+  test-cpu-graph-plugins:
+    needs: [changes, generate-lockfiles]
+    if: ${{ (needs.changes.outputs.python == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        lfs: true
+        persist-credentials: false
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install scipy python-graphblas networkit
+
+    - name: Run CPU graph plugin tests with SciPy coverage
+      run: |
+        source pygraphistry/bin/activate
+        mkdir -p build/cpu-graph-plugin-coverage
+        COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
+          python -B -m pytest -q -rs \
+            --junitxml=build/cpu-graph-plugin-coverage/junit.xml \
+            --cov=graphistry.plugins.scipy \
+            --cov-report=xml:build/cpu-graph-plugin-coverage/scipy-coverage.xml \
+            graphistry/tests/plugins/test_scipy.py \
+            graphistry/tests/plugins/test_graphblas.py \
+            graphistry/tests/plugins/test_networkit.py \
+            graphistry/tests/plugins/test_cpu_graph_substrate.py
+
+    - name: Require collected and executed tests in every file
+      if: ${{ always() }}
+      run: |
+        python - <<'PY'
+        import sys
+        import xml.etree.ElementTree as ET
+
+        report = ET.parse("build/cpu-graph-plugin-coverage/junit.xml")
+        targets = (
+            "test_scipy.py",
+            "test_graphblas.py",
+            "test_networkit.py",
+            "test_cpu_graph_substrate.py",
+        )
+        cases = list(report.getroot().iter("testcase"))
+        failed = False
+        for target in targets:
+            module = target.removesuffix(".py")
+            selected = [
+                case for case in cases
+                if case.get("file", "").endswith(target)
+                or case.get("classname", "").endswith(module)
+                or f".{module}." in case.get("classname", "")
+            ]
+            skipped = sum(case.find("skipped") is not None for case in selected)
+            print(f"{target}: collected={len(selected)} skipped={skipped}")
+            if not selected or skipped == len(selected):
+                failed = True
+        sys.exit(1 if failed else 0)
+        PY
+
+    - name: Upload SciPy coverage feed
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: cpu-graph-scipy-coverage-py3.12
+        path: build/cpu-graph-plugin-coverage/scipy-coverage.xml
+        if-no-files-found: warn
+        retention-days: 14
+
   # GFQL-heavy tests split out of the minimal gate to reduce critical path.
   # Runs in parallel with downstream jobs instead of blocking them.
   # test-polars (gated on test-minimal-python) and gfql-routes-off (gated on python-lint-types)
@@ -2297,6 +2387,7 @@ jobs:
       - gpu-gate-audit
       - cypher-frontend-surface-guard
       - test-networkx-scipy-policy
+      - test-cpu-graph-plugins
       - test-minimal-python
       - cypher-frontend-ci-gates
       - test-minimal-python-rest
