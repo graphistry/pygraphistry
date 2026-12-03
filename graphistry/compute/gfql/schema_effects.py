@@ -224,7 +224,9 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         if not isinstance(algorithm, str):
             return None
         return SchemaEffect(
-            adds_node_properties={str(params.get("out_col", algorithm)): _FLOAT64},
+            adds_node_properties={
+                str(params.get("out_col", algorithm)): _INT64 if algorithm == "triangles" else _FLOAT64
+            },
             confidence="declared",
         )
     return None
