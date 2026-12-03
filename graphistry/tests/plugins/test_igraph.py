@@ -19,6 +19,70 @@ logger.setLevel(logging.DEBUG)
 ####################
 
 
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("use_vids", [False, True], ids=["dense-remap", "vertex-ids"])
+def test_dense_igraph_algorithm_graph_preserves_named_vertices_and_attribute_identity(use_vids):
+    from graphistry.plugins.igraph import _igraph_graph_for_algorithm
+
+    if use_vids:
+        nodes_df = pd.DataFrame(
+            {
+                "id": [1, 0],
+                "name": ["user-one", "user-zero"],
+                "layer": ["layer-one", "layer-zero"],
+                "kind": ["kind-one", "kind-zero"],
+            }
+        )
+        edges_df = pd.DataFrame({"src": [0], "dst": [1]})
+    else:
+        nodes_df = pd.DataFrame(
+            {
+                "id": ["b", "a"],
+                "layer": ["layer-b", "layer-a"],
+                "kind": ["kind-b", "kind-a"],
+            }
+        )
+        edges_df = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+
+    graph = graphistry.nodes(nodes_df, "id").edges(edges_df, "src", "dst")
+    reference = graph.to_igraph(directed=True, use_vids=use_vids)
+    ig, _, _, _, _ = _igraph_graph_for_algorithm(
+        graph,
+        directed=True,
+        use_vids=use_vids,
+        params={"layers": "layer", "types": "kind"},
+    )
+
+    assert ig is not None
+    assert ("name" in ig.vs.attributes()) == ("name" in reference.vs.attributes())
+    if "name" in reference.vs.attributes():
+        assert ig.vs["name"] == reference.vs["name"]
+    assert ig.vs["layer"] == reference.vs["layer"]
+    assert ig.vs["kind"] == reference.vs["kind"]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_layout_igraph_use_vids_layers_match_develop_dataframe_adapter():
+    nodes_df = pd.DataFrame(
+        {
+            "id": [1, 0],
+            "layer": [1, 0],
+            "kind": ["kind-one", "kind-zero"],
+        }
+    )
+    edges_df = pd.DataFrame({"src": [0], "dst": [1]})
+    graph = graphistry.nodes(nodes_df, "id").edges(edges_df, "src", "dst")
+
+    develop_igraph = graph.to_igraph(use_vids=True)
+    expected_coordinates = develop_igraph.layout("sugiyama", layers="layer").coords
+    expected_y_by_id = {0: expected_coordinates[0][1], 1: expected_coordinates[1][1]}
+    actual = graph.layout_igraph("sugiyama", use_vids=True, params={"layers": "layer"})
+
+    assert actual._nodes is not None
+    actual_y_by_id = actual._nodes.set_index("id")["y"].to_dict()
+    assert actual_y_by_id == pytest.approx(expected_y_by_id)
+
+
 edges = [(0, 1), (0, 2), (0, 3), (1, 2), (2, 4)]
 names = ["my", "list", "of", "five", "edges"]
 
