@@ -461,7 +461,7 @@ graph.
      - string, algorithm name
      - Name for a node or graph-metric output column; graph transforms do not add a column.
    * - ``directed``
-     - boolean or ``None``
+     - boolean or ``None``, default ``None``
      - ``None`` chooses directed PageRank, centrality and directed-predicate graphs; it chooses undirected triangle, clustering, ``is_connected``, ``node_connected_component``, ``connected_components``, ``core_number`` and k-truss graphs. Triangle counts, ``node_connected_component``, ``connected_components``, ``core_number`` and k-truss reject explicit ``True``.
    * - ``damping``
      - float, ``0.85``
@@ -711,8 +711,8 @@ including Polars frames.
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
-     - boolean, ``True``
-     - Triangle counts, parallel connected components, and local clustering require ``False``; ``topological_sort`` requires ``True``.
+     - boolean or ``None``, default ``None``
+     - ``None`` selects ``True`` for PageRank and betweenness, and ``False`` for Louvain and triangle counts. Triangle counts, parallel connected components, and local clustering require ``False``; ``topological_sort`` requires ``True``.
    * - ``damping``
      - float, ``0.85``
      - PageRank damping factor from 0 through 1.
