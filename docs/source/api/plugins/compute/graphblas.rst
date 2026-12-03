@@ -30,7 +30,7 @@ counts default to ``directed=False`` and reject an explicit ``True``.
      - string
      - ``pagerank`` or ``triangles``.
    * - ``out_col``
-     - string, algorithm name
+     - string or ``None``; default ``None``
      - Name for the output node column.
    * - ``directed``
      - boolean or ``None``; signature default ``None``
@@ -45,7 +45,7 @@ counts default to ``directed=False`` and reject an explicit ``True``.
      - float, ``1e-6``
      - Positive PageRank convergence tolerance.
    * - ``weights``
-     - column name or sequence
+     - column name or sequence; default ``None``
      - Optional non-negative PageRank edge weights. Triangle counts do not use weights.
    * - ``params``
      - mapping, ``None``
@@ -54,6 +54,20 @@ counts default to ``directed=False`` and reject an explicit ``True``.
 Triangle counts treat the graph as simple and undirected. Parallel edges and
 self-loops do not increase the count. Results keep pandas, Polars, or cuDF
 node and edge frames. Polars calls use the native Polars graph path.
+
+Output and graph semantics
+--------------------------
+
+PageRank adds a float64 node column named ``pagerank`` by default. Triangle
+counts add an int64 column named ``triangles``. Set ``out_col`` to choose
+another name. PageRank rejects an output name that matches the node ID or an
+edge endpoint column.
+
+PageRank follows edge direction by default. Set ``directed=False`` to treat
+edges as undirected. Weights are strengths, and parallel weights are summed
+before PageRank runs. Self-loops remain in the PageRank adjacency matrix.
+Triangle counts reject weights and ``directed=True``. Invalid PageRank
+weights raise ``ValueError``.
 
 Python
 ------
