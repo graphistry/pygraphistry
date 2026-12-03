@@ -199,8 +199,9 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             confidence="declared",
         )
     if function == "compute_scipy":
+        out_col = resolve_output_column(cast(Optional[str], params.get("out_col")), "pagerank")
         return SchemaEffect(
-            adds_node_properties={str(params.get("out_col", "pagerank")): _FLOAT64},
+            adds_node_properties={out_col: _FLOAT64},
             confidence="declared",
         )
     return None
