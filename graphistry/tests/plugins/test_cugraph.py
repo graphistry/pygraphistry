@@ -1766,6 +1766,318 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     assert directed_out._nodes["pagerank"].tolist() == [0.2, 0.3, 0.5]
 
 
+def _install_cpu_cugraph_fakes(monkeypatch):
+    """Install pandas-backed cuGraph/cuDF/Dask doubles for wrapper contracts."""
+    from types import ModuleType
+    import sys
+    import graphistry.plugins.cugraph as cugraph_plugin
+
+    class FakeDaskSeries(pd.Series):
+        @property
+        def _constructor(self):
+            return FakeDaskSeries
+
+        def compute(self):
+            return pd.Series(self)
+
+    class FakeDaskFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return FakeDaskFrame
+
+        @property
+        def _constructor_sliced(self):
+            return FakeDaskSeries
+
+        def compute(self):
+            return pd.DataFrame(self)
+
+    FakeDaskFrame.__module__ = "dask_cudf"
+    FakeDaskSeries.__module__ = "dask_cudf"
+
+    class FakeGraph:
+        def __init__(self, directed=False):
+            self.directed = directed
+            self.frame = None
+            self.edge_attr = None
+            self.nodes = []
+
+        def _capture(self, frame, source, destination, edge_attr, store_transposed):
+            self.frame = frame.copy()
+            self.source = source
+            self.destination = destination
+            self.edge_attr = edge_attr
+            self.store_transposed = store_transposed
+
+        def from_cudf_edgelist(
+            self, frame, source, destination, edge_attr=None, store_transposed=False
+        ):
+            self._capture(frame, source, destination, edge_attr, store_transposed)
+
+        from_pandas_edgelist = from_cudf_edgelist
+        from_dask_cudf_edgelist = from_cudf_edgelist
+
+        def add_nodes_from(self, values):
+            self.nodes = list(values)
+
+        def is_multi_gpu(self):
+            return getattr(self, "multi_gpu", False)
+
+        def view_edge_list(self):
+            return self.frame
+
+    cudf = ModuleType("cudf")
+    cudf.DataFrame = pd.DataFrame
+    cudf.from_pandas = lambda frame: frame.copy()
+    cudf.concat = lambda frames, ignore_index=False: pd.concat(
+        frames, ignore_index=ignore_index
+    )
+    cugraph = ModuleType("cugraph")
+    cugraph.Graph = FakeGraph
+    cugraph.MultiGraph = FakeGraph
+    cugraph.BiPartiteGraph = FakeGraph
+    cugraph.__path__ = []
+    cugraph.pagerank = lambda graph, **params: pd.DataFrame(
+        {"vertex": ["a", "b"], "pagerank": [0.4, 0.6]}
+    )
+    dask = ModuleType("dask")
+    dask.__path__ = []
+    dd = ModuleType("dask.dataframe")
+
+    def dask_concat(frames, interleave_partitions=False):
+        combined = pd.concat(frames, ignore_index=True)
+        if isinstance(combined, pd.Series):
+            return FakeDaskSeries(combined)
+        return FakeDaskFrame(combined)
+
+    dd.concat = dask_concat
+    dask.dataframe = dd
+    dask_cudf = ModuleType("dask_cudf")
+    dask_cudf.DataFrame = FakeDaskFrame
+    dask_cudf.from_cudf = lambda frame, npartitions=1: FakeDaskFrame(frame)
+    monkeypatch.setitem(sys.modules, "cudf", cudf)
+    monkeypatch.setitem(sys.modules, "cugraph", cugraph)
+    monkeypatch.setitem(sys.modules, "dask", dask)
+    monkeypatch.setitem(sys.modules, "dask.dataframe", dd)
+    monkeypatch.setitem(sys.modules, "dask_cudf", dask_cudf)
+    monkeypatch.setattr(cugraph_plugin, "df_to_gdf", lambda frame: frame.copy())
+    return cugraph_plugin, FakeGraph, FakeDaskFrame
+
+
+def test_from_cugraph_merges_pandas_attributes_and_rejects_unknown_frame(monkeypatch):
+    cugraph_plugin, FakeGraph, _ = _install_cpu_cugraph_fakes(monkeypatch)
+    original = graphistry.edges(
+        pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"], "label": ["ab", "bc"]}),
+        "s",
+        "d",
+    )
+    returned = FakeGraph()
+    returned.frame = pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+    returned.source_columns = "s"
+    returned.destination_columns = "d"
+
+    restored = cugraph_plugin.from_cugraph(original, returned)
+    assert restored._edges.to_dict("records") == [
+        {"s": "a", "d": "b", "label": "ab"},
+        {"s": "b", "d": "c", "label": "bc"},
+    ]
+    assert (restored._source, restored._destination) == ("s", "d")
+
+    unsupported = graphistry.edges(original._edges, "s", "d")
+    unsupported._edges = object()
+    with pytest.raises(ValueError, match="Unsupported edge data type"):
+        cugraph_plugin.from_cugraph(unsupported, returned)
+
+
+def test_cpu_simple_graph_validates_options_and_normalizes_loop_and_name_collisions(monkeypatch):
+    cugraph_plugin, _, _ = _install_cpu_cugraph_fakes(monkeypatch)
+    graph = graphistry.edges(
+        pd.DataFrame({
+            "__graphistry_simple_low__": ["b", "a", "c", "c"],
+            "__graphistry_simple_high__": ["a", "b", "c", "c"],
+        }),
+        "__graphistry_simple_low__",
+        "__graphistry_simple_high__",
+    )
+    with pytest.raises(ValueError, match="multiplicity must"):
+        cugraph_plugin.to_cugraph_simple_graph(graph, multiplicity="invalid")
+
+    simple = cugraph_plugin.to_cugraph_simple_graph(
+        graph, directed=False, self_loops="drop"
+    )
+    rows = simple.frame.set_index([simple.source, simple.destination])[simple.edge_attr]
+    assert rows.to_dict() == {("a", "b"): 2}
+    assert simple.edge_attr.startswith("__graphistry_simple_multiplicity__")
+
+    generated_weight_collision = graphistry.edges(
+        pd.DataFrame({
+            "__graphistry_simple_multiplicity__": ["a", "a"],
+            "d": ["b", "b"],
+        }),
+        "__graphistry_simple_multiplicity__",
+        "d",
+    )
+    weighted = cugraph_plugin.to_cugraph_simple_graph(generated_weight_collision)
+    assert weighted.edge_attr == "__graphistry_simple_multiplicity___"
+    assert weighted.frame[weighted.edge_attr].tolist() == [2]
+
+
+def test_cpu_dask_simple_graph_preserves_multiplicity_and_isolate_contract(monkeypatch):
+    cugraph_plugin, _, FakeDaskFrame = _install_cpu_cugraph_fakes(monkeypatch)
+    graph = graphistry.nodes(pd.DataFrame({"n": ["a", "b", "z"]}), "n").edges(
+        pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"]}), "s", "d"
+    )
+    graph._edges = FakeDaskFrame(graph._edges)
+    graph._nodes = FakeDaskFrame(graph._nodes)
+
+    with pytest.raises(ValueError, match="isolated nodes require multiplicity='weight'"):
+        cugraph_plugin.to_cugraph_simple_graph(
+            graph, multiplicity="drop", include_nodes=True
+        )
+
+    built = cugraph_plugin.to_cugraph_simple_graph(graph)
+    rows = built.frame.compute().set_index(["s", "d"])[built.edge_attr]
+    assert rows.to_dict() == {("a", "b"): 2, ("z", "z"): 0}
+    assert built.store_transposed is True
+
+    dask_edges_with_pandas_nodes = graphistry.nodes(
+        pd.DataFrame({"n": ["a", "b", "z"]}), "n"
+    ).edges(pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"]}), "s", "d")
+    dask_edges_with_pandas_nodes._edges = FakeDaskFrame(
+        dask_edges_with_pandas_nodes._edges
+    )
+    mixed = cugraph_plugin.to_cugraph_simple_graph(dask_edges_with_pandas_nodes)
+    mixed_rows = mixed.frame.compute().set_index(["s", "d"])[mixed.edge_attr]
+    assert mixed_rows.to_dict() == {("a", "b"): 2, ("z", "z"): 0}
+
+    pandas_edges_with_dask_nodes = graphistry.nodes(
+        pd.DataFrame({"n": ["a", "b", "z"]}), "n"
+    ).edges(pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"]}), "s", "d")
+    pandas_edges_with_dask_nodes._nodes = FakeDaskFrame(
+        pandas_edges_with_dask_nodes._nodes
+    )
+    mixed = cugraph_plugin.to_cugraph_simple_graph(pandas_edges_with_dask_nodes)
+    mixed_rows = mixed.frame.set_index(["s", "d"])[mixed.edge_attr]
+    assert mixed_rows.to_dict() == {("a", "b"): 2, ("z", "z"): 0}
+
+    single_machine = graphistry.nodes(
+        pd.DataFrame({"n": ["a", "b", "z"]}), "n"
+    ).edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    single_machine._nodes = FakeDaskFrame(single_machine._nodes)
+    unweighted = cugraph_plugin.to_cugraph_simple_graph(
+        single_machine, multiplicity="drop"
+    )
+    assert unweighted.edge_attr is None
+    assert unweighted.nodes == ["a", "b", "z"]
+
+
+def test_cpu_pagerank_graph_builders_preserve_arcs_isolates_and_errors(monkeypatch):
+    cugraph_plugin, _, FakeDaskFrame = _install_cpu_cugraph_fakes(monkeypatch)
+    graph = graphistry.nodes(pd.DataFrame({"n": ["a", "b", "z"]}), "n").edges(
+        pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"]}), "s", "d"
+    )
+    pagerank = cugraph_plugin.to_cugraph_pagerank_graph(graph, directed=False)
+    rows = pagerank.frame.set_index(["s", "d"])[pagerank.edge_attr]
+    assert rows.to_dict() == {("a", "b"): 2, ("b", "a"): 2, ("z", "z"): 0}
+
+    collision = graphistry.edges(
+        pd.DataFrame({"__graphistry_pagerank_weight__": ["a"], "d": ["b"]}),
+        "__graphistry_pagerank_weight__",
+        "d",
+    )
+    assert cugraph_plugin.to_cugraph_pagerank_graph(collision).edge_attr == (
+        "__graphistry_pagerank_weight___"
+    )
+    with pytest.raises(ValueError, match="requires source and destination"):
+        unbound = graphistry.edges(graph._edges)
+        cugraph_plugin.to_cugraph_pagerank_graph(unbound)
+    with pytest.raises(ValueError, match='kind="Graph" or "MultiGraph"'):
+        cugraph_plugin.to_cugraph_pagerank_graph(graph, kind="BiPartiteGraph")
+
+    graph._edges = FakeDaskFrame(graph._edges)
+    graph._nodes = FakeDaskFrame(graph._nodes)
+    dask_graph = cugraph_plugin.to_cugraph_pagerank_graph(graph, directed=False)
+    dask_rows = dask_graph.frame.compute().set_index(["s", "d"])[dask_graph.edge_attr]
+    assert dask_rows.to_dict() == rows.to_dict()
+
+
+def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
+    cugraph_plugin, FakeGraph, FakeDaskFrame = _install_cpu_cugraph_fakes(monkeypatch)
+    graph = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    with pytest.raises(ValueError, match='kind="Graph"'):
+        cugraph_plugin.compute_cugraph_core(
+            graph, "pagerank", params={}, kind="BiPartiteGraph"
+        )
+
+    weighted = graph.bind(edge_weight="w").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"], "w": [2.0]}), "s", "d"
+    )
+    graph_object = cugraph_plugin.to_cugraph(weighted, kind="BiPartiteGraph")
+    assert graph_object.directed is True
+    assert graph_object.edge_attr == "w"
+    assert graph_object.frame.to_dict("records") == [{"s": "a", "d": "b", "w": 2.0}]
+    weighted_result = cugraph_plugin.compute_cugraph_core(
+        weighted, "pagerank", params={}, kind="BiPartiteGraph"
+    )
+    assert weighted_result._nodes.set_index("id")["pagerank"].to_dict() == {
+        "a": 0.4, "b": 0.6,
+    }
+
+    routed = {}
+    def record_builder(current, **kwargs):
+        routed["call"] = (current, kwargs)
+        return graph_object
+
+    import sys
+    monkeypatch.setattr(cugraph_plugin, "to_cugraph", record_builder)
+    def betweenness_sentinel(current, **kwargs):
+        raise RuntimeError("algorithm reached")
+
+    monkeypatch.setattr(
+        sys.modules["cugraph"], "betweenness_centrality", betweenness_sentinel,
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="algorithm reached"):
+        cugraph_plugin.compute_cugraph_core(
+            graph, "betweenness_centrality", params={}, kind="MultiGraph"
+        )
+    assert routed["call"] == (graph, {"kind": "MultiGraph", "directed": True})
+
+    multi_gpu = FakeGraph()
+    multi_gpu.multi_gpu = True
+    with pytest.raises(NotImplementedError, match="does not support betweenness"):
+        cugraph_plugin.compute_cugraph_core(
+            graph, "betweenness_centrality", params={}, G=multi_gpu
+        )
+
+    import sys
+    from types import ModuleType
+
+    cugraph_dask = ModuleType("cugraph.dask")
+    cugraph_dask.__path__ = []
+    link_analysis = ModuleType("cugraph.dask.link_analysis")
+    link_analysis.__path__ = []
+    pagerank_module = ModuleType("cugraph.dask.link_analysis.pagerank")
+    pagerank_module.pagerank = lambda _g, **_params: FakeDaskFrame(
+        {"vertex": ["a", "b"], "pagerank": [0.25, 0.75]}
+    )
+    sys.modules["cugraph"].dask = cugraph_dask
+    monkeypatch.setitem(sys.modules, "cugraph.dask", cugraph_dask)
+    monkeypatch.setitem(sys.modules, "cugraph.dask.link_analysis", link_analysis)
+    monkeypatch.setitem(
+        sys.modules, "cugraph.dask.link_analysis.pagerank", pagerank_module
+    )
+    multi_gpu = FakeGraph()
+    multi_gpu.multi_gpu = True
+    result = cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", out_col="rank", params={}, G=multi_gpu
+    )
+    assert result._node == "id"
+    assert result._nodes.set_index("id")["rank"].to_dict() == {
+        "a": 0.25, "b": 0.75,
+    }
+
+
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
     """Verify the simple-graph builder with real cuDF/cuGraph, not only doubles."""
