@@ -335,6 +335,26 @@ def test_networkit_weighted_betweenness_matches_igraph_with_parallel_edges(
     np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize("directed", [False, True])
+def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplicates(directed):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["s", "s", "s"], "dst": ["a", "a", "a"], "weight": [2.0, 5.0, 1.0]}
+    )
+    nodes = pd.DataFrame({"id": ["s", "a", "isolated"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    actual = graph.compute_networkit("betweenness", directed=directed, weights="weight")._nodes
+    oracle = graph.compute_igraph(
+        "betweenness", directed=directed, params={"weights": "weight"}
+    )._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8)
+
+
 @pytest.mark.parametrize(
     ("algorithm", "declared_type"),
     [("pagerank", "float64"), ("betweenness", "float64"), ("louvain", "int64"), ("triangles", "int64")],
