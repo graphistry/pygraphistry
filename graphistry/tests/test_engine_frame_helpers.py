@@ -293,6 +293,30 @@ def test_resolve_engine_skips_pyspark_import_for_non_spark_frames(monkeypatch) -
     assert imported == []
 
 
+def test_resolve_engine_keeps_spark_input_on_pandas_when_cudf_is_available(monkeypatch) -> None:
+    import sys
+    from types import ModuleType
+
+    from graphistry.Engine import Engine, EngineAbstract, resolve_engine
+    from graphistry.utils import lazy_import
+
+    class SparkDataFrame:
+        pass
+
+    SparkDataFrame.__module__ = "pyspark.sql.dataframe"
+    pyspark = ModuleType("pyspark")
+    pyspark.__path__ = []
+    sql = ModuleType("pyspark.sql")
+    sql.__path__ = []
+    sql.DataFrame = SparkDataFrame
+    pyspark.sql = sql
+    monkeypatch.setitem(sys.modules, "pyspark", pyspark)
+    monkeypatch.setitem(sys.modules, "pyspark.sql", sql)
+    monkeypatch.setattr(lazy_import, "lazy_cudf_import", lambda: (True, None, None))
+
+    assert resolve_engine(EngineAbstract.AUTO, SparkDataFrame()) == Engine.PANDAS
+
+
 @polars_only
 def test_series_to_pylist_polars_to_arrow() -> None:
     assert series_to_pylist(pl.Series([1, 2, 3])) == [1, 2, 3]
