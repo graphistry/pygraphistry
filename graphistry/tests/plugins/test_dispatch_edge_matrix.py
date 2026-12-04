@@ -26,7 +26,7 @@ def test_dispatch_rejects_nan_weight(backend, dependency):
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [float("nan")]})
     graph = graphistry.edges(edges, "src", "dst")
-    with pytest.raises(ValueError, match="finite and non-negative"):
+    with pytest.raises(ValueError, match="finite(?:,| and )non-negative"):
         graph.compute_pagerank(backend=backend, weights="weight")
 
 

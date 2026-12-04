@@ -295,7 +295,7 @@ def test_compute_pagerank_rejects_cugraph_weight_sequences():
 
     edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
-    with pytest.raises(ValueError, match="weights to be an edge column name"):
+    with pytest.raises(ValueError, match="weights to be an edge-column name"):
         g.compute_pagerank(backend="cugraph", weights=[1.0, 1.0, 1.0])
 
 
@@ -309,7 +309,7 @@ def test_dispatch_rejects_node_id_collision_and_backend_independent_types():
             g.compute_pagerank(backend=backend, out_col=g._node)
         with pytest.raises(ValueError, match="directed must be a bool"):
             g.compute_pagerank(backend=backend, directed="false")
-        with pytest.raises(ValueError, match="damping must be a number"):
+        with pytest.raises(ValueError, match="damping must be a non-bool number"):
             g.compute_pagerank(backend=backend, params={"damping": True})
 
     default_collision = graphistry.nodes(pd.DataFrame({"pagerank": ["a", "b"]}), "pagerank").edges(
@@ -775,7 +775,7 @@ def test_compute_pagerank_rejects_bool_max_iter(monkeypatch):
         "_source": "src", "_destination": "dst",
     })()
 
-    with pytest.raises(ValueError, match="max_iter must be an integer, not bool"):
+    with pytest.raises(ValueError, match="max_iter must be a non-bool positive integer"):
         dispatch.compute_pagerank(graph, max_iter=True, engine=Engine.PANDAS)
 
 
@@ -901,7 +901,7 @@ def test_compute_pagerank_rejects_unhandled_backend_selection(monkeypatch):
         "_source": "src", "_destination": "dst",
     })()
 
-    with pytest.raises(AssertionError, match="Unhandled PageRank backend: mystery"):
+    with pytest.raises(AssertionError, match="Unhandled PageRank backend .mystery."):
         dispatch.compute_pagerank(graph, engine=Engine.PANDAS)
 
 
