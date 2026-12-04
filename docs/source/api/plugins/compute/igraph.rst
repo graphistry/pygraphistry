@@ -1,10 +1,18 @@
+When to choose a GPU backend
+---------------------------
+
+Choose a GPU backend when you need graph algorithms to run on the GPU. igraph
+computes on CPU, including when the input or returned frame uses cuDF.
+
 .. _igraph:
 
 
 igraph
 ------------------------------------------------
 
-igraph is a popular graph library that PyGraphistry can interface with. This allows you to leverage igraph's layout algorithms, and optionally, algorithmic enrichments. It is CPU-based and can generally handle small/medium-sized graphs.
+Compare CPU algorithm options in :doc:`cpu_backends`.
+
+Use igraph for CPU layouts and a broad set of graph algorithms. See the supported algorithm list below.
 
 Install the optional dependency:
 
@@ -20,12 +28,11 @@ undirected-only community algorithms can use the fallback. Set
 ``directed=False`` to request an undirected graph directly. An explicit
 unsupported value is passed to igraph and its error is surfaced.
 
-``out_col=None`` uses the algorithm name. PageRank returns float64 scores;
-integer-valued algorithms such as triangle counts and community membership
-return integer node values. The supported algorithm list and full parameter
-set are documented by the API reference below. pandas, Polars, and cuDF
-frames are accepted. igraph computes on CPU; Polars input returns eager Polars
-frames and cuDF input returns cuDF frames.
+``out_col=None`` uses the algorithm name. PageRank returns float64 scores, and
+community membership returns integer labels. The API reference lists supported
+algorithms and parameters. pandas, Polars, and cuDF frames are accepted.
+igraph computes on CPU. Polars input returns eager Polars frames, and cuDF
+input returns cuDF frames.
 
 Pass weights using the option required by the selected igraph algorithm.
 Direction and duplicate-edge behavior follow igraph's graph and algorithm
@@ -49,4 +56,10 @@ Local Cypher can call supported algorithms directly:
 .. autodata:: graphistry.plugins.igraph.compute_algs
 
 .. autodata:: graphistry.plugins.igraph.layout_algs
+
+Provenance
+----------
+
+``graphistry/tests/plugins/test_igraph.py`` checks result types, output dtypes,
+and cuDF frame handling.
 
