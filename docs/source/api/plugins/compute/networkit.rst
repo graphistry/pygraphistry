@@ -3,6 +3,8 @@
 NetworKit graph algorithms
 ==========================
 
+Compare CPU algorithm options in :doc:`cpu_backends`.
+
 Use upstream NetworKit for CPU PageRank, betweenness, Louvain communities, and
 per-node triangle counts. ``to_networkit()`` maps bound node IDs to dense row
 IDs and aggregates parallel edges for conversion. Weighted betweenness keeps
@@ -15,7 +17,8 @@ Install the optional dependency with pip:
 
    pip install 'graphistry[networkit]'
 
-For Python 3.13 on Linux ARM64, install the conda-forge package:
+For Python 3.13 on Linux ARM64, install the `conda-forge build
+<https://anaconda.org/conda-forge/networkit>`_:
 
 .. code-block:: console
 
@@ -56,8 +59,9 @@ input for these algorithms. Triangle counts also reject edge weights.
      - ``weights=None``
      - Optional edge-weight column or sequence. PageRank and Louvain treat weights as strength; betweenness treats them as distance.
 
-The same options can be nested under ``params`` for GFQL and local Cypher calls.
-Betweenness ``k`` and ``nSamples`` are aliases. Specify one at a time.
+You can nest the same options under ``params`` in GFQL and local Cypher calls.
+Betweenness accepts either ``k`` or ``nSamples`` for source sampling. Specify
+one at a time.
 
 The graph argument can use pandas, Polars, or cuDF frames. Results keep the
 input frame family. Polars calls use the native Polars graph path. Triangle
@@ -109,6 +113,13 @@ For Polars input, results keep Polars frames:
    ).materialize_nodes(engine="polars")
    ranked_pl = g_pl.compute_networkit("pagerank", directed=False)
 
+When to choose another backend
+------------------------------
+
+Choose another backend when triangle counts must use weights or follow edge
+direction. NetworKit rejects weighted triangles and requires
+``directed=False``. See ``test_networkit_triangles_reject_directed_or_weighted_inputs``.
+
 Local Cypher
 ------------
 
@@ -136,3 +147,11 @@ API reference
    :show-inheritance:
 
 .. autodata:: graphistry.plugins.networkit.compute_algs
+
+Provenance
+----------
+
+``graphistry/tests/plugins/test_networkit.py`` checks PageRank and betweenness
+parity, Louvain and triangle contracts, output types, and Polars/cuDF frames.
+The weighted parallel-edge behavior is pinned against upstream NetworKit in
+``test_networkit_weighted_numpy_addedges_matches_upstream_11``.
