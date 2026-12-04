@@ -163,13 +163,13 @@ def test_bool_on_integer_column_matches_cudf_version_behavior():
             result = g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
             assert len(result._nodes) == 0
             assert len(result._edges) == 0
-        elif version >= (25, 12):
-            # cuDF 26.x raises in its bool-on-int seed comparison; see #2512.
+        elif version >= (25, 10):
+            # cuDF 25.10+ raises in its bool-on-int seed comparison; see #2512.
             with pytest.raises(pyarrow.lib.ArrowTypeError):
                 g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
         else:
-            # RAPIDS 25.04-25.10 are not available for measurement here. Accept only the
-            # two observed outcomes (25.02 empty result, 25.12+ raw ArrowTypeError).
+            # RAPIDS 25.04-25.08 are unmeasured. Accept only the two observed outcomes
+            # (25.02 empty result, 25.10+ raw ArrowTypeError).
             try:
                 result = g.gfql([n({"id": True})], engine="cudf", index_policy=policy)
             except pyarrow.lib.ArrowTypeError:
