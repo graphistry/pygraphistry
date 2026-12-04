@@ -527,7 +527,7 @@ def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypat
     ("options", "error"),
     [
         ({"directed": True}, "directed=False"),
-        ({"directed": False, "weights": [1.0]}, "no weights"),
+        ({"directed": False, "weights": [1.0]}, "weights=None"),
     ],
 )
 def test_networkit_triangles_reject_directed_or_weighted_inputs(options, error):
