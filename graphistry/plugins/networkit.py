@@ -35,7 +35,7 @@ def _networkit() -> types.ModuleType:
     try:
         import networkit as nk
     except ImportError as exc:
-        raise ImportError("NetworKit operations require the upstream networkit package") from exc
+        raise ImportError("NetworKit operations require the upstream networkit package; install networkit or choose SciPy, GraphBLAS, or igraph for PageRank.") from exc
     return nk
 
 
@@ -71,7 +71,7 @@ def _networkit_graph(
     else:
         values = np.asarray(edge_weights, dtype=np.float64)
         if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
-            raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows")
+            raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows; correct them or pass weights=None for unweighted computation.")
         if not aggregate_parallel_edges:
             edge_weights = values
         else:
@@ -108,7 +108,7 @@ def to_networkit(
 ) -> Graph:
     """Build a NetworKit graph with dense IDs; weighted betweenness keeps parallel edges."""
     if not isinstance(directed, bool):
-        raise ValueError("directed must be a bool")
+        raise ValueError("NetworKit directed must be a bool; pass True or False.")
     graph, _data = _networkit_graph(self, directed, weights)
     return graph
 
@@ -132,7 +132,7 @@ def compute_networkit(
     NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
     """
     if alg not in compute_algs:
-        raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles")
+        raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles; choose one of those algorithms or use another backend.")
     if directed is None:
         directed = alg not in {"louvain", "triangles"}
     if params is not None:
@@ -144,54 +144,54 @@ def compute_networkit(
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
-            raise ValueError(f"unsupported NetworKit parameters: {sorted(unsupported)}")
+            raise ValueError(f"unsupported NetworKit parameters for {alg}: {sorted(unsupported)}; use only the parameters documented for that algorithm.")
         param_weights = params.get("weights", weights)
         if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
-            raise ValueError("weights must be a column name or sequence")
+            raise ValueError("NetworKit weights must be an edge-column name or one value per edge; pass weights=None for unweighted computation.")
         weights = param_weights
         if alg == "pagerank":
             param_damping = params.get("damping", damping)
             param_tol = params.get("tol", tol)
             param_max_iter = params.get("max_iter", max_iter)
             if not isinstance(param_damping, (int, float)) or isinstance(param_damping, bool):
-                raise ValueError("damping must be a real number")
+                raise ValueError("NetworKit PageRank damping must be a non-bool number; pass a value from 0 through 1.")
             if not isinstance(param_tol, (int, float)) or isinstance(param_tol, bool):
-                raise ValueError("tol must be a real number")
+                raise ValueError("NetworKit PageRank tol must be a non-bool number; pass a positive finite tolerance.")
             if param_max_iter is not None and (
                 not isinstance(param_max_iter, int) or isinstance(param_max_iter, bool)
             ):
-                raise ValueError("max_iter must be an integer")
+                raise ValueError("NetworKit PageRank max_iter must be an integer or None; pass a positive count or None for the backend default.")
             damping, tol, max_iter = float(param_damping), float(param_tol), param_max_iter
         if alg == "betweenness":
             if "k" in params and "nSamples" in params:
-                raise ValueError("specify only one of k or nSamples")
+                raise ValueError("NetworKit betweenness accepts one sampling argument; set k or nSamples, not both.")
             param_k = params.get("k", params.get("nSamples", k))
             param_normalized = params.get("normalized", normalized)
             if param_k is not None and (not isinstance(param_k, int) or isinstance(param_k, bool)):
-                raise ValueError("k must be an integer")
+                raise ValueError("NetworKit betweenness k must be an integer; pass a positive source count or omit it for exact betweenness.")
             if not isinstance(param_normalized, bool):
-                raise ValueError("normalized must be a bool")
+                raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
             k, normalized = param_k, param_normalized
     if not isinstance(out_col, (str, type(None))) or out_col == "":
-        raise ValueError("out_col must be a non-empty string or None")
+        raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
-        raise ValueError("directed must be a bool")
+        raise ValueError("NetworKit directed must be a bool; pass True or False.")
     if alg == "pagerank":
         if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1:
-            raise ValueError("damping must be between 0 and 1")
+            raise ValueError("NetworKit PageRank damping must be between 0 and 1; pass a value in that range.")
         if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0:
-            raise ValueError("tol must be positive and finite")
+            raise ValueError("NetworKit PageRank tol must be positive and finite; pass a finite value greater than zero.")
         if max_iter is not None and (not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0):
-            raise ValueError("max_iter must be a positive integer")
+            raise ValueError("NetworKit PageRank max_iter must be a positive integer or None; pass a positive count or None.")
     if alg == "betweenness":
         if k is not None and (not isinstance(k, int) or isinstance(k, bool) or k <= 0):
-            raise ValueError("k must be a positive integer")
+            raise ValueError("NetworKit betweenness k must be a positive integer; increase it or omit it for exact betweenness.")
         if not isinstance(normalized, bool):
-            raise ValueError("normalized must be a bool")
+            raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
     if alg == "triangles" and (directed or weights is not None):
-        raise ValueError("NetworKit triangle counts require directed=False and no weights")
+        raise ValueError("NetworKit triangles require directed=False and weights=None; use undirected unweighted input or choose a different algorithm.")
     if alg == "louvain" and directed:
-        raise ValueError("NetworKit Louvain requires directed=False")
+        raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
@@ -206,7 +206,7 @@ def compute_networkit(
     if prepared.row_vids.size == 0:
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
-            raise ValueError("NetworKit algorithms require a bound node table")
+            raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
         dtype = np.float64 if alg in {"pagerank", "betweenness"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
@@ -251,7 +251,7 @@ def compute_networkit(
 
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
-        raise ValueError("NetworKit algorithms require a bound node table")
+        raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
     result = data.graph.nodes(assign_columns(nodes, {output: list(values)}), data.graph._node)
     from graphistry.compute.engine_coercion import restore_engine
     return restore_engine(result, original_nodes, original_edges)
