@@ -34,7 +34,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **cuGraph PageRank graph semantics**: `Graph` and `MultiGraph` inputs use aggregated weighted arcs for parallel edges, symmetric arcs for undirected PageRank, and zero-weight rows for isolates. Explicit edge weights and caller edge rows remain intact. `BiPartiteGraph` keeps its prior construction path and does not receive these parity guarantees. The Dask-cuDF edge ingestion stays distributed, while isolate discovery materializes node IDs on one GPU. The isolate NaN and loop mismatch were reproduced on master; directed and undirected single-GPU, weighted, and Dask-cuDF regressions run on DGX.
+- **cuGraph PageRank graph semantics**: PageRank on `Graph` and `MultiGraph` inputs now accounts for parallel edges, undirected edges, and isolates while preserving explicit weights and caller edge rows. `BiPartiteGraph` retains its existing construction behavior. Dask-cuDF edge ingestion remains distributed; isolate discovery materializes node IDs on one GPU.
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
