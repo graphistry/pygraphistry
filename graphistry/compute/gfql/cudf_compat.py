@@ -18,10 +18,9 @@ def uses_legacy_cudf_datetime_apis() -> bool:
     """Select pre-26 datetime search paths, measured on 25.02/25.10/25.12.
 
     cuDF 25.02 needs the compatibility route for aware numeric search terms, and the
-    developed text-search route fails on 25.10. The cached datetime-index path is also
-    The boundary is held through 25.x based on the 25.10 text-search failure and
-    measured 25.10/25.12 warm-search routes. 25.04–25.08 are unmeasured and remain
-    on the compatibility route until measured.
+    develop text-search route fails on 25.10. Measurements cover the warm datetime
+    search path on 25.10 and 25.12. Versions 25.04–25.08 are unmeasured and remain on
+    the compatibility route until measured.
     """
     return cudf_version() < (26, 0)
 
