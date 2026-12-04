@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Polars GPU multi-frame collection on RAPIDS 26.10+** (#2516): GFQL collects each lazy frame separately on the GPU versions whose cuDF-Polars engine rejects `collect_all`; versions that support GPU `collect_all` keep the fused collection path.
+- **Polars GPU multi-frame collection** (#2516): GFQL collects each lazy frame separately on GPU targets. This matches the existing fallback on cuDF-Polars versions where `collect_all` rejects Graphistry's GPU-engine argument, and also handles newer versions that raise when collecting all frames on GPU.
 
 - **Signed-zero query isolation** (#2498): preserve `-0.0` versus `+0.0` in compiled-query cache keys and normalize cuDF rounded zero without relying on scalar addition after a float64 index query. For example, `MATCH (n) RETURN round(n.value, 1) AS x` over `n.value = -0.04` returns `+0.0` even after an earlier float64 index lookup for `-0.0`.
 - **GEXF export of all-numeric frames** (#2496): `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.

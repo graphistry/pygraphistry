@@ -754,8 +754,10 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
             captured.append(engine)
             return "collected"
 
+    collect_all_calls = []
+
     def collect_all_with_engine(frames, engine=None):
-        captured.append(engine)
+        collect_all_calls.append(engine)
         return ["collected"] * len(frames)
 
     monkeypatch.setattr(pl, "collect_all", collect_all_with_engine)
@@ -771,17 +773,10 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     finally:
         lazy.set_cpu_streaming(None)
     assert captured == [gpu_engine, gpu_engine, gpu_engine, gpu_engine]
+    assert collect_all_calls == []
 
 
-def test_cudf_polars_collect_all_version_boundary():
-    from graphistry.compute.gfql.polars_gpu_compat import cudf_polars_supports_gpu_collect_all
-
-    assert cudf_polars_supports_gpu_collect_all("25.12.0")
-    assert cudf_polars_supports_gpu_collect_all("26.2.1")
-    assert not cudf_polars_supports_gpu_collect_all("26.10.2")
-
-
-def test_gpu_collect_all_uses_individual_collects_when_unsupported(monkeypatch):
+def test_gpu_collect_all_uses_individual_collects(monkeypatch):
     import polars as pl
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
@@ -790,7 +785,6 @@ def test_gpu_collect_all_uses_individual_collects_when_unsupported(monkeypatch):
     collect_all_calls = []
     collect_calls = []
     monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
-    monkeypatch.setattr(lazy, "requires_sequential_gpu_collect_all", lambda: True)
     monkeypatch.setattr(pl, "collect_all", lambda *args, **kwargs: collect_all_calls.append(args))
 
     class FakeLazyFrame:

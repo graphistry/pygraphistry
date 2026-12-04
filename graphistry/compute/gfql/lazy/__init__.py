@@ -30,7 +30,6 @@ from graphistry.compute.gfql.cache_registry import (
     register_exempt as _register_exempt,
     register_process_singleton as _register_process_singleton,
 )
-from graphistry.compute.gfql.polars_gpu_compat import requires_sequential_gpu_collect_all
 
 if TYPE_CHECKING:
     import polars as pl
@@ -493,12 +492,10 @@ def collect_all(
     import polars as pl
     target = active_target()
     eng = _collect_engine(target, site, engine)
-    if (
-        target == ExecutionTarget.GPU
-        and eng is not None
-        and requires_sequential_gpu_collect_all()
-    ):
-        # cudf-polars 26.10 rejects GPU collect_all; collect each frame on the same GPU engine.
+    if target == ExecutionTarget.GPU and eng is not None:
+        # Develop's collect_all(engine=GPUEngine) already TypeErrors before 26.10, then
+        # falls back to these same-engine individual collects. Make that GPU behavior direct;
+        # 26.10 rejects collect_all with NotImplementedError instead of TypeError.
         return [collect(lf, site=site, engine=engine) for lf in lfs]
     try:
         if eng is not None:
