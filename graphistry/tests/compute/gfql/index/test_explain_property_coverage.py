@@ -186,14 +186,15 @@ def test_unsupported_storage_diagnostics_do_not_run_on_untraced_queries(engine, 
     from graphistry.compute.gfql.index import property_keys
     def unexpected_classifier(*args, **kwargs):
         pytest.fail("Coverage classification must only run while tracing")
-    monkeypatch.setattr(property_keys, "uncovered_property_column", unexpected_classifier)
-    monkeypatch.setattr("graphistry.compute.gfql_fast_paths._node_lookup_scan_reason", unexpected_classifier)
-    monkeypatch.setattr("graphistry.compute.gfql.index.property_lookup.uncovered_property_column", unexpected_classifier)
     ids = np.arange(400)
     g = graph(engine).nodes(df_to_engine(pd.DataFrame({"id": ids, "active": ids % 2 == 0}), Engine(engine)), "id")
-    assert len(g.gfql([n({"active": True})], engine=engine)._nodes) == 200
-    assert len(g.gfql("MATCH (a {active: true}) RETURN a.id AS id", engine=engine)._nodes) == 200
-    assert len(g.filter_nodes_by_dict({"active": True}, engine=engine)._nodes) == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(property_keys, "uncovered_property_column", unexpected_classifier)
+        patch.setattr("graphistry.compute.gfql_fast_paths._node_lookup_scan_reason", unexpected_classifier)
+        patch.setattr("graphistry.compute.gfql.index.property_lookup.uncovered_property_column", unexpected_classifier)
+        assert len(g.gfql([n({"active": True})], engine=engine)._nodes) == 200
+        assert len(g.gfql("MATCH (a {active: true}) RETURN a.id AS id", engine=engine)._nodes) == 200
+        assert len(g.filter_nodes_by_dict({"active": True}, engine=engine)._nodes) == 200
 
 
 @pytest.mark.parametrize("check_receipt", [False, pytest.param(True, marks=pytest.mark.route_engaged("native-fast", "polars-single-node", "polars-plain", "cypher-fast"))])
