@@ -27,6 +27,38 @@ def _assert_arrow_safe_range_index(restored: pd.DataFrame) -> None:
 
 test_cugraph = "TEST_CUGRAPH" in os.environ and os.environ["TEST_CUGRAPH"] == "1"
 
+
+@pytest.fixture(scope="module")
+def _dask_cugraph_client():
+    """Provide Dask-cuGraph resources for direct pytest and wrapped runs."""
+    pytest.importorskip("distributed")
+    pytest.importorskip("cugraph.dask.comms")
+    from distributed import Client, get_client
+    from cugraph.dask.comms import comms
+
+    try:
+        client = get_client()
+        owns_client = False
+    except ValueError:
+        client = Client(
+            processes=False,
+            n_workers=1,
+            threads_per_worker=2,
+            dashboard_address=None,
+        )
+        owns_client = True
+
+    owns_comms = not comms.is_initialized()
+    try:
+        if owns_comms:
+            comms.initialize()
+        yield client
+    finally:
+        if owns_comms:
+            comms.destroy()
+        if owns_client:
+            client.close()
+
 ####################
 
 @lru_cache(maxsize=1)
@@ -479,6 +511,471 @@ class Test_curaph_usage(NoAuthTestCase):
 
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
+
+    def test_pagerank_graph_kinds_preserve_weighted_and_unweighted_calls(self):
+        import cudf
+        import numpy as np
+
+        nodes = ["a", "b", "c"]
+        edge_cases = [
+            (pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), None),
+            (pd.DataFrame({
+                "s": ["a", "a", "b", "c"],
+                "d": ["b", "b", "c", "a"],
+                "weight": [1.0, 2.0, 1.0, 1.0],
+            }), "weight"),
+        ]
+        for edges, weight in edge_cases:
+            gpu_graph = graphistry.nodes(
+                cudf.DataFrame({"n": nodes}), "n"
+            ).edges(cudf.from_pandas(edges), "s", "d")
+            reference = graphistry.nodes(
+                pd.DataFrame({"n": nodes}), "n"
+            ).edges(edges, "s", "d")
+            if weight is not None:
+                gpu_graph = gpu_graph.bind(edge_weight=weight)
+                reference = reference.bind(edge_weight=weight)
+            oracle_kwargs = (
+                {"params": {"weights": weight}} if weight is not None else {}
+            )
+            expected = reference.compute_igraph(
+                "pagerank", directed=False, **oracle_kwargs
+            )._nodes.set_index("n")["pagerank"].sort_index()
+
+            for kind in ("Graph", "MultiGraph", "BiPartiteGraph"):
+                if kind == "BiPartiteGraph" and weight is None:
+                    import graphistry.plugins.cugraph as cugraph_plugin
+
+                    with pytest.raises(ValueError, match='kind="Graph"'):
+                        compute_cugraph(
+                            gpu_graph, "pagerank", directed=False, kind=kind
+                        )
+                    with pytest.raises(ValueError) as legacy_error:
+                        cugraph_plugin.to_cugraph_simple_graph(
+                            gpu_graph, directed=False, kind=kind
+                        )
+                    assert str(legacy_error.value) == (
+                        'Simple graph conversion requires kind="Graph"'
+                    )
+                    continue
+                actual = compute_cugraph(
+                    gpu_graph, "pagerank", directed=False, kind=kind
+                )
+                scores = (
+                    actual._nodes.set_index("n")["pagerank"]
+                    .to_pandas().sort_index()
+                )
+                assert np.isfinite(scores.to_numpy()).all()
+                assert scores.sum() == pytest.approx(1.0, abs=1e-5)
+                if kind != "BiPartiteGraph":
+                    pd.testing.assert_series_equal(
+                        scores, expected, check_names=False, check_dtype=False,
+                        atol=1e-5, rtol=1e-5,
+                        obj=f"PageRank kind={kind}, weighted={weight is not None}",
+                    )
+                else:
+                    import cugraph
+                    import graphistry.plugins.cugraph as cugraph_plugin
+
+                    legacy_graph = cugraph_plugin.to_cugraph(
+                        gpu_graph, directed=False, kind=kind
+                    )
+                    legacy_result = cugraph.pagerank(legacy_graph)
+                    legacy_scores = (
+                        legacy_result.set_index("vertex")["pagerank"]
+                        .to_pandas().sort_index()
+                    )
+                    pd.testing.assert_series_equal(
+                        scores, legacy_scores, check_names=False,
+                        check_dtype=False, atol=1e-5, rtol=1e-5,
+                    )
+
+    def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
+        import cudf
+        import numpy as np
+
+        edge_rows = [
+            ("a", "b"), ("b", "a"), ("a", "dangling"),
+            ("a", "a"), ("a", "a"),
+        ]
+        nodes = ["a", "b", "dangling", "isolated"]
+        for directed in (True, False):
+            gpu_graph = graphistry.nodes(
+                cudf.DataFrame({"n": nodes}), "n"
+            ).edges(cudf.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+            original_edges = gpu_graph._edges.to_pandas().copy()
+            if not directed:
+                core_before = compute_cugraph(
+                    gpu_graph, "core_number", directed=False
+                )._nodes.set_index("n")["core_number"].to_pandas().sort_index()
+            actual = compute_cugraph(gpu_graph, "pagerank", directed=directed)
+            actual_scores = actual._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+
+            reference = graphistry.nodes(
+                pd.DataFrame({"n": nodes}), "n"
+            ).edges(pd.DataFrame(edge_rows, columns=["s", "d"]), "s", "d")
+            expected = reference.compute_igraph(
+                "pagerank", directed=directed
+            )._nodes.set_index("n")["pagerank"].sort_index()
+
+            assert actual_scores.index.tolist() == sorted(nodes)
+            assert actual_scores.notna().all()
+            assert np.isfinite(actual_scores.to_numpy()).all()
+            assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            assert actual._edges.to_pandas().equals(original_edges)
+            if not directed:
+                core_after = compute_cugraph(
+                    gpu_graph, "core_number", directed=False
+                )._nodes.set_index("n")["core_number"].to_pandas().sort_index()
+                pd.testing.assert_series_equal(core_before, core_after)
+            pd.testing.assert_series_equal(
+                actual_scores,
+                expected,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-5,
+                rtol=1e-5,
+            )
+
+            weighted_edges = pd.DataFrame({
+                "s": ["a", "a", "a", "a"],
+                "d": ["b", "dangling", "a", "a"],
+                "weight": [1.0, 1.0, 1.0, 2.0],
+            })
+            weighted_gpu_graph = graphistry.nodes(
+                cudf.DataFrame({"n": nodes}), "n"
+            ).edges(cudf.from_pandas(weighted_edges), "s", "d").bind(
+                edge_weight="weight"
+            )
+            weighted_actual = compute_cugraph(
+                weighted_gpu_graph, "pagerank", directed=directed
+            )
+            weighted_scores = (
+                weighted_actual._nodes.set_index("n")["pagerank"]
+                .to_pandas().sort_index()
+            )
+            weighted_reference = graphistry.nodes(
+                pd.DataFrame({"n": nodes}), "n"
+            ).edges(weighted_edges, "s", "d").bind(edge_weight="weight")
+            weighted_expected = weighted_reference.compute_igraph(
+                "pagerank", directed=directed, params={"weights": "weight"}
+            )._nodes.set_index("n")["pagerank"].sort_index()
+            assert weighted_scores.notna().all()
+            assert np.isfinite(weighted_scores.to_numpy()).all()
+            assert weighted_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            assert weighted_actual._edges.to_pandas().equals(weighted_edges)
+            pd.testing.assert_series_equal(
+                weighted_scores,
+                weighted_expected,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-5,
+                rtol=1e-5,
+            )
+
+    def test_undirected_pagerank_uses_parallel_edge_multiplicity(self):
+        import cudf
+
+        edges = cudf.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "a", "b"],
+        })
+        nodes = cudf.DataFrame({"n": ["a", "b", "c"]})
+        g = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+        gpu = compute_cugraph(g, "pagerank", directed=False)
+        gpu_scores = gpu._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+        igraph_scores = pd.Series({
+            "a": 0.3601351351351351,
+            "b": 0.48648648648648646,
+            "c": 0.15337837837837837,
+        }).sort_index()
+
+        pd.testing.assert_series_equal(
+            gpu_scores,
+            igraph_scores,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+    @pytest.mark.usefixtures("_dask_cugraph_client")
+    def test_dask_cudf_undirected_pagerank_aggregates_multiplicity(self):
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        edges = dask_cudf.from_cudf(cudf.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "a", "b"],
+        }), npartitions=2)
+        nodes = dask_cudf.from_cudf(
+            cudf.DataFrame({"n": ["a", "b", "c"]}), npartitions=2
+        )
+        g = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+        gpu = compute_cugraph(g, "pagerank", directed=False)
+        gpu_scores = gpu._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+        igraph_scores = pd.Series({
+            "a": 0.3601351351351351,
+            "b": 0.48648648648648646,
+            "c": 0.15337837837837837,
+        }).sort_index()
+
+        pd.testing.assert_series_equal(
+            gpu_scores,
+            igraph_scores,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+    @pytest.mark.usefixtures("_dask_cugraph_client")
+    def test_dask_cudf_pagerank_preserves_isolated_nodes(self):
+        import cudf
+        import numpy as np
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        edges = dask_cudf.from_cudf(
+            cudf.DataFrame({
+                "s": ["a", "a", "b", "a", "a", "a"],
+                "d": ["b", "b", "a", "dangling", "a", "a"],
+            }),
+            npartitions=2,
+        )
+        nodes = dask_cudf.from_cudf(
+            cudf.DataFrame({"n": ["a", "b", "dangling", "isolated"]}), npartitions=2
+        )
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+        reference = graphistry.edges(
+            pd.DataFrame({
+                "s": ["a", "a", "b", "a", "a", "a"],
+                "d": ["b", "b", "a", "dangling", "a", "a"],
+            }), "s", "d"
+        ).nodes(
+            pd.DataFrame({"n": ["a", "b", "dangling", "isolated"]}), "n"
+        )
+        for directed in (True, False):
+            actual = compute_cugraph(graph, "pagerank", directed=directed)
+            actual_scores = (
+                actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+            )
+            expected_scores = reference.compute_igraph(
+                "pagerank", directed=directed
+            )._nodes.set_index("n")["pagerank"].sort_index()
+            assert actual_scores.index.tolist() == sorted(
+                ["a", "b", "dangling", "isolated"]
+            )
+            assert actual_scores.notna().all()
+            assert np.isfinite(actual_scores.to_numpy()).all()
+            assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+            pd.testing.assert_series_equal(
+                actual_scores,
+                expected_scores,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-5,
+                rtol=1e-5,
+            )
+
+    @pytest.mark.usefixtures("_dask_cugraph_client")
+    def test_dask_cudf_weighted_pagerank_preserves_isolates_and_loop_parity(self):
+        import cudf
+        import numpy as np
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        weighted_edges = pd.DataFrame({
+            "s": ["a", "a", "a", "a"],
+            "d": ["b", "dangling", "a", "a"],
+            "weight": [1.0, 1.0, 1.0, 2.0],
+        })
+        nodes = ["a", "b", "dangling", "isolated"]
+        distributed_edges = dask_cudf.from_cudf(
+            cudf.from_pandas(weighted_edges), npartitions=2
+        )
+        distributed_nodes = dask_cudf.from_cudf(
+            cudf.DataFrame({"n": nodes}), npartitions=2
+        )
+        distributed_graph = graphistry.nodes(
+            distributed_nodes, "n"
+        ).edges(distributed_edges, "s", "d").bind(edge_weight="weight")
+        reference = graphistry.nodes(
+            pd.DataFrame({"n": nodes}), "n"
+        ).edges(weighted_edges, "s", "d").bind(edge_weight="weight")
+        import cugraph
+        captured_arcs = []
+        original_from_dask = cugraph.Graph.from_dask_cudf_edgelist
+
+        def capture_arc_list(graph, edges, **kwargs):
+            frame = edges.compute().to_pandas()
+            captured_arcs.append(frame[
+                [kwargs["source"], kwargs["destination"], kwargs["edge_attr"]]
+            ])
+            return original_from_dask(graph, edges, **kwargs)
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(
+                cugraph.Graph, "from_dask_cudf_edgelist", capture_arc_list
+            )
+            for directed in (True, False):
+                actual = compute_cugraph(
+                    distributed_graph, "pagerank", directed=directed
+                )
+                actual_scores = (
+                    actual._nodes.compute().set_index("n")["pagerank"]
+                    .to_pandas().sort_index()
+                )
+                expected_scores = reference.compute_igraph(
+                    "pagerank", directed=directed, params={"weights": "weight"}
+                )._nodes.set_index("n")["pagerank"].sort_index()
+                assert actual_scores.index.tolist() == sorted(nodes)
+                assert np.isfinite(actual_scores.to_numpy()).all()
+                assert actual_scores.sum() == pytest.approx(1.0, abs=1e-5)
+                pd.testing.assert_series_equal(
+                    actual_scores, expected_scores, check_names=False,
+                    check_dtype=False, atol=1e-5, rtol=1e-5,
+                )
+        normalized_arc_sets = [
+            {
+                (str(row.s), str(row.d), float(row.weight))
+                for row in frame.itertuples(index=False, name="Arc")
+            }
+            for frame in captured_arcs
+        ]
+        assert normalized_arc_sets == [
+            {
+                ("a", "a", 3.0), ("a", "b", 1.0),
+                ("a", "dangling", 1.0), ("isolated", "isolated", 0.0),
+            },
+            {
+                ("a", "a", 6.0), ("a", "b", 1.0), ("b", "a", 1.0),
+                ("a", "dangling", 1.0), ("dangling", "a", 1.0),
+                ("isolated", "isolated", 0.0),
+            },
+        ]
+
+    @pytest.mark.usefixtures("_dask_cugraph_client")
+    def test_dask_cudf_pagerank_uses_distributed_edge_ingestion(self):
+        import cugraph
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        calls = []
+        original = cugraph.Graph.from_dask_cudf_edgelist
+
+        def record_distributed_ingestion(graph, edges, **kwargs):
+            calls.append(type(edges).__module__)
+            return original(graph, edges, **kwargs)
+
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(cugraph.Graph, "from_dask_cudf_edgelist", record_distributed_ingestion)
+            edges = dask_cudf.from_cudf(cudf.DataFrame({
+                "s": ["a", "a", "b", "b", "c"],
+                "d": ["b", "b", "a", "c", "b"],
+            }), npartitions=2)
+            graph = graphistry.edges(edges, "s", "d")
+            result = compute_cugraph(graph, "pagerank", directed=False)
+
+        assert calls
+        assert all(module.startswith("dask_cudf") for module in calls)
+        assert result._nodes is not None
+        assert result._nodes["pagerank"].notna().all()
+
+    def test_directed_pagerank_uses_ordered_parallel_edge_multiplicity(self):
+        import cugraph
+        import cudf
+
+        edges = cudf.DataFrame({"s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"]})
+        nodes = cudf.DataFrame({"n": ["a", "b", "c"]})
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+        actual = compute_cugraph(graph, "pagerank", directed=True)
+        actual_scores = actual._nodes.set_index("n")["pagerank"].to_pandas().sort_index()
+
+        counted_edges = cudf.DataFrame({
+            "s": ["a", "b", "c"], "d": ["b", "a", "b"], "multiplicity": [2, 1, 1],
+        })
+        expected_graph = cugraph.Graph(directed=True)
+        expected_graph.from_cudf_edgelist(
+            counted_edges, source="s", destination="d", edge_attr="multiplicity"
+        )
+        expected = cugraph.pagerank(expected_graph)
+        expected_scores = expected.set_index("vertex")["pagerank"].to_pandas().sort_index()
+
+        pd.testing.assert_series_equal(
+            actual_scores,
+            expected_scores,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-7,
+            rtol=1e-7,
+        )
+        simple_scores = cugraph.pagerank(graph.to_cugraph(directed=True))
+        simple_scores = simple_scores.set_index("vertex")["pagerank"].to_pandas().sort_index()
+        assert not actual_scores.round(6).equals(simple_scores.round(6))
+
+    @pytest.mark.usefixtures("_dask_cugraph_client")
+    def test_dask_cudf_directed_pagerank_aggregates_multiplicity(self):
+        import cudf
+        dask_cudf = pytest.importorskip("dask_cudf")
+
+        edges = dask_cudf.from_cudf(cudf.DataFrame({
+            "s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"],
+        }), npartitions=2)
+        nodes = dask_cudf.from_cudf(cudf.DataFrame({"n": ["a", "b", "c"]}), npartitions=2)
+        graph = graphistry.edges(edges, "s", "d").nodes(nodes, "n")
+
+        actual = compute_cugraph(graph, "pagerank", directed=True)
+        scores = actual._nodes.compute().set_index("n")["pagerank"].to_pandas().sort_index()
+        expected = pd.Series({"a": 0.4635135135135135, "b": 0.48648648648648646, "c": 0.05}).sort_index()
+        pd.testing.assert_series_equal(
+            scores,
+            expected,
+            check_names=False,
+            check_dtype=False,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+    def test_directed_and_explicit_weight_pagerank_keep_existing_graph(self):
+        import cugraph
+        import cudf
+
+        edges = cudf.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "c", "a"],
+            "w": [1.0, 3.0, 2.0, 4.0],
+        })
+        g = graphistry.edges(edges, "s", "d").bind(edge_weight="w").materialize_nodes()
+        for graph, directed in ((g, True), (g, False)):
+            actual = compute_cugraph(graph, "pagerank", directed=directed)
+            expected = cugraph.pagerank(graph.to_cugraph(directed=directed))
+            actual_scores = actual._nodes.set_index(actual._node)["pagerank"].to_pandas().sort_index()
+            expected_scores = expected.set_index("vertex")["pagerank"].to_pandas().sort_index()
+            pd.testing.assert_series_equal(
+                actual_scores,
+                expected_scores,
+                check_names=False,
+                check_dtype=False,
+                atol=1e-7,
+                rtol=1e-7,
+            )
+
+        bet_edges = cudf.DataFrame({
+            "s": ["a", "a", "b", "c"],
+            "d": ["b", "b", "c", "d"],
+        })
+        bet_graph = graphistry.edges(bet_edges, "s", "d").materialize_nodes()
+        bet_actual = compute_cugraph(bet_graph, "betweenness_centrality", directed=False)
+        bet_expected = cugraph.betweenness_centrality(bet_graph.to_cugraph(directed=False))
+        pd.testing.assert_series_equal(
+            bet_actual._nodes.set_index(bet_actual._node)["betweenness_centrality"].to_pandas().sort_index(),
+            bet_expected.set_index("vertex")["betweenness_centrality"].to_pandas().sort_index(),
+            check_names=False,
+            check_dtype=False,
+            atol=1e-7,
+            rtol=1e-7,
+        )
 
     def test_graph_return_endpoint_column_collision(self):
         import cudf
@@ -1096,3 +1593,205 @@ class Test_cugraph_layouts(NoAuthTestCase):
         assert 'x' in g2._nodes
         assert 'y' in g2._nodes
         assert len(g2._nodes.dropna()) == len(g.materialize_nodes()._nodes)
+
+
+def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
+    """Exercise graph construction on CPU with the dataframe and graph APIs stubbed."""
+    from types import SimpleNamespace
+    import sys
+    import graphistry.plugins.cugraph as cugraph_plugin
+
+    class FakeGraph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(
+            self, frame, source, destination, edge_attr=None, store_transposed=False
+        ):
+            self.frame = frame.copy()
+            self.source = source
+            self.destination = destination
+            self.edge_attr = edge_attr
+            self.store_transposed = store_transposed
+            self.nodes = sorted(set(frame[source]) | set(frame[destination]))
+
+        def from_dask_cudf_edgelist(
+            self, frame, source, destination, edge_attr=None, store_transposed=False
+        ):
+            self.from_cudf_edgelist(
+                frame,
+                source,
+                destination,
+                edge_attr=edge_attr,
+                store_transposed=store_transposed,
+            )
+
+        def add_nodes_from(self, values):
+            self.nodes = list(values)
+
+        def is_multi_gpu(self):
+            return False
+
+    fake_cugraph = SimpleNamespace(
+        Graph=FakeGraph,
+        pagerank=lambda graph, **params: pd.DataFrame({
+            "vertex": ["a", "b", "c"], "pagerank": [0.2, 0.3, 0.5],
+        }),
+    )
+    fake_cudf = SimpleNamespace(
+        DataFrame=pd.DataFrame,
+        from_pandas=lambda frame: frame.copy(),
+        concat=lambda frames, ignore_index=False: pd.concat(
+            frames, ignore_index=ignore_index
+        ),
+    )
+    fake_dask_cudf = SimpleNamespace(DataFrame=type("DaskDataFrame", (), {}))
+    monkeypatch.setitem(sys.modules, "cugraph", fake_cugraph)
+    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    monkeypatch.setitem(sys.modules, "dask_cudf", fake_dask_cudf)
+    monkeypatch.setattr(cugraph_plugin, "df_to_gdf", lambda frame: frame.copy())
+
+    nodes_df = pd.DataFrame({"n": ["a", "b", "c"]})
+    undirected_edges = pd.DataFrame({"s": ["a", "a", "b", "c", "c"], "d": ["b", "b", "a", "c", "c"]})
+    directed_edges = pd.DataFrame({"s": ["a", "a", "b", "c"], "d": ["b", "b", "a", "b"]})
+    undirected = graphistry.nodes(nodes_df, "n").edges(undirected_edges, "s", "d")
+    directed = graphistry.nodes(nodes_df, "n").edges(directed_edges, "s", "d")
+
+    ug = cugraph_plugin.to_cugraph_simple_graph(undirected, directed=False)
+    dg = cugraph_plugin.to_cugraph_simple_graph(directed)
+    assert ug.directed is False
+    assert ug.store_transposed is True
+    assert ug.frame.set_index(["s", "d"])[ug.edge_attr].to_dict() == {("a", "b"): 3, ("c", "c"): 2}
+    assert dg.directed is True
+    assert dg.store_transposed is True
+    assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
+    assert ug.nodes == ["a", "b", "c"] and dg.nodes == ["a", "b", "c"]
+
+    pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+        undirected, directed=False
+    )
+    pagerank_arcs = pagerank_graph.frame.set_index(
+        ["s", "d"]
+    )[pagerank_graph.edge_attr].to_dict()
+    assert pagerank_graph.directed is True
+    assert pagerank_arcs == {
+        ("a", "b"): 3, ("b", "a"): 3, ("c", "c"): 4,
+    }
+
+    weighted_edges = pd.DataFrame({
+        "s": ["a", "a", "a"],
+        "d": ["b", "a", "a"],
+        "weight": [1.0, 1.0, 2.0],
+    })
+    weighted_graph = graphistry.nodes(nodes_df, "n").edges(
+        weighted_edges, "s", "d"
+    ).bind(edge_weight="weight")
+    non_pagerank_graph = cugraph_plugin.to_cugraph(
+        weighted_graph, directed=False
+    )
+    assert non_pagerank_graph.frame["weight"].tolist() == [1.0, 1.0, 2.0]
+    weighted_pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+        weighted_graph, directed=False
+    )
+    weighted_pagerank_arcs = weighted_pagerank_graph.frame.set_index(
+        ["s", "d"]
+    )[weighted_pagerank_graph.edge_attr].to_dict()
+    assert weighted_pagerank_arcs == {
+        ("a", "a"): 6.0, ("a", "b"): 1.0,
+        ("b", "a"): 1.0, ("c", "c"): 0.0,
+    }
+
+    single_loops = cugraph_plugin.to_cugraph_simple_graph(
+        undirected, directed=False, self_loops="single"
+    )
+    assert single_loops.frame.set_index(["s", "d"])[single_loops.edge_attr].to_dict() == {
+        ("a", "b"): 3, ("c", "c"): 1,
+    }
+    unweighted = cugraph_plugin.to_cugraph_simple_graph(
+        directed, multiplicity="drop", include_nodes=False
+    )
+    assert unweighted.edge_attr is None
+    assert len(unweighted.frame) == 3
+
+    monkeypatch.setattr(type(undirected), "materialize_nodes", lambda self, engine="auto", reuse=True: self)
+    out = cugraph_plugin.compute_cugraph_core(undirected, "pagerank", params={}, directed=False)
+    assert out._nodes.set_index("n")["pagerank"].to_dict() == {"a": 0.2, "b": 0.3, "c": 0.5}
+
+    with pytest.raises(ValueError, match='kind="Graph"'):
+        cugraph_plugin.to_cugraph_simple_graph(directed, kind="DiGraph")
+    with pytest.raises(ValueError, match='self_loops'):
+        cugraph_plugin.to_cugraph_simple_graph(directed, self_loops="unknown")
+
+    class FakeDaskFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return FakeDaskFrame
+
+        def compute(self):
+            return pd.DataFrame(self)
+
+    FakeDaskFrame.__module__ = "dask_cudf.core"
+
+    class FakeDaskGraph:
+        _source = "s"
+        _destination = "d"
+        _node = "n"
+
+        def __init__(self, frame):
+            self._edges = FakeDaskFrame(frame)
+            self._nodes = FakeDaskFrame(nodes_df)
+
+    monkeypatch.setattr(pd.DataFrame, "compute", lambda self: self, raising=False)
+    dask_cugraph = SimpleNamespace(DataFrame=FakeDaskFrame)
+    monkeypatch.setitem(sys.modules, "dask_cudf", dask_cugraph)
+    fake_dask = FakeDaskGraph(directed_edges)
+    assert cugraph_plugin.to_cugraph_simple_graph(fake_dask).frame.shape[0] == 3
+    assert cugraph_plugin.to_cugraph_simple_graph(fake_dask, directed=False).frame.shape[0] == 2
+
+    monkeypatch.setitem(sys.modules, "dask_cudf", None)
+    fallback = cugraph_plugin.to_cugraph_simple_graph(directed)
+    assert fallback.frame.shape[0] == 3
+
+    reserved = graphistry.edges(
+        pd.DataFrame({
+            "__graphistry_multiplicity_low__": ["a"],
+            "__graphistry_multiplicity_high__": ["b"],
+        }),
+        "__graphistry_multiplicity_low__",
+        "__graphistry_multiplicity_high__",
+    )
+    assert cugraph_plugin.to_cugraph_simple_graph(reserved, directed=False).frame.shape[0] == 1
+
+    directed_out = cugraph_plugin.compute_cugraph_core(directed, "pagerank", params={}, directed=True)
+    assert directed_out._nodes["pagerank"].tolist() == [0.2, 0.3, 0.5]
+
+
+@pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
+def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
+    """Verify the simple-graph builder with real cuDF/cuGraph, not only doubles."""
+    cudf = pytest.importorskip("cudf")
+    cugraph_plugin = pytest.importorskip("graphistry.plugins.cugraph")
+
+    g = graphistry.edges(
+        cudf.DataFrame({"s": [0, 0, 1, 2, 2], "d": [1, 1, 0, 2, 2]}),
+        "s",
+        "d",
+    )
+    directed = cugraph_plugin.to_cugraph_simple_graph(g)
+    directed_rows = directed.view_edge_list().to_pandas()
+    directed_weight = next(column for column in directed_rows if column not in ("s", "d"))
+    assert directed_rows.set_index(["s", "d"])[directed_weight].to_dict() == {
+        (0, 1): 2,
+        (1, 0): 1,
+        (2, 2): 2,
+    }
+
+    undirected = cugraph_plugin.to_cugraph_simple_graph(
+        g, directed=False, self_loops="single"
+    )
+    undirected_rows = undirected.view_edge_list().to_pandas()
+    undirected_weight = next(column for column in undirected_rows if column not in ("s", "d"))
+    assert undirected_rows.set_index(["s", "d"])[undirected_weight].to_dict() == {
+        (0, 1): 3,
+        (2, 2): 1,
+    }
