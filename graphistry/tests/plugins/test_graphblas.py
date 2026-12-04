@@ -100,6 +100,21 @@ def test_graphblas_pagerank_matches_igraph():
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-5)
 
 
+def test_graphblas_pagerank_defaults_to_directed_edges():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "d"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    default = graph.compute_graphblas("pagerank")._nodes.set_index("id")["pagerank"].sort_index()
+    directed = graph.compute_igraph("pagerank", directed=True)._nodes.set_index("id")["pagerank"].sort_index()
+    undirected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"].sort_index()
+
+    pd.testing.assert_series_equal(default, directed, check_names=False, atol=1e-5, rtol=1e-5)
+    assert not default.equals(undirected)
+
+
 def test_graphblas_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
     pytest.importorskip("graphblas")
     pytest.importorskip("igraph")
@@ -192,6 +207,43 @@ def test_graphblas_triangle_count_ignores_self_loops():
     assert counts == {"a": 1, "b": 1, "c": 1}
 
 
+def test_graphblas_triangle_counts_preserve_polars_node_output():
+    pl = pytest.importorskip("polars")
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = pl.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    result = graph.compute_graphblas("triangles", directed=False)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._nodes["triangles"].dtype == pl.Int64
+    counts = result._nodes.to_pandas().set_index("id")["triangles"].sort_index()
+    assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+def test_graphblas_triangle_counts_preserve_cudf_node_output():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("graphblas")
+    import graphistry
+
+    edges = cudf.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="cudf")
+    result = graph.compute_graphblas("triangles", directed=False)
+
+    assert isinstance(result._nodes, cudf.DataFrame)
+    assert isinstance(result._edges, cudf.DataFrame)
+    assert str(result._nodes["triangles"].dtype) == "int64"
+    counts = result._nodes.to_pandas().set_index("id")["triangles"].sort_index()
+    assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
+
+
 def test_compute_graphblas_prepares_graph_once(monkeypatch):
     pytest.importorskip("graphblas")
     from graphistry.plugins import graphblas as plugin
@@ -240,6 +292,13 @@ def test_graphblas_pagerank_cypher_call_and_write():
 def test_graphblas_rejects_directed_triangle_counts():
     with pytest.raises(ValueError, match="directed=False"):
         _graph().compute_graphblas("triangles", directed=True)
+
+
+def test_graphblas_rejects_weighted_triangle_counts():
+    pytest.importorskip("graphblas")
+
+    with pytest.raises(ValueError, match="weights"):
+        _graph().compute_graphblas("triangles", directed=False, weights=[1.0, 1.0, 1.0])
 
 
 def test_graphblas_reports_missing_optional_dependency(monkeypatch):
