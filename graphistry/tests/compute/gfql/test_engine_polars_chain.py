@@ -799,6 +799,31 @@ def test_gpu_collect_all_uses_individual_collects(monkeypatch):
     assert collect_calls == [gpu_engine, gpu_engine]
 
 
+def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
+
+    attempted = []
+    collected = []
+
+    def unsupported_collect_all(frames, **kwargs):
+        attempted.append((frames, kwargs))
+        raise TypeError("unexpected keyword argument 'engine'")
+
+    class FakeLazyFrame:
+        def collect(self, engine=None):
+            collected.append(engine)
+            return "collected"
+
+    monkeypatch.setattr(pl, "collect_all", unsupported_collect_all)
+    with target_mode(ExecutionTarget.CPU):
+        frames = [FakeLazyFrame(), FakeLazyFrame()]
+        assert collect_all(frames, engine="streaming") == ["collected", "collected"]
+
+    assert attempted == [(frames, {"engine": "streaming"})]
+    assert collected == ["streaming", "streaming"]
+
+
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     """Former direct CPU input materialization must not inherit the GPU engine."""
     import polars as pl
