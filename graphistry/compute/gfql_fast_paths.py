@@ -2254,7 +2254,14 @@ def _has_edge_destination_disambiguated_nodes(
     if not bool(nodes[node_col].duplicated(keep=False).any()):
         return None
     start_ids = start_nodes[node_col].drop_duplicates()
-    cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
+    if engine is Engine.CUDF:
+        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_single_match_mask_selection
+        if uses_legacy_cudf_single_match_mask_selection():
+            cand_ids = edges[dst_col][edges[src_col].isin(start_ids)].drop_duplicates()
+        else:
+            cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
+    else:
+        cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
     cand = nodes[nodes[node_col].isin(cand_ids)]
     if not bool(cand[node_col].duplicated(keep=False).any()):
         return None

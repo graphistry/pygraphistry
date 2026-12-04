@@ -531,24 +531,35 @@ def test_search_any_cudf_regex_guards():
                            columns=["f"]).to_pandas().tolist() == [False, False]
     assert search_any_mask(dff, "7.2500", columns=["f"]).to_pandas().tolist() == [False, True]
     assert search_any_mask(dff, "x", columns=["s"]).to_pandas().tolist() == [True, False]
-    # RAPIDS 26.02 now renders temporal columns like pandas; older cuDF keeps the honest decline.
-    stamps = ["2024-01-02", "2024-01-03"]
+    # Temporal search now matches pandas on supported cuDF releases, including nulls.
+    stamps = ["2024-01-02", None, "2024-01-03"]
     dft = cudf.DataFrame({"t": cudf.to_datetime(stamps)})
-    if int(cudf.__version__.split(".", 1)[0]) >= 26:
-        pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
-        for term, expected_values in (
-            ("2024", [True, True]),
-            # Date searches use the inspector's rendered timestamp, not ISO input syntax.
-            ("Jan 3 2024", [False, True]),
-            ("2025", [False, False]),
-        ):
-            expected = search_any_mask(pandas_df, term, columns=["t"])
-            got = search_any_mask(dft, term, columns=["t"])
-            assert expected.tolist() == expected_values
-            assert got.to_pandas().tolist() == expected_values
-    else:
-        with pytest.raises(NotImplementedError):
-            search_any_mask(dft, "2024", columns=["t"])
+    pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
+    for term, expected_values in (
+        ("2024", [True, False, True]),
+        # Date searches use the inspector's rendered timestamp, not ISO input syntax.
+        ("Jan 3 2024", [False, False, True]),
+        ("2025", [False, False, False]),
+    ):
+        expected = search_any_mask(pandas_df, term, columns=["t"])
+        got = search_any_mask(dft, term, columns=["t"])
+        assert expected.tolist() == expected_values
+        assert got.to_pandas().tolist() == expected_values
+
+    # A timezone-aware non-UTC column still renders in the inspector's UTC zone.
+    aware_stamps = pd.to_datetime(
+        ["2024-01-02 00:30:00+00:00", None, "2024-01-03 23:30:00+00:00"]
+    ).tz_convert("America/Los_Angeles")
+    aware_pandas = pd.DataFrame({"t": aware_stamps})
+    aware_cudf = cudf.from_pandas(aware_pandas)
+    for term, expected_values in (
+        ("Jan 2 2024", [True, False, False]),
+        ("Jan 3 2024", [False, False, True]),
+    ):
+        expected = search_any_mask(aware_pandas, term, columns=["t"])
+        got = search_any_mask(aware_cudf, term, columns=["t"])
+        assert expected.tolist() == expected_values
+        assert got.to_pandas().tolist() == expected_values
 
 
 def test_search_any_null_and_float_stringify():

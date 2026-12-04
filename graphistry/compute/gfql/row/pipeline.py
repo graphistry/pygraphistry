@@ -3524,6 +3524,28 @@ class RowPipelineMixin:
         # Plain `assign(col=[...])` interprets list values as column vectors.
         if isinstance(value, (list, tuple, dict)):
             repeated_obj = [value for _ in range(len(table_df))]
+            if engine == Engine.CUDF:
+                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_nested_literal_broadcast
+
+                if uses_legacy_cudf_nested_literal_broadcast() and RowPipelineMixin._gfql_nested_value_has_null_leaf(value):
+                    import pyarrow as pa
+
+                    try:
+                        inferred_type = pa.array([value]).type
+                    except (pa.ArrowException, pa.ArrowInvalid):
+                        inferred_type = None
+                    if inferred_type is not None and RowPipelineMixin._gfql_arrow_type_has_null_leaf(
+                        inferred_type, pa
+                    ):
+                        typed_array = pa.array(
+                            repeated_obj,
+                            type=RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(
+                                inferred_type, pa
+                            ),
+                        )
+                        out = s_cons(Engine.CUDF)(typed_array, index=table_df.index)
+                        out.name = tmp_col
+                        return out
             try:
                 return table_df.assign(**{tmp_col: repeated_obj})[tmp_col]
             except Exception:
@@ -3538,6 +3560,68 @@ class RowPipelineMixin:
                 raise
 
         return table_df.assign(**{tmp_col: value})[tmp_col]
+
+    @staticmethod
+    def _gfql_arrow_type_has_null_leaf(arrow_type: Any, pa: Any) -> bool:  # hygiene-ok: explicit-any -- PyArrow's optional runtime type factory has no useful common static protocol here.
+        if pa.types.is_null(arrow_type):
+            return True
+        if pa.types.is_struct(arrow_type):
+            return any(
+                RowPipelineMixin._gfql_arrow_type_has_null_leaf(field.type, pa)
+                for field in arrow_type
+            )
+        if pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type):
+            return RowPipelineMixin._gfql_arrow_type_has_null_leaf(arrow_type.value_type, pa)
+        if pa.types.is_fixed_size_list(arrow_type):
+            return RowPipelineMixin._gfql_arrow_type_has_null_leaf(arrow_type.value_type, pa)
+        if pa.types.is_map(arrow_type):
+            return RowPipelineMixin._gfql_arrow_type_has_null_leaf(arrow_type.item_type, pa)
+        return False
+
+    @staticmethod
+    def _gfql_nested_value_has_null_leaf(value: Union[JSONVal, Tuple[JSONVal, ...]]) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, dict):
+            return any(RowPipelineMixin._gfql_nested_value_has_null_leaf(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(RowPipelineMixin._gfql_nested_value_has_null_leaf(item) for item in value)
+        return False
+
+    @staticmethod
+    def _gfql_arrow_type_concretize_null_leaves(arrow_type: Any, pa: Any) -> Any:  # hygiene-ok: explicit-any -- PyArrow's optional runtime type factory has no useful common static protocol here.
+        if pa.types.is_null(arrow_type):
+            return pa.string()
+        if pa.types.is_struct(arrow_type):
+            fields = [
+                pa.field(
+                    field.name,
+                    RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(field.type, pa),
+                    nullable=field.nullable,
+                    metadata=field.metadata,
+                )
+                for field in arrow_type
+            ]
+            return pa.struct(fields)
+        if pa.types.is_list(arrow_type):
+            return pa.list_(
+                RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(arrow_type.value_type, pa)
+            )
+        if pa.types.is_large_list(arrow_type):
+            return pa.large_list(
+                RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(arrow_type.value_type, pa)
+            )
+        if pa.types.is_fixed_size_list(arrow_type):
+            return pa.list_(
+                RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(arrow_type.value_type, pa),
+                arrow_type.list_size,
+            )
+        if pa.types.is_map(arrow_type):
+            return pa.map_(
+                arrow_type.key_type,
+                RowPipelineMixin._gfql_arrow_type_concretize_null_leaves(arrow_type.item_type, pa),
+            )
+        return arrow_type
 
     def _gfql_series_from_row_values(self, table_df: Any, values: List[Any], prefix: str) -> Any:
         tmp_col = RowPipelineMixin._gfql_fresh_col_name(table_df.columns, prefix)

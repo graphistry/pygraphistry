@@ -391,3 +391,59 @@ class TestOnCuDF:
         assert host_key[4] != device_key[4], "different device: different entry"
         clear_cache()
         assert index_for(s, "UTC") is not index_for(cudf.Series(s), "UTC")
+
+    def test_legacy_datetime_index_keeps_null_rows_unmatched(self):
+        cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
+        gs = cudf.Series(cudf.to_datetime(["2024-01-05T03:04:05", None]))
+        clear_cache()
+        assert index_for(gs, "UTC").matches("2024").get().tolist() == [True, False]
+
+    def test_numeric_search_on_timezone_aware_column_matches_pandas(self):
+        cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
+
+        stamps = pd.to_datetime(
+            ["2024-01-02 00:30:00+00:00", None, "2024-01-03 23:30:00+00:00"]
+        ).tz_convert("America/Los_Angeles")
+        pdf = pd.DataFrame({"when": stamps})
+        gdf = cudf.from_pandas(pdf)
+        clear_cache()
+        got = search_any_mask(gdf, "2024", columns=["when"])
+        want = search_any_mask(pdf, "2024", columns=["when"])
+        assert got.to_pandas().tolist() == want.tolist() == [True, False, True]
+
+    def test_timezone_aware_search_uses_pandas_calendar_fields_at_zone_boundary(self):
+        cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
+        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
+
+        if not uses_legacy_cudf_datetime_apis():
+            # cuDF >= 26 tracked in #2514.
+            pytest.skip("modern cuDF aware calendar parity is tracked in #2514")
+
+        zone = "America/Los_Angeles"
+        stamps = pd.DatetimeIndex(
+            [
+                pd.Timestamp("2024-01-01 02:00:00", tz="UTC").tz_convert(zone),
+                pd.Timestamp("2023-12-31 23:30:00", tz=zone),
+                pd.Timestamp("2024-01-01 00:30:00", tz=zone),
+                pd.NaT,
+            ]
+        )
+        pdf = pd.DataFrame({"when": stamps})
+        gdf = cudf.from_pandas(pdf)
+
+        expected = {
+            "2024": [True, True, True, False],
+            "2023": [False, False, False, False],
+            "Dec 31 2023": [False, False, False, False],
+            "Jan 1 2024": [True, True, True, False],
+        }
+        mismatches = []
+        for term in ("2024", "2023", "Dec 31 2023", "Jan 1 2024"):
+            clear_cache()
+            want = search_any_mask(pdf, term, columns=["when"]).tolist()
+            assert want == expected[term], f"pandas changed for term={term!r}: {want}"
+            clear_cache()
+            got = search_any_mask(gdf, term, columns=["when"]).to_pandas().tolist()
+            if got != want:
+                mismatches.append((term, got, want))
+        assert not mismatches, f"cuDF/pandas mismatches: {mismatches}"
