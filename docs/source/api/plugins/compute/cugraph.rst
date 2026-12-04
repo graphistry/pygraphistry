@@ -23,6 +23,20 @@ With Dask-cuDF inputs, edge ingestion stays distributed. Isolate discovery
 collects node identifiers and unique edge endpoints on one GPU. The node set
 must fit on that GPU.
 
+When to choose another backend
+------------------------------
+
+Choose a CPU backend when the node set cannot fit on one GPU or you need
+triangle counts. Isolate discovery collects node IDs on one GPU, and this API
+does not expose triangle counts.
+
+Provenance
+----------
+
+``graphistry/tests/plugins/test_cugraph.py`` checks the supported cuGraph
+algorithms. ``graphistry/tests/plugins/test_dispatch.py`` checks GPU PageRank
+selection and frame handling.
+
 .. automodule:: graphistry.plugins.cugraph
    :no-index:
    :members:
@@ -36,12 +50,3 @@ must fit on that GPU.
 .. autodata:: graphistry.plugins.cugraph.layout_algs
 
 .. autodata:: graphistry.plugins_types.cugraph_types.CuGraphKind
-=======
-
-Provenance
-----------
-
-``graphistry/tests/plugins/test_cugraph.py`` checks the supported cuGraph
-algorithms. ``graphistry/tests/plugins/test_dispatch.py`` checks GPU PageRank
-selection and frame handling.
->>>>>>> theirs
