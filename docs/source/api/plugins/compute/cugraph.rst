@@ -36,3 +36,12 @@ must fit on that GPU.
 .. autodata:: graphistry.plugins.cugraph.layout_algs
 
 .. autodata:: graphistry.plugins_types.cugraph_types.CuGraphKind
+=======
+
+Provenance
+----------
+
+``graphistry/tests/plugins/test_cugraph.py`` checks the supported cuGraph
+algorithms. ``graphistry/tests/plugins/test_dispatch.py`` checks GPU PageRank
+selection and frame handling.
+>>>>>>> theirs
