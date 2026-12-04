@@ -266,6 +266,21 @@ def test_spatial_leading_na():
     assert df2["c_x"].tolist()[1:] == [1., 3.]
     assert df2["c_y"].tolist()[1:] == [2., 4.]
     assert pd.isna(df2["c"].iloc[0]) and pd.isna(df2["c_x"].iloc[0])
+    assert list(df2.columns) == ["c", "c_x", "c_y", "c_srid"]
+    assert df2["c_srid"].tolist()[1:] == [7203, 7203]
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_spatial_non_default_index():
+    # labels need not start at 0 (e.g. a filtered frame)
+    df = pd.DataFrame(
+        {"c": [neo4j.spatial.CartesianPoint([1, 2]), neo4j.spatial.CartesianPoint([3, 4])]},
+        index=[5, 6],
+    )
+    df2 = neo_df_to_pd_df(df)
+    assert df2["c"].tolist() == ["POINT(1.0 2.0)", "POINT(3.0 4.0)"]
+    assert df2["c_x"].tolist() == [1., 3.]
+    assert df2.index.tolist() == [5, 6]
 
 
 @pytest.mark.skipif(not has_neo4j, reason="No neo4j")
