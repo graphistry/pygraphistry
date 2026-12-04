@@ -37,7 +37,7 @@ def test_networkit_pagerank_rejects_nan_weight_on_algorithm_route():
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [float("nan")]})
     graph = graphistry.edges(edges, "src", "dst")
-    with pytest.raises(ValueError, match="finite and non-negative"):
+    with pytest.raises(ValueError, match="finite, non-negative"):
         graph.compute_networkit("pagerank", weights="weight")
 
 
@@ -49,7 +49,7 @@ def test_networkit_algorithms_reject_nonfinite_weight(algorithm, bad_weight):
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [bad_weight]})
     graph = graphistry.edges(edges, "src", "dst")
-    with pytest.raises(ValueError, match="finite and non-negative"):
+    with pytest.raises(ValueError, match="finite, non-negative"):
         graph.compute_networkit(algorithm, weights="weight")
 
 
