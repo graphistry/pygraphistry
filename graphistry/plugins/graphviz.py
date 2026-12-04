@@ -73,7 +73,7 @@ def g_to_pgv(
             pos_cols = (x_col, y_col)
 
     nodes_pdf = ensure_pandas(g._nodes)
-    for _, row in nodes_pdf.iterrows():
+    for row in nodes_pdf.to_dict("records"):
         attrs = {c: row[c] for c in node_attr_cols if row[c] is not None}
         if pos_cols is not None:
             attrs['pos'] = f"{row[pos_cols[0]]},{row[pos_cols[1]]}"
@@ -93,7 +93,7 @@ def g_to_pgv(
                 raise ValueError(f"Unsanitary edge_attr {d} is not allowed")
 
     edges_pdf = ensure_pandas(g._edges)
-    for _, row in edges_pdf.iterrows():
+    for row in edges_pdf.to_dict("records"):
         graph.add_edge(
             row[src_col],
             row[dst_col],

@@ -8,11 +8,28 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **Signed-zero query isolation** (#2498): preserve `-0.0` versus `+0.0` in compiled-query cache keys and normalize cuDF rounded zero without relying on scalar addition after a float64 index query. For example, `MATCH (n) RETURN round(n.value, 1) AS x` over `n.value = -0.04` returns `+0.0` even after an earlier float64 index lookup for `-0.0`.
+- **GEXF export of all-numeric frames** (#2496): `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.
+
+- **Graphviz and Mermaid export of all-numeric frames** (#2497): `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
+
+- **Legacy type checking of the GFQL datetime search index** (#2162): `graphistry/compute/gfql/datetime_search_index.py` type-checks again with Python 3.8, NumPy 1.24 and mypy 1.14. The cache key hashes `raw.data` (the same zero-copy buffer) instead of `memoryview(raw)`, and the three returns that old NumPy stubs reject against `ArrayNamespace` / `ArrayLike` carry `# type: ignore[return-value, unused-ignore]`. No runtime change.
+
+### Performance
+
+- **GFQL bounded Parquet hop** uses exact source predicates for small frontiers, allowing the Parquet reader to skip row groups between frontier IDs.
+
+- **GFQL CPU Polars selective collection** (#2472, #2494): keep Polars’ default engine for general queries; use in-memory at measured chain, variable-length, and finished binding-row sites while Cartesian binding stays on the default. For example, `MATCH (a)-[*1..2]->(b) RETURN b.id` uses the selected traversal path. Formerly direct CPU input materialization and checks now stay on CPU even during GPU-target queries, and now honor `GFQL_POLARS_CPU_STREAMING=1` / `set_cpu_streaming(True)` as a memory escape; bounded Parquet `hop(limits=...)` uses a per-query out-of-core collect scope to select streaming without changing other queries. Results remain the same, while row order without `ORDER BY` may vary by engine. Together with #2494’s branch-local two-star scans, the measured q5–q7 recovery appears with selected in-memory chain collection; #2494 alone has no measurable effect under the Polars 2.0.0 default.
+
 ### Added
 
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
+
+- **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).
 
 - **Free Colab GPU path, checked on a T4** (#2489): `docs/contributing/gfql-gpu-colab.md` now links NVIDIA's maintained RAPIDS-on-Colab page for the runtime setup instead of pinning `cudf-cu12==25.*`, which no longer matches the RAPIDS release Colab preinstalls. The page keeps our part: install a branch or pull request by number with `--no-deps` (`git fetch origin pull/<n>/head`), confirm Python imports the clone, and run the `TEST_CUDF=1 TEST_POLARS_GPU=1` tests detached with a log to poll.
 
@@ -39,6 +56,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @ansonlam23 (anson lam), who made their first contribution in #2433 (scoping `properties()` and `keys()` to each alias in one-hop GFQL Cypher `MATCH`), with thanks to @Ribeiro-MD for the review.
 - Welcome to new contributor @Sanjay-doppalapudi (Sanjay Doppalapudi), who made their first contribution in #2428 (raising the pandas/cuDF type error for Polars dotted property reads of projected values), with thanks to @Ribeiro-MD for the review.
 - Welcome to new contributor @YruLoz, who made their first contribution in #2438 (handling degenerate ring column values across continuous, categorical, and time ring layouts).
+- Welcome to new contributor @ifaizk5 (Faiz Khan), who made their first contribution in #2490 (restoring legacy Python 3.8 / NumPy 1.24 type checking of the GFQL datetime search index).
+- Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
 
 ### Added
 
@@ -51,8 +70,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL bounded Parquet hop** — use the experimental `limits=HopLimits(...)` option for finite seeded forward CPU traversal with native Polars scans and late property materialization.
 
 ### Performance
-
-- **GFQL bounded Parquet hop** uses exact source predicates for small frontiers, allowing the Parquet reader to skip row groups between frontier IDs.
 
 - **GFQL row queries over several named nodes and edges**: a chain such as `[n(name='a'), e(), n(name='b'), rows(), ...]`, or a Cypher `MATCH ... RETURN` that returns more than one variable, no longer runs the graph traversal before it builds its rows. The rows still come from the input graph, so results and errors do not change. Applies to pandas, cuDF, Polars and Polars GPU. These queries still run the traversal: on pandas and cuDF, queries with a policy or a leading `call()`; on every engine, an unnamed pattern, `rows(source=...)` or `rows(table='edges')`, variable-length or hop-labelled edges, query strings, graphs with categorical (or Polars Enum) columns or unhashable dtypes, pandas frames that carry `attrs` or a non-default index, a name that is also a column of the graph, a `None` filter value, a filter on a column the graph does not have, a filter value that could raise or warn depending on the data (for example a number outside the column's range, a type the column cannot hold, or a predicate other than a numeric comparison on the first step), and queries whose index policy can use an index (`auto`, `force`, or `use` with a built index). `gfql_explain` reports the decision as `rows_bindings_skip_traversal` (#2326). Known limits, tracked separately: a query whose skipped path fails after a Polars `PerformanceWarning` repeats that warning when the traversal replays (#2364); results can differ from the traversal only where the traversal itself raises on object-column cells that are not strings (#2365).
 - **GFQL Polars seeded point rows without an index**: a Polars chain that starts from a filtered node and takes one hop, such as `[n({'id': 1}, name='p'), e_undirected(name='r'), n(name='f'), rows(), select(...), order_by(...)]`, now reads the seed, its edges and the neighbor rows with one filter each when no node-id index is built. Before, only graphs with resident indexes took this path. Results do not change. The path now also accepts undirected hops and a trailing `order_by`. It is not used when the index policy can use an index, on Polars GPU, or with a policy, for a joined `select` when the seeds are more than the larger of 64 rows and one twentieth of the node table, or their edges (after the edge filter) are more than the larger of 512 rows and one twentieth of the edge table, twice that for undirected hops (the general path answers those), when a node id repeats in the node table, when the query selects an edge's own endpoint columns (that select now raises in the indexed path too, as it already did without indexes), for undirected hops with `rows(source=...)`, or when a trailing `order_by` names anything but output columns of the `select` before it; ids of other types than integers, strings and booleans are matched exactly by a join. `gfql_explain` reports it as `point_rows_scan`.
@@ -71,6 +88,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 ### Fixed
+- **`plot(memoize=False)` applies to file uploads**: when a plot uploads its nodes and edges as files, `memoize=False` now also skips reuse of previously uploaded files instead of only skipping the local conversion cache.
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).

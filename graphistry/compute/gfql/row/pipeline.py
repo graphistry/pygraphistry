@@ -2175,28 +2175,25 @@ class RowPipelineMixin:
                     # neo4j raises on negative precision; decline (no silent wrong value).
                     return False, None
                 if ndigits > 308:
-                    # 10.0**p overflows at p>=309 (CPython pow raises); rounding a float64
-                    # beyond 308 decimals is the identity anyway — return the input as
-                    # float (+0.0 zero-sign normalize), matching polars' native behavior
-                    # at large precision (dgx-repro'd).
+                    # Beyond 308 decimals, rounding is identity except signed-zero normalization.
                     inner_id = values[0]
-                    if hasattr(inner_id, "astype"):
+                    if is_series_like(inner_id):
                         null_mask = self._gfql_null_mask(table_df, inner_id)
-                        return True, (inner_id.astype(float) + 0.0).where(~null_mask, pd.NA)
+                        identity = inner_id.astype(float)
+                        identity = identity.where(identity != 0.0, identity.abs())
+                        return True, identity.where(~null_mask)
                     if is_null_scalar(inner_id):
                         return True, None
                     return True, float(inner_id) + 0.0
-                if hasattr(inner, "astype"):
+                if is_series_like(inner):
                     null_mask = self._gfql_null_mask(table_df, inner)
                     f = inner.astype(float)
+                    import numpy as np
 
                     def _floor_series(s: Any) -> Any:
-                        if hasattr(s, "floor"):  # cuDF native
-                            return s.floor()
-                        import numpy as np
+                        # NumPy dispatches floor on cuDF Series.
                         return np.floor(s)
 
-                    import numpy as np
                     with np.errstate(over="ignore", invalid="ignore"):
                         # ±inf input makes the tie subtract inf-inf=NaN on EITHER
                         # branch, and p>0's scale multiply may overflow to inf —
@@ -2212,7 +2209,9 @@ class RowPipelineMixin:
                             fl = _floor_series(a)
                             mag = fl + ((a - fl) >= 0.5).astype(float)  # ties away
                             sig = (shifted > 0).astype(float) - (shifted < 0).astype(float)
-                            out = mag * sig / scale + 0.0  # +0.0 normalizes -0.0
+                            out = mag * sig / scale
+                            # Select positive magnitude at zero; cuDF scalar addition can retain a negative sign after float64 comparisons.
+                            out = out.where(mag != 0.0, mag)
                             # scaled overflow (|x·10^p| = inf): rounding is the identity
                             out = out.where(a != float("inf"), f)
                     return True, out.where(~null_mask, pd.NA)

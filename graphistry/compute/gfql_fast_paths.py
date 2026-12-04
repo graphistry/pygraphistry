@@ -100,7 +100,7 @@ from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2
 from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter, is_row_pipeline_call
 from graphistry.compute.gfql.search_any import search_any_mask
 from graphistry.compute.typing import DataFrameT, FilterDict, ScalarFilterDict, SeriesT, NodeDtypes
-from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_all as _lazy_collect_all
+from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect, collect_all as _lazy_collect_all
 from graphistry.compute.util.generate_safe_column_name import generate_safe_column_name
 from graphistry.compute.validate.validate_schema import validate_chain_schema
 from graphistry.compute.gfql_validate import gfql_validate as gfql_preflight_validate
@@ -812,11 +812,9 @@ def _connected_join_two_star_fused_polars(
     for _, prop in group_prop_refs:
         if prop not in nodes.columns:
             return None
-    lf_nodes = nodes.lazy()
-    lf_edges = edges.lazy()
-
+    # Branch-local scans avoid Polars 2.x CSE CACHE overhead (about 2x here).
     def _alias_nodes_lf(fds: List[Optional[dict]], r_alias: str) -> "pl.LazyFrame":
-        lf = lf_nodes
+        lf = nodes.lazy()
         for fd in fds:
             fe = filter_expr_by_dict_polars(nodes, fd)
             if fe is not None:
@@ -832,8 +830,8 @@ def _connected_join_two_star_fused_polars(
     second_leaf_ids_lf = second_leaf_lf.select(node_col).unique()
     fe1 = filter_expr_by_dict_polars(edges, first_edge_match)
     fe2 = filter_expr_by_dict_polars(edges, second_edge_match)
-    first_edges_lf = lf_edges.filter(fe1) if fe1 is not None else lf_edges
-    second_edges_lf = lf_edges.filter(fe2) if fe2 is not None else lf_edges
+    first_edges_lf = edges.lazy().filter(fe1) if fe1 is not None else edges.lazy()
+    second_edges_lf = edges.lazy().filter(fe2) if fe2 is not None else edges.lazy()
     # Left arm: no shared-domain semi-join -- subsumed by the final inner join on the shared key (pinned).
     left_arm_lf = first_edges_lf.join(first_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi")
     left_counts_lf = left_arm_lf.group_by(src_col).len("__left_count__").rename({src_col: shared_alias})
@@ -867,12 +865,12 @@ def _connected_join_two_star_fused_polars(
             out_lf = out_lf.head(limit_value)
         if select_items is not None:
             out_lf = out_lf.select([pl.col(s_col).alias(d_col) for s_col, d_col in select_items])
-        out_df = _lazy_collect(out_lf)
+        out_df = _lazy_collect(out_lf, site=CpuCollectSite.CHAIN)
         if len(out_df) == 0:
             # 0x0 frame, matching the eager generic branch (pinned).
             out_df = out_df.select([])
     else:
-        joined = _lazy_collect(joined_lf)
+        joined = _lazy_collect(joined_lf, site=CpuCollectSite.CHAIN)
         if len(joined) == 0:
             # Empty-match parity probe: eager-lane left counts (WITH the shared-domain
             # restriction) decide n=0 single-row vs 0x0 frame (pinned).
