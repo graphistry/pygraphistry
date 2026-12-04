@@ -52,10 +52,15 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
+# Keep one comparison per ID within the tested sparse frontier sizes.
+_MAX_SPARSE_FRONTIER = 16
+
+
 def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
     import polars as pl
 
-    if ids.is_empty() or len(ids) > 16 or ids.null_count():
+    # Unclustered scans can exceed the baseline memory envelope on older readers.
+    if pl.__version__ != "2.1.0" or not 0 < len(ids) <= _MAX_SPARSE_FRONTIER or ids.null_count():
         return _scan_membership(key, ids)
     column = pl.col(key)
     if column.meta.has_multiple_outputs():
