@@ -773,6 +773,38 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     assert captured == [gpu_engine, gpu_engine, gpu_engine, gpu_engine]
 
 
+def test_cudf_polars_collect_all_version_boundary():
+    from graphistry.compute.gfql.polars_gpu_compat import cudf_polars_supports_gpu_collect_all
+
+    assert cudf_polars_supports_gpu_collect_all("25.12.0")
+    assert cudf_polars_supports_gpu_collect_all("26.2.1")
+    assert not cudf_polars_supports_gpu_collect_all("26.10.2")
+
+
+def test_gpu_collect_all_uses_individual_collects_when_unsupported(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
+
+    gpu_engine = object()
+    collect_all_calls = []
+    collect_calls = []
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
+    monkeypatch.setattr(lazy, "requires_sequential_gpu_collect_all", lambda: True)
+    monkeypatch.setattr(pl, "collect_all", lambda *args, **kwargs: collect_all_calls.append(args))
+
+    class FakeLazyFrame:
+        def collect(self, engine=None):
+            collect_calls.append(engine)
+            return "collected"
+
+    with target_mode(ExecutionTarget.GPU):
+        assert collect_all([FakeLazyFrame(), FakeLazyFrame()]) == ["collected", "collected"]
+
+    assert collect_all_calls == []
+    assert collect_calls == [gpu_engine, gpu_engine]
+
+
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     """Former direct CPU input materialization must not inherit the GPU engine."""
     import polars as pl

@@ -30,6 +30,7 @@ from graphistry.compute.gfql.cache_registry import (
     register_exempt as _register_exempt,
     register_process_singleton as _register_process_singleton,
 )
+from graphistry.compute.gfql.polars_gpu_compat import requires_sequential_gpu_collect_all
 
 if TYPE_CHECKING:
     import polars as pl
@@ -488,22 +489,28 @@ def collect_all(
     """Collect several LazyFrames in ONE pass on the active target: common subplans (e.g. the
     edge table) materialize/transfer once — the whole point of going lazy on GPU. A CPU engine
     site policy applies to CPU; explicit engine and streaming overrides are resolved centrally.
-    Falls back to per-frame collect if the installed polars lacks ``collect_all``."""
+    Falls back to per-frame collect if the installed Polars lacks the ``engine`` keyword."""
     import polars as pl
     target = active_target()
     eng = _collect_engine(target, site, engine)
-    if hasattr(pl, "collect_all"):
-        try:
-            if eng is not None:
-                return pl.collect_all(lfs, engine=eng)
-            return pl.collect_all(lfs)
-        except TypeError:
-            # older signature without engine= — collect individually on target
-            pass
-        except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            raise
-        except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            if target == ExecutionTarget.GPU and eng is not None:
-                raise _gpu_raise(ex) from ex
-            raise
+    if (
+        target == ExecutionTarget.GPU
+        and eng is not None
+        and requires_sequential_gpu_collect_all()
+    ):
+        # cudf-polars 26.10 rejects GPU collect_all; collect each frame on the same GPU engine.
+        return [collect(lf, site=site, engine=engine) for lf in lfs]
+    try:
+        if eng is not None:
+            return pl.collect_all(lfs, engine=eng)
+        return pl.collect_all(lfs)
+    except TypeError:
+        # older signature without engine= — collect individually on target
+        pass
+    except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        raise
+    except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        if target == ExecutionTarget.GPU and eng is not None:
+            raise _gpu_raise(ex) from ex
+        raise
     return [collect(lf, site=site, engine=engine) for lf in lfs]
