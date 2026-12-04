@@ -20,6 +20,27 @@ logger.setLevel(logging.DEBUG)
 
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize(
+    ("algorithm", "directed", "expected_dtype"),
+    [
+        ("pagerank", True, "float64"),
+        ("betweenness", True, "float64"),
+        ("community_multilevel", False, "int64"),
+    ],
+)
+def test_igraph_cpu_score_outputs_match_documented_dtypes(algorithm, directed, expected_dtype):
+    graph = graphistry.edges(
+        pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}),
+        "src",
+        "dst",
+    ).materialize_nodes()
+
+    result = graph.compute_igraph(algorithm, directed=directed)
+    assert result._nodes is not None
+    assert str(result._nodes[algorithm].dtype) == expected_dtype
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("use_vids", [False, True], ids=["dense-remap", "vertex-ids"])
 def test_dense_igraph_algorithm_graph_preserves_named_vertices_and_attribute_identity(use_vids):
     from graphistry.plugins.igraph import _igraph_graph_for_algorithm
