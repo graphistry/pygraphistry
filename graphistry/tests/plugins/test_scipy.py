@@ -29,6 +29,21 @@ def test_to_scipy_and_pagerank_match_igraph():
     pd.testing.assert_series_equal(scipy_result.sort_index(), igraph_result.sort_index(), check_names=False, atol=1e-5)
 
 
+def test_scipy_pagerank_defaults_to_directed_edges():
+    pytest.importorskip("scipy")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "d"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    default = graph.compute_scipy()._nodes.set_index("id")["pagerank"].sort_index()
+    directed = graph.compute_igraph("pagerank", directed=True)._nodes.set_index("id")["pagerank"].sort_index()
+    undirected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"].sort_index()
+
+    pd.testing.assert_series_equal(default, directed, check_names=False, atol=1e-5, rtol=1e-5)
+    assert not default.equals(undirected)
+
+
 @pytest.mark.parametrize(("algorithm", "expected_type"), [("pagerank", "float64")])
 def test_scipy_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
     pytest.importorskip("scipy")
