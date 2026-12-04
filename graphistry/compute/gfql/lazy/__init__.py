@@ -493,9 +493,7 @@ def collect_all(
     target = active_target()
     eng = _collect_engine(target, site, engine)
     if target == ExecutionTarget.GPU and eng is not None:
-        # Develop's collect_all(engine=GPUEngine) already TypeErrors before 26.10, then
-        # falls back to these same-engine individual collects. Make that GPU behavior direct;
-        # 26.10 rejects collect_all with NotImplementedError instead of TypeError.
+        # Keep the active GPU engine on each frame; collect_all rejects it on cuDF-Polars.
         return [collect(lf, site=site, engine=engine) for lf in lfs]
     try:
         if eng is not None:
