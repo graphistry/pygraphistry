@@ -3,6 +3,7 @@
 import builtins
 import inspect
 import json
+import os
 import random
 import subprocess
 import sys
@@ -522,6 +523,20 @@ def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypat
         graph.compute_networkit("louvain", directed=True)
 
 
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"directed": True}, "directed=False"),
+        ({"directed": False, "weights": [1.0]}, "no weights"),
+    ],
+)
+def test_networkit_triangles_reject_directed_or_weighted_inputs(options, error):
+    pytest.importorskip("networkit")
+
+    with pytest.raises(ValueError, match=error):
+        _graph().compute_networkit("triangles", **options)
+
+
 def test_networkit_reports_missing_optional_dependency(monkeypatch):
     real_import = builtins.__import__
 
@@ -653,6 +668,21 @@ def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
         )
 
 
+def test_networkit_pagerank_defaults_to_directed_edges():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "d"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    default = graph.compute_networkit("pagerank")._nodes.set_index("id")["pagerank"].sort_index()
+    directed = graph.compute_igraph("pagerank", directed=True)._nodes.set_index("id")["pagerank"].sort_index()
+    undirected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"].sort_index()
+
+    pd.testing.assert_series_equal(default, directed, check_names=False, atol=1e-5, rtol=1e-5)
+    assert not default.equals(undirected)
+
+
 def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
     pytest.importorskip("networkit")
     pytest.importorskip("igraph")
@@ -671,6 +701,72 @@ def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
         pd.testing.assert_series_equal(
             actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5
         )
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("networkit")
+    import graphistry
+
+    edges = cudf.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="cudf")
+    directed = algorithm in {"pagerank", "betweenness"}
+    result = graph.compute_networkit(algorithm, directed=directed)
+
+    assert isinstance(result._nodes, cudf.DataFrame)
+    assert algorithm in result._nodes.columns
+    expected_dtype = "float64" if algorithm in {"pagerank", "betweenness"} else "int64"
+    assert str(result._nodes[algorithm].dtype) == expected_dtype
+    actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+
+    if algorithm in {"pagerank", "betweenness"}:
+        pytest.importorskip("igraph")
+        expected = graph.compute_igraph(algorithm, directed=directed)
+        expected_values = expected._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+        pd.testing.assert_series_equal(
+            actual, expected_values, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6
+        )
+    elif algorithm == "triangles":
+        assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
+    else:
+        assert actual.nunique() == 1
+
+
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
+    pl = pytest.importorskip("polars")
+    pytest.importorskip("networkit")
+    import graphistry
+
+    edges = pl.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    directed = algorithm in {"pagerank", "betweenness"}
+    result = graph.compute_networkit(algorithm, directed=directed)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert algorithm in result._nodes.columns
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness"} else pl.Int64
+    assert result._nodes[algorithm].dtype == expected_dtype
+    actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+
+    if algorithm in {"pagerank", "betweenness"}:
+        pytest.importorskip("igraph")
+        expected = graph.compute_igraph(algorithm, directed=directed)
+        expected_values = expected._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+        pd.testing.assert_series_equal(
+            actual, expected_values, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6
+        )
+    elif algorithm == "triangles":
+        assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
+    else:
+        assert actual.nunique() == 1
 
 
 def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
