@@ -2251,16 +2251,17 @@ def _has_edge_destination_disambiguated_nodes(
         if not cand_dup:
             return None
         return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))
-    legacy_cudf = False
+    legacy_cudf_single_match_mask = False
     if engine is Engine.CUDF:
-        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
-        legacy_cudf = uses_legacy_cudf_apis()
+        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_single_match_mask_selection
+        legacy_cudf_single_match_mask = uses_legacy_cudf_single_match_mask_selection()
     if not bool(nodes[node_col].duplicated(keep=False).any()):
         return None
     start_ids = start_nodes[node_col].drop_duplicates()
     candidate_sources = edges[src_col].isin(start_ids)
     candidate_destinations = (
-        edges[dst_col][candidate_sources] if legacy_cudf else edges.loc[candidate_sources, dst_col]
+        edges[dst_col][candidate_sources]
+        if legacy_cudf_single_match_mask else edges.loc[candidate_sources, dst_col]
     )
     cand_ids = candidate_destinations.drop_duplicates()
     cand = nodes[nodes[node_col].isin(cand_ids)]

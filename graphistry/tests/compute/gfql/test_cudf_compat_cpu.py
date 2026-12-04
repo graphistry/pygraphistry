@@ -14,15 +14,28 @@ from graphistry.compute import gfql_fast_paths
 from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
 
-@pytest.mark.parametrize("version, legacy", [("25.02.00", True), ("26.02.00", False)])
-def test_cudf_compat_parses_cached_version_and_selects_api_family(monkeypatch, version, legacy):
+@pytest.mark.parametrize(
+    "version, legacy_datetime, legacy_nested, legacy_single_match",
+    [
+        ("25.02.00", True, True, True),
+        ("25.08.00", True, True, True),
+        ("25.10.00", True, False, False),
+        ("25.12.00", True, False, False),
+        ("26.02.00", False, False, False),
+    ],
+)
+def test_cudf_compat_selects_capability_apis_from_cached_version(
+    monkeypatch, version, legacy_datetime, legacy_nested, legacy_single_match
+):
     fake_cudf = ModuleType("cudf")
     fake_cudf.__version__ = version
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     cudf_compat.cudf_version.cache_clear()
     try:
         assert cudf_compat.cudf_version() == tuple(map(int, version.split(".")[:2]))
-        assert cudf_compat.uses_legacy_cudf_apis() is legacy
+        assert cudf_compat.uses_legacy_cudf_datetime_apis() is legacy_datetime
+        assert cudf_compat.uses_legacy_cudf_nested_literal_broadcast() is legacy_nested
+        assert cudf_compat.uses_legacy_cudf_single_match_mask_selection() is legacy_single_match
     finally:
         cudf_compat.cudf_version.cache_clear()
 
@@ -82,7 +95,7 @@ def test_datetime_index_selects_legacy_zone_normalization(monkeypatch, legacy):
     monkeypatch.setattr(datetime_search_index, "_array_module", lambda _series: np)
     monkeypatch.setattr(datetime_search_index, "_is_cudf", lambda _series: True)
     monkeypatch.setattr(datetime_search_index, "_values", lambda series: series.values)
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: legacy)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_datetime_apis", lambda: legacy)
 
     series = _FakeSeries([0, 1], pd.DatetimeTZDtype(unit="ns", tz="UTC"))
     index = datetime_search_index.DatetimeSearchIndex(series, "UTC")
@@ -98,7 +111,7 @@ def test_datetime_index_keeps_naive_cudf_dtype_on_legacy_path(monkeypatch):
     monkeypatch.setattr(datetime_search_index, "_array_module", lambda _series: np)
     monkeypatch.setattr(datetime_search_index, "_is_cudf", lambda _series: True)
     monkeypatch.setattr(datetime_search_index, "_values", lambda series: series.values)
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: True)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_datetime_apis", lambda: True)
 
     series = _FakeSeries([0, 1], np.dtype("datetime64[ns]"))
     index = datetime_search_index.DatetimeSearchIndex(series, "UTC")
@@ -138,7 +151,7 @@ class _FakeCacheSeries:
 
 @pytest.mark.parametrize("legacy", [True, False])
 def test_datetime_cache_key_selects_legacy_or_modern_device_extraction(monkeypatch, legacy):
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: legacy)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_datetime_apis", lambda: legacy)
     series = _FakeCacheSeries([1, 2])
     key = datetime_search_index._cache_key(series, "UTC")
     assert key is not None
@@ -170,7 +183,7 @@ def test_nested_null_leaf_detection_and_arrow_type_concretization():
 
 def test_nested_null_broadcast_uses_concrete_arrow_child_type_on_legacy_path(monkeypatch):
     captured = {}
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: True)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_nested_literal_broadcast", lambda: True)
     monkeypatch.setattr(
         "graphistry.compute.gfql.row.pipeline.resolve_engine",
         lambda _engine, _frame: Engine.CUDF,
@@ -197,7 +210,7 @@ def test_nested_null_broadcast_uses_concrete_arrow_child_type_on_legacy_path(mon
 
 
 def test_nested_arrow_inference_failure_falls_back_to_pandas_object_column(monkeypatch):
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: True)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_nested_literal_broadcast", lambda: True)
     monkeypatch.setattr(
         "graphistry.compute.gfql.row.pipeline.resolve_engine",
         lambda _engine, _frame: Engine.CUDF,
@@ -224,7 +237,7 @@ def test_nested_arrow_inference_failure_falls_back_to_pandas_object_column(monke
 def test_legacy_cudf_duplicate_destination_narrowing_dispatch(
     monkeypatch, nodes, start_ids, edges, expected
 ):
-    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_apis", lambda: True)
+    monkeypatch.setattr(cudf_compat, "uses_legacy_cudf_single_match_mask_selection", lambda: True)
     start_nodes = pd.DataFrame({"id": start_ids})
     result = gfql_fast_paths._has_edge_destination_disambiguated_nodes(
         nodes,

@@ -88,11 +88,11 @@ class DatetimeSearchIndex:
             from pandas import DatetimeTZDtype
 
             if isinstance(s.dtype, DatetimeTZDtype):
-                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
 
                 localized = (
                     s.dt.tz_convert(tz).dt.tz_localize(None)
-                    if uses_legacy_cudf_apis() else s
+                    if uses_legacy_cudf_datetime_apis() else s
                 )
             else:
                 localized = s
@@ -260,9 +260,9 @@ def _cache_key(s: SeriesT, tz: str) -> Optional[_CacheKey]:
     try:
         if _is_cudf(s):
             # digested on a host copy; a device digest would need a table larger than the index
-            from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+            from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
 
-            if uses_legacy_cudf_apis():
+            if uses_legacy_cudf_datetime_apis():
                 # Legacy cuDF datetime values lack a timezone-aware view, so extract int64 ticks.
                 raw = np.ascontiguousarray(s.astype("int64").values.get())
             else:

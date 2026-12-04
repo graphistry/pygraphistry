@@ -413,9 +413,9 @@ class TestOnCuDF:
 
     def test_timezone_aware_search_uses_pandas_calendar_fields_at_zone_boundary(self):
         cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
-        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
 
-        if not uses_legacy_cudf_apis():
+        if not uses_legacy_cudf_datetime_apis():
             # cuDF >= 26 tracked in #2514.
             pytest.skip("modern cuDF aware calendar parity is tracked in #2514")
 

@@ -3525,9 +3525,9 @@ class RowPipelineMixin:
         if isinstance(value, (list, tuple, dict)):
             repeated_obj = [value for _ in range(len(table_df))]
             if engine == Engine.CUDF:
-                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_apis
+                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_nested_literal_broadcast
 
-                if uses_legacy_cudf_apis() and RowPipelineMixin._gfql_nested_value_has_null_leaf(value):
+                if uses_legacy_cudf_nested_literal_broadcast() and RowPipelineMixin._gfql_nested_value_has_null_leaf(value):
                     import pyarrow as pa
 
                     try:
