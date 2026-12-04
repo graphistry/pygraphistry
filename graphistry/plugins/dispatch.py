@@ -43,18 +43,18 @@ def _available_backends() -> tuple[str, ...]:
 
 def _select_backend(engine: Engine, backend: str, available: Sequence[str]) -> str:
     if backend not in SUPPORTED_BACKENDS:
-        raise ValueError(f"backend must be one of {SUPPORTED_BACKENDS}; got {backend!r}")
+        raise ValueError(f"PageRank backend must be one of {SUPPORTED_BACKENDS}; got {backend!r}. Choose a listed backend or use backend='auto'.")
     if backend != "auto":
         return backend
     if engine in {Engine.CUDF, Engine.POLARS_GPU}:
         if "cugraph" not in available:
-            raise ImportError("GPU PageRank requires cuGraph; install RAPIDS or choose an explicit CPU engine")
+            raise ImportError("GPU PageRank requires cuGraph; install RAPIDS or choose engine='pandas' with a CPU backend.")
         return "cugraph"
     for candidate in CPU_BACKEND_ORDER:
         if candidate in available:
             return candidate
     raise ImportError(
-        "CPU PageRank requires graphblas, scipy, networkit, or igraph; "
+        "CPU PageRank requires graphblas, scipy, networkit, or igraph; install one optional backend or select an available backend explicitly. "
         "install at least one optional backend, for example graphistry[scipy]"
     )
 
@@ -86,15 +86,15 @@ def compute_pagerank(
         options.setdefault("weights", weights)
 
     if not isinstance(directed, bool):
-        raise ValueError("directed must be a bool")
+        raise ValueError("PageRank directed must be a bool; pass True or False.")
     output_column = resolve_output_column(out_col, "pagerank")
     guard_pagerank_output_column(self, output_column)
     for name in ("damping", "tol"):
         value = options[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{name} must be a number, not bool")
+            raise ValueError(f"PageRank {name} must be a non-bool number; pass a valid numeric value.")
     if isinstance(options["max_iter"], bool) or not isinstance(options["max_iter"], int):
-        raise ValueError("max_iter must be an integer, not bool")
+        raise ValueError("PageRank max_iter must be a non-bool positive integer; pass an integer iteration count.")
 
     if backend == "auto":
         logger.info("PageRank auto dispatch selected backend=%s engine=%s", selected, concrete_engine.value)
@@ -104,7 +104,7 @@ def compute_pagerank(
         weight_column = options.pop("weights", None)
         if weight_column is not None:
             if not isinstance(weight_column, str):
-                raise ValueError("cuGraph PageRank requires weights to be an edge column name")
+                raise ValueError("cuGraph PageRank requires weights to be an edge-column name; pass a column string or choose a CPU backend for sequence weights.")
             cugraph_target = self.bind(edge_weight=weight_column)
         return cugraph_target.compute_cugraph(
             "pagerank",
@@ -128,13 +128,13 @@ def compute_pagerank(
         explicit_options = dict(params or {})
         unsupported = set(explicit_options) - {"damping", "weights"}
         if unsupported:
-            raise ValueError(f"igraph PageRank does not support parameters: {sorted(unsupported)}")
+            raise ValueError(f"igraph PageRank does not support parameters: {sorted(unsupported)}; use only damping/weights or choose SciPy, GraphBLAS, or NetworKit.")
         if tol != DEFAULT_PAGERANK_TOL or max_iter != DEFAULT_PAGERANK_MAX_ITER:
-            raise ValueError("igraph PageRank does not support tol or max_iter")
+            raise ValueError("igraph PageRank does not support tol or max_iter; use SciPy, GraphBLAS, or NetworKit when those controls are required.")
         igraph_params = {"damping": options["damping"]}
         if "weights" in options:
             igraph_params["weights"] = options["weights"]
         return self.compute_igraph(
             "pagerank", out_col=out_col, directed=directed, params=igraph_params,
         )
-    raise AssertionError(f"Unhandled PageRank backend: {selected}")
+    raise AssertionError(f"Unhandled PageRank backend {selected!r}; choose one of {SUPPORTED_BACKENDS} or report this internal dispatch error.")
