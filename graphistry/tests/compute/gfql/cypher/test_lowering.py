@@ -896,6 +896,21 @@ def _assert_query_rows(
     assert result._nodes.to_dict(orient="records") == expected_rows
 
 
+def _assert_rows_with_missing_values(
+    actual_rows: list[dict[str, object]], expected_rows: list[dict[str, object]]
+) -> None:
+    """Compare rows exactly while accepting any pandas-recognized null sentinel."""
+    assert len(actual_rows) == len(expected_rows)
+    for actual_row, expected_row in zip(actual_rows, expected_rows):
+        assert actual_row.keys() == expected_row.keys()
+        for key, expected_value in expected_row.items():
+            actual_value = actual_row[key]
+            if expected_value is None:
+                assert pd.isna(actual_value), f"{key} should be missing, got {actual_value!r}"
+            else:
+                assert actual_value == expected_value
+
+
 def _to_pandas_df(df: Any) -> pd.DataFrame:
     if isinstance(df, pd.DataFrame):
         return df
@@ -9050,7 +9065,9 @@ def test_string_cypher_supports_top_level_optional_match_null_rows_for_labels_on
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [{"ln": None, "nn": None}]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(result._nodes).to_dict(orient="records"), [{"ln": None, "nn": None}]
+    )
 
 
 def test_string_cypher_supports_optional_match_inline_missing_label_on_cudf() -> None:
@@ -9074,7 +9091,7 @@ def test_string_cypher_supports_optional_match_inline_missing_label_on_cudf() ->
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [{"r": None}]
+    _assert_rows_with_missing_values(_to_pandas_df(result._nodes).to_dict(orient="records"), [{"r": None}])
 
 
 def test_string_cypher_supports_top_level_optional_match_null_rows_for_property_access() -> None:
@@ -9290,18 +9307,22 @@ def test_string_cypher_supports_property_access_on_list_wrapped_node_and_relatio
         "MATCH (n) WITH [123, n] AS list RETURN (list[1]).missing, (list[1]).missingToo, (list[1]).existing",
         engine="cudf",
     )
-    assert _to_pandas_df(node_result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": None},
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(node_result._nodes).to_dict(orient="records"),
+        [
+            {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
+            {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": None},
+        ],
+    )
 
     rel_result = graph.gfql(
         "MATCH ()-[r]->() WITH [123, r] AS list RETURN (list[1]).missing, (list[1]).missingToo, (list[1]).existing",
         engine="cudf",
     )
-    assert _to_pandas_df(rel_result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(rel_result._nodes).to_dict(orient="records"),
+        [{"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42}],
+    )
 
 
 def test_string_cypher_supports_property_access_on_list_wrapped_map_values() -> None:
@@ -9336,9 +9357,10 @@ def test_string_cypher_supports_property_access_on_list_wrapped_map_values_on_cu
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).notMissing": None, "(list[1]).existing": 42}
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(result._nodes).to_dict(orient="records"),
+        [{"(list[1]).missing": None, "(list[1]).notMissing": None, "(list[1]).existing": 42}],
+    )
 
 
 @pytest.mark.parametrize("bad_literal", ["0", "1.0", "true"])
@@ -14945,15 +14967,18 @@ def test_gfql_executes_top_level_list_map_nan_comparisons_on_engines(engine: str
     rows = _to_pandas_df(result._nodes).to_dict(orient="records") if engine == "cudf" else result._nodes.to_dict(orient="records")
     if engine == "cudf":
         # cuDF currently canonicalizes arithmetic NaN to null in this path.
-        assert rows == [
-            {
-                "list_eq": None,
-                "list_neq": None,
-                "list_in": None,
-                "map_eq": None,
-                "map_neq": None,
-            }
-        ]
+        _assert_rows_with_missing_values(
+            rows,
+            [
+                {
+                    "list_eq": None,
+                    "list_neq": None,
+                    "list_in": None,
+                    "map_eq": None,
+                    "map_neq": None,
+                }
+            ],
+        )
     else:
         assert rows == [
             {
@@ -22746,15 +22771,15 @@ def test_issue_1461_optional_reentry_preserves_multiple_carried_scalars_on_null_
     if engine == "cudf":
         assert type(result._nodes).__module__.startswith("cudf")
     frame = _to_pandas_df(result._nodes)
-    rows = sorted(
-        frame.where(pd.notna(frame), None).to_dict(orient="records"),
-        key=lambda row: row["aid"],
+    rows = sorted(frame.to_dict(orient="records"), key=lambda row: row["aid"])
+    _assert_rows_with_missing_values(
+        rows,
+        [
+            {"aid": "a", "bucket": "alpha", "bid": "d"},
+            {"aid": "b", "bucket": "beta", "bid": None},
+            {"aid": "c", "bucket": "gamma", "bid": "b"},
+        ],
     )
-    assert rows == [
-        {"aid": "a", "bucket": "alpha", "bid": "d"},
-        {"aid": "b", "bucket": "beta", "bid": None},
-        {"aid": "c", "bucket": "gamma", "bid": "b"},
-    ]
 
 
 def test_issue_1461_optional_reentry_matched_single_prefix_remains_native_semantics() -> None:
