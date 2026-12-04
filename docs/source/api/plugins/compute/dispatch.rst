@@ -1,9 +1,15 @@
 Backend-neutral PageRank
 ========================
 
+Compare CPU algorithm options in :doc:`cpu_backends`.
+
 ``compute_pagerank`` selects a PageRank implementation from the dataframe engine
 or accepts an explicit backend. The ``engine`` argument selects dataframe execution;
 the ``backend`` argument selects the graph algorithm implementation.
+
+In this page, *plugin* means an optional PyGraphistry integration package,
+*backend* means the graph algorithm implementation, and *engine* means the
+dataframe execution system. These terms describe separate choices.
 
 Install the backend you want to use:
 
@@ -103,6 +109,13 @@ GFQL supports the same method. Local Cypher can select the backend in its option
 .. code-block:: cypher
 
    CALL graphistry.pagerank.write({backend: 'graphblas', out_col: 'score'})
+
+When to choose a direct backend
+-------------------------------
+
+Choose a direct backend method for algorithms beyond PageRank, such as
+triangles or betweenness. Dispatch selects PageRank implementations only. See
+:doc:`scipy`, :doc:`graphblas`, and :doc:`networkit` for their algorithms.
 
 .. automodule:: graphistry.plugins.dispatch
    :members: compute_pagerank

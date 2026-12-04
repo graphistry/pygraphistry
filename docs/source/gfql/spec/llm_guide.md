@@ -271,6 +271,11 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 
 ## Graph Algorithms
 
+For graph algorithms, *backend* names the implementation (for example,
+SciPy), while *engine* names dataframe execution (for example, pandas or
+Polars). An optional *plugin* provides an integration with a backend. These
+terms are independent; setting one does not imply the others.
+
 ### Centrality
 
 **PageRank:** `call('compute_cugraph', {'alg': 'pagerank', 'out_col': 'score'})`

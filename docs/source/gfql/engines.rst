@@ -10,6 +10,8 @@ Use ``engine='polars-gpu'`` for GPU acceleration. Supported queries
 return the same results across engines. Set an explicit engine to control execution; the default
 ``engine='auto'`` selects from the input frames.
 
+The dataframe engine controls how GFQL processes rows. For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
+
 This page assumes you have a graph ``g`` and a ``query``. If not, start with
 :doc:`about`.
 
