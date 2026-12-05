@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
+
 - **Neo4j spatial columns with a leading null** (#2513): `neo_df_to_pd_df` no longer raises `KeyError: 0` when the first row of a spatial column is null and later rows hold points, or when the frame's index does not start at 0; the first non-null value is now read by position instead of by index label.
 - **cuDF GFQL compatibility** (#2510, #2511): preserve datetime `searchAny` and label-narrowing queries on cuDF 25.02, match pandas UTC-field temporal masks (including numeric searches on timezone-aware columns) on cuDF 25.02/25.12, and keep empty `collect()` results and version-specific error behavior covered without changing the cuDF 26.x fast path. The cuDF 26.x aware numeric-year boundary is tracked separately in #2514. For example, `MATCH (post:Post {id: 601})-[:HAS_TAG]->(tag) RETURN tag.title AS tagName, count(post) AS c` now narrows duplicate destination IDs on cuDF 25.02.
 - **Exact cuDF hops with nullable 64-bit node IDs** (#2520): remove null IDs from cuDF endpoint-resolution domains on versions where nullable-integer `Series.isin()` misses exact large-integer matches.
@@ -64,6 +66,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @ifaizk5 (Faiz Khan), who made their first contribution in #2490 (restoring legacy Python 3.8 / NumPy 1.24 type checking of the GFQL datetime search index).
 - Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
 - Welcome to new contributor @mokshupadhyay (Moksh Upadhyay), who made their first contribution in #2513 (flattening Neo4j spatial columns whose first row is null).
+- Welcome to new contributor @itzzdev09, who made their first contribution in #2526 (fixing verbose logging arguments in `ai_utils` edge inference).
 
 ### Added
 
