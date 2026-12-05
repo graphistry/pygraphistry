@@ -14,6 +14,12 @@ def cudf_version() -> Tuple[int, int]:
     return int(parts[0]), int(parts[1])
 
 
+@lru_cache(maxsize=1)
+def uses_cudf_nullable_integer_isin_workaround() -> bool:
+    """Whether cuDF's nullable integer ``Series.isin`` needs a null-free RHS."""
+    return cudf_version() >= (26, 10)
+
+
 def uses_legacy_cudf_datetime_apis() -> bool:
     """Select pre-26 datetime search paths, measured on 25.02/25.10/25.12.
 
@@ -47,5 +53,9 @@ def uses_legacy_cudf_single_match_mask_selection() -> bool:
 
 register_process_singleton(
     cudf_version,
+    "Installed cuDF version is fixed for this Python process and does not need clearing.",
+)
+register_process_singleton(
+    uses_cudf_nullable_integer_isin_workaround,
     "Installed cuDF version is fixed for this Python process and does not need clearing.",
 )
