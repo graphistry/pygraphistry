@@ -10,15 +10,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Neo4j spatial columns with a leading null** (#2513): `neo_df_to_pd_df` no longer raises `KeyError: 0` when the first row of a spatial column is null and later rows hold points, or when the frame's index does not start at 0; the first non-null value is now read by position instead of by index label.
-- **cuDF GFQL compatibility** (#2510, #2511): preserve datetime `searchAny` and label-narrowing queries on cuDF 25.02, match pandas UTC-field temporal masks (including numeric searches on timezone-aware columns) on cuDF 25.02/25.12, and keep empty `collect()` results and version-specific error behavior covered without changing the cuDF 26.x fast path. The cuDF 26.x aware numeric-year boundary is tracked separately in #2514. For example, `MATCH (post:Post {id: 601})-[:HAS_TAG]->(tag) RETURN tag.title AS tagName, count(post) AS c` now narrows duplicate destination IDs on cuDF 25.02.
-- **Polars GPU multi-frame collection** (#2516): GFQL collects each lazy frame separately on GPU targets. This matches the existing fallback on cuDF-Polars versions where `collect_all` rejects Graphistry's GPU-engine argument, and also handles newer versions that raise when collecting all frames on GPU.
 - **Signed-zero query isolation** (#2498): preserve `-0.0` versus `+0.0` in compiled-query cache keys and normalize cuDF rounded zero without relying on scalar addition after a float64 index query. For example, `MATCH (n) RETURN round(n.value, 1) AS x` over `n.value = -0.04` returns `+0.0` even after an earlier float64 index lookup for `-0.0`.
 - **GEXF export of all-numeric frames** (#2496): `to_gexf()` reads each node and edge row with its columns' own types instead of `iterrows()`, so integer node ids and integer attributes next to float columns are written as `1`, not `1.0`, and edges keep pointing at their nodes. Export is also faster: 20k nodes and 100k edges went from 2.96 s to 1.23 s.
 
 - **Graphviz and Mermaid export of all-numeric frames** (#2497): `g_to_pgv()` (and so `layout_graphviz()` / `render_graphviz()`) and `plot_static(engine='mermaid-code')` read rows with their columns' own types instead of `iterrows()`. Integer node ids next to float columns no longer become `1.0`: Graphviz no longer gets an extra `1.0` node beside the `1` its edges use, and Mermaid edges print `1 --> 2`.
 
 - **Legacy type checking of the GFQL datetime search index** (#2162): `graphistry/compute/gfql/datetime_search_index.py` type-checks again with Python 3.8, NumPy 1.24 and mypy 1.14. The cache key hashes `raw.data` (the same zero-copy buffer) instead of `memoryview(raw)`, and the three returns that old NumPy stubs reject against `ArrayNamespace` / `ArrayLike` carry `# type: ignore[return-value, unused-ignore]`. No runtime change.
+
+- **Polars GPU multi-frame collection** (#2516): GFQL collects each lazy frame separately on GPU targets. This matches the existing fallback on cuDF-Polars versions where `collect_all` rejects Graphistry's GPU-engine argument, and also handles newer versions that raise when collecting all frames on GPU.
 
 ### Performance
 
@@ -59,7 +58,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @YruLoz, who made their first contribution in #2438 (handling degenerate ring column values across continuous, categorical, and time ring layouts).
 - Welcome to new contributor @ifaizk5 (Faiz Khan), who made their first contribution in #2490 (restoring legacy Python 3.8 / NumPy 1.24 type checking of the GFQL datetime search index).
 - Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
-- Welcome to new contributor @mokshupadhyay (Moksh Upadhyay), who made their first contribution in #2513 (flattening Neo4j spatial columns whose first row is null).
 
 ### Added
 
@@ -87,7 +85,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
-- **GFQL cuDF null-result expectations on pandas 3** (#2516): assert missingness with `pd.isna` in six Cypher result tests, so both pandas 3 string-dtype `NaN` and older object-dtype `None` represent the same missing value. No runtime behavior changes.
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
 ### Fixed
