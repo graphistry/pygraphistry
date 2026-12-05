@@ -37,7 +37,7 @@ def test_plotter_backend_helper_matches_module_helper(monkeypatch):
         "import_module",
         lambda name: SimpleNamespace(__version__="test-version"),
     )
-    graph = graphistry.bind(nodes=pd.DataFrame({"id": [1]}), node="id")
+    graph = graphistry.nodes(pd.DataFrame({"id": [1]}), "id")
     assert graph.available_backends() == graphistry.backends()
 
 
@@ -50,7 +50,7 @@ def test_cypher_backends_procedure_returns_only_public_capabilities(monkeypatch)
         {"backend": "igraph", "status": "available"},
     ]
     monkeypatch.setattr(backend_module, "available_backends", lambda: records)
-    graph = graphistry.bind(nodes=pd.DataFrame({"id": [1]}), node="id")
+    graph = graphistry.nodes(pd.DataFrame({"id": [1]}), "id")
 
     result = graph.gfql("CALL graphistry.backends()", language="cypher")
 
@@ -66,11 +66,7 @@ def test_remote_backends_call_rejects_details_argument():
 
 
 def test_missing_explicit_pagerank_backend_raises_sanitized_gfql_error(monkeypatch):
-    graph = graphistry.bind(
-        edges=pd.DataFrame({"src": [1], "dst": [2]}),
-        source="src",
-        destination="dst",
-    )
+    graph = graphistry.edges(pd.DataFrame({"src": [1], "dst": [2]}), "src", "dst")
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
 
     def missing_dependency(**kwargs):
