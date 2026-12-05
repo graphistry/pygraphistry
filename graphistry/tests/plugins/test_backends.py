@@ -69,7 +69,7 @@ def test_missing_explicit_pagerank_backend_raises_sanitized_gfql_error(monkeypat
     graph = graphistry.edges(pd.DataFrame({"src": [1], "dst": [2]}), "src", "dst")
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
 
-    def missing_dependency(**kwargs):
+    def missing_dependency(_algorithm, **kwargs):
         raise ImportError("/private/runtime/path")
 
     monkeypatch.setattr(graph, "compute_scipy", missing_dependency)
