@@ -41,6 +41,11 @@ fi
 echo "Running comment-encoding guard ..."
 "$PY_CMD" ./bin/ci/ci_comment_density_guard.py
 
+# Print-call ratchet: existing bare print() sites are grandfathered per file;
+# new calls fail lint. See DEVELOP.md "Bare print guard".
+echo "Running bare print guard ..."
+"$PY_CMD" ./bin/ci/ci_print_guard.py
+
 # Check for relative imports with '..' using custom regex
 # This will fail if any relative imports with .. are found
 echo "Checking for relative imports with '..' ..."

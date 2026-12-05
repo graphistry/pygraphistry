@@ -1,0 +1,18 @@
+{
+  "graphistry/PlotterBase.py": 1,
+  "graphistry/_version.py": 13,
+  "graphistry/ai_utils.py": 2,
+  "graphistry/arrow_uploader.py": 4,
+  "graphistry/compute/cluster.py": 2,
+  "graphistry/devschemas/export.py": 1,
+  "graphistry/feature_utils.py": 2,
+  "graphistry/features.py": 3,
+  "graphistry/hyper_dask.py": 3,
+  "graphistry/layout/circle.py": 1,
+  "graphistry/layout/graph/graph.py": 1,
+  "graphistry/networks.py": 3,
+  "graphistry/nodexlistry.py": 2,
+  "graphistry/plugins/kusto.py": 1,
+  "graphistry/pygraphistry.py": 13,
+  "graphistry/tigeristry.py": 1
+}
