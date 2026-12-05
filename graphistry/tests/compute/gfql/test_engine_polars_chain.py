@@ -754,8 +754,10 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
             captured.append(engine)
             return "collected"
 
+    collect_all_calls = []
+
     def collect_all_with_engine(frames, engine=None):
-        captured.append(engine)
+        collect_all_calls.append(engine)
         return ["collected"] * len(frames)
 
     monkeypatch.setattr(pl, "collect_all", collect_all_with_engine)
@@ -771,6 +773,55 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     finally:
         lazy.set_cpu_streaming(None)
     assert captured == [gpu_engine, gpu_engine, gpu_engine, gpu_engine]
+    assert collect_all_calls == []
+
+
+def test_gpu_collect_all_uses_individual_collects(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
+
+    gpu_engine = object()
+    collect_all_calls = []
+    collect_calls = []
+    monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
+    monkeypatch.setattr(pl, "collect_all", lambda *args, **kwargs: collect_all_calls.append(args))
+
+    class FakeLazyFrame:
+        def collect(self, engine=None):
+            collect_calls.append(engine)
+            return "collected"
+
+    with target_mode(ExecutionTarget.GPU):
+        assert collect_all([FakeLazyFrame(), FakeLazyFrame()]) == ["collected", "collected"]
+
+    assert collect_all_calls == []
+    assert collect_calls == [gpu_engine, gpu_engine]
+
+
+def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
+
+    attempted = []
+    collected = []
+
+    def unsupported_collect_all(frames, **kwargs):
+        attempted.append((frames, kwargs))
+        raise TypeError("unexpected keyword argument 'engine'")
+
+    class FakeLazyFrame:
+        def collect(self, engine=None):
+            collected.append(engine)
+            return "collected"
+
+    monkeypatch.setattr(pl, "collect_all", unsupported_collect_all)
+    with target_mode(ExecutionTarget.CPU):
+        frames = [FakeLazyFrame(), FakeLazyFrame()]
+        assert collect_all(frames, engine="streaming") == ["collected", "collected"]
+
+    assert attempted == [(frames, {"engine": "streaming"})]
+    assert collected == ["streaming", "streaming"]
 
 
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
