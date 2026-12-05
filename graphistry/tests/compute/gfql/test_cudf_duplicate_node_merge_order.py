@@ -22,11 +22,16 @@ def test_general_chain_keeps_first_duplicate_node_property(engine):
         edges = cudf.from_pandas(edges)
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
-    optimized = graph.gfql([n(), e_forward()], engine=engine)
-    with routes_off(ROUTES):
-        general = graph.gfql([n(), e_forward()], engine=engine)
+    shapes = (
+        [n(), e_forward()],
+        [n(name="source"), e_forward(name="edge"), n(name="target")],
+    )
+    for ops in shapes:
+        optimized = graph.gfql(ops, engine=engine)
+        with routes_off(ROUTES):
+            general = graph.gfql(ops, engine=engine)
 
-    for result in (optimized, general):
-        output_nodes = _as_pandas(result._nodes)
-        id_one = output_nodes.loc[output_nodes["id"] == 1, "value"].tolist()
-        assert id_one == [1]
+        for result in (optimized, general):
+            output_nodes = _as_pandas(result._nodes)
+            id_one = output_nodes.loc[output_nodes["id"] == 1, "value"].tolist()
+            assert id_one == [1]
