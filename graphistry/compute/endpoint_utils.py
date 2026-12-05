@@ -4,7 +4,7 @@ import typing
 
 import pandas as pd
 
-from graphistry.Engine import Engine, EngineAbstract, is_polars_df
+from graphistry.Engine import Engine, EngineAbstract, is_cudf_series, is_polars_df
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.gfql.cudf_compat import uses_cudf_nullable_integer_isin_workaround
 
@@ -16,6 +16,7 @@ def endpoint_membership_domain(ids: SeriesT, engine: typing.Union[Engine, Engine
     """Drop null RHS IDs for nullable cuDF integers on 26.10+, where ``isin`` misses matches."""
     if (
         (engine == Engine.CUDF or engine == EngineAbstract.CUDF)
+        and is_cudf_series(ids)
         and uses_cudf_nullable_integer_isin_workaround()
         and isinstance(ids.dtype, (pd.Int64Dtype, pd.UInt64Dtype))
         and ids.null_count > 0
