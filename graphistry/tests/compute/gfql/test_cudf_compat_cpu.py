@@ -33,6 +33,7 @@ def test_cudf_compat_selects_capability_apis_from_cached_version(
     fake_cudf.__version__ = version
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     cudf_compat.cudf_version.cache_clear()
+    cudf_compat.uses_cudf_unstable_duplicate_merge_order.cache_clear()
     try:
         assert cudf_compat.cudf_version() == tuple(map(int, version.split(".")[:2]))
         assert cudf_compat.uses_legacy_cudf_datetime_apis() is legacy_datetime
@@ -41,6 +42,7 @@ def test_cudf_compat_selects_capability_apis_from_cached_version(
         assert cudf_compat.uses_cudf_unstable_duplicate_merge_order() is unstable_duplicate_merge
     finally:
         cudf_compat.cudf_version.cache_clear()
+        cudf_compat.uses_cudf_unstable_duplicate_merge_order.cache_clear()
 
 
 class _FakeAccessor:
