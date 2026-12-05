@@ -6,8 +6,10 @@ from inspect import signature
 from graphistry.Engine import Engine
 from graphistry.plugins.dispatch import _select_backend
 
-GPU_MATRIX_EXPECTED_BACKENDS = ("igraph", "scipy", "graphblas", "cugraph")
-GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS = ("networkit",)
+GPU_MATRIX_EXPECTED_BACKENDS = (
+    "igraph", "scipy", "graphblas", "networkit", "cugraph"
+)
+GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS = ()
 
 
 @pytest.mark.parametrize(
