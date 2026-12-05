@@ -381,7 +381,7 @@ class KustoMixin(Plottable):
                 row_lengths.append((len(rows), len(col_names)))
 
             logger.info(f"Query returned {len(results)} results shapes: {row_lengths} in {time.time() - start:.3f} sec")
-            print(f"Query returned {len(results)} results shapes: {row_lengths} in {time.time() - start:.3f} sec")
+            print(f"Query returned {len(results)} results shapes: {row_lengths} in {time.time() - start:.3f} sec")  # noqa: T201
             return results
 
         except KustoServiceError as e:

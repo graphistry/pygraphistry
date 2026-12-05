@@ -297,6 +297,9 @@ python -m pytest -q [targeted_test]
   outcomes must satisfy (the error code and field, or the rows), and report the divergence.
 - **A comment run is one line.** `bin/lint.sh` counts a two-line comment as a finding, so say it in one
   line or put it in a name.
+- **Library code logs; it does not print.** Under `graphistry/`, ruff rejects bare `print()` (`T201`)
+  and print-style `logger.*` arguments (`PLE1205` / `PLE1206`). A new `# noqa: T201` needs a reason in
+  the PR; tests and command-line entry points are exempt.
 
 #### Vectorization & engine compatibility (GFQL / row pipeline / compute)
 
