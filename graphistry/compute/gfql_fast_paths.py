@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import ColStatsFact, DegreeFact, NodeIdIndex, PartitionValue
     from graphistry.compute.typing import ArrayLike, ArrayNamespace
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, resolve_engine
-from graphistry.compute.endpoint_utils import endpoint_membership_domain
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, serialize_binding_ops
 from .chain import Chain, chain as chain_impl
@@ -2265,7 +2265,7 @@ def _has_edge_destination_disambiguated_nodes(
             cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
     else:
         cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
-    cand = nodes[nodes[node_col].isin(endpoint_membership_domain(cand_ids, engine))]
+    cand = nodes[endpoint_isin(nodes[node_col], cand_ids, engine)]
     if not bool(cand[node_col].duplicated(keep=False).any()):
         return None
     return nodes[nodes[label_col].fillna(False).astype(bool)]

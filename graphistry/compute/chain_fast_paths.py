@@ -10,7 +10,7 @@ import pandas as pd
 
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, is_polars_series
-from graphistry.compute.endpoint_utils import endpoint_membership_domain
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from .ast import Direction
 from .typing import ArrayLike, ArrayNamespace, DataFrameT, FilterDict, ScalarFilterDict, SeedFilterDict, SeedFilterValue, SeriesT
 
@@ -48,9 +48,9 @@ def _tag_fast_path_alias_frames(
     engine = resolve_engine("auto", edges)
     node_flags: Dict[str, SeriesT] = {}
     if alias_n0 is not None:
-        node_flags[alias_n0] = nodes[node].isin(endpoint_membership_domain(edges[from_col], engine))
+        node_flags[alias_n0] = endpoint_isin(nodes[node], edges[from_col], engine)
     if alias_n2 is not None:
-        node_flags[alias_n2] = nodes[node].isin(endpoint_membership_domain(edges[to_col], engine))
+        node_flags[alias_n2] = endpoint_isin(nodes[node], edges[to_col], engine)
     if node_flags:
         colliding_node_flags = [name for name in node_flags if name in nodes.columns]
         new_node_flags = [name for name in node_flags if name not in nodes.columns]
