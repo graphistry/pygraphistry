@@ -1,6 +1,6 @@
 import builtins
 import logging
-from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING
+from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING, Literal
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, align_shared_column_dtypes, df_concat, df_cons, df_to_engine, resolve_engine, safe_map_series, safe_row_concat, s_na
 from graphistry.compute.dataframe_utils import dbg_df
 
@@ -47,7 +47,7 @@ def _filter_edges_by_endpoint(
 
 
 def _stable_node_rows_for_merge(
-    frame: DataFrameT, node_id: str, kind: str, engine: Engine
+    frame: DataFrameT, node_id: str, kind: Literal['nodes', 'edges'], engine: Engine
 ) -> DataFrameT:
     """Keep the first duplicate node row before cuDF property merges."""
     if (
@@ -230,7 +230,7 @@ class Chain(ASTSerializable):
 
 def combine_steps(
     g: Plottable,
-    kind: str,
+    kind: Literal['nodes', 'edges'],
     steps: List[Tuple[ASTObject, Plottable]],
     engine: Engine,
     label_steps: Optional[List[Tuple[ASTObject, Plottable]]] = None
