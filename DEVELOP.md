@@ -109,6 +109,10 @@ GitHub Actions: See `.github/workflows`
 
 CI runs on every pull request from a branch in this repository and updates it. A pull request from a fork waits for a maintainer to approve the workflows before any job runs; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Bare print Guard
+
+`bin/lint.sh` runs Ruff's `PLE1205` and `PLE1206` checks for logging format arguments and `bin/ci/ci_print_guard.py` to prevent new bare `print()` calls in library code. The print guard excludes `graphistry/tests/` and compares per-file counts with `bin/ci/ci_print_guard_baseline.json`; existing calls are grandfathered, while new files have a zero-call allowance. Reduce counts when converting legacy output to logging, then lower that file's baseline in the same change.
+
 ### Cypher Surface Growth Guard
 
 CI includes `cypher-frontend-surface-guard`, which enforces bounded growth for:

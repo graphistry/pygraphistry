@@ -17,6 +17,8 @@ exclude = [
 #   E/W = pycodestyle   F = pyflakes   C90 = mccabe
 select = [
     "E", "W", "F", "C90",
+    "PLE1205", # too many arguments for logging format string
+    "PLE1206", # not enough arguments for logging format string
 
     # --- flake8-bugbear, dynamic-attribute subset (issue #1825 family) ---
     # `getattr(x, "const")` / `setattr(x, "const", v)` hide attribute writes from
