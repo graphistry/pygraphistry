@@ -89,8 +89,6 @@ def test_searchany_uses_the_index_and_agrees_with_the_render(monkeypatch):
 
 def test_timezone_aware_search_uses_pandas_calendar_fields_at_zone_boundary():
     cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
-    if tuple(int(part) for part in cudf.__version__.split(".")[:2]) < (26, 0):
-        pytest.skip("cuDF < 26 timezone compatibility is handled in #2510")
 
     zone = "America/Los_Angeles"
     stamps = pd.DatetimeIndex(
