@@ -131,3 +131,22 @@ def test_direct_hop_directions_keep_native_edge_ids_with_nullable_nodes(
     }
     assert str(out._edges["s"].dtype) == "int64"
     assert str(out._edges["d"].dtype) == "int64"
+
+
+def test_endpoint_membership_domain_accepts_abstract_cudf_engine():
+    cudf = pytest.importorskip("cudf")
+    from graphistry.Engine import Engine, EngineAbstract
+    from graphistry.compute.endpoint_utils import endpoint_membership_domain
+    from graphistry.compute.gfql.cudf_compat import cudf_version
+
+    value = 2**53 + 1
+    ids = cudf.Series([None, value], dtype="Int64")
+    abstract = endpoint_membership_domain(ids, EngineAbstract.CUDF)
+    concrete = endpoint_membership_domain(ids, Engine.CUDF)
+    abstract_values = abstract.to_arrow().to_pylist()
+    concrete_values = concrete.to_arrow().to_pylist()
+    assert abstract_values == concrete_values
+    if cudf_version() >= (26, 10):
+        assert abstract_values == [value]
+    else:
+        assert abstract_values == [None, value]

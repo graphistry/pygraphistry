@@ -29,7 +29,7 @@ from graphistry.otel import otel_detail_enabled, otel_traced
 from graphistry.Plottable import Plottable
 
 from .dataframe_utils import column_frame, column_values
-from .endpoint_utils import drop_null_endpoint_edges
+from .endpoint_utils import drop_null_endpoint_edges, endpoint_membership_domain
 from .filter_by_dict import filter_by_dict
 from .gfql.cache_registry import register_process_singleton
 from .gfql.hop_limits import HopLimits
@@ -171,7 +171,7 @@ def _nodes_with_hop_label_column(nodes: DataFrameT, hop_label_col: str) -> DataF
 
 
 def _endpoint_ids_without_node_rows(
-    g: Plottable, engine_bound_concat: Callable[..., DataFrameT],
+    g: Plottable, engine_bound_concat: Callable[..., DataFrameT], engine: Engine,
 ) -> DataFrameT:
     """Endpoint ids the node table does not back."""
     concat = engine_bound_concat
@@ -183,7 +183,8 @@ def _endpoint_ids_without_node_rows(
         ignore_index=True,
         sort=False,
     ).drop_duplicates(subset=[g._node])
-    return endpoints[~endpoints[g._node].isin(g._nodes[g._node])]
+    node_ids = endpoint_membership_domain(g._nodes[g._node], engine)
+    return endpoints[~endpoints[g._node].isin(node_ids)]
 
 
 @otel_traced("gfql.hop", attrs_fn=_hop_otel_attrs)
@@ -340,6 +341,10 @@ def hop(self: Plottable,
         if engine_concrete == Engine.PANDAS and isinstance(left, pd.Index) and isinstance(right, pd.Index):
             return left.append(right)
         return concat([left, right], ignore_index=True)
+
+    def _endpoint_membership_domain(ids: SeriesT) -> SeriesT:
+        """Remove null identities from cuDF membership RHS on affected nullable dtypes."""
+        return endpoint_membership_domain(ids, engine_concrete)
     
     nodes = df_to_engine(nodes, engine_concrete) if nodes is not None else None
     target_wave_front = df_to_engine(target_wave_front, engine_concrete) if target_wave_front is not None else None
@@ -374,10 +379,22 @@ def hop(self: Plottable,
     source_col = g2._source
     destination_col = g2._destination
 
+    target_wave_front_ids = target_wave_front[node_col] if target_wave_front is not None else None
+    if engine_concrete == Engine.CUDF and target_wave_front is not None:
+        assert target_wave_front_ids is not None
+        clean_target_ids = _endpoint_membership_domain(target_wave_front_ids)
+        if len(clean_target_ids) < len(target_wave_front):
+            target_wave_front = target_wave_front.loc[target_wave_front[node_col].notna()]
+            target_wave_front_ids = clean_target_ids
+
     seeds_provided = nodes is not None
     starting_nodes = nodes if seeds_provided else g2._nodes
     if starting_nodes is None:
         raise ValueError('hop requires a node DataFrame; starting_nodes is None')
+    if engine_concrete == Engine.CUDF:
+        seed_domain = endpoint_membership_domain(starting_nodes[node_col], engine_concrete)
+        if len(seed_domain) < len(starting_nodes):
+            starting_nodes = starting_nodes.loc[starting_nodes[node_col].notna()]
 
     if g2._edge is None:
         pre_indexed_edges = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
@@ -440,8 +457,14 @@ def hop(self: Plottable,
         # Allow intermediate hops to traverse graph nodes while constraining final targets.
         base_target_nodes = concat([target_wave_front, g2._nodes], ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
 
+    # A null node ID never resolves an endpoint; remove it once from this query's shared domain.
+    base_target_ids = _endpoint_membership_domain(base_target_nodes[node_col])
+    if len(base_target_ids) < len(base_target_nodes):
+        base_target_nodes = base_target_nodes.loc[base_target_nodes[node_col].notna()]
+        base_target_ids = base_target_nodes[node_col]
+
     node_table_bound = self._nodes is not None
-    ids_an_endpoint_may_resolve_to = base_target_nodes[node_col]
+    ids_an_endpoint_may_resolve_to = base_target_ids
     closure_rides_traversal = (
         node_table_bound and seeds_provided and not to_fixed_point and resolved_max_hops == 1)
     if (
@@ -481,17 +504,19 @@ def hop(self: Plottable,
         only_seeds_can_be_sources = (
             seeds_provided and not to_fixed_point and resolved_max_hops == 1)
         if only_seeds_can_be_sources:
-            source_base_nodes = g2._nodes[g2._nodes[node_col].isin(starting_nodes[node_col])]
+            source_seed_ids = traversal_seeds[node_col]
+            source_base_nodes = g2._nodes[g2._nodes[node_col].isin(source_seed_ids)]
         allowed_source_ids = _build_allowed_ids(source_base_nodes, source_node_match, source_node_query)
 
     allowed_dest_ids = _build_allowed_ids(base_target_nodes, destination_node_match, destination_node_query)
-    allowed_source_series = allowed_source_ids[node_col] if allowed_source_ids is not None else None
+    allowed_source_series = _endpoint_membership_domain(allowed_source_ids[node_col]) if allowed_source_ids is not None else None
     allowed_dest_series = allowed_dest_ids[node_col] if allowed_dest_ids is not None else None
     allowed_target_intermediate = None
     allowed_target_final = None
     if target_wave_front is not None:
         allowed_target_intermediate = base_target_nodes[node_col]
-        allowed_target_final = target_wave_front[[node_col]].drop_duplicates()[node_col]
+        assert target_wave_front_ids is not None
+        allowed_target_final = target_wave_front_ids.drop_duplicates()
 
     node_hop_records = None
     edge_hop_records = None
@@ -1076,7 +1101,7 @@ def hop(self: Plottable,
     g_out = g_out.nodes(final_nodes)
 
     if g_out._edges is not None and len(g_out._edges) > 0 and g_out._nodes is not None:
-        unbacked_endpoints = _endpoint_ids_without_node_rows(g_out, concat)
+        unbacked_endpoints = _endpoint_ids_without_node_rows(g_out, concat, engine_concrete)
         # Unlabeled min_hops>1 excludes pruned seed rows; labeled hops keep the NULL-labeled stub the chain wavefront contract expects
         if min_hop_prune_applied and label_node_hops is None and not label_seeds \
                 and seeds_provided and node_col in starting_nodes.columns:  # 1918 F2 seed residue

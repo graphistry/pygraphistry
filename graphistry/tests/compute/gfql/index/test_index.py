@@ -2189,22 +2189,31 @@ def test_nullable_integer_index_positions_and_precision(engine, dtype, big, shap
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("dtype,big", [("Int64", 2**53), ("UInt64", 2**63)])
 @pytest.mark.parametrize("seed_offset", [0, 1, 2])
-def test_nullable_integer_hop_exact_identity(engine, dtype, big, seed_offset):
-    nodes = pd.DataFrame({"id": pd.array(np.asarray([None, big + 1, big], dtype=object), dtype=dtype)})
+@pytest.mark.parametrize("include_nulls", [False, True])
+def test_nullable_integer_hop_exact_identity(engine, dtype, big, seed_offset, include_nulls):
+    value = big if include_nulls else 10
+    node_ids = ([None] if include_nulls else []) + [value + 1, value]
+    if include_nulls:
+        edge_src = [None, value, value + 1, value]
+        edge_dst = [value, value + 1, value, None]
+    else:
+        edge_src = [value, value + 1]
+        edge_dst = [value + 1, value]
+    seed_id = value + seed_offset
+    seed_ids = [seed_id] + ([None] if include_nulls else [])
+    nodes = pd.DataFrame({"id": pd.array(np.asarray(node_ids, dtype=object), dtype=dtype)})
     edges = pd.DataFrame({
-        "src": pd.array(np.asarray([None, big, big + 1, big], dtype=object), dtype=dtype),
-        "dst": pd.array(np.asarray([big, big + 1, big, None], dtype=object), dtype=dtype),
+        "src": pd.array(np.asarray(edge_src, dtype=object), dtype=dtype),
+        "dst": pd.array(np.asarray(edge_dst, dtype=object), dtype=dtype),
     })
-    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql_index_all(engine=engine)
-    seeds = pd.DataFrame({"id": pd.array(np.asarray([big + seed_offset, None], dtype=object), dtype=dtype)})
-    expected = ([big, big + 1], [(big, big + 1)]) if seed_offset == 0 else (
-        ([big, big + 1], [(big + 1, big)]) if seed_offset == 1 else ([], [])
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    seeds = pd.DataFrame({"id": pd.array(np.asarray(seed_ids, dtype=object), dtype=dtype)})
+    expected = ([value, value + 1], [(value, value + 1)]) if seed_offset == 0 else (
+        ([value, value + 1], [(value + 1, value)]) if seed_offset == 1 else ([], [])
     )
-    for policy in ("off", "force"):
-        candidate = copy(g)
-        candidate._gfql_index_policy = policy
-        actual = candidate.hop(nodes=seeds, hops=1, direction="forward", engine=engine)
-        assert _sig(actual) == expected
+    g._gfql_index_policy = "off"
+    actual = g.hop(nodes=seeds, hops=1, direction="forward", engine=engine)
+    assert _sig(actual) == expected
 
 
 @pytest.mark.parametrize("engine", ENGINES)

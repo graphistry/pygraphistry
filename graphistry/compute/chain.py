@@ -14,6 +14,7 @@ from .util import generate_safe_column_name
 from .chain_specializations.hotpaths import _try_chain_fast_path
 from .chain_specializations.point_rows import _try_point_rows
 from .engine_coercion import ensure_local_engine_match
+from .endpoint_utils import endpoint_membership_domain
 from graphistry.compute.validate.validate_schema import validate_chain_schema, validate_graph_shape
 from graphistry.compute.gfql.strictness import StrictInput
 from graphistry.compute.gfql.same_path_types import (
@@ -40,7 +41,9 @@ def _filter_edges_by_endpoint(
     if nodes_df is None or not node_id or not edge_col or edge_col not in edges_df.columns:
         return edges_df
     # isin() is set-membership, so the dropped .unique() is redundant (byte-identical).
-    return edges_df[edges_df[edge_col].isin(nodes_df[node_id])]
+    engine = resolve_engine(EngineAbstract.AUTO, edges_df)
+    ids = endpoint_membership_domain(nodes_df[node_id], engine)
+    return edges_df[edges_df[edge_col].isin(ids)]
 
 
 from .chain_lean_combine import (
@@ -265,8 +268,8 @@ def combine_steps(
 
                 if direction == 'undirected' and prev_nodes is not None and next_nodes is not None and node_id:
                     # isin() dedups internally -> the .unique() pass is redundant
-                    prev_ids = prev_nodes[node_id]
-                    next_ids = next_nodes[node_id]
+                    prev_ids = endpoint_membership_domain(prev_nodes[node_id], engine)
+                    next_ids = endpoint_membership_domain(next_nodes[node_id], engine)
                     fwd_mask = edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(next_ids)
                     rev_mask = edges_df[dst_col].isin(prev_ids) & edges_df[src_col].isin(next_ids)
                     edges_df = edges_df[fwd_mask | rev_mask]
@@ -423,7 +426,7 @@ def combine_steps(
                 if resolve_engine(EngineAbstract.AUTO, seed_ids) != resolve_engine(EngineAbstract.AUTO, out_df):
                     seed_ids = df_to_engine(seed_ids, resolve_engine(EngineAbstract.AUTO, out_df))
                 try:
-                    seed_mask = out_df[id].isin(seed_ids[id])
+                    seed_mask = out_df[id].isin(endpoint_membership_domain(seed_ids[id], engine))
                 except Exception:
                     seed_mask = None
                 if seed_mask is not None:
@@ -492,7 +495,8 @@ def combine_steps(
                         allowed_ids = None
 
                     if allowed_ids is not None and id in out_df.columns:
-                        out_df[op._name] = out_df[op._name] & out_df[id].isin(allowed_ids)
+                        out_df[op._name] = out_df[op._name] & out_df[id].isin(
+                            endpoint_membership_domain(allowed_ids, engine))
 
     if kind == 'nodes':
         hop_cols = [c for c in out_df.columns if 'hop' in c.lower()]
@@ -540,7 +544,7 @@ def combine_steps(
                 out_df = safe_merge(out_df, seeds_with_labels, on=id, how='outer', engine=engine)
             else:
                 if id in out_df.columns:
-                    mask = out_df[id].isin(seed_ids[id])
+                    mask = out_df[id].isin(endpoint_membership_domain(seed_ids[id], engine))
                     for col in label_cols:
                         if col in out_df.columns:
                             out_df[col] = out_df[col].where(~mask, s_na(engine))
@@ -1468,12 +1472,16 @@ def _chain_impl(
 
                     if is_undirected:
                         if prev_ids is not None and target_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             mask = ((edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(target_ids))
                                     | (edges_df[src_col].isin(target_ids) & edges_df[dst_col].isin(prev_ids)))
                             edges_df = edges_df[mask]
                         elif prev_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
                         elif target_ids is not None:
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(target_ids) | edges_df[dst_col].isin(target_ids)]
                     else:
                         next_col, prev_col = (src_col, dst_col) if op.direction == 'reverse' else (dst_col, src_col)
@@ -1555,7 +1563,8 @@ def _chain_impl(
                     sort=False,
                 ).drop_duplicates(subset=[g_out._node])
                 endpoints = align_shared_column_dtypes(g_out._nodes, endpoints)
-                missing = endpoints[~endpoints[g_out._node].isin(g_out._nodes[g_out._node])]
+                node_ids = endpoint_membership_domain(g_out._nodes[g_out._node], engine)
+                missing = endpoints[~endpoints[g_out._node].isin(node_ids)]
                 nodes_out = g_out._nodes
                 if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)
