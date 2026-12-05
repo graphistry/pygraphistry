@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from concurrent.futures import CancelledError
+from functools import reduce
+from operator import or_
 from time import monotonic
 from typing import TYPE_CHECKING, Optional
 
@@ -50,6 +52,27 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
+# Keep one comparison per ID within the tested sparse frontier sizes.
+_MAX_SPARSE_FRONTIER = 16
+_SPARSE_FRONTIER_POLARS_FLOOR = Version("2.1.0")
+
+
+def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
+    import polars as pl
+
+    # Unclustered scans can exceed the baseline memory envelope on older readers.
+    if (
+        Version(pl.__version__) < _SPARSE_FRONTIER_POLARS_FLOOR
+        or not 0 < len(ids) <= _MAX_SPARSE_FRONTIER
+        or ids.null_count()
+    ):
+        return _scan_membership(key, ids)
+    column = pl.col(key)
+    if column.meta.has_multiple_outputs():
+        return _scan_membership(key, ids)
+    return reduce(or_, (column == pl.lit(value, dtype=ids.dtype) for value in ids))
+
+
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
 ) -> "pl.Series":
@@ -90,7 +113,7 @@ def _visit(
         if frontier.is_empty():
             break
         candidates = _bounded_scan(
-            edges.filter(_scan_membership(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
+            edges.filter(_frontier_predicate(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
