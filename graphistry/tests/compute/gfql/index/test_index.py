@@ -2186,7 +2186,7 @@ def test_nullable_integer_index_positions_and_precision(engine, dtype, big, shap
     pd.testing.assert_frame_equal(edges, pd.DataFrame({"src": pd.array(np.asarray(src, dtype=object), dtype=dtype), "dst": pd.array(np.asarray(dst, dtype=object), dtype=dtype)}))
 
 
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
 @pytest.mark.parametrize("dtype,big", [("Int64", 2**53), ("UInt64", 2**63)])
 @pytest.mark.parametrize("seed_offset", [0, 1, 2])
 @pytest.mark.parametrize("include_nulls", [False, True])
