@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Verbose logging in `ai_utils` edge inference**: the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
+
 - **Neo4j spatial columns with a leading null** (#2513): `neo_df_to_pd_df` no longer raises `KeyError: 0` when the first row of a spatial column is null and later rows hold points, or when the frame's index does not start at 0; the first non-null value is now read by position instead of by index label.
 - **cuDF GFQL compatibility** (#2510, #2511): preserve datetime `searchAny` and label-narrowing queries on cuDF 25.02, match pandas UTC-field temporal masks (including numeric searches on timezone-aware columns) on cuDF 25.02/25.12, and keep empty `collect()` results and version-specific error behavior covered without changing the cuDF 26.x fast path. The cuDF 26.x aware numeric-year boundary is tracked separately in #2514. For example, `MATCH (post:Post {id: 601})-[:HAS_TAG]->(tag) RETURN tag.title AS tagName, count(post) AS c` now narrows duplicate destination IDs on cuDF 25.02.
 - **Signed-zero query isolation** (#2498): preserve `-0.0` versus `+0.0` in compiled-query cache keys and normalize cuDF rounded zero without relying on scalar addition after a float64 index query. For example, `MATCH (n) RETURN round(n.value, 1) AS x` over `n.value = -0.04` returns `+0.0` even after an earlier float64 index lookup for `-0.0`.
