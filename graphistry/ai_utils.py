@@ -426,11 +426,11 @@ def infer_self_graph(res: Plottable,
     if infer_on_umap_embedding and emb is not None:
         X_previously_fit = emb
         X_new = emb
-        print("Infering edges over UMAP embedding") if verbose else None  # noqa: T201
+        print("Infering edges over UMAP embedding") if verbose else None
     else:  # can still be umap, but want to do the inference on the higher dimensional features
         X_previously_fit = X
         X_new = X
-        print("Infering edges over features embedding") if verbose else None  # noqa: T201
+        print("Infering edges over features embedding") if verbose else None
 
     assert (
         df.shape[0] == X.shape[0]

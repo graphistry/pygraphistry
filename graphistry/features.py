@@ -285,8 +285,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     params = json.loads(args.model_params)
-    print("----------- params -----------")  # noqa: T201
-    print(params)  # noqa: T201
+    print("----------- params -----------")
+    print(params)
     model = ModelDict(args.model, verbose=args.verbose, **default_featurize_parameters)
     model.update(params)
-    print(model)  # noqa: T201
+    print(model)

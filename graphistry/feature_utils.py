@@ -417,7 +417,7 @@ def find_bad_set_columns(df: pd.DataFrame, bad_set: List = ["[]"]):
             if col in df.columns:
                 mask = df.astype(str)[col].isin(bad_set)
                 if any(mask):
-                    print(k, col)  # noqa: T201
+                    print(k, col)
                     bad_cols.append(col)
     return bad_cols
 
@@ -2207,7 +2207,7 @@ class FeatureMixin(ComputeMixin):
             if key not in keys_to_remove:
                 nfkwargs[key] = value
 
-        print("** Featuring edges") if verbose else None  # noqa: T201
+        print("** Featuring edges") if verbose else None
         ###############################################################
         encoder = FastEncoder(X_resolved, y_resolved, kind="edges")
         encoder.fit(src=res._source, dst=res._destination, **nfkwargs)

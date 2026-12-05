@@ -31,7 +31,7 @@ select = [
     # --- logging and stdout in library code ---
     # A print-style `logger.debug("n =", n)` fails at format time and logs
     # `--- Logging error ---` instead of the message (#2526). Library code reports
-    # through `logging`, not `print()`; today's calls carry `# noqa: T201`.
+    # through `logging`, not `print()`; today's offenders are seeded below.
     "PLE1205", # logging-too-many-args
     "PLE1206", # logging-too-few-args
     "T201",    # print
@@ -118,3 +118,21 @@ max-complexity = 10              # match previous flake8 --max-complexity
 # Tests may print, and so may command-line entry points.
 "graphistry/tests/**" = ["T201"]
 "graphistry/devschemas/export.py" = ["T201"]
+
+# --- Ratchet: today's T201 offenders ---------------------------------------
+# Counts are capped by graphistry/tests/test_ruff_logging_print_rules.py. Retire
+# a file by moving its calls to `logging` and deleting its line and its PRINT_BASELINE entry.
+"graphistry/PlotterBase.py" = ["T201"]
+"graphistry/ai_utils.py" = ["T201"]
+"graphistry/arrow_uploader.py" = ["T201"]
+"graphistry/compute/cluster.py" = ["T201"]
+"graphistry/feature_utils.py" = ["T201"]
+"graphistry/features.py" = ["T201"]
+"graphistry/hyper_dask.py" = ["T201"]
+"graphistry/layout/circle.py" = ["T201"]
+"graphistry/layout/graph/graph.py" = ["T201"]
+"graphistry/networks.py" = ["T201"]
+"graphistry/nodexlistry.py" = ["T201"]
+"graphistry/plugins/kusto.py" = ["T201"]
+"graphistry/pygraphistry.py" = ["T201"]
+"graphistry/tigeristry.py" = ["T201"]

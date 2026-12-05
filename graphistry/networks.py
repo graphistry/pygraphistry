@@ -291,9 +291,9 @@ def train_link_pred(model, G, epochs=100, use_cross_entropy_loss = False):
     test_mask = G.edata["test_mask"]
 
     if edge_label.shape[1] > 1:
-        print(f'Predicting {n_targets} target multiOutput')  # noqa: T201
+        print(f'Predicting {n_targets} target multiOutput')
     else:
-        print(f'Predicting {n_targets} target')  # noqa: T201
+        print(f'Predicting {n_targets} target')
     
     opt = torch.optim.Adam(model.parameters())
 
@@ -314,6 +314,6 @@ def train_link_pred(model, G, epochs=100, use_cross_entropy_loss = False):
         opt.step()
         if epoch % 100 == 0:
             #evaluate(model, G, node_features, logits, test_mask)
-            print(  # noqa: T201
+            print(
                 f"epoch: {epoch} --------\nloss: {loss.item():.4f}\n\t Accuracy: {acc:.4f} across {n_targets} targets"
             )

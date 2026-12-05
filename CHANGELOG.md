@@ -36,7 +36,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
-- **Lint guard for logging arguments and `print()` in library code** (#2528): ruff now checks `PLE1205` / `PLE1206`, so a print-style call such as `logger.debug(" - Batch has", len(df), "nodes")` fails lint instead of logging `--- Logging error ---` at run time (the #2526 bug class). `T201` rejects new bare `print()` under `graphistry/`; the 39 existing call lines carry `# noqa: T201`, and `graphistry/tests/` and the `devschemas/export.py` command line are exempt. `graphistry/tests/test_ruff_logging_print_rules.py` pins the rule set.
+- **Lint guard for logging arguments and `print()` in library code** (#2528): ruff now checks `PLE1205` / `PLE1206`, so a print-style call such as `logger.debug(" - Batch has", len(df), "nodes")` fails lint instead of logging `--- Logging error ---` at run time (the #2526 bug class). `T201` rejects bare `print()` under `graphistry/`, except in `graphistry/tests/`, the `devschemas/export.py` command line, and the 14 modules that already print (39 calls). `graphistry/tests/test_ruff_logging_print_rules.py` pins the rule set and fails if any of those 14 modules gains a `print()`.
 
 ### Docs
 

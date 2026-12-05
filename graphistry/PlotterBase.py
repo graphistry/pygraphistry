@@ -3916,7 +3916,7 @@ class PlotterBase(Plottable):
     def nodexl(self, xls_or_url, source='default', engine=None, verbose=False):
         
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')  # noqa: T201
+            print('WARNING: Engine currently ignored, please contact if critical')
         
         return NodeXLGraphistry(self, engine).xls(xls_or_url, source, verbose)
 

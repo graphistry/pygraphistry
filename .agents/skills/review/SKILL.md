@@ -298,8 +298,8 @@ python -m pytest -q [targeted_test]
 - **A comment run is one line.** `bin/lint.sh` counts a two-line comment as a finding, so say it in one
   line or put it in a name.
 - **Library code logs; it does not print.** Under `graphistry/`, ruff rejects bare `print()` (`T201`)
-  and print-style `logger.*` arguments (`PLE1205` / `PLE1206`). A new `# noqa: T201` needs a reason in
-  the PR; tests and command-line entry points are exempt.
+  and print-style `logger.*` arguments (`PLE1205` / `PLE1206`). Modules that already print are capped by
+  `PRINT_BASELINE` in `graphistry/tests/test_ruff_logging_print_rules.py`; a raised cap needs a reason.
 
 #### Vectorization & engine compatibility (GFQL / row pipeline / compute)
 
