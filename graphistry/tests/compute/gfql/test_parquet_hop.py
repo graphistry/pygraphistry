@@ -7,6 +7,7 @@ from threading import Event
 from typing import TYPE_CHECKING
 
 import pytest
+from packaging.version import Version
 
 import graphistry
 from graphistry.Plottable import Plottable
@@ -132,7 +133,7 @@ def test_parquet_plans_filter_and_bound_every_collection(
     adjacency = [line for line in selections if 'col("src")' in line and 'col("dst").is_not_null()' in line]
     assert adjacency
     for predicate in adjacency:
-        if pl.__version__ == "2.1.0" and frontier_size <= 16:
+        if Version(pl.__version__) >= Version("2.1.0") and frontier_size <= 16:
             assert "==" in predicate and "is_in" not in predicate
         else:
             assert "is_between" in predicate and "is_in" in predicate
@@ -462,6 +463,21 @@ def test_frontier_predicate_empty_null_and_extremes(dtype: str, values: list[int
     actual = sample.filter(expr)
     expected = sample.filter(hop_parquet._scan_membership("src", ids))
     assert actual["src"].to_list() == expected["src"].to_list()
+
+
+@pytest.mark.parametrize("version,uses_equality", [
+    ("1.43.2", False), ("2.0.0", False), ("2.1.0", True), ("2.1.1", True),
+])
+def test_frontier_predicate_polars_version_floor(
+    monkeypatch: pytest.MonkeyPatch, version: str, uses_equality: bool,
+) -> None:
+    monkeypatch.setattr(pl, "__version__", version)
+    ids = pl.Series("src", [1, 5], dtype=pl.Int64)
+    plan = pl.LazyFrame({"src": ids}).filter(hop_parquet._frontier_predicate("src", ids)).explain()
+    if uses_equality:
+        assert "==" in plan and "is_in" not in plan
+    else:
+        assert "is_in" in plan and "is_between" in plan
 
 
 @pytest.mark.parametrize("n_seeds", [2, 16, 17])
