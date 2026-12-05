@@ -20,6 +20,12 @@ def uses_cudf_nullable_integer_isin_workaround() -> bool:
     return cudf_version() >= (26, 10)
 
 
+@lru_cache(maxsize=1)
+def uses_cudf_unstable_duplicate_merge_order() -> bool:
+    """Whether duplicate-key merge results need a stable first-row input."""
+    return cudf_version() >= (26, 10)
+
+
 def uses_legacy_cudf_datetime_apis() -> bool:
     """Select pre-26 datetime search paths, measured on 25.02/25.10/25.12.
 
@@ -57,5 +63,9 @@ register_process_singleton(
 )
 register_process_singleton(
     uses_cudf_nullable_integer_isin_workaround,
+    "Installed cuDF version is fixed for this Python process and does not need clearing.",
+)
+register_process_singleton(
+    uses_cudf_unstable_duplicate_merge_order,
     "Installed cuDF version is fixed for this Python process and does not need clearing.",
 )

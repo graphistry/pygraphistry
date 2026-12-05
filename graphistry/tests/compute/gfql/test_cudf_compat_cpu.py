@@ -15,17 +15,19 @@ from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
 
 @pytest.mark.parametrize(
-    "version, legacy_datetime, legacy_nested, legacy_single_match",
+    "version, legacy_datetime, legacy_nested, legacy_single_match, unstable_duplicate_merge",
     [
-        ("25.02.00", True, True, True),
-        ("25.08.00", True, True, True),
-        ("25.10.00", True, False, False),
-        ("25.12.00", True, False, False),
-        ("26.02.00", False, False, False),
+        ("25.02.00", True, True, True, False),
+        ("25.08.00", True, True, True, False),
+        ("25.10.00", True, False, False, False),
+        ("25.12.00", True, False, False, False),
+        ("26.02.00", False, False, False, False),
+        ("26.10.00", False, False, False, True),
     ],
 )
 def test_cudf_compat_selects_capability_apis_from_cached_version(
-    monkeypatch, version, legacy_datetime, legacy_nested, legacy_single_match
+    monkeypatch, version, legacy_datetime, legacy_nested, legacy_single_match,
+    unstable_duplicate_merge,
 ):
     fake_cudf = ModuleType("cudf")
     fake_cudf.__version__ = version
@@ -36,6 +38,7 @@ def test_cudf_compat_selects_capability_apis_from_cached_version(
         assert cudf_compat.uses_legacy_cudf_datetime_apis() is legacy_datetime
         assert cudf_compat.uses_legacy_cudf_nested_literal_broadcast() is legacy_nested
         assert cudf_compat.uses_legacy_cudf_single_match_mask_selection() is legacy_single_match
+        assert cudf_compat.uses_cudf_unstable_duplicate_merge_order() is unstable_duplicate_merge
     finally:
         cudf_compat.cudf_version.cache_clear()
 

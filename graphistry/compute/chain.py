@@ -16,6 +16,7 @@ from .chain_specializations.hotpaths import _try_chain_fast_path
 from .chain_specializations.point_rows import _try_point_rows
 from .engine_coercion import ensure_local_engine_match
 from .endpoint_utils import endpoint_isin, endpoint_membership_domain
+from graphistry.compute.gfql.cudf_compat import uses_cudf_unstable_duplicate_merge_order
 from graphistry.compute.validate.validate_schema import validate_chain_schema, validate_graph_shape
 from graphistry.compute.gfql.strictness import StrictInput
 from graphistry.compute.gfql.same_path_types import (
@@ -534,6 +535,14 @@ def combine_steps(
     # out_df. Pre-shrink g_df to the ids actually present (unmatched rows are
     # dropped by how='left' regardless) so the join runs small-vs-small.
     g_df_join = _lean_prefilter_right(out_df, g_df, id, engine) if id in out_df.columns else g_df
+    if (
+        kind == 'nodes'
+        and engine == Engine.CUDF
+        and uses_cudf_unstable_duplicate_merge_order()
+        and not g_df_join[id].is_unique
+    ):
+        # cuDF 26.10 puts later duplicate RHS matches first in merge results.
+        g_df_join = g_df_join.drop_duplicates(subset=[id], keep='first')
     out_df = safe_merge(out_df, g_df_join, on=id, how='left', engine=engine)
 
     if logger.isEnabledFor(logging.DEBUG):
