@@ -20,7 +20,7 @@ class Tigeristry(object):
 
     def __log(self, v):
         if self.tiger_config['verbose']:
-            print(v)
+            print(v)  # noqa: T201
             
     # () -> 'http://site.com:9000'          
     def __base_url(self, mode = 'api'):
