@@ -47,6 +47,20 @@ def _filter_edges_by_endpoint(
     return edges_df[endpoint_isin(edges_df[edge_col], nodes_df[node_id], engine)]
 
 
+def _stable_node_rows_for_merge(
+    frame: DataFrameT, node_id: str, kind: str, engine: Engine
+) -> DataFrameT:
+    """Keep the first duplicate node row before cuDF 26.10 property merges."""
+    if (
+        kind == 'nodes'
+        and engine == Engine.CUDF
+        and uses_cudf_unstable_duplicate_merge_order()
+        and not frame[node_id].is_unique
+    ):
+        return frame.drop_duplicates(subset=[node_id], keep='first')
+    return frame
+
+
 from .chain_lean_combine import (
     _lean_combine_enabled, _is_unique_ids, _lean_engine_ok,
     _lean_intersect_full, _lean_prefilter_right,
@@ -471,6 +485,7 @@ def combine_steps(
         if op._name is not None and isinstance(op, op_type):
             logger.debug('tagging kind [%s] name %s', op_type, op._name)
             step_df = (g_step._nodes if kind == "nodes" else g_step._edges)[[id, op._name]]
+            step_df = _stable_node_rows_for_merge(step_df, id, kind, engine)
             out_df = safe_merge(out_df, step_df, on=id, how='left', engine=engine)
             x_name, y_name = f'{op._name}_x', f'{op._name}_y'
             if x_name in out_df.columns and y_name in out_df.columns:
@@ -535,14 +550,7 @@ def combine_steps(
     # out_df. Pre-shrink g_df to the ids actually present (unmatched rows are
     # dropped by how='left' regardless) so the join runs small-vs-small.
     g_df_join = _lean_prefilter_right(out_df, g_df, id, engine) if id in out_df.columns else g_df
-    if (
-        kind == 'nodes'
-        and engine == Engine.CUDF
-        and uses_cudf_unstable_duplicate_merge_order()
-        and not g_df_join[id].is_unique
-    ):
-        # cuDF 26.10 puts later duplicate RHS matches first in merge results.
-        g_df_join = g_df_join.drop_duplicates(subset=[id], keep='first')
+    g_df_join = _stable_node_rows_for_merge(g_df_join, id, kind, engine)
     out_df = safe_merge(out_df, g_df_join, on=id, how='left', engine=engine)
 
     if logger.isEnabledFor(logging.DEBUG):
