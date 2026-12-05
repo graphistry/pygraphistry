@@ -233,7 +233,7 @@ def flatten_spatial(df : pd.DataFrame, col) -> pd.DataFrame:
 
     out_df : pd.DataFrame = df.copy(deep=False)
 
-    t0 = with_vals[0]
+    t0 = with_vals.iloc[0]
     try:
         all_t0 = (with_vals.apply(lambda s: s.__class__) == t0.__class__).all()
     except:
