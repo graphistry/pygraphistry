@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
 
 import pytest
+from packaging.version import Version
 
 import graphistry
 from graphistry.Plottable import Plottable
@@ -77,27 +79,39 @@ def test_parquet_hop_matches_public_polars(
     assert isinstance(lazy_graph._nodes, pl.LazyFrame) and isinstance(lazy_graph._edges, pl.LazyFrame)
 
 
-@pytest.mark.parametrize("dtype,offset", [("Int32", -2), ("UInt32", 2**31), ("UInt64", 2**63)])
-def test_identity_types(tmp_path: Path, dtype: str, offset: int) -> None:
+@pytest.mark.parametrize("dtype,low,high", [
+    ("Int32", -(2**31), 2**31 - 1), ("Int64", -(2**63), 2**63 - 1),
+    ("UInt32", 0, 2**32 - 1), ("UInt64", 0, 2**64 - 1),
+])
+def test_identity_types(tmp_path: Path, dtype: str, low: int, high: int) -> None:
     from polars.testing import assert_frame_equal
 
     key_type = getattr(pl, dtype)
-    nodes = pl.DataFrame({"id": pl.Series([offset, offset + 1], dtype=key_type)})
+    nodes = pl.DataFrame({"id": pl.Series([high, 1, low], dtype=key_type)})
     edges = pl.DataFrame({
-        "src": pl.Series([offset], dtype=key_type),
-        "dst": pl.Series([offset + 1], dtype=key_type),
-        "eid": pl.Series([2**63], dtype=pl.UInt64),
+        "src": pl.Series([high, 1, low, None], dtype=key_type),
+        "dst": pl.Series([low, high, high, low], dtype=key_type),
+        "eid": pl.Series([2**64 - 1, 0, 2**63, 1], dtype=pl.UInt64),
     })
-    result = _scan_graph(tmp_path, nodes, edges).hop(nodes.head(1), limits=HopLimits())
-    assert_frame_equal(result._nodes.sort("id"), nodes)
-    assert_frame_equal(result._edges, edges)
+    starts = nodes[[2, 0]]
+    result = _scan_graph(tmp_path, nodes, edges).hop(starts, limits=HopLimits())
+    assert_frame_equal(result._nodes, nodes[[0, 2]])
+    assert_frame_equal(result._edges, edges[[0, 2]])
 
 
+@pytest.mark.parametrize("frontier_size", [1, 15, 16, 17])
 def test_parquet_plans_filter_and_bound_every_collection(
     tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
+    frontier_size: int,
 ) -> None:
     nodes, edges = frames
+    extra_nodes = pl.DataFrame({"id": range(100, 116)}, schema={"id": pl.Int64})
+    extra_edges = pl.DataFrame({"eid": range(16, 32), "src": extra_nodes["id"], "dst": [1] * 16})
+    nodes = pl.concat([nodes, extra_nodes], how="diagonal")
+    edges = pl.concat([edges, extra_edges], how="diagonal")
+    starts = pl.concat([nodes.select("id").head(1), extra_nodes.head(frontier_size - 1)])
     g = _scan_graph(tmp_path, nodes, edges)
+    limits = HopLimits(max_nodes=32, max_edges=32)
     original_collect = pl.LazyFrame.collect
     plans: list[str] = []
 
@@ -106,17 +120,81 @@ def test_parquet_plans_filter_and_bound_every_collection(
         plan = frame.explain()
         if "Parquet SCAN" in plan:
             plans.append(plan)
-            assert "SELECTION:" in plan and "SLICE" in plan
-            assert "is_between" in plan and "is_in" in plan
+            assert "SELECTION:" in plan
+            bound = re.search(r"SLICE\[offset: 0, len: (\d+)\]", frame.explain(optimized=False))
+            assert bound and int(bound[1]) <= max(limits.max_nodes, limits.max_edges) + 1
             assert kwargs["engine"] == "streaming"
         return original_collect(frame, *args, **kwargs)
 
     monkeypatch.setattr(pl.LazyFrame, "collect", collect)
-    result = g.hop(nodes.head(1), hops=2, limits=HopLimits())
-    assert result._edges.height == 5
-    assert sum("PROJECT 3/4 COLUMNS" in plan for plan in plans) == 2
-    assert sum("PROJECT 1/3 COLUMNS" in plan for plan in plans) == 3
-    assert sum("PROJECT */" in plan for plan in plans) == 2
+    result = g.hop(starts, hops=1, limits=limits)
+    assert result._edges["eid"].to_list() == [0, 1, 2, *range(16, 16 + frontier_size - 1)]
+    selections = [line for plan in plans for line in plan.splitlines() if "SELECTION:" in line]
+    adjacency = [line for line in selections if 'col("src")' in line and 'col("dst").is_not_null()' in line]
+    assert adjacency
+    for predicate in adjacency:
+        if Version(pl.__version__) >= Version("2.1.0") and frontier_size <= 16:
+            assert "==" in predicate and "is_in" not in predicate
+        else:
+            assert "is_between" in predicate and "is_in" in predicate
+
+
+@pytest.mark.parametrize("seeds", [[5, 0, 0, 99, None, 6], [99, None, 6]])
+def test_sparse_frontier_preserves_bound_columns_and_file_order(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], seeds: list[int | None],
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    nodes = nodes.rename({"id": "vertex"}).select("score", "vertex", "property").reverse()
+    edges = edges.rename({"src": "from", "dst": "to", "eid": "relationship"}).select(
+        "property", "to", "relationship", "from",
+    ).with_columns(pl.col("relationship").reverse())
+    node_path = tmp_path / "nodes.parquet"
+    nodes.write_parquet(node_path)
+    edge_paths = [tmp_path / "z.parquet", tmp_path / "a.parquet"]
+    edges.head(8).write_parquet(edge_paths[0], row_group_size=2)
+    edges.tail(8).write_parquet(edge_paths[1], row_group_size=2)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "vertex").edges(
+        pl.scan_parquet(edge_paths), "from", "to", "relationship",
+    )
+    result = graph.hop(pl.DataFrame({"vertex": seeds}, schema={"vertex": pl.Int64}), limits=HopLimits())
+    if 0 in seeds:
+        expected_nodes = nodes[[1, 3, 5, 6]].with_columns(pl.col("score").fill_nan(None))
+        expected_edges = edges[[0, 1, 2, 10]]
+    else:
+        expected_nodes, expected_edges = nodes.clear(), edges.clear()
+    assert_frame_equal(result._nodes, expected_nodes)
+    assert_frame_equal(result._edges, expected_edges)
+    assert (result._node, result._source, result._destination, result._edge) == (
+        "vertex", "from", "to", "relationship",
+    )
+
+
+@pytest.mark.parametrize("source,decoy,expected_error", [
+    pytest.param(r"^(?:\^.*|s)$", [0, 8, 8], pl.exceptions.ComputeError, id="ambiguous-regex"),
+    pytest.param("^unbound$", [0, 8, 8], pl.exceptions.ComputeError, id="unmatched-regex"),
+    pytest.param("*", [0, 8, 8], pl.exceptions.ComputeError, id="wildcard"),
+    pytest.param("^s$", [False, False, False], pl.exceptions.InvalidOperationError, id="different-dtype-regex"),
+])
+@pytest.mark.parametrize("frontier_size", [1, 2, 16, 17])
+def test_parquet_hop_rejects_source_selectors(
+    tmp_path: Path, source: str, decoy: list[int] | list[bool], expected_error: type[pl.exceptions.PolarsError],
+    frontier_size: int,
+) -> None:
+    seeds = [0, *range(100, 99 + frontier_size)]
+    nodes = pl.DataFrame({"id": [*seeds, 1, 2, 8]})
+    edges = pl.DataFrame({source: [8, 0, 8], "s": decoy, "dst": [2, 1, 1], "eid": [30, 20, 10]})
+    node_path = tmp_path / "nodes.parquet"
+    edge_path = tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path, row_group_size=1)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), source, "dst", "eid",
+    )
+
+    with pytest.raises(expected_error):
+        graph.hop(pl.DataFrame({"id": seeds}), limits=HopLimits())
 
 
 @pytest.mark.parametrize("case", [
@@ -127,7 +205,7 @@ def test_parquet_plans_filter_and_bound_every_collection(
     {"edge_match": {}}, {"source_node_match": {}}, {"destination_node_match": {}},
     {"source_node_query": "id == 0"}, {"destination_node_query": "id == 1"},
     {"edge_query": "eid == 0"}, {"target_wave_front": "placeholder"},
-    {"engine": "pandas"}, {"engine": "polars-gpu"}, {"hops": None}, {"hops": 0},
+    {"engine": "pandas"}, {"engine": "cudf"}, {"engine": "polars-gpu"}, {"hops": None}, {"hops": 0},
 ])
 def test_unsupported_opt_in_declines_before_collection(
     tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
@@ -370,3 +448,57 @@ def test_rehydration_rejects_a_missing_selected_identity(
     with pytest.raises(ValueError, match="stable, unique identities"):
         graph.hop(nodes.head(1), limits=HopLimits())
     assert isinstance(graph._nodes, pl.LazyFrame) and isinstance(graph._edges, pl.LazyFrame)
+
+
+@pytest.mark.parametrize("dtype,values", [
+    ("Int32", []), ("Int64", [None]), ("Int64", [-(2**63), None, 2**63 - 1]),
+    ("UInt32", [0, 0, 2**32 - 1]), ("UInt64", [0, 2**64 - 1]),
+])
+def test_frontier_predicate_empty_null_and_extremes(dtype: str, values: list[int | None]) -> None:
+    key_type = getattr(pl, dtype)
+    ids = pl.Series("id", values, dtype=key_type)
+    expr = hop_parquet._frontier_predicate("src", ids)
+    non_null = [v for v in values if v is not None]
+    sample = pl.DataFrame({"src": pl.Series("src", [0, *non_null, None], dtype=key_type)})
+    actual = sample.filter(expr)
+    expected = sample.filter(hop_parquet._scan_membership("src", ids))
+    assert actual["src"].to_list() == expected["src"].to_list()
+
+
+@pytest.mark.parametrize("version,uses_equality", [
+    ("1.43.2", False), ("2.0.0", False), ("2.1.0", True), ("2.1.1", True),
+])
+def test_frontier_predicate_polars_version_floor(
+    monkeypatch: pytest.MonkeyPatch, version: str, uses_equality: bool,
+) -> None:
+    monkeypatch.setattr(pl, "__version__", version)
+    ids = pl.Series("src", [1, 5], dtype=pl.Int64)
+    plan = pl.LazyFrame({"src": ids}).filter(hop_parquet._frontier_predicate("src", ids)).explain()
+    if uses_equality:
+        assert "==" in plan and "is_in" not in plan
+    else:
+        assert "is_in" in plan and "is_between" in plan
+
+
+@pytest.mark.parametrize("n_seeds", [2, 16, 17])
+def test_sparse_frontier_clustered_multi_row_group_parity(tmp_path: Path, n_seeds: int) -> None:
+    from polars.testing import assert_frame_equal
+
+    # 16 sorted clusters (1 row group per cluster of 10 nodes) with distant seeds across ends
+    n_nodes = 160
+    nodes = pl.DataFrame({"id": pl.Series(range(n_nodes), dtype=pl.Int64), "grp": [i // 10 for i in range(n_nodes)]})
+    edges = pl.DataFrame({
+        "eid": pl.Series(range(n_nodes), dtype=pl.Int64),
+        "src": pl.Series(range(n_nodes), dtype=pl.Int64),
+        "dst": pl.Series([(i // 10) * 10 + ((i + 1) % 10) for i in range(n_nodes)], dtype=pl.Int64),
+    })
+    node_path, edge_path = tmp_path / "nodes.parquet", tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path, row_group_size=10)
+    edges.write_parquet(edge_path, row_group_size=10)
+    seeds_list = [0, n_nodes - 1] if n_seeds == 2 else [0, *range(1, n_seeds - 1), n_nodes - 1]
+    starts = pl.DataFrame({"id": pl.Series(seeds_list, dtype=pl.Int64)})
+    lazy_g = _graph(pl.scan_parquet(node_path), pl.scan_parquet(edge_path))
+    actual = lazy_g.hop(starts, hops=1, limits=HopLimits())
+    expected = _graph(nodes, edges).hop(starts, hops=1, engine="polars")
+    assert_frame_equal(actual._nodes.sort("id"), expected._nodes.sort("id"))
+    assert_frame_equal(actual._edges.sort("eid"), expected._edges.sort("eid"))
