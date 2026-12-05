@@ -491,7 +491,7 @@ def collect_all(
     target = active_target()
     eng = _collect_engine(target, site, engine)
     if target == ExecutionTarget.GPU and eng is not None:
-        # Keep the active GPU engine on each frame; collect_all rejects it on cuDF-Polars.
+        # Keep the active GPU engine on each frame; collect_all rejects it on cuDF-Polars (#2523).
         return [collect(lf, site=site, engine=engine) for lf in lfs]
     try:
         if eng is not None:
