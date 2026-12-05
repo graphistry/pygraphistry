@@ -485,25 +485,25 @@ def collect_all(
     site: CpuCollectSite = CpuCollectSite.DEFAULT,
     engine: Optional[PolarsCollectEngine] = None,
 ) -> "List[pl.DataFrame]":
-    """Collect several LazyFrames in ONE pass on the active target: common subplans (e.g. the
-    edge table) materialize/transfer once — the whole point of going lazy on GPU. A CPU engine
-    site policy applies to CPU; explicit engine and streaming overrides are resolved centrally.
-    Falls back to per-frame collect if the installed polars lacks ``collect_all``."""
+    """Collect several LazyFrames in one CPU pass; GPU targets collect each frame separately
+    with the active GPU engine because cuDF-Polars ``collect_all`` does not accept that engine."""
     import polars as pl
     target = active_target()
     eng = _collect_engine(target, site, engine)
-    if hasattr(pl, "collect_all"):
-        try:
-            if eng is not None:
-                return pl.collect_all(lfs, engine=eng)
-            return pl.collect_all(lfs)
-        except TypeError:
-            # older signature without engine= — collect individually on target
-            pass
-        except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            raise
-        except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
-            if target == ExecutionTarget.GPU and eng is not None:
-                raise _gpu_raise(ex) from ex
-            raise
+    if target == ExecutionTarget.GPU and eng is not None:
+        # Keep GPU engine per frame; collect_all is rejected on cuDF-Polars (#2523). # guard-ok: issue-rationale -- owner request
+        return [collect(lf, site=site, engine=engine) for lf in lfs]
+    try:
+        if eng is not None:
+            return pl.collect_all(lfs, engine=eng)
+        return pl.collect_all(lfs)
+    except TypeError:
+        # older signature without engine= — collect individually on target
+        pass
+    except NotImplementedError:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        raise
+    except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+        if target == ExecutionTarget.GPU and eng is not None:
+            raise _gpu_raise(ex) from ex
+        raise
     return [collect(lf, site=site, engine=engine) for lf in lfs]
