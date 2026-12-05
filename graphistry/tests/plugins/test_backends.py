@@ -17,6 +17,7 @@ def test_available_backends_is_ordered_and_hides_details_by_default(monkeypatch)
         return SimpleNamespace(__version__="test-version")
 
     monkeypatch.setattr(backend_module, "import_module", fake_import)
+    monkeypatch.setattr(backend_module, "version", lambda _distribution: "test-version")
 
     records = graphistry.backends()
     assert [record["backend"] for record in records] == [
