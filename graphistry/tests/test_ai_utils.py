@@ -29,11 +29,11 @@ def _inputs():
 
 
 @pytest.mark.parametrize(
-    "inference",
-    [infer_graph, infer_self_graph],
+    "inference,extra_kwargs",
+    [(infer_graph, {"sample": 1}), (infer_self_graph, {})],
     ids=["infer-graph", "infer-self-graph"],
 )
-def test_verbose_inference_logs_format_without_errors(inference, caplog):
+def test_verbose_inference_logs_format_without_errors(inference, extra_kwargs, caplog):
     graph, features, batch = _inputs()
     logger = logging.getLogger("graphistry.ai_utils")
     handler = StrictFormattingHandler()
@@ -44,7 +44,7 @@ def test_verbose_inference_logs_format_without_errors(inference, caplog):
         with caplog.at_level(logging.DEBUG, logger="graphistry.ai_utils"):
             inference(
                 graph, None, features, None, batch,
-                eps=10.0, sample=1, n_neighbors=2, verbose=True,
+                eps=10.0, n_neighbors=2, verbose=True, **extra_kwargs,
             )
     finally:
         logger.removeHandler(handler)
