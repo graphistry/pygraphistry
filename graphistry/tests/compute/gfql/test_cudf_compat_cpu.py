@@ -15,34 +15,29 @@ from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
 
 @pytest.mark.parametrize(
-    "version, legacy_datetime, legacy_nested, legacy_single_match, unstable_duplicate_merge",
+    "version, legacy_datetime, legacy_nested, legacy_single_match",
     [
-        ("25.02.00", True, True, True, False),
-        ("25.08.00", True, True, True, False),
-        ("25.10.00", True, False, False, False),
-        ("25.12.00", True, False, False, False),
-        ("26.02.00", False, False, False, False),
-        ("26.10.00", False, False, False, True),
+        ("25.02.00", True, True, True),
+        ("25.08.00", True, True, True),
+        ("25.10.00", True, False, False),
+        ("25.12.00", True, False, False),
+        ("26.02.00", False, False, False),
     ],
 )
 def test_cudf_compat_selects_capability_apis_from_cached_version(
-    monkeypatch, version, legacy_datetime, legacy_nested, legacy_single_match,
-    unstable_duplicate_merge,
+    monkeypatch, version, legacy_datetime, legacy_nested, legacy_single_match
 ):
     fake_cudf = ModuleType("cudf")
     fake_cudf.__version__ = version
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     cudf_compat.cudf_version.cache_clear()
-    cudf_compat.uses_cudf_unstable_duplicate_merge_order.cache_clear()
     try:
         assert cudf_compat.cudf_version() == tuple(map(int, version.split(".")[:2]))
         assert cudf_compat.uses_legacy_cudf_datetime_apis() is legacy_datetime
         assert cudf_compat.uses_legacy_cudf_nested_literal_broadcast() is legacy_nested
         assert cudf_compat.uses_legacy_cudf_single_match_mask_selection() is legacy_single_match
-        assert cudf_compat.uses_cudf_unstable_duplicate_merge_order() is unstable_duplicate_merge
     finally:
         cudf_compat.cudf_version.cache_clear()
-        cudf_compat.uses_cudf_unstable_duplicate_merge_order.cache_clear()
 
 
 class _FakeAccessor:

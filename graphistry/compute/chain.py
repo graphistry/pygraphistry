@@ -16,7 +16,6 @@ from .chain_specializations.hotpaths import _try_chain_fast_path
 from .chain_specializations.point_rows import _try_point_rows
 from .engine_coercion import ensure_local_engine_match
 from .endpoint_utils import endpoint_isin, endpoint_membership_domain
-from graphistry.compute.gfql.cudf_compat import uses_cudf_unstable_duplicate_merge_order
 from graphistry.compute.validate.validate_schema import validate_chain_schema, validate_graph_shape
 from graphistry.compute.gfql.strictness import StrictInput
 from graphistry.compute.gfql.same_path_types import (
@@ -50,11 +49,10 @@ def _filter_edges_by_endpoint(
 def _stable_node_rows_for_merge(
     frame: DataFrameT, node_id: str, kind: str, engine: Engine
 ) -> DataFrameT:
-    """Keep the first duplicate node row before cuDF 26.10 property merges."""
+    """Keep the first duplicate node row before cuDF property merges."""
     if (
         kind == 'nodes'
         and engine == Engine.CUDF
-        and uses_cudf_unstable_duplicate_merge_order()
         and not frame[node_id].is_unique
     ):
         return frame.drop_duplicates(subset=[node_id], keep='first')

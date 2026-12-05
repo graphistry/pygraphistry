@@ -13,8 +13,14 @@ def _as_pandas(frame):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "cudf"])
-def test_general_chain_keeps_first_duplicate_node_property(engine):
-    nodes = pd.DataFrame({"id": [1, 2, 1], "value": [1, 2, 99]})
+@pytest.mark.parametrize("size", [3, 100])
+def test_general_chain_keeps_first_duplicate_node_property(engine, size):
+    if size == 3:
+        nodes = pd.DataFrame({"id": [1, 2, 1], "value": [1, 2, 99]})
+    else:
+        ids = list(range(size)) + [1]
+        values = list(range(size)) + [99]
+        nodes = pd.DataFrame({"id": ids, "value": values})
     edges = pd.DataFrame({"src": [1], "dst": [2]})
     if engine == "cudf":
         cudf = pytest.importorskip("cudf")
