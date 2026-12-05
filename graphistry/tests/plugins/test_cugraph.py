@@ -1,6 +1,8 @@
 from functools import lru_cache
 from collections import Counter
-import graphistry, logging, os, pandas as pd, pytest
+import logging, os, sys
+import numpy as np
+import graphistry, pandas as pd, pytest
 import pyarrow as pa
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
@@ -26,6 +28,12 @@ def _assert_arrow_safe_range_index(restored: pd.DataFrame) -> None:
 
 
 test_cugraph = "TEST_CUGRAPH" in os.environ and os.environ["TEST_CUGRAPH"] == "1"
+
+
+@pytest.fixture(autouse=True)
+def _preserve_numpy_module(monkeypatch):
+    """Keep pandas' NumPy sentinels stable while tests replace optional modules."""
+    monkeypatch.setitem(sys.modules, "numpy", np)
 
 
 @pytest.fixture(scope="module")
@@ -514,7 +522,6 @@ class Test_cugraph_compute(NoAuthTestCase):
 
     def test_pagerank_graph_kinds_preserve_weighted_and_unweighted_calls(self):
         import cudf
-        import numpy as np
 
         nodes = ["a", "b", "c"]
         edge_cases = [
@@ -592,7 +599,6 @@ class Test_cugraph_compute(NoAuthTestCase):
 
     def test_pagerank_isolated_and_dangling_nodes_are_finite(self):
         import cudf
-        import numpy as np
 
         edge_rows = [
             ("a", "b"), ("b", "a"), ("a", "dangling"),
@@ -733,7 +739,6 @@ class Test_cugraph_compute(NoAuthTestCase):
     @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_pagerank_preserves_isolated_nodes(self):
         import cudf
-        import numpy as np
         dask_cudf = pytest.importorskip("dask_cudf")
 
         edges = dask_cudf.from_cudf(
@@ -781,7 +786,6 @@ class Test_cugraph_compute(NoAuthTestCase):
     @pytest.mark.usefixtures("_dask_cugraph_client")
     def test_dask_cudf_weighted_pagerank_preserves_isolates_and_loop_parity(self):
         import cudf
-        import numpy as np
         dask_cudf = pytest.importorskip("dask_cudf")
 
         weighted_edges = pd.DataFrame({
