@@ -341,13 +341,13 @@ def infer_graph(
     if len(old_edges):
         old_edges = pd.concat(old_edges, axis=0).assign(_batch=0)
         all_nodes = pd.concat([old_edges[src], old_edges[dst], new_edges[src], new_edges[dst]]).drop_duplicates()
-        logger.debug('', len(all_nodes), "nodes in new graph") if verbose else None
+        logger.debug('%s nodes in new graph', len(all_nodes)) if verbose else None
 
     if sample:
         new_edges = pd.concat([new_edges, old_edges], axis=0).drop_duplicates()
-        logger.debug(' Sampled', len(old_edges.drop_duplicates()), 'previous old edges') if verbose else None
+        logger.debug(' Sampled %s previous old edges', len(old_edges.drop_duplicates())) if verbose else None
     new_edges = new_edges.drop_duplicates()
-    logger.debug('', len(new_edges), 'total edges after dropping duplicates') if verbose else None
+    logger.debug('%s total edges after dropping duplicates', len(new_edges)) if verbose else None
 
     if len(old_nodes):
         old_nodes = pd.DataFrame(old_nodes)
@@ -370,9 +370,9 @@ def infer_graph(
     new_features = pd.concat([X, FEATS.loc[old_nodes.index]], axis=0)
 
     new_nodes = pd.concat([df, old_nodes], axis=0)  # append minibatch at top
-    logger.debug(" ** Final graph has", len(new_nodes), "nodes") if verbose else None
-    logger.debug(" - Batch has", len(df), "nodes") if verbose else None
-    logger.debug(" - Brought in", len(old_nodes), "nodes") if verbose else None
+    logger.debug(" ** Final graph has %s nodes", len(new_nodes)) if verbose else None
+    logger.debug(" - Batch has %s nodes", len(df)) if verbose else None
+    logger.debug(" - Brought in %s nodes", len(old_nodes)) if verbose else None
 
     new_targets = pd.concat([y, Y.loc[old_nodes.index]]) if y is not None and not y.empty else Y
 
@@ -494,8 +494,8 @@ def infer_self_graph(res: Plottable,
     
     new_edges_df = pd.DataFrame(new_edges, columns=[src, dst, WEIGHT, BATCH])
     new_edges_df = new_edges_df.drop_duplicates()
-    logger.debug('', len(new_edges_df), 'total edges after dropping duplicates') if verbose else None
-    logger.debug(" ** Final graph has", len(df), "nodes") if verbose else None
+    logger.debug('%s total edges after dropping duplicates', len(new_edges_df)) if verbose else None
+    logger.debug(" ** Final graph has %s nodes", len(df)) if verbose else None
     # #########################################################
 
     if was_cudf:
