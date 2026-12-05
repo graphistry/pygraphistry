@@ -29,7 +29,7 @@ from graphistry.otel import otel_detail_enabled, otel_traced
 from graphistry.Plottable import Plottable
 
 from .dataframe_utils import column_frame, column_values
-from .endpoint_utils import drop_null_endpoint_edges
+from .endpoint_utils import drop_null_endpoint_edges, endpoint_isin, endpoint_membership_domain
 from .filter_by_dict import filter_by_dict
 from .gfql.cache_registry import register_process_singleton
 from .gfql.hop_limits import HopLimits
@@ -171,7 +171,7 @@ def _nodes_with_hop_label_column(nodes: DataFrameT, hop_label_col: str) -> DataF
 
 
 def _endpoint_ids_without_node_rows(
-    g: Plottable, engine_bound_concat: Callable[..., DataFrameT],
+    g: Plottable, engine_bound_concat: Callable[..., DataFrameT], engine: Engine,
 ) -> DataFrameT:
     """Endpoint ids the node table does not back."""
     concat = engine_bound_concat
@@ -183,7 +183,8 @@ def _endpoint_ids_without_node_rows(
         ignore_index=True,
         sort=False,
     ).drop_duplicates(subset=[g._node])
-    return endpoints[~endpoints[g._node].isin(g._nodes[g._node])]
+    node_ids = endpoint_membership_domain(g._nodes[g._node], engine)
+    return endpoints[~endpoints[g._node].isin(node_ids)]
 
 
 @otel_traced("gfql.hop", attrs_fn=_hop_otel_attrs)
@@ -340,6 +341,10 @@ def hop(self: Plottable,
         if engine_concrete == Engine.PANDAS and isinstance(left, pd.Index) and isinstance(right, pd.Index):
             return left.append(right)
         return concat([left, right], ignore_index=True)
+
+    def _endpoint_membership_domain(ids: SeriesT) -> SeriesT:
+        """Remove null identities from cuDF membership RHS on affected nullable dtypes."""
+        return endpoint_membership_domain(ids, engine_concrete)
     
     nodes = df_to_engine(nodes, engine_concrete) if nodes is not None else None
     target_wave_front = df_to_engine(target_wave_front, engine_concrete) if target_wave_front is not None else None
@@ -374,10 +379,22 @@ def hop(self: Plottable,
     source_col = g2._source
     destination_col = g2._destination
 
+    target_wave_front_ids = target_wave_front[node_col] if target_wave_front is not None else None
+    if engine_concrete == Engine.CUDF and target_wave_front is not None:
+        if target_wave_front_ids is not None:
+            clean_target_ids = _endpoint_membership_domain(target_wave_front_ids)
+            if len(clean_target_ids) < len(target_wave_front):
+                target_wave_front = target_wave_front.loc[target_wave_front[node_col].notna()]
+                target_wave_front_ids = clean_target_ids
+
     seeds_provided = nodes is not None
     starting_nodes = nodes if seeds_provided else g2._nodes
     if starting_nodes is None:
         raise ValueError('hop requires a node DataFrame; starting_nodes is None')
+    if engine_concrete == Engine.CUDF:
+        seed_domain = endpoint_membership_domain(starting_nodes[node_col], engine_concrete)
+        if len(seed_domain) < len(starting_nodes):
+            starting_nodes = starting_nodes.loc[starting_nodes[node_col].notna()]
 
     if g2._edge is None:
         pre_indexed_edges = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
@@ -440,8 +457,14 @@ def hop(self: Plottable,
         # Allow intermediate hops to traverse graph nodes while constraining final targets.
         base_target_nodes = concat([target_wave_front, g2._nodes], ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
 
+    # A null node ID never resolves an endpoint; remove it once from this query's shared domain.
+    base_target_ids = _endpoint_membership_domain(base_target_nodes[node_col])
+    if len(base_target_ids) < len(base_target_nodes):
+        base_target_nodes = base_target_nodes.loc[base_target_nodes[node_col].notna()]
+        base_target_ids = base_target_nodes[node_col]
+
     node_table_bound = self._nodes is not None
-    ids_an_endpoint_may_resolve_to = base_target_nodes[node_col]
+    ids_an_endpoint_may_resolve_to = base_target_ids
     closure_rides_traversal = (
         node_table_bound and seeds_provided and not to_fixed_point and resolved_max_hops == 1)
     if (
@@ -452,14 +475,15 @@ def hop(self: Plottable,
         ids_an_endpoint_may_resolve_to = ids_an_endpoint_may_resolve_to.dropna()
     if node_table_bound and not closure_rides_traversal:
         edges_indexed = edges_indexed[
-            edges_indexed[source_col].isin(ids_an_endpoint_may_resolve_to)
-            & edges_indexed[destination_col].isin(ids_an_endpoint_may_resolve_to)
+            endpoint_isin(edges_indexed[source_col], ids_an_endpoint_may_resolve_to, engine_concrete)
+            & endpoint_isin(edges_indexed[destination_col], ids_an_endpoint_may_resolve_to, engine_concrete)
         ]
 
     def _drop_unresolvable_endpoints(frame: DataFrameT, endpoint_col: str) -> DataFrameT:
         if not closure_rides_traversal:
             return frame
-        return frame[frame[endpoint_col].isin(ids_an_endpoint_may_resolve_to)]
+        return frame[endpoint_isin(
+            frame[endpoint_col], ids_an_endpoint_may_resolve_to, engine_concrete)]
 
     # Only caller seeds can name an id the node table lacks.
     traversal_seeds = (
@@ -481,17 +505,23 @@ def hop(self: Plottable,
         only_seeds_can_be_sources = (
             seeds_provided and not to_fixed_point and resolved_max_hops == 1)
         if only_seeds_can_be_sources:
-            source_base_nodes = g2._nodes[g2._nodes[node_col].isin(starting_nodes[node_col])]
+            source_seed_ids = traversal_seeds[node_col]
+            source_base_nodes = g2._nodes[endpoint_isin(
+                g2._nodes[node_col], source_seed_ids, engine_concrete)]
         allowed_source_ids = _build_allowed_ids(source_base_nodes, source_node_match, source_node_query)
 
     allowed_dest_ids = _build_allowed_ids(base_target_nodes, destination_node_match, destination_node_query)
-    allowed_source_series = allowed_source_ids[node_col] if allowed_source_ids is not None else None
-    allowed_dest_series = allowed_dest_ids[node_col] if allowed_dest_ids is not None else None
+    allowed_source_series = _endpoint_membership_domain(allowed_source_ids[node_col]) if allowed_source_ids is not None else None
+    allowed_dest_series = (
+        _endpoint_membership_domain(allowed_dest_ids[node_col])
+        if allowed_dest_ids is not None else None
+    )
     allowed_target_intermediate = None
     allowed_target_final = None
     if target_wave_front is not None:
         allowed_target_intermediate = base_target_nodes[node_col]
-        allowed_target_final = target_wave_front[[node_col]].drop_duplicates()[node_col]
+        if target_wave_front_ids is not None:
+            allowed_target_final = target_wave_front_ids.drop_duplicates()
 
     node_hop_records = None
     edge_hop_records = None
@@ -546,11 +576,14 @@ def hop(self: Plottable,
     if include_zero_hop_seed and not to_fixed_point and resolved_min_hops == 0 and resolved_max_hops == 0:
         zero_hop_nodes = starting_nodes[[node_col]].drop_duplicates()
         if allowed_source_series is not None:
-            zero_hop_nodes = zero_hop_nodes[zero_hop_nodes[node_col].isin(allowed_source_series)]
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_source_series, engine_concrete)]
         if allowed_dest_series is not None:
-            zero_hop_nodes = zero_hop_nodes[zero_hop_nodes[node_col].isin(allowed_dest_series)]
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_dest_series, engine_concrete)]
         if allowed_target_final is not None:
-            zero_hop_nodes = zero_hop_nodes[zero_hop_nodes[node_col].isin(allowed_target_final)]
+            zero_hop_nodes = zero_hop_nodes[endpoint_isin(
+                zero_hop_nodes[node_col], allowed_target_final, engine_concrete)]
         matches_nodes = zero_hop_nodes
         matches_edges = edges_indexed[[EDGE_ID]][:0]
         if track_node_hops and node_hop_col is not None:
@@ -564,12 +597,13 @@ def hop(self: Plottable,
             matches_nodes = starting_nodes[[node_col]][:0]
             matches_edges = edges_indexed[[EDGE_ID]][:0]
         else:
-            incident_mask = edges_indexed[source_col].isin(seed_ids) | edges_indexed[destination_col].isin(seed_ids)
+            incident_mask = endpoint_isin(edges_indexed[source_col], seed_ids, engine_concrete) | endpoint_isin(
+                edges_indexed[destination_col], seed_ids, engine_concrete)
             incident_edges = _drop_unresolvable_endpoints(
                 _drop_unresolvable_endpoints(edges_indexed[incident_mask], source_col),
                 destination_col)
-            src_hits = incident_edges[incident_edges[source_col].isin(seed_ids)]
-            dst_hits = incident_edges[incident_edges[destination_col].isin(seed_ids)]
+            src_hits = incident_edges[endpoint_isin(incident_edges[source_col], seed_ids, engine_concrete)]
+            dst_hits = incident_edges[endpoint_isin(incident_edges[destination_col], seed_ids, engine_concrete)]
 
             node_frames: List[DataFrameT] = [
                 src_hits[[destination_col]].rename(columns={destination_col: node_col}),
@@ -618,7 +652,7 @@ def hop(self: Plottable,
             current_hop += 1
 
             hop_edges = _drop_unresolvable_endpoints(
-                pairs[pairs[FROM_COL].isin(frontier_ids)], TO_COL)
+                pairs[endpoint_isin(pairs[FROM_COL], frontier_ids, engine_concrete)], TO_COL)
             cand_nodes = _domain_unique(hop_edges[TO_COL])
             seed_ids_domain = None
             if visited_node_ids is None and not return_as_wave_front:
@@ -667,26 +701,28 @@ def hop(self: Plottable,
         if allowed_source_series is None:
             wave_front_iter = wave_front_base
         else:
-            wave_front_iter = wave_front_base[wave_front_base[node_col].isin(allowed_source_series)]
+            wave_front_iter = wave_front_base[endpoint_isin(
+                wave_front_base[node_col], allowed_source_series, engine_concrete)]
         first_iter = False
 
         # isin() dedups internally; wavefront_ids feeds only isin -> skip the
         # explicit .unique() dedup pass (a kernel launch on GPU). Byte-identical.
         wavefront_ids = wave_front_iter[node_col]
         hop_edges = _drop_unresolvable_endpoints(
-            pairs[pairs[FROM_COL].isin(wavefront_ids)], TO_COL)
+            pairs[endpoint_isin(pairs[FROM_COL], wavefront_ids, engine_concrete)], TO_COL)
 
         if allowed_target_intermediate is not None:
             has_more_hops_planned = to_fixed_point or resolved_max_hops is None or current_hop < resolved_max_hops
             target_ids = allowed_target_intermediate if has_more_hops_planned else allowed_target_final
             if target_ids is not None:
-                hop_edges = hop_edges[hop_edges[TO_COL].isin(target_ids)]
+                hop_edges = hop_edges[endpoint_isin(hop_edges[TO_COL], target_ids, engine_concrete)]
 
         new_node_ids = hop_edges[[TO_COL]].rename(columns={TO_COL: node_col}).drop_duplicates()
 
         if allowed_dest_series is not None:
-            new_node_ids = new_node_ids[new_node_ids[node_col].isin(allowed_dest_series)]
-            hop_edges = hop_edges[hop_edges[TO_COL].isin(allowed_dest_series)]
+            new_node_ids = new_node_ids[endpoint_isin(
+                new_node_ids[node_col], allowed_dest_series, engine_concrete)]
+            hop_edges = hop_edges[endpoint_isin(hop_edges[TO_COL], allowed_dest_series, engine_concrete)]
 
         matches_edges = concat(
             [matches_edges, hop_edges[[EDGE_ID]]],
@@ -738,7 +774,7 @@ def hop(self: Plottable,
                 if _domain_is_empty(seen_node_ids):
                     new_node_labels = new_node_ids
                 else:
-                    new_mask = ~new_node_ids[node_col].isin(seen_node_ids)
+                    new_mask = ~endpoint_isin(new_node_ids[node_col], seen_node_ids, engine_concrete)
                     new_node_labels = new_node_ids[new_mask]
                 if len(new_node_labels) > 0:
                     node_hop_records = concat(
@@ -844,16 +880,20 @@ def hop(self: Plottable,
                 level_is_goal = hop_level >= resolved_min_hops  # fixes #1944
                 new_node_hops = None
                 if direction == 'forward':
-                    reaching_edges = hop_edges if level_is_goal else hop_edges[hop_edges[g2._destination].isin(current_targets)]
+                    reaching_edges = hop_edges if level_is_goal else hop_edges[endpoint_isin(
+                        hop_edges[g2._destination], current_targets, engine_concrete)]
                     new_source_series = reaching_edges[g2._source]
                     new_node_hops = reaching_edges[[g2._source]].rename(columns={g2._source: node_col})
                 elif direction == 'reverse':
-                    reaching_edges = hop_edges if level_is_goal else hop_edges[hop_edges[g2._source].isin(current_targets)]
+                    reaching_edges = hop_edges if level_is_goal else hop_edges[endpoint_isin(
+                        hop_edges[g2._source], current_targets, engine_concrete)]
                     new_source_series = reaching_edges[g2._destination]
                     new_node_hops = reaching_edges[[g2._destination]].rename(columns={g2._destination: node_col})
                 else:
-                    reaching_fwd = hop_edges if level_is_goal else hop_edges[hop_edges[g2._destination].isin(current_targets)]
-                    reaching_rev = hop_edges if level_is_goal else hop_edges[hop_edges[g2._source].isin(current_targets)]
+                    reaching_fwd = hop_edges if level_is_goal else hop_edges[endpoint_isin(
+                        hop_edges[g2._destination], current_targets, engine_concrete)]
+                    reaching_rev = hop_edges if level_is_goal else hop_edges[endpoint_isin(
+                        hop_edges[g2._source], current_targets, engine_concrete)]
                     reaching_edges = concat([reaching_fwd, reaching_rev], ignore_index=True, sort=False).drop_duplicates(subset=[EDGE_ID])
                     new_source_series = concat([
                         reaching_fwd[g2._source],
@@ -899,7 +939,8 @@ def hop(self: Plottable,
                     .min()
                 )
             else:
-                node_hop_records = node_hop_records[node_hop_records[node_col].isin(valid_node_series)]
+                node_hop_records = node_hop_records[endpoint_isin(
+                    node_hop_records[node_col], valid_node_series, engine_concrete)]
             min_hop_prune_applied = True
             if (
                 not label_seeds
@@ -915,20 +956,24 @@ def hop(self: Plottable,
                 if direction == 'forward':
                     retained_seed_hops = (
                         retained_edges_with_endpoints[
-                            retained_edges_with_endpoints[g2._destination].isin(seed_ids_for_labels)
+                            endpoint_isin(
+                                retained_edges_with_endpoints[g2._destination],
+                                seed_ids_for_labels, engine_concrete)
                         ][[g2._destination, edge_hop_col]]
                         .rename(columns={g2._destination: node_col, edge_hop_col: node_hop_col})
                     )
                 else:
                     retained_seed_hops = (
                         retained_edges_with_endpoints[
-                            retained_edges_with_endpoints[g2._source].isin(seed_ids_for_labels)
+                            endpoint_isin(
+                                retained_edges_with_endpoints[g2._source],
+                                seed_ids_for_labels, engine_concrete)
                         ][[g2._source, edge_hop_col]]
                         .rename(columns={g2._source: node_col, edge_hop_col: node_hop_col})
                     )
                 if len(retained_seed_hops) > 0:
                     nonzero_seed_mask = (
-                        node_hop_records[node_col].isin(seed_ids_for_labels)
+                        endpoint_isin(node_hop_records[node_col], seed_ids_for_labels, engine_concrete)
                         & (node_hop_records[node_hop_col] == 0)
                     )
                     node_hop_records = concat(
@@ -938,7 +983,8 @@ def hop(self: Plottable,
                     ).groupby(node_col, as_index=False)[node_hop_col].min()
             matches_edges = matches_edges[matches_edges[EDGE_ID].isin(valid_edge_series)]
             if matches_nodes is not None:
-                matches_nodes = matches_nodes[matches_nodes[node_col].isin(valid_node_series)]
+                matches_nodes = matches_nodes[endpoint_isin(
+                    matches_nodes[node_col], valid_node_series, engine_concrete)]
 
     if track_edge_hops and edge_hop_col is not None:
         edge_labels_source = edge_hop_records
@@ -1076,12 +1122,13 @@ def hop(self: Plottable,
     g_out = g_out.nodes(final_nodes)
 
     if g_out._edges is not None and len(g_out._edges) > 0 and g_out._nodes is not None:
-        unbacked_endpoints = _endpoint_ids_without_node_rows(g_out, concat)
+        unbacked_endpoints = _endpoint_ids_without_node_rows(g_out, concat, engine_concrete)
         # Unlabeled min_hops>1 excludes pruned seed rows; labeled hops keep the NULL-labeled stub the chain wavefront contract expects
         if min_hop_prune_applied and label_node_hops is None and not label_seeds \
                 and seeds_provided and node_col in starting_nodes.columns:  # 1918 F2 seed residue
             unbacked_endpoints = unbacked_endpoints[
-                ~unbacked_endpoints[g_out._node].isin(starting_nodes[node_col])]
+                ~endpoint_isin(
+                    unbacked_endpoints[g_out._node], starting_nodes[node_col], engine_concrete)]
         nodes_out = g_out._nodes
         if track_node_hops and node_hop_records is not None and node_hop_col is not None:
             nodes_out = _nodes_with_hop_label_column(nodes_out, node_hop_col)
@@ -1116,7 +1163,8 @@ def hop(self: Plottable,
             seeds_mask = None
             if seeds_provided and not label_seeds and starting_nodes is not None and node_col in starting_nodes.columns:
                 seed_ids_df = cast(DataFrameT, column_frame(starting_nodes, node_col).drop_duplicates())
-                seeds_mask = g_out._nodes[node_col].isin(column_values(seed_ids_df, node_col))
+                seeds_mask = endpoint_isin(
+                    g_out._nodes[node_col], column_values(seed_ids_df, node_col), engine_concrete)
             missing_mask = g_out._nodes[node_hop_col].isna()
             if seeds_mask is not None:
                 missing_mask = missing_mask & ~seeds_mask
@@ -1171,7 +1219,8 @@ def hop(self: Plottable,
             assert node_hop_col is not None and g_out._nodes is not None
             g_out._nodes = _nodes_with_hop_label_column(g_out._nodes, node_hop_col)
 
-        seed_mask_all = g_out._nodes[node_col].isin(starting_nodes[node_col])
+        seed_mask_all = endpoint_isin(
+            g_out._nodes[node_col], starting_nodes[node_col], engine_concrete)
         if direction == 'undirected':
             _ensure_node_hop_col()
             g_out._nodes.loc[seed_mask_all, node_hop_col] = s_na(engine_concrete)
@@ -1181,7 +1230,7 @@ def hop(self: Plottable,
             unreached_mask = ~seed_ids_series.isin(seen_nodes_series)
             unreached_seed_ids = seed_ids_series[unreached_mask]
             if len(unreached_seed_ids) > 0:
-                mask = g_out._nodes[node_col].isin(unreached_seed_ids)
+                mask = endpoint_isin(g_out._nodes[node_col], unreached_seed_ids, engine_concrete)
                 _ensure_node_hop_col()
                 g_out._nodes.loc[mask, node_hop_col] = s_na(engine_concrete)
             if (
@@ -1191,13 +1240,14 @@ def hop(self: Plottable,
                 and edge_hop_col in g_out._edges.columns
             ):
                 endpoint_col = g_out._destination if direction == 'forward' else g_out._source
-                seed_endpoint_hops = g_out._edges[
-                    g_out._edges[endpoint_col].isin(seed_ids_series)
-                ][[endpoint_col, edge_hop_col]].rename(columns={endpoint_col: node_col})
+                seed_endpoint_hops = g_out._edges[endpoint_isin(
+                    g_out._edges[endpoint_col], seed_ids_series, engine_concrete
+                )][[endpoint_col, edge_hop_col]].rename(columns={endpoint_col: node_col})
                 if len(seed_endpoint_hops) > 0:
                     # Non-empty edges here, so the backfill above already added node_hop_col.
                     seed_endpoint_hop_map = seed_endpoint_hops.groupby(node_col)[edge_hop_col].min()
-                    seed_reached_mask = g_out._nodes[node_col].isin(seed_ids_series)
+                    seed_reached_mask = endpoint_isin(
+                        g_out._nodes[node_col], seed_ids_series, engine_concrete)
                     seed_node_ids = g_out._nodes[node_col]
                     seed_node_hops = g_out._nodes[node_hop_col]
                     reached_seed_hops = safe_map_series(
@@ -1229,10 +1279,12 @@ def hop(self: Plottable,
                     ignore_index=True,
                     sort=False,
                 ).drop_duplicates(subset=[node_col])
-                mask = mask | g_out._nodes[node_col].isin(endpoint_ids[node_col])
+                mask = mask | endpoint_isin(
+                    g_out._nodes[node_col], endpoint_ids[node_col], engine_concrete)
             if label_seeds and seeds_provided and starting_nodes is not None and node_col in starting_nodes.columns:
                 label_seed_ids_df = cast(DataFrameT, column_frame(starting_nodes, node_col).drop_duplicates())
-                mask = mask | g_out._nodes[node_col].isin(column_values(label_seed_ids_df, node_col))
+                mask = mask | endpoint_isin(
+                    g_out._nodes[node_col], column_values(label_seed_ids_df, node_col), engine_concrete)
             g_out = g_out.nodes(g_out._nodes[mask].drop_duplicates(subset=[node_col]))
         except Exception:
             pass
@@ -1259,17 +1311,23 @@ def hop(self: Plottable,
             if matches_nodes is None or len(matches_nodes) == 0:
                 keep_seeds = keep_seeds.iloc[:0]
             else:
-                keep_seeds = keep_seeds[keep_seeds[node_col].isin(column_values(matches_nodes, node_col))]
-            seed_mask = g_out._nodes[node_col].isin(column_values(wavefront_seed_ids_df, node_col))
-            keep_mask = g_out._nodes[node_col].isin(column_values(keep_seeds, node_col))
+                keep_seeds = keep_seeds[endpoint_isin(
+                    keep_seeds[node_col], column_values(matches_nodes, node_col), engine_concrete)]
+            seed_mask = endpoint_isin(
+                g_out._nodes[node_col], column_values(wavefront_seed_ids_df, node_col), engine_concrete)
+            keep_mask = endpoint_isin(
+                g_out._nodes[node_col], column_values(keep_seeds, node_col), engine_concrete)
             filtered_nodes = g_out._nodes[~seed_mask | keep_mask]
         else:
             seeds_not_reached_df = wavefront_seed_ids_df
             if matches_nodes is not None and node_col in matches_nodes.columns:
                 seeds_not_reached_df = wavefront_seed_ids_df[
-                    ~column_values(wavefront_seed_ids_df, node_col).isin(column_values(matches_nodes, node_col))
+                    ~endpoint_isin(
+                        column_values(wavefront_seed_ids_df, node_col),
+                        column_values(matches_nodes, node_col), engine_concrete)
                 ]
-            filtered_nodes = g_out._nodes[~g_out._nodes[node_col].isin(column_values(seeds_not_reached_df, node_col))]
+            filtered_nodes = g_out._nodes[~endpoint_isin(
+                g_out._nodes[node_col], column_values(seeds_not_reached_df, node_col), engine_concrete)]
         g_out = g_out.nodes(filtered_nodes)
 
     # Internal tracking columns must never reach user output; backfills above re-add them after the mid-function drops

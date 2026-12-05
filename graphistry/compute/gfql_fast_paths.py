@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import ColStatsFact, DegreeFact, NodeIdIndex, PartitionValue
     from graphistry.compute.typing import ArrayLike, ArrayNamespace
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, resolve_engine
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, serialize_binding_ops
 from .chain import Chain, chain as chain_impl
@@ -580,7 +581,7 @@ def _two_hop_equal_domain_degree_counts(
         ])
         counts = (in_counts, out_counts, int(loops.item() or 0))  # polars frames; DataFrameT pins pandas
     else:
-        domain_ids = domain_nodes[node_col].drop_duplicates()
+        domain_ids = endpoint_membership_domain(domain_nodes[node_col].drop_duplicates(), engine)
         filtered_edges = edge_domain[edge_domain[src_col].isin(domain_ids) & edge_domain[dst_col].isin(domain_ids)]
         counts = (
             filtered_edges.groupby(dst_col, sort=False).size().reset_index(name=_TWO_HOP_IN_COUNT_COL),
@@ -1331,9 +1332,9 @@ def _connected_join_two_star_fast_grouped_count(
     first_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], first_edge.edge_match), engine=engine, cache_store=cache_store)
     second_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], second_edge.edge_match), engine=engine, cache_store=cache_store)
 
-    shared_ids = shared_nodes[node_col].drop_duplicates()
-    first_leaf_ids = first_leaf_nodes[node_col].drop_duplicates()
-    second_leaf_ids = second_leaf_nodes[node_col].drop_duplicates()
+    shared_ids = endpoint_membership_domain(shared_nodes[node_col].drop_duplicates(), engine)
+    first_leaf_ids = endpoint_membership_domain(first_leaf_nodes[node_col].drop_duplicates(), engine)
+    second_leaf_ids = endpoint_membership_domain(second_leaf_nodes[node_col].drop_duplicates(), engine)
     for _, prop in group_prop_refs:
         if prop not in second_leaf_nodes.columns:
             return None
@@ -1507,9 +1508,9 @@ def _connected_join_two_star_fast_rows(
     first_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], first_edge.edge_match), engine=engine, cache_store=cache_store)
     second_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], second_edge.edge_match), engine=engine, cache_store=cache_store)
 
-    shared_ids = shared_nodes[node_col].drop_duplicates()
-    first_leaf_ids = first_leaf_nodes[node_col].drop_duplicates()
-    second_leaf_ids = second_leaf_nodes[node_col].drop_duplicates()
+    shared_ids = endpoint_membership_domain(shared_nodes[node_col].drop_duplicates(), engine)
+    first_leaf_ids = endpoint_membership_domain(first_leaf_nodes[node_col].drop_duplicates(), engine)
+    second_leaf_ids = endpoint_membership_domain(second_leaf_nodes[node_col].drop_duplicates(), engine)
     second_props = [col for col in second_props_needed if col in second_leaf_nodes.columns]
 
     left_edges = first_edges[first_edges[src_col].isin(shared_ids) & first_edges[dst_col].isin(first_leaf_ids)]
@@ -1569,12 +1570,14 @@ def _self_loops_in_domains_indexable(
     *,
     node_col: str,
     src_col: str,
+    engine: Engine,
 ) -> int:
     """cudf arm of ``_self_loops_in_domains`` -- device-side hashing, no host round-trip."""
     for domain in domains:
         if len(loops) == 0:
             return 0
-        loops = loops[loops[src_col].isin(domain[node_col])]
+        ids = endpoint_membership_domain(domain[node_col], engine)
+        loops = loops[loops[src_col].isin(ids)]
     return int(len(loops))
 
 
@@ -1628,7 +1631,7 @@ def _self_loops_in_domains(
         return _self_loops_in_domains_pandas(
             loops, domains, node_col=node_col, src_col=src_col)
     return _self_loops_in_domains_indexable(
-        loops, domains, node_col=node_col, src_col=src_col)
+        loops, domains, node_col=node_col, src_col=src_col, engine=engine)
 
 
 def _self_loops_in_all_domains(
@@ -2253,7 +2256,7 @@ def _has_edge_destination_disambiguated_nodes(
         return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))
     if not bool(nodes[node_col].duplicated(keep=False).any()):
         return None
-    start_ids = start_nodes[node_col].drop_duplicates()
+    start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), engine)
     if engine is Engine.CUDF:
         from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_single_match_mask_selection
         if uses_legacy_cudf_single_match_mask_selection():
@@ -2262,7 +2265,7 @@ def _has_edge_destination_disambiguated_nodes(
             cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
     else:
         cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
-    cand = nodes[nodes[node_col].isin(cand_ids)]
+    cand = nodes[endpoint_isin(nodes[node_col], cand_ids, engine)]
     if not bool(cand[node_col].duplicated(keep=False).any()):
         return None
     return nodes[nodes[label_col].fillna(False).astype(bool)]
@@ -2560,8 +2563,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             out_nodes = out_nodes.head(limit_value)
         out_df = cast(DataFrameT, out_nodes)
     else:
-        start_ids = start_nodes[node_col].drop_duplicates()
-        end_ids = end_nodes[node_col].drop_duplicates()
+        start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), requested_engine)
+        end_ids = endpoint_membership_domain(end_nodes[node_col].drop_duplicates(), requested_engine)
         work = edges[edges[src_col].isin(start_ids) & edges[dst_col].isin(end_ids)][[src_col, dst_col]]
 
         def join_props_df(work_df: DataFrameT, alias: str, node_df: DataFrameT, edge_col: str) -> Optional[DataFrameT]:
@@ -3297,9 +3300,9 @@ def _execute_two_hop_count_fast_path(
                 engine=requested_engine,
             )
         else:
-            start_ids = start_nodes[node_col].drop_duplicates()
-            middle_ids = middle_nodes[node_col].drop_duplicates()
-            end_ids = end_nodes[node_col].drop_duplicates()
+            start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), requested_engine)
+            middle_ids = endpoint_membership_domain(middle_nodes[node_col].drop_duplicates(), requested_engine)
+            end_ids = endpoint_membership_domain(end_nodes[node_col].drop_duplicates(), requested_engine)
             in_edges = first_edges[first_edges[src_col].isin(start_ids) & first_edges[dst_col].isin(middle_ids)]
             out_edges = second_edges[second_edges[src_col].isin(middle_ids) & second_edges[dst_col].isin(end_ids)]
             in_counts = in_edges.groupby(dst_col, sort=False).size().reset_index(name=_TWO_HOP_IN_COUNT_COL)
