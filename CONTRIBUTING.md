@@ -63,7 +63,7 @@ Workflows on a pull request from a fork wait for a maintainer to approve them, s
 
 ### What gets reviewed
 
-Opening a pull request does not by itself earn a review; a complete template does. Maintainers may close, without a line-by-line review, a pull request that duplicates an issue someone else claimed, goes beyond its issue, shows no validation output, or changes dependencies, CI, scripts or agent instruction files without a stated reason.
+Opening a pull request does not by itself earn a review; a complete template does. Maintainers may close, without a line-by-line review, a pull request that duplicates active work without explaining why (e.g., stalled/incomplete pickup or alternate approach), goes beyond its issue, shows no validation output, or changes dependencies, CI, scripts or agent instruction files without a stated reason.
 
 ### AI-assisted pull requests
 

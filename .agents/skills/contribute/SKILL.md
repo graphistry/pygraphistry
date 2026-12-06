@@ -1,6 +1,6 @@
 ---
 name: contribute
-description: For coding agents. First contribution to pygraphistry on behalf of a person. Claim an issue, branch from develop, run the checks (cheapest first), test on every engine the change affects, open the pull request as a draft with the template filled in. Use when asked to work on an issue or open a pull request in this repository.
+description: For coding agents. First contribution to pygraphistry on behalf of a person. Check for existing issues/PRs and coordinate on the issue, branch from develop, run the checks (cheapest first), test on every engine the change affects, open the pull request as a draft with the template filled in. Use when asked to work on an issue or open a pull request in this repository.
 ---
 
 # Contribute to pygraphistry
