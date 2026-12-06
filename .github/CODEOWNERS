@@ -11,6 +11,7 @@
 /versioneer.py @lmeyerov
 /pipupload.sh @lmeyerov
 /.readthedocs.yml @lmeyerov
+/.uv-version @lmeyerov
 /docker/ @lmeyerov
 /docs/docker/ @lmeyerov
 /docs/requirements-system.txt @lmeyerov

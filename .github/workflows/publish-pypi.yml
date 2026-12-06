@@ -89,10 +89,10 @@ jobs:
           echo "Using synthetic TestPyPI version: ${synthetic_version}"
           git describe --tags --dirty --always --long
 
-      - name: Install uv (pinned)
+      - name: Install uv (pinned via .uv-version)
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check --no-deps "uv==0.11.3"
+          python -m pip install --disable-pip-version-check --no-deps "uv==$(tr -d '[:space:]' < .uv-version)"
 
       - name: Install pypa/build
         run: >-
