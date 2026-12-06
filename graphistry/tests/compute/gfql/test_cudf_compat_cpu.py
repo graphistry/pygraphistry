@@ -101,10 +101,10 @@ def test_datetime_index_selects_legacy_zone_normalization(monkeypatch, legacy):
     index = datetime_search_index.DatetimeSearchIndex(series, "UTC")
 
     assert index.day.tolist() == [1, 31]
-    assert series.calls == ([
-        ("tz_convert", "UTC"),
-        ("tz_localize", None),
-    ] if legacy else [])
+    expected_calls = [("tz_convert", "UTC")]
+    if legacy:
+        expected_calls.append(("tz_localize", None))
+    assert series.calls == expected_calls
 
 
 def test_datetime_index_keeps_naive_cudf_dtype_on_legacy_path(monkeypatch):
