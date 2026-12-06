@@ -60,7 +60,6 @@ PRINT_BASELINE: Dict[str, int] = {
     "graphistry/ai_utils.py": 2,
     "graphistry/arrow_uploader.py": 4,
     "graphistry/compute/cluster.py": 2,
-    "graphistry/feature_utils.py": 2,
     "graphistry/features.py": 3,
     "graphistry/hyper_dask.py": 3,
     "graphistry/layout/circle.py": 1,
