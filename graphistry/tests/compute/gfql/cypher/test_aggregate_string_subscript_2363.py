@@ -6,6 +6,7 @@ import pytest
 
 import graphistry
 from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError
+from graphistry.tests.compute.gfql.cypher._null_assertions import assert_null_aware_equal
 
 
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
@@ -45,6 +46,8 @@ def _run(engine, query):
     if hasattr(out, "to_pandas"):
         out = out.to_pandas()
     return [{key: (list(value) if hasattr(value, "tolist") and not isinstance(value, (int, float, str)) else value) for key, value in row.items()} for row in out.to_dict("records")]
+
+
 
 
 def _rows(engine, query):
@@ -127,7 +130,7 @@ def test_a_subscript_of_a_non_entity_value_keeps_its_outcome(engine, query, kind
         with pytest.raises(GFQLCallExecutionError):
             _run(engine, query)
     else:
-        assert _run(engine, query) == expected
+        assert_null_aware_equal(_run(engine, query), expected)
 
 
 # Where develop's pandas and cuDF disagree about an aggregate over a non-entity value, each keeps its own answer.

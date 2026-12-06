@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.tests.compute.gfql.cypher._null_assertions import assert_null_aware_equal
 
 
 def _engine_frame(engine):
@@ -23,6 +24,8 @@ def _rows(frame):
     if hasattr(frame, "to_pandas"):
         frame = frame.to_pandas()
     return frame.to_dict("records")
+
+
 
 
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
@@ -53,7 +56,7 @@ def engine(request):
 def test_nonstring_string_predicates_return_null(engine, query, expected):
     graph = graphistry.nodes(_engine_frame(engine), "id")
     rows = _rows(graph.gfql(query, engine=engine)._nodes)
-    assert [row["v"] for row in rows] == expected
+    assert_null_aware_equal([row["v"] for row in rows], expected)
 
 
 @pytest.mark.parametrize("query,expected,key", [
@@ -71,7 +74,7 @@ def test_nonstring_column_string_predicates_return_null(engine, query, expected,
     if expected and isinstance(expected[0], dict):
         assert rows == expected
     else:
-        assert [row[key] for row in rows] == expected
+        assert_null_aware_equal([row[key] for row in rows], expected)
 
 
 def test_string_column_string_predicates_keep_the_contract(engine):
