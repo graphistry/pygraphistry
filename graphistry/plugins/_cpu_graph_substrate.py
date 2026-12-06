@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -11,10 +11,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 if TYPE_CHECKING:
-    from graphistry.compute.typing import SeriesT
-    from graphistry.Engine import _ArrowConvertibleSeries
+    from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
 
-    GraphSeries = Union[SeriesT, _ArrowConvertibleSeries]
+    GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
@@ -31,13 +30,21 @@ class DenseGraphInput:
     weight_values: Optional[np.ndarray]
 
 
-def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
-    """Reject PageRank output that replaces the node ID or an edge endpoint."""
+def guard_output_columns(
+    graph: Plottable,
+    out_cols: Union[str, Sequence[str]],
+    *,
+    context: str = "algorithm",
+) -> None:
+    """Reject output columns that replace a bound node ID or edge endpoint."""
     node_id = graph._node if graph._node is not None else DEFAULT_NODE_ID_COLUMN
     reserved_columns = {node_id, graph._source, graph._destination}
-    if out_col in reserved_columns:
+    output_columns = {out_cols} if isinstance(out_cols, str) else set(out_cols)
+    collisions = output_columns.intersection(reserved_columns)
+    if collisions:
+        out_col = sorted(collisions)[0]
         raise ValueError(
-            f"PageRank output column {out_col!r} cannot overwrite the node ID column "
+            f"{context} output column {out_col!r} cannot overwrite the node ID column "
             "or an edge endpoint binding"
         )
 

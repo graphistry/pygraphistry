@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Union, runtime_checkable
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 from typing_extensions import Literal
 from enum import Enum
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     # Frame aliases (pandas types for mypy; ``Any`` at runtime). Imported under TYPE_CHECKING
     # and referenced via string annotations below so Engine.py — imported very early — never
     # triggers ``graphistry.compute`` package init at runtime (would be circular).
-    from graphistry.compute.typing import DataFrameT, PolarsFrame, PolarsSeriesT, SeriesT
+    from graphistry.compute.typing import ArrowConvertibleSeries, DataFrameT, PolarsFrame, PolarsSeriesT, SeriesT
     from graphistry.Plottable import Plottable
     import cudf
     import cupy
@@ -25,12 +25,6 @@ if TYPE_CHECKING:
     # — it typechecks only where the declared type already contains the narrowed one (as in
     # ``polars/dtypes.py:is_lazy``, whose input is already ``PolarsFrame``).
     from typing_extensions import TypeGuard
-
-
-@runtime_checkable
-class _ArrowConvertibleSeries(Protocol):
-    def to_numpy(self) -> np.ndarray: ...
-    def to_arrow(self) -> Union[pa.Array, pa.ChunkedArray]: ...
 
 
 class Engine(Enum):
@@ -271,42 +265,47 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
 
 
 def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
-    """Collect a Polars LazyFrame while preserving its native dataframe engine."""
-    if is_polars_df(frame):
-        import polars as pl
-        if isinstance(frame, pl.LazyFrame):
-            return frame.collect()
+    """Materialize a lazy frame through its native collection protocol when present."""
+    collect = getattr(frame, "collect", None)
+    if callable(collect):
+        return collect()
     return frame
 
 
-def series_to_arrow(series: Union["SeriesT", "pa.Array", "pa.ChunkedArray"]) -> Union["pa.Array", "pa.ChunkedArray"]:
+def series_to_arrow(
+    series: Union["SeriesT", "ArrowConvertibleSeries", "pa.Array", "pa.ChunkedArray"],
+) -> Union["pa.Array", "pa.ChunkedArray"]:
     """Return an Arrow array for pandas, Polars, Arrow, or cuDF column data."""
     import pyarrow as pa
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         values = series
-    elif is_polars_series(series) or is_cudf_series(series):
+    elif callable(getattr(series, "to_arrow", None)):
         values = series.to_arrow()
     else:
         values = pa.array(series, from_pandas=True)
     return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
 
 
-def series_to_numpy(series: Union["SeriesT", "pa.Array", "pa.ChunkedArray"]) -> np.ndarray:
+def series_to_numpy(
+    series: Union["SeriesT", "ArrowConvertibleSeries", "pa.Array", "pa.ChunkedArray"],
+) -> np.ndarray:
     """Convert a pandas, Polars, Arrow, or cuDF series to a host NumPy array."""
     import numpy as np
     import pyarrow as pa
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         return np.asarray(series.to_numpy(zero_copy_only=False))
-    if isinstance(series, _ArrowConvertibleSeries):
+    to_numpy = getattr(series, "to_numpy", None)
+    if callable(to_numpy):
         try:
-            return np.asarray(series.to_numpy())
-        except (NotImplementedError, TypeError, ValueError):
-            return np.asarray(series.to_arrow().to_numpy(zero_copy_only=False))
-    if is_polars_series(series):
-        return np.asarray(series.to_numpy())
-    return np.asarray(series.to_numpy())
+            return np.asarray(to_numpy())
+        except Exception:
+            pass
+    to_arrow = getattr(series, "to_arrow", None)
+    if callable(to_arrow):
+        return np.asarray(to_arrow().to_numpy(zero_copy_only=False))
+    return np.asarray(series)
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
@@ -1055,18 +1054,15 @@ def is_series_like(s: object) -> "TypeGuard[SeriesT]":
 
 
 def series_dtypes_equal(left: "SeriesT", right: "SeriesT") -> bool:
-    """Compare Series dtype names across pandas, cuDF, and Polars engines.
-
-    Normalize Polars through an empty pandas Series so equivalent dtypes such as
-    Polars ``Int64`` and NumPy ``int64`` compare consistently without converting
-    data values. Pandas/cuDF retain their existing dtype-name comparison semantics.
-    """
-    def series_dtype_name(series: "SeriesT") -> str:
-        if is_polars_series(series):
-            return series.head(0).to_pandas().dtype.name
-        return series.dtype.name
-
-    return series_dtype_name(left) == series_dtype_name(right)
+    """Compare engine-neutral Arrow dtypes, falling back to native dtype equality."""
+    left_dtype = getattr(left, "dtype", None)
+    right_dtype = getattr(right, "dtype", None)
+    if str(left_dtype).lower() == str(right_dtype).lower():
+        return True
+    try:
+        return series_to_arrow(left).type == series_to_arrow(right).type
+    except Exception:
+        return left_dtype == right_dtype
 
 
 def series_not_null_mask(s: "SeriesT") -> "SeriesT":
@@ -1157,11 +1153,12 @@ def drop_columns(df: "DataFrameT", cols: Sequence[str]) -> "DataFrameT":
 def assign_columns(df: "DataFrameT", columns: Mapping[str, Iterable[object]]) -> "DataFrameT":
     """Attach named result columns while preserving pandas, Polars, or cuDF frames."""
     def _column_values(values: Iterable[object]) -> Iterable[object]:
-        if isinstance(values, (np.ndarray, list, pd.Series)):
+        if isinstance(values, (np.ndarray, list, pd.Series)) or callable(getattr(values, "to_arrow", None)):
             return values
         return list(values)
 
-    if is_polars_df(df):
+    engine = resolve_engine(EngineAbstract.AUTO, df)
+    if engine in POLARS_ENGINES:
         import polars as pl
         return df.with_columns([
             pl.Series(name, _column_values(values)) for name, values in columns.items()

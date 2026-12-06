@@ -15,8 +15,8 @@ from graphistry.plugins._cpu_graph_substrate import (
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("edges_only", [False, True])
-def test_guard_pagerank_output_column_rejects_effective_node_binding(engine, edges_only):
-    from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
+def test_guard_output_columns_rejects_effective_node_binding(engine, edges_only):
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
 
     if engine == "pandas":
         nodes = pd.DataFrame({"id": ["a", "b"]})
@@ -30,7 +30,7 @@ def test_guard_pagerank_output_column_rejects_effective_node_binding(engine, edg
     assert effective._node is not None
 
     with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
-        guard_pagerank_output_column(graph, effective._node)
+        guard_output_columns(graph, effective._node, context="igraph betweenness")
 
 
 def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():
@@ -162,8 +162,8 @@ def test_edge_multiplicity_and_simple_undirected_builders():
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_guard_pagerank_output_column_rejects_default_id_without_materializing(engine):
-    from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
+def test_guard_output_columns_rejects_default_id_without_materializing(engine):
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
 
     if engine == "pandas":
         edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
@@ -173,4 +173,14 @@ def test_guard_pagerank_output_column_rejects_default_id_without_materializing(e
     graph = graphistry.edges(edges, "src", "dst")
 
     with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
-        guard_pagerank_output_column(graph, "id")
+        guard_output_columns(graph, "id")
+
+
+def test_guard_output_columns_checks_all_result_columns():
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
+
+    graph = graphistry.nodes(pd.DataFrame({"id": [0]}), "id").edges(
+        pd.DataFrame({"src": [0], "dst": [0]}), "src", "dst"
+    )
+    with pytest.raises(ValueError, match="'dst'.*edge endpoint"):
+        guard_output_columns(graph, ["score", "dst"], context="igraph hits")

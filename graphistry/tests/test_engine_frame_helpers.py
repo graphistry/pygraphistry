@@ -272,6 +272,19 @@ def test_cudf_series_numpy_falls_back_to_arrow_when_unavailable() -> None:
     assert series_to_numpy(ArrowOnlySeries()).tolist() == [3, 5]
 
 
+def test_arrow_only_series_needs_no_numpy_method() -> None:
+    import pyarrow as pa
+    from graphistry.Engine import series_to_arrow, series_to_numpy
+
+    class ArrowOnlySeries:
+        def to_arrow(self):
+            return pa.array([7, 11])
+
+    values = ArrowOnlySeries()
+    assert series_to_arrow(values).to_pylist() == [7, 11]
+    assert series_to_numpy(values).tolist() == [7, 11]
+
+
 def test_resolve_engine_skips_pyspark_import_for_non_spark_frames(monkeypatch) -> None:
     import builtins
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
