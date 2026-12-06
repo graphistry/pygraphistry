@@ -26,6 +26,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/test_cpu_graph_substrate.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py
+    graphistry/tests/plugins/test_scipy.py
     # #2268 S1: engine-native empty-row helper test is engine-parametrized; its Polars
     # eager/lazy/GPU params only run in this lane because importorskip is dynamic
     graphistry/tests/compute/gfql/cypher/reentry/test_empty_frame_s1.py
@@ -289,6 +290,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/test_igraph_polars_cypher_amplification.py
     graphistry/tests/compute/test_igraph_polars_graph_result.py
     graphistry/tests/layout/test_igraph_polars_layout_amplification.py
+    # Plugin-SciPy adds Polars-specific PageRank coverage.
+    graphistry/tests/plugins/test_scipy_polars_amplification.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

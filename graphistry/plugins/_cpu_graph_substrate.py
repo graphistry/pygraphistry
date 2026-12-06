@@ -40,6 +40,15 @@ def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
         )
 
 
+def validate_pagerank_weights(weights: Optional[np.ndarray]) -> None:
+    """Validate raw PageRank edge weights before sparse duplicate aggregation."""
+    if weights is None:
+        return
+    values = np.asarray(weights, dtype=np.float64)
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError("PageRank weights must be finite and non-negative")
+
+
 def dense_endpoint_ids(
     node_series: "SeriesT",
     endpoint_series: "SeriesT",
@@ -224,7 +233,7 @@ def to_coo(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = N
     """Build an optional SciPy COO adjacency matrix from dense edge pairs."""
     from scipy.sparse import coo_matrix
 
-    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights)
+    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
     return coo_matrix((values, (pairs[:, 0], pairs[:, 1])), shape=(node_count, node_count))
 
 

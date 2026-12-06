@@ -10,7 +10,7 @@ from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.call.executor import execute_call
 from graphistry.compute.gfql.ir.types import ScalarType
-from graphistry.compute.gfql.schema_effects import SchemaEffect
+from graphistry.compute.gfql.schema_effects import SchemaEffect, schema_effect_for_call
 from graphistry.schema import EdgeType, GraphSchema, NodeType
 
 
@@ -56,6 +56,14 @@ def test_schema_effect_model_is_internal_and_confidence_checked() -> None:
 
     with pytest.raises(ValueError, match="SchemaEffect.confidence"):
         SchemaEffect(confidence="guessed")  # type: ignore[arg-type]
+
+
+def test_schema_effect_for_scipy_pagerank_declares_output_property():
+    effect = schema_effect_for_call("compute_scipy", {"out_col": "pr"})
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"pr": ScalarType("float64")}
+    assert effect.confidence == "declared"
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
