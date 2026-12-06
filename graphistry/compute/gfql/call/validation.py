@@ -475,6 +475,12 @@ def _scipy_node_schema_columns(params: Dict[str, Any]) -> List[str]:
         "breadth_first_order": "order",
         "depth_first_order": "order",
         "reverse_cuthill_mckee": "order",
+        "shortest_path": "distance",
+        "dijkstra": "distance",
+        "bellman_ford": "distance",
+        "johnson": "distance",
+        "floyd_warshall": "distance",
+        "structural_rank": "structural_rank",
     }.get(algorithm, algorithm)
     return [resolve_output_column(params.get("out_col"), default_column)]
 

@@ -9572,6 +9572,13 @@ def test_compile_cypher_call_preserves_scipy_reserved_output_option():
     assert compiled.procedure_call.call_params == {"alg": "pagerank", "out_col": "pr"}
 
 
+def test_compile_cypher_scipy_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot specify weights both at top level and in params"):
+        _compile_query(
+            "CALL graphistry.scipy.pagerank({weights: 'outer', params: {weights: 'inner'}})"
+        )
+
+
 def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatch):
     original_import = builtins.__import__
 

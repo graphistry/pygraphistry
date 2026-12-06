@@ -202,7 +202,19 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg", "pagerank")
         if not isinstance(algorithm, str):
             return None
-        if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching"}:
+        edge_columns = {
+            "yen": {"path_index": _INT64, "step": _INT64, "distance": _FLOAT64},
+            "construct_dist_matrix": {"distance": _FLOAT64},
+            "maximum_flow": {"flow": _INT64, "flow_value": _INT64},
+            "laplacian": {"laplacian": _FLOAT64},
+            "min_weight_full_bipartite_matching": {"weight": _FLOAT64},
+        }
+        if algorithm in edge_columns:
+            return SchemaEffect(
+                adds_edge_properties=edge_columns[algorithm],
+                confidence="declared",
+            )
+        if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "reconstruct_path", "maximum_bipartite_matching"}:
             return SchemaEffect(confidence="declared")
         out_col_param = params.get("out_col")
         if out_col_param is not None and not isinstance(out_col_param, str):

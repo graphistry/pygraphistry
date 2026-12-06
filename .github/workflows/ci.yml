@@ -353,8 +353,8 @@ jobs:
           '^graphistry/tests/plugins/'
 
         emit cpu_graph_plugins \
-          '^graphistry/plugins/(scipy|graphblas|networkit)\.py$' \
-          '^graphistry/tests/plugins/test_(scipy|graphblas|networkit)\.py$' \
+          '^graphistry/plugins/(scipy|graphblas|networkit|dispatch)(\.py|/.*)?$' \
+          '^graphistry/tests/plugins/(test_(scipy|graphblas|networkit|dispatch)\.py|(scipy|graphblas|networkit|dispatch)/.*)$' \
           '^graphistry/plugins/_cpu_graph_substrate\.py$' \
           '^graphistry/tests/plugins/test_cpu_graph_substrate\.py$' \
           '^graphistry/plugins/igraph\.py$' \
@@ -1251,16 +1251,18 @@ jobs:
         }
         backend_tests=0
         selected=()
-        for backend in scipy graphblas networkit; do
+        for backend in scipy graphblas networkit dispatch; do
           source="graphistry/plugins/${backend}.py"
           package="graphistry/plugins/${backend}/__init__.py"
           test="graphistry/tests/plugins/test_${backend}.py"
           nested_tests=(graphistry/tests/plugins/$backend/*.py)
-          if { contains_changed "$source" || contains_changed "$package"; } && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
+          backend_source_changed=false
+          if printf '%s\n' "${changed_files[@]}" | grep -Eq "^graphistry/plugins/${backend}(/|\.py$)"; then backend_source_changed=true; fi
+          if [[ "$backend_source_changed" == true ]] && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
             echo "Changed backend source $source or $package has no paired test suite" >&2
             exit 1
           fi
-          if contains_changed "$source" || contains_changed "$package" || contains_changed "$test"; then
+          if [[ "$backend_source_changed" == true ]] || contains_changed "$test"; then
             if [[ -f "$test" ]]; then selected+=("$test"); backend_tests=$((backend_tests + 1)); fi
             for nested_test in "${nested_tests[@]}"; do
               [[ -f "$nested_test" ]] || continue
@@ -1290,7 +1292,7 @@ jobs:
           for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
             [[ -f "$path" ]] && selected+=("$path")
           done
-          for backend in scipy graphblas networkit; do
+          for backend in scipy graphblas networkit dispatch; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
             for nested_test in graphistry/tests/plugins/$backend/*.py; do
@@ -1303,7 +1305,7 @@ jobs:
           lock_changed=true
         fi
         if [[ "$lock_changed" == true ]]; then
-          for backend in scipy graphblas networkit; do
+          for backend in scipy graphblas networkit dispatch; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
             for nested_test in graphistry/tests/plugins/$backend/*.py; do
@@ -1312,7 +1314,7 @@ jobs:
           done
         fi
         if [[ -z "$BASE_SHA" ]]; then
-          for backend in scipy graphblas networkit; do
+          for backend in scipy graphblas networkit dispatch; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
             for nested_test in graphistry/tests/plugins/$backend/*.py; do
@@ -1327,7 +1329,7 @@ jobs:
         for path in "${selected[@]}"; do printf '%s\n' "$path" >> build/cpu-graph-plugin-coverage/selected-tests.txt; done
         backend_tests=0
         for path in "${selected[@]}"; do
-          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py|graphistry/tests/plugins/scipy/*.py|graphistry/tests/plugins/graphblas/*.py|graphistry/tests/plugins/networkit/*.py) backend_tests=$((backend_tests + 1));; esac
+          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py|graphistry/tests/plugins/test_dispatch.py|graphistry/tests/plugins/scipy/*.py|graphistry/tests/plugins/graphblas/*.py|graphistry/tests/plugins/networkit/*.py|graphistry/tests/plugins/dispatch/*.py) backend_tests=$((backend_tests + 1));; esac
         done
         if [[ "$backend_tests" -eq 0 ]]; then
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then

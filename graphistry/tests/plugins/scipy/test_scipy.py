@@ -179,6 +179,17 @@ def test_scipy_schema_effects_use_result_column_types():
     assert structural_rank.adds_node_properties == {
         "structural_rank": ScalarType("int64")
     }
+    for algorithm in ("shortest_path", "dijkstra", "bellman_ford", "johnson", "floyd_warshall"):
+        effect = schema_effect_for_call("compute_scipy", {"alg": algorithm})
+        assert effect is not None
+        assert effect.adds_node_properties == {"distance": ScalarType("float64")}
+
+    pair_result = schema_effect_for_call("compute_scipy", {"alg": "maximum_flow"})
+    assert pair_result is not None
+    assert pair_result.adds_edge_properties == {
+        "flow": ScalarType("int64"),
+        "flow_value": ScalarType("int64"),
+    }
 
     yen = schema_effect_for_procedure_output(
         backend="scipy",

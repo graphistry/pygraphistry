@@ -296,11 +296,12 @@ def test_scipy_yen_returns_ranked_paths_and_cypher_edges():
         pytest.skip("SciPy yen requires scipy>=1.14.0")
     import graphistry
 
-    edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
-    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    edges = pd.DataFrame({"eid": [10, 11, 12], "src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+    graph = graphistry.edges(edges, "src", "dst", edge="eid").materialize_nodes()
     params = {"source": "a", "sink": "c", "K": 2}
     result = graph.compute_scipy("yen", params=params, weights=[1, 1, 5])
     assert result._edges is not None
+    assert result._edge is None
     assert len(result._edges) == 3
     by_path = result._edges.groupby("path_index")["distance"].first().to_dict()
     assert by_path == {0: 2.0, 1: 5.0}
@@ -396,13 +397,14 @@ def test_scipy_construct_dist_matrix_returns_pair_rows_and_cypher():
     import graphistry
 
     nodes = pd.DataFrame({"id": ["a", "b", "c"]})
-    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
-    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    edges = pd.DataFrame({"eid": [10, 11], "src": ["a", "b"], "dst": ["b", "c"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
     predecessors = [[-9999, 0, 1], [-9999, -9999, 1], [-9999, -9999, -9999]]
     result = graph.compute_scipy(
         "construct_dist_matrix", params={"predecessors": predecessors, "null_value": 99}
     )
     assert result._edges is not None
+    assert result._edge is None
     assert len(result._edges) == 9
     pair = result._edges.set_index(["src", "dst"])["distance"]
     assert pair.loc[("a", "c")] == 2
@@ -423,11 +425,12 @@ def test_scipy_maximum_flow_returns_flow_edges_and_cypher_write():
 
     nodes = pd.DataFrame({"id": ["s", "a", "b", "t"]})
     edges = pd.DataFrame(
-        {"src": ["s", "s", "a", "b"], "dst": ["a", "b", "t", "t"]}
+        {"eid": [10, 11, 12, 13], "src": ["s", "s", "a", "b"], "dst": ["a", "b", "t", "t"]}
     )
-    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
     result = graph.compute_scipy("maximum_flow", params={"source": "s", "sink": "t"}, weights=[2, 1, 2, 1])
     assert result._edges is not None
+    assert result._edge is None
     assert set(result._edges["flow_value"]) == {3}
     source_flow = result._edges.loc[result._edges["src"] == "s", "flow"].sum()
     assert int(source_flow) == 3
@@ -449,9 +452,10 @@ def test_scipy_laplacian_matches_native_matrix_and_cypher():
     import graphistry
 
     nodes = pd.DataFrame({"id": ["a", "b", "c"]})
-    edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
-    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    edges = pd.DataFrame({"eid": [10, 11], "src": ["a", "b"], "dst": ["b", "c"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
     result = graph.compute_scipy("laplacian", directed=False)
+    assert result._edge is None
     expected = laplacian(scipy_sparse.csr_matrix([[0, 1, 0], [1, 0, 1], [0, 1, 0]]))
     actual = result._edges["laplacian"].to_numpy().reshape(3, 3)
     np.testing.assert_allclose(actual, expected.toarray())
@@ -505,13 +509,14 @@ def test_scipy_maximum_bipartite_matching_returns_matching_edges():
 
     nodes = pd.DataFrame({"id": ["l1", "l2", "r1", "r2"]})
     edges = pd.DataFrame(
-        {"src": ["l1", "l1", "l2"], "dst": ["r1", "r2", "r1"]}
+        {"eid": [10, 11, 12], "src": ["l1", "l1", "l2"], "dst": ["r1", "r2", "r1"]}
     )
-    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
     result = graph.compute_scipy(
         "maximum_bipartite_matching", params={"left_nodes": ["l1", "l2"]}
     )
     assert result._edges is not None
+    assert result._edge is None
     assert len(result._edges) == 2
     assert set(result._edges["src"]) == {"l1", "l2"}
     rows = graph.gfql(
@@ -534,9 +539,9 @@ def test_scipy_min_weight_full_bipartite_matching_returns_minimum_cost_pairs():
 
     nodes = pd.DataFrame({"id": ["l1", "l2", "r1", "r2"]})
     edges = pd.DataFrame(
-        {"src": ["l1", "l1", "l2"], "dst": ["r1", "r2", "r1"]}
+        {"eid": [10, 11, 12], "src": ["l1", "l1", "l2"], "dst": ["r1", "r2", "r1"]}
     )
-    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
     weights = [2, 4, 1]
     result = graph.compute_scipy(
         "min_weight_full_bipartite_matching",
@@ -544,6 +549,7 @@ def test_scipy_min_weight_full_bipartite_matching_returns_minimum_cost_pairs():
         weights=weights,
     )
     assert result._edges is not None
+    assert result._edge is None
     assert set(zip(result._edges["src"], result._edges["dst"])) == {
         ("l1", "r2"), ("l2", "r1")
     }

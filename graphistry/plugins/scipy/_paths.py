@@ -136,7 +136,7 @@ def run_path_graph_algorithm(
             output_edges,
             columns=[data.graph._source, data.graph._destination, "path_index", "step", "distance"],
         )
-        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
+        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
@@ -222,7 +222,7 @@ def run_path_graph_algorithm(
                 "distance": np.asarray(distances, dtype=np.float64).reshape(-1),
             }
         )
-        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
+        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)

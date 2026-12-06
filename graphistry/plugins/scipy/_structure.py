@@ -170,7 +170,7 @@ def run_structure_algorithm(
                 "flow_value": int(flow_result.flow_value),
             }
         )
-        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
+        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
@@ -206,7 +206,7 @@ def run_structure_algorithm(
                 "laplacian": matrix.toarray().reshape(-1),
             }
         )
-        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
+        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
@@ -263,7 +263,7 @@ def run_structure_algorithm(
             )
             matches = maximum_bipartite_matching(biadjacency, perm_type="column")
             pairs = [
-                (left_ids[row], data.row_vids[right_indices[int(column)]], None)
+                (left_ids[row], data.row_vids[right_indices[int(column)]])
                 for row, column in enumerate(matches)
                 if column >= 0
             ]
@@ -304,7 +304,7 @@ def run_structure_algorithm(
             _guard_endpoint_columns(data, ("weight",))
             columns.append("weight")
         edge_frame = pd.DataFrame(pairs, columns=columns)
-        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
+        result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)

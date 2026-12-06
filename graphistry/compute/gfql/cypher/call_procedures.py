@@ -582,6 +582,14 @@ def _normalize_call_params(
             field="call.args.params",
         )
 
+    if definition.backend == "scipy" and "weights" in top_level_params and "weights" in algorithm_params:
+        raise _invalid_call_argument(
+            "Graphistry SciPy CALL cannot specify weights both at top level and in params",
+            call=call,
+            value="weights",
+            field="call.args.weights",
+        )
+
     extra_params = {k: v for k, v in raw_options.items() if k not in reserved_keys}
     duplicate_keys = set(algorithm_params).intersection(extra_params)
     if duplicate_keys:
@@ -779,6 +787,17 @@ def _execute_backend_call(
             params = dict(compiled_call.call_params)
             return _materialized_graph(base_graph).compute_igraph(**params)
         except ImportError as exc:
+            if compiled_call.algorithm == "yen" and "scipy>=1.14.0" in str(exc):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    "graphistry.scipy.yen requires scipy>=1.14.0",
+                    field="call",
+                    value=compiled_call.procedure,
+                    suggestion="Upgrade SciPy to 1.14.0 or newer, or use another graph backend.",
+                    line=compiled_call.line,
+                    column=compiled_call.column,
+                    language="cypher",
+                ) from exc
             _raise_missing_backend_dependency(
                 compiled_call,
                 dependency="python-igraph",
