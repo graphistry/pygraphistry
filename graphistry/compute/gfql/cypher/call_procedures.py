@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, Union, cast
 
-from graphistry.Engine import EngineAbstract, is_polars_df, resolve_engine
+from graphistry.Engine import Engine, EngineAbstract, is_polars_df, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.gfql.call.validation import validate_call_params
@@ -686,7 +686,15 @@ def _degree_rows(base_graph: Plottable) -> DataFrameT:
 
 
 
-def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
+def _execute_backend_call(
+    base_graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    engine: Engine,
+) -> Plottable:
+    if engine == Engine.POLARS_GPU and compiled_call.backend not in {"cugraph", "degree", "networkx"}:
+        raise NotImplementedError(
+            f"Cypher procedure {compiled_call.procedure!r} has no native polars-gpu capability"
+        )
     if compiled_call.backend == "degree":
         return _materialized_graph(base_graph).get_degrees()
 
@@ -695,7 +703,8 @@ def _execute_backend_call(base_graph: Plottable, compiled_call: CompiledCypherPr
 
     if compiled_call.call_function == "compute_igraph":
         try:
-            return _materialized_graph(base_graph).compute_igraph(**dict(compiled_call.call_params))
+            params = dict(compiled_call.call_params)
+            return _materialized_graph(base_graph).compute_igraph(**params)
         except ImportError as exc:
             _raise_missing_backend_dependency(
                 compiled_call,
@@ -790,16 +799,20 @@ def execute_cypher_call(
     policy: Optional['PolicyDict'] = None,
     context: Optional['ExecutionContext'] = None,
 ) -> Plottable:
+    resolved_engine = resolve_engine(
+        EngineAbstract(engine) if isinstance(engine, str) else engine,
+        base_graph,
+    )
     if compiled_call.backend == "index":
         from graphistry.compute.gfql.call.executor import execute_call
         assert compiled_call.call_function is not None
         return execute_call(
             base_graph, compiled_call.call_function, dict(compiled_call.call_params),
-            resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph),
+            resolved_engine,
             policy=policy, context=context,
         )
     if compiled_call.result_kind == "graph":
-        result_graph = _execute_backend_call(base_graph, compiled_call)
+        result_graph = _execute_backend_call(base_graph, compiled_call, resolved_engine)
         definition = _definition_from_compiled_call(compiled_call)
         effect = schema_effect_for_procedure_output(
             backend=compiled_call.backend,
@@ -819,7 +832,7 @@ def execute_cypher_call(
         else:
             default_rows = _networkx_node_rows(base_graph, compiled_call)
     else:
-        computed = _execute_backend_call(base_graph, compiled_call)
+        computed = _execute_backend_call(base_graph, compiled_call, resolved_engine)
         value_columns = _normalized_value_columns(
             _definition_from_compiled_call(compiled_call),
             compiled_call.call_params,

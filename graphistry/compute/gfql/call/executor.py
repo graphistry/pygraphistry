@@ -4,6 +4,7 @@ This module handles the actual execution of safelisted methods
 after parameter validation.
 """
 
+import inspect
 import threading
 import time
 import warnings
@@ -158,10 +159,16 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
         if native_method is not None:
             is_native, native_engines, method = native_method
             if engine == Engine.POLARS and Engine.POLARS in native_engines:
-                return method(g, **validated_params)
+                native_params = dict(validated_params)
+                if "engine" in inspect.signature(method).parameters:
+                    native_params["engine"] = engine.value
+                return method(g, **native_params)
             if engine == Engine.POLARS_GPU:
                 if Engine.POLARS_GPU in native_engines:
-                    return method(g, **validated_params)
+                    native_params = dict(validated_params)
+                    if "engine" in inspect.signature(method).parameters:
+                        native_params["engine"] = engine.value
+                    return method(g, **native_params)
                 if is_native:
                     raise NotImplementedError(
                         f"GFQL engine='polars-gpu' call '{function}' has no native GPU capability; "

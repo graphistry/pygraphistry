@@ -60,6 +60,22 @@ def test_compute_igraph_graph_result_preserves_edge_id(engine):
     assert len(result._edges) == 2
 
 
+@pytest.mark.parametrize("algorithm", ["spanning_tree", "gomory_hu_tree"])
+def test_compute_igraph_graph_result_collects_lazy_polars_inputs(algorithm):
+    pl = pytest.importorskip("polars")
+    pytest.importorskip("igraph")
+    graph = graphistry.nodes(
+        pl.DataFrame({"id": [0, 1, 2]}).lazy(), "id"
+    ).edges(pl.DataFrame({"src": [0, 1], "dst": [1, 2]}).lazy(), "src", "dst")
+
+    result = graph.compute_igraph(algorithm, directed=False)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._nodes.height == 3
+    assert result._edges.height <= 2
+
+
 @pytest.mark.parametrize("ids", [[0, 1, 2, 3, 4], ["a", "b", "c", "d", "e"]], ids=["int64", "string"])
 def test_gomory_hu_polars_all_null_carried_weight_keeps_input_dtype(ids):
     pl = pytest.importorskip("polars")
