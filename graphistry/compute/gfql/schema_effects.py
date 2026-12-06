@@ -202,7 +202,7 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg", "pagerank")
         if not isinstance(algorithm, str):
             return None
-        if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching", "structural_rank"}:
+        if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching"}:
             return SchemaEffect(confidence="declared")
         out_col_param = params.get("out_col")
         if out_col_param is not None and not isinstance(out_col_param, str):
@@ -223,11 +223,13 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             "floyd_warshall",
         }:
             default_col = "distance"
+        elif algorithm == "structural_rank":
+            default_col = "structural_rank"
         else:
             default_col = algorithm
         out_col = resolve_output_column(out_col_param, default_col)
         return SchemaEffect(
-            adds_node_properties={out_col: _INT64 if default_col in {"labels", "order"} else _FLOAT64},
+            adds_node_properties={out_col: _INT64 if default_col in {"labels", "order", "structural_rank"} else _FLOAT64},
             confidence="declared",
         )
     return None
@@ -252,6 +254,35 @@ def schema_effect_for_procedure_output(
         )
     if not value_columns:
         return None
+    if backend == "scipy":
+        integer_columns = {"path_index", "step", "flow", "flow_value", "structural_rank"}
+        float_columns = {"distance", "laplacian", "weight"}
+        if row_kind == "edge":
+            return SchemaEffect(
+                adds_edge_properties={
+                    column: (
+                        _INT64
+                        if column in integer_columns
+                        else _FLOAT64 if column in float_columns else _STRING
+                    )
+                    for column in value_columns
+                },
+                confidence="declared",
+            )
+        if row_kind in {"node", "node_or_graph"}:
+            default_column = {
+                "connected_components": "labels",
+                "strongly_connected_components": "labels",
+                "breadth_first_order": "order",
+                "depth_first_order": "order",
+                "reverse_cuthill_mckee": "order",
+                "structural_rank": "structural_rank",
+            }.get(algorithm or "", algorithm or "")
+            output_type = _INT64 if default_column in {"labels", "order", "structural_rank"} else _FLOAT64
+            return SchemaEffect(
+                adds_node_properties={column: output_type for column in value_columns},
+                confidence="declared",
+            )
     if row_kind == "edge":
         return SchemaEffect(
             adds_edge_properties=_typed_properties(

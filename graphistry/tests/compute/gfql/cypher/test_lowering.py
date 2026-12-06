@@ -9561,7 +9561,7 @@ def test_cypher_to_gfql_rejects_call_programs() -> None:
 
 
 def test_compile_cypher_call_rejects_unsupported_scipy_algorithm():
-    with pytest.raises(GFQLValidationError, match="Only graphistry.scipy.pagerank is supported"):
+    with pytest.raises(GFQLValidationError, match="Unsupported graphistry.scipy.* procedure"):
         _compile_query("CALL graphistry.scipy.triangles()")
 
 

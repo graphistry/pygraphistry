@@ -3,8 +3,12 @@
 SciPy sparse graph algorithms
 =============================
 
-SciPy builds sparse adjacency matrices and computes graph algorithms on the CPU.
-The plugin maps node IDs to temporary row numbers and keeps the node table.
+The SciPy plugin maps graph node IDs to temporary row numbers, builds sparse
+adjacency matrices, and runs CPU algorithms from ``scipy.sparse.csgraph`` plus
+sparse iterative centrality methods. It returns node columns for node scores
+and labels, and graph or row results for topology, paths, flow, matching, and
+matrix procedures. The API is limited to algorithms that map to graph inputs
+and outputs; it does not expose unrelated general-purpose SciPy routines.
 
 Install the optional dependency:
 
@@ -58,7 +62,8 @@ negative edges when the graph has no negative cycle.
 ``minimum_spanning_tree`` returns a graph containing a minimum spanning forest.
 It treats the input as undirected and keeps the selected original edge rows.
 
-``yen`` accepts node IDs in ``params.source`` and ``params.sink`` and a positive
+``yen`` requires SciPy 1.14.0 or newer. It accepts node IDs in ``params.source``
+and ``params.sink`` and a positive
 integer ``params.K``. It returns the first K loopless paths found as edge rows,
 tagged with ``path_index``, ``step``, and the path ``distance``. Path ties may
 vary across SciPy versions.

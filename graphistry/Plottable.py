@@ -735,7 +735,7 @@ class Plottable(Protocol):
         directed: bool = True, damping: float = 0.85, max_iter: int = 100,
         tol: float = 1e-6,
         weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
-        params: Optional[Mapping[str, Union[str, int, float, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None
+        params: Optional[Mapping[str, Any]] = None
     ) -> 'Plottable':
         ...
 

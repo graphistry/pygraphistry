@@ -53,7 +53,7 @@ _BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "index"]
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
-_SCIPY_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
+_SCIPY_RESERVED_KEYS = frozenset({"out_col", "directed", "params", "weights"})
 
 
 @dataclass(frozen=True)

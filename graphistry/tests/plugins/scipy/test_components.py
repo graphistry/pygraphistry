@@ -98,7 +98,7 @@ def test_scipy_traversal_tree_returns_reachable_edges_and_cypher_write(algorithm
     graph = _graph()
     result = graph.compute_scipy(algorithm, params={"start": "a"})
     assert result._edges is not None
-    assert set(zip(result._edges["src"], result._edges["dst"], strict=True)) <= {
+    assert set(zip(result._edges["src"], result._edges["dst"])) <= {
         ("a", "b"), ("b", "a"), ("b", "c")
     }
     assert len(result._edges) == 2
@@ -189,7 +189,7 @@ def test_scipy_personalized_pagerank_matches_networkx_and_cypher():
     reference.add_nodes_from(node_ids)
     reference.add_edges_from([("a", "b"), ("b", "a"), ("b", "c"), ("d", "e")])
     expected = nx.pagerank(
-        reference, alpha=0.85, personalization=dict(zip(node_ids, personalization, strict=True))
+        reference, alpha=0.85, personalization=dict(zip(node_ids, personalization))
     )
 
     result = graph.compute_scipy(
@@ -283,15 +283,17 @@ def test_scipy_minimum_spanning_tree_returns_graph_and_cypher_edges():
         "CALL graphistry.scipy.minimum_spanning_tree() "
         "YIELD source, destination RETURN source, destination"
     )
-    assert rows._edges is not None
-    assert len(rows._edges) == 3
+    assert rows._nodes is not None
+    assert len(rows._nodes) == 3
     written = graph.gfql("CALL graphistry.scipy.minimum_spanning_tree.write()")
     assert written._edges is not None
     assert len(written._edges) == 3
 
 
 def test_scipy_yen_returns_ranked_paths_and_cypher_edges():
-    pytest.importorskip("scipy")
+    csgraph = pytest.importorskip("scipy.sparse.csgraph")
+    if not hasattr(csgraph, "yen"):
+        pytest.skip("SciPy yen requires scipy>=1.14.0")
     import graphistry
 
     edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
@@ -307,8 +309,8 @@ def test_scipy_yen_returns_ranked_paths_and_cypher_edges():
         "YIELD source, destination, path_index, step, distance "
         "RETURN source, destination, path_index, step, distance"
     )
-    assert rows._edges is not None
-    assert len(rows._edges) == 3
+    assert rows._nodes is not None
+    assert len(rows._nodes) == 3
     written = graph.gfql(
         "CALL graphistry.scipy.yen.write({params: {source: 'a', sink: 'c', K: 2}})"
     )
@@ -325,7 +327,7 @@ def test_scipy_reconstruct_path_returns_tree_edges_and_cypher_write():
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     result = graph.compute_scipy("reconstruct_path", params={"predecessors": [-9999, 0, 1, 2]})
     assert result._edges is not None
-    assert list(zip(result._edges["src"], result._edges["dst"], strict=True)) == [
+    assert list(zip(result._edges["src"], result._edges["dst"])) == [
         ("a", "b"), ("b", "c"), ("c", "d")
     ]
     written = graph.gfql(
@@ -333,6 +335,60 @@ def test_scipy_reconstruct_path_returns_tree_edges_and_cypher_write():
     )
     assert written._edges is not None
     assert len(written._edges) == 3
+
+
+def test_scipy_reconstruct_path_keeps_minimum_weight_parallel_edge_row():
+    pytest.importorskip("scipy")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame(
+        {
+            "edge_id": ["heavier", "lighter"],
+            "src": ["a", "a"],
+            "dst": ["b", "b"],
+            "weight": [5.0, 1.0],
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="edge_id")
+
+    result = graph.compute_scipy(
+        "reconstruct_path", params={"predecessors": [-9999, 0]}, weights="weight"
+    )
+
+    assert result._edges is not None
+    assert result._edges["edge_id"].tolist() == ["lighter"]
+
+
+@pytest.mark.parametrize("predecessors", [[-1, 0], [-9999, 2]])
+def test_scipy_reconstruct_path_rejects_invalid_predecessor_indices(predecessors):
+    pytest.importorskip("scipy")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": ["a", "b"]})
+    edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    with pytest.raises(ValueError, match="valid node indices"):
+        graph.compute_scipy("reconstruct_path", params={"predecessors": predecessors})
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "endpoint", "params", "weights"),
+    [
+        ("maximum_flow", "flow", {"source": "s", "sink": "t"}, [1, 1]),
+        ("laplacian", "laplacian", None, None),
+    ],
+)
+def test_scipy_synthetic_edge_columns_cannot_overwrite_endpoint_bindings(
+    algorithm, endpoint, params, weights
+):
+    pytest.importorskip("scipy")
+    import graphistry
+
+    edges = pd.DataFrame({endpoint: ["s", "s"], "dst": ["a", "t"]})
+    graph = graphistry.edges(edges, endpoint, "dst").materialize_nodes()
+    with pytest.raises(ValueError, match="cannot overwrite bound edge endpoint"):
+        graph.compute_scipy(algorithm, params=params, weights=weights)
 
 
 def test_scipy_construct_dist_matrix_returns_pair_rows_and_cypher():
@@ -357,8 +413,8 @@ def test_scipy_construct_dist_matrix_returns_pair_rows_and_cypher():
         "null_value: 99}}) YIELD source, destination, distance "
         "RETURN source, destination, distance"
     )
-    assert rows._edges is not None
-    assert len(rows._edges) == 9
+    assert rows._nodes is not None
+    assert len(rows._nodes) == 9
 
 
 def test_scipy_maximum_flow_returns_flow_edges_and_cypher_write():
@@ -373,12 +429,13 @@ def test_scipy_maximum_flow_returns_flow_edges_and_cypher_write():
     result = graph.compute_scipy("maximum_flow", params={"source": "s", "sink": "t"}, weights=[2, 1, 2, 1])
     assert result._edges is not None
     assert set(result._edges["flow_value"]) == {3}
-    assert int(result._edges.loc[result._edges["flow"] > 0, "flow"].sum()) == 3
+    source_flow = result._edges.loc[result._edges["src"] == "s", "flow"].sum()
+    assert int(source_flow) == 3
     rows = graph.gfql(
         "CALL graphistry.scipy.maximum_flow({params: {source: 's', sink: 't'}, weights: [2, 1, 2, 1]}) "
         "YIELD source, destination, flow, flow_value RETURN source, destination, flow, flow_value"
     )
-    assert rows._edges is not None
+    assert rows._nodes is not None
     written = graph.gfql(
         "CALL graphistry.scipy.maximum_flow.write({params: {source: 's', sink: 't'}, weights: [2, 1, 2, 1]})"
     )
@@ -402,8 +459,8 @@ def test_scipy_laplacian_matches_native_matrix_and_cypher():
         "CALL graphistry.scipy.laplacian({directed: false}) "
         "YIELD source, destination, laplacian RETURN source, destination, laplacian"
     )
-    assert rows._edges is not None
-    assert len(rows._edges) == 9
+    assert rows._nodes is not None
+    assert len(rows._nodes) == 9
 
 
 @pytest.mark.parametrize("algorithm", ["eigenvector_centrality", "katz_centrality"])
@@ -461,8 +518,8 @@ def test_scipy_maximum_bipartite_matching_returns_matching_edges():
         "CALL graphistry.scipy.maximum_bipartite_matching({params: {left_nodes: ['l1', 'l2']}}) "
         "YIELD source, destination RETURN source, destination"
     )
-    assert rows._edges is not None
-    assert len(rows._edges) == 2
+    assert rows._nodes is not None
+    assert len(rows._nodes) == 2
     written = graph.gfql(
         "CALL graphistry.scipy.maximum_bipartite_matching.write({"
         "params: {left_nodes: ['l1', 'l2']}})"
@@ -487,7 +544,7 @@ def test_scipy_min_weight_full_bipartite_matching_returns_minimum_cost_pairs():
         weights=weights,
     )
     assert result._edges is not None
-    assert set(zip(result._edges["src"], result._edges["dst"], strict=True)) == {
+    assert set(zip(result._edges["src"], result._edges["dst"])) == {
         ("l1", "r2"), ("l2", "r1")
     }
     assert result._edges["weight"].sum() == 5
@@ -496,8 +553,8 @@ def test_scipy_min_weight_full_bipartite_matching_returns_minimum_cost_pairs():
         "params: {left_nodes: ['l1', 'l2']}, weights: [2, 4, 1]}) "
         "YIELD source, destination, weight RETURN source, destination, weight"
     )
-    assert rows._edges is not None
-    assert rows._edges["weight"].sum() == 5
+    assert rows._nodes is not None
+    assert rows._nodes["weight"].sum() == 5
     written = graph.gfql(
         "CALL graphistry.scipy.min_weight_full_bipartite_matching.write({"
         "params: {left_nodes: ['l1', 'l2']}, weights: [2, 4, 1]})"

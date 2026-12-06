@@ -141,6 +141,59 @@ def test_scipy_rejects_negative_raw_weights_before_duplicate_aggregation():
         graph.compute_scipy(weights=[-1.0, 1.0, 1.0])
 
 
+@pytest.mark.parametrize("algorithm", ["eigenvector_centrality", "katz_centrality"])
+def test_scipy_centralities_reject_negative_parallel_raw_weight(algorithm):
+    pytest.importorskip("scipy")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a"], "dst": ["b", "b"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        graph.compute_scipy(algorithm, weights=[-1.0, 2.0])
+
+
+def test_scipy_personalized_pagerank_rejects_none_vector():
+    pytest.importorskip("scipy")
+    with pytest.raises(ValueError, match="non-null vector"):
+        _graph().compute_scipy(
+            "personalized_pagerank", params={"personalization": None}
+        )
+
+
+def test_scipy_schema_effects_use_result_column_types():
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import (
+        schema_effect_for_call,
+        schema_effect_for_procedure_output,
+    )
+
+    components = schema_effect_for_call(
+        "compute_scipy", {"alg": "connected_components"}
+    )
+    structural_rank = schema_effect_for_call(
+        "compute_scipy", {"alg": "structural_rank"}
+    )
+    assert components is not None
+    assert components.adds_node_properties == {"labels": ScalarType("int64")}
+    assert structural_rank is not None
+    assert structural_rank.adds_node_properties == {
+        "structural_rank": ScalarType("int64")
+    }
+
+    yen = schema_effect_for_procedure_output(
+        backend="scipy",
+        algorithm="yen",
+        row_kind="edge",
+        value_columns=("path_index", "step", "distance"),
+    )
+    assert yen is not None
+    assert yen.adds_edge_properties == {
+        "path_index": ScalarType("int64"),
+        "step": ScalarType("int64"),
+        "distance": ScalarType("float64"),
+    }
+
+
 def test_scipy_matrix_conversion_preserves_general_signed_weights():
     pytest.importorskip("scipy")
     import graphistry

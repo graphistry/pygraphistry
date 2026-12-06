@@ -1,6 +1,6 @@
 """Optional SciPy sparse graph algorithms and graph conversion."""
 
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -17,6 +17,25 @@ from graphistry.plugins._cpu_graph_substrate import (
 
 if TYPE_CHECKING:
     from scipy.sparse import coo_matrix, csr_matrix
+
+
+def _zip_equal(
+    left: Sequence[Any], right: Sequence[Any], *, context: str
+) -> Iterator[Tuple[Any, Any]]:
+    """Zip sequences after checking equal lengths for supported Python versions."""
+    if len(left) != len(right):
+        raise ValueError(f"SciPy {context} returned mismatched result lengths.")
+    return zip(left, right)
+
+
+def _guard_endpoint_columns(data: DenseGraphInput, result_columns: Sequence[str]) -> None:
+    endpoints = {data.graph._source, data.graph._destination}
+    collisions = endpoints.intersection(result_columns)
+    if collisions:
+        raise ValueError(
+            "SciPy synthetic result columns cannot overwrite bound edge endpoint columns: "
+            f"{sorted(collisions)!r}."
+        )
 
 compute_algs = (
     "pagerank",
@@ -144,7 +163,7 @@ def _shortest_path_adjacency(data: DenseGraphInput, directed: bool, csr_matrix_t
     if not np.isfinite(weights).all():
         raise ValueError("SciPy shortest-path weights must be finite.")
     edge_weights: dict[tuple[int, int], float] = {}
-    for (source, target), weight in zip(data.pairs, weights, strict=True):
+    for (source, target), weight in _zip_equal(data.pairs, weights, context="weighted adjacency"):
         left, right = int(source), int(target)
         key = (left, right) if directed or left <= right else (right, left)
         edge_weights[key] = min(edge_weights.get(key, float("inf")), float(weight))
@@ -217,7 +236,7 @@ def compute_scipy(
     max_iter: int = 100,
     tol: float = 1e-6,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-    params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
+    params: Optional[Mapping[str, Any]] = None,
 ) -> Plottable:
     """Compute a SciPy sparse graph algorithm and return its graph result."""
     if alg not in compute_algs:
@@ -276,7 +295,9 @@ def compute_scipy(
             if is_tree:
                 traversal_tree = breadth_first_tree if alg == "breadth_first_tree" else depth_first_tree
                 tree = traversal_tree(matrix, int(start_values[0]), directed=directed).tocoo()
-                selected_pairs = {(int(source), int(target)) for source, target in zip(tree.row, tree.col, strict=True)}
+                if len(tree.row) != len(tree.col):
+                    raise ValueError("SciPy traversal tree returned mismatched coordinate lengths.")
+                selected_pairs = {(int(source), int(target)) for source, target in zip(tree.row, tree.col)}
                 if data.graph._edges is None or data.graph._source is None or data.graph._destination is None:
                     raise ValueError(f"SciPy {alg} requires bound edge endpoint columns.")
                 chosen_rows = []
@@ -323,9 +344,11 @@ def compute_scipy(
         _adjacency, data = _to_scipy_with_data(self, True, weights)
         matrix = _shortest_path_adjacency(data, False, csr_matrix)
         tree = minimum_spanning_tree(matrix).tocoo()
+        if len(tree.row) != len(tree.col):
+            raise ValueError("SciPy minimum spanning tree returned mismatched coordinate lengths.")
         selected_pairs = {
             (min(int(source), int(target)), max(int(source), int(target)))
-            for source, target in zip(tree.row, tree.col, strict=True)
+            for source, target in zip(tree.row, tree.col)
         }
         raw_weights = data.weight_values
         edge_weights = (
@@ -333,15 +356,17 @@ def compute_scipy(
             if raw_weights is None
             else np.asarray(raw_weights, dtype=np.float64)
         )
+        row_by_pair: dict[tuple[int, int], int] = {}
+        for row, (source, target) in enumerate(data.pairs):
+            key = (min(int(source), int(target)), max(int(source), int(target)))
+            previous = row_by_pair.get(key)
+            if previous is None or edge_weights[row] < edge_weights[previous]:
+                row_by_pair[key] = row
         chosen_rows: list[int] = []
         for selected_pair in sorted(selected_pairs):
-            candidates = [
-                row
-                for row, (source, target) in enumerate(data.pairs)
-                if (min(int(source), int(target)), max(int(source), int(target))) == selected_pair
-            ]
-            if candidates:
-                chosen_rows.append(min(candidates, key=lambda row: edge_weights[row]))
+            row = row_by_pair.get(selected_pair)
+            if row is not None:
+                chosen_rows.append(row)
         if data.graph._edges is None:
             raise ValueError("SciPy minimum_spanning_tree requires an edge table.")
         if is_polars_df(data.graph._edges):
@@ -371,10 +396,13 @@ def compute_scipy(
             raise ValueError("SciPy yen params.unweighted must be a bool.")
         try:
             from scipy.sparse import csr_matrix
-            from scipy.sparse.csgraph import yen
+            from scipy.sparse import csgraph
             import scipy  # noqa: F401
         except ImportError as exc:
             raise ImportError("compute_scipy requires SciPy; install scipy or choose another graph backend.") from exc
+        if not hasattr(csgraph, "yen"):
+            raise ImportError("SciPy yen requires scipy>=1.14.0; upgrade SciPy to use this algorithm.")
+        yen = csgraph.yen
 
         original_nodes, original_edges = self._nodes, self._edges
         _adjacency, data = _to_scipy_with_data(self, True, weights)
@@ -397,8 +425,11 @@ def compute_scipy(
         )
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy yen requires bound edge endpoint columns.")
+        _guard_endpoint_columns(data, ("path_index", "step", "distance"))
         output_edges: list[dict[str, object]] = []
-        for path_index, (distance, previous_nodes) in enumerate(zip(distances, predecessors, strict=True)):
+        if len(distances) != len(predecessors):
+            raise ValueError("SciPy yen returned mismatched distance and predecessor counts.")
+        for path_index, (distance, previous_nodes) in enumerate(zip(distances, predecessors)):
             reverse_path = [sink]
             current = sink
             while current != source:
@@ -444,18 +475,33 @@ def compute_scipy(
         _adjacency, data = _to_scipy_with_data(self, True, weights)
         if len(predecessors) != len(data.row_vids):
             raise ValueError("SciPy reconstruct_path predecessors must have one value per graph node.")
+        invalid_predecessors = (predecessors != -9999) & (
+            (predecessors < 0) | (predecessors >= len(data.row_vids))
+        )
+        if invalid_predecessors.any():
+            raise ValueError("SciPy reconstruct_path predecessors must be -9999 or valid node indices.")
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
         tree = reconstruct_path(matrix, predecessors, directed=directed).tocoo()
-        selected_pairs = {(int(source), int(target)) for source, target in zip(tree.row, tree.col, strict=True)}
+        if len(tree.row) != len(tree.col):
+            raise ValueError("SciPy reconstructed path returned mismatched coordinate lengths.")
+        selected_pairs = {(int(source), int(target)) for source, target in zip(tree.row, tree.col)}
         if data.graph._edges is None or data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy reconstruct_path requires bound edge endpoint columns.")
-        chosen_rows = []
+        raw_weights = (
+            np.ones(len(data.pairs), dtype=np.float64)
+            if data.weight_values is None
+            else np.asarray(data.weight_values, dtype=np.float64)
+        )
+        row_by_pair: dict[tuple[int, int], int] = {}
         for row, (source, target) in enumerate(data.pairs):
             pair = (int(source), int(target))
-            if pair in selected_pairs or (not directed and pair[::-1] in selected_pairs):
-                chosen_rows.append(row)
-                selected_pairs.discard(pair)
-                selected_pairs.discard(pair[::-1])
+            if pair not in selected_pairs and (directed or pair[::-1] not in selected_pairs):
+                continue
+            key = pair if pair in selected_pairs else pair[::-1]
+            previous = row_by_pair.get(key)
+            if previous is None or raw_weights[row] < raw_weights[previous]:
+                row_by_pair[key] = row
+        chosen_rows = [row_by_pair[pair] for pair in sorted(row_by_pair)]
         edges = data.graph._edges[chosen_rows] if is_polars_df(data.graph._edges) else data.graph._edges.iloc[chosen_rows].reset_index(drop=True)
         result = data.graph.edges(edges, data.graph._source, data.graph._destination, edge=data.graph._edge)
         from graphistry.compute.engine_coercion import restore_engine
@@ -483,8 +529,14 @@ def compute_scipy(
         node_count = len(data.row_vids)
         if predecessors.shape != (node_count, node_count):
             raise ValueError("SciPy construct_dist_matrix predecessors must be an N by N matrix for the graph nodes.")
+        invalid_predecessors = (predecessors != -9999) & (
+            (predecessors < 0) | (predecessors >= node_count)
+        )
+        if invalid_predecessors.any():
+            raise ValueError("SciPy construct_dist_matrix predecessors must be -9999 or valid node indices.")
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy construct_dist_matrix requires bound edge endpoint columns.")
+        _guard_endpoint_columns(data, ("distance",))
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
         distances = construct_dist_matrix(
             matrix, predecessors, directed=directed, null_value=float(null_value)
@@ -543,6 +595,7 @@ def compute_scipy(
         nonzero = np.asarray(flow.data) != 0
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy maximum_flow requires bound edge endpoint columns.")
+        _guard_endpoint_columns(data, ("flow", "flow_value"))
         edge_frame = pd.DataFrame(
             {
                 data.graph._source: np.asarray(data.row_vids)[flow.row[nonzero]],
@@ -576,6 +629,7 @@ def compute_scipy(
         matrix = csr_matrix(matrix)
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy laplacian requires bound edge endpoint columns.")
+        _guard_endpoint_columns(data, ("laplacian",))
         row_ids = np.repeat(data.row_vids, len(data.row_vids))
         column_ids = np.tile(data.row_vids, len(data.row_vids))
         edge_frame = pd.DataFrame(
@@ -629,7 +683,9 @@ def compute_scipy(
                 columns.append(right_lookup[left])
             else:
                 raise ValueError(f"SciPy {alg} requires every edge to cross the left/right partition.")
-        unique_edges = sorted(set(zip(rows, columns, strict=True)))
+        if len(rows) != len(columns):
+            raise ValueError("SciPy bipartite adjacency returned mismatched coordinates.")
+        unique_edges = sorted(set(zip(rows, columns)))
         rows = [row for row, _column in unique_edges]
         columns = [column for _row, column in unique_edges]
         if alg == "maximum_bipartite_matching":
@@ -671,12 +727,13 @@ def compute_scipy(
                     data.row_vids[right_indices[int(column)]],
                     pair_weights[(int(row), int(column))],
                 )
-                for row, column in zip(matched_rows, matched_columns, strict=True)
+                for row, column in zip(matched_rows, matched_columns)
             ]
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError(f"SciPy {alg} requires bound edge endpoint columns.")
         columns = [data.graph._source, data.graph._destination]
         if alg == "min_weight_full_bipartite_matching":
+            _guard_endpoint_columns(data, ("weight",))
             columns.append("weight")
         edge_frame = pd.DataFrame(pairs, columns=columns)
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination)
@@ -874,6 +931,11 @@ def compute_scipy(
 
         original_nodes, original_edges = self._nodes, self._edges
         adjacency, data = _to_scipy_with_data(self, directed, weights)
+        raw_weights = data.weight_values
+        if raw_weights is not None:
+            raw_weights = np.asarray(raw_weights, dtype=np.float64)
+            if not np.isfinite(raw_weights).all() or (raw_weights < 0).any():
+                raise ValueError(f"SciPy {alg} weights must be finite and non-negative.")
         centrality_weights = np.asarray(adjacency.data, dtype=np.float64)
         if not np.isfinite(centrality_weights).all() or (centrality_weights < 0).any():
             raise ValueError(f"SciPy {alg} requires finite non-negative edge weights.")
@@ -988,6 +1050,8 @@ def compute_scipy(
             raise ValueError("SciPy PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank.")
         weights = param_weights
         personalization = params.get("personalization")
+        if alg == "personalized_pagerank" and personalization is None:
+            raise ValueError("SciPy personalized_pagerank personalization must be a non-null vector.")
         if personalization is not None and not isinstance(
             personalization, (list, tuple, np.ndarray, pd.Series)
         ):
