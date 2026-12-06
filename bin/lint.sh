@@ -55,6 +55,7 @@ if [ "$LINT_QUICK_GUARDS" != "0" ]; then
   echo "Running quick CI guards ..."
   "$PY_CMD" ./bin/ci/ci_gpu_gate_audit.py
   "$PY_CMD" ./bin/ci/ci_cypher_surface_guard.py
+  "$PY_CMD" ./bin/ci/ci_secret_scan_guard.py
 else
   echo "Skipping quick CI guards (LINT_QUICK_GUARDS=0)."
 fi
