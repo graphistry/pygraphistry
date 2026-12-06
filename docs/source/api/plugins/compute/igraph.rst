@@ -1,16 +1,8 @@
-When to choose a GPU backend
----------------------------
-
-Choose a GPU backend when you need graph algorithms to run on the GPU. igraph
-computes on CPU, including when the input or returned frame uses cuDF.
-
 .. _igraph:
 
 
 igraph
 ------------------------------------------------
-
-Compare CPU algorithm options in :doc:`cpu_backends`.
 
 Use igraph for CPU layouts and a broad set of graph algorithms. See the supported algorithm list below.
 
@@ -25,8 +17,8 @@ Direction defaults depend on the algorithm. ``compute_igraph`` accepts
 raise ``NotImplementedError`` are retried on an undirected graph. PageRank and
 betweenness therefore default to directed behavior, while supported
 undirected-only community algorithms can use the fallback. Set
-``directed=False`` to request an undirected graph directly. An explicit
-unsupported value is passed to igraph and its error is surfaced.
+``directed=False`` to request an undirected graph directly. ``compute_igraph``
+forwards algorithm options to igraph; unsupported algorithms raise an error.
 
 ``out_col=None`` uses the algorithm name. PageRank returns float64 scores, and
 community membership returns integer labels. The API reference lists supported
@@ -56,10 +48,3 @@ Local Cypher can call supported algorithms directly:
 .. autodata:: graphistry.plugins.igraph.compute_algs
 
 .. autodata:: graphistry.plugins.igraph.layout_algs
-
-Provenance
-----------
-
-``graphistry/tests/plugins/test_igraph.py`` checks result types, output dtypes,
-and cuDF frame handling.
-

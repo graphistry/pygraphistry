@@ -11,8 +11,10 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 if TYPE_CHECKING:
-    from scipy.sparse import coo_matrix, csr_matrix
     from graphistry.compute.typing import SeriesT
+    from graphistry.Engine import _ArrowConvertibleSeries
+
+    GraphSeries = Union[SeriesT, _ArrowConvertibleSeries]
 
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_arrow, series_to_numpy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
@@ -41,8 +43,8 @@ def guard_pagerank_output_column(graph: Plottable, out_col: str) -> None:
 
 
 def dense_endpoint_ids(
-    node_series: "SeriesT",
-    endpoint_series: "SeriesT",
+    node_series: "GraphSeries",
+    endpoint_series: "GraphSeries",
     *,
     node_array: Optional[Union[pa.Array, pa.ChunkedArray]] = None,
     plugin_name: str = "igraph",
@@ -164,7 +166,7 @@ def prepare_dense_graph_input(
         if len(row_vids) and (row_vids.min() != 0 or row_vids.max() != len(row_vids) - 1):
             raise ValueError("use_vids=True requires node IDs from 0 through N-1")
 
-        def _vid_endpoints(series: "SeriesT") -> np.ndarray:
+        def _vid_endpoints(series: "GraphSeries") -> np.ndarray:
             endpoint_array = series_to_arrow(series)
             if endpoint_array.null_count:
                 raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
@@ -218,16 +220,3 @@ def simple_undirected_pairs(pairs: np.ndarray) -> np.ndarray:
     pairs = np.asarray(pairs, dtype=np.int64)
     canonical = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
     return np.ascontiguousarray(np.unique(canonical, axis=0))
-
-
-def to_coo(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = None) -> "coo_matrix":
-    """Build an optional SciPy COO adjacency matrix from dense edge pairs."""
-    from scipy.sparse import coo_matrix
-
-    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights)
-    return coo_matrix((values, (pairs[:, 0], pairs[:, 1])), shape=(node_count, node_count))
-
-
-def to_csr(pairs: np.ndarray, node_count: int, weights: Optional[np.ndarray] = None) -> "csr_matrix":
-    """Build an optional SciPy CSR adjacency matrix from dense edge pairs."""
-    return to_coo(pairs, node_count, weights).tocsr()

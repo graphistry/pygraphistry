@@ -32,7 +32,7 @@ def test_layout_igraph_polars_matches_pandas(layout, ids, directed):
     results = {}
     for engine in ("pandas", "polars"):
         igraph.set_random_number_generator(random.Random(20261130))
-        params = {"types": "type"} if layout == "bipartite" else {}
+        params = {}
         results[engine] = _graph(engine, ids).layout_igraph(layout, directed=directed, params=params)
         expected = pd.DataFrame if engine == "pandas" else polars.DataFrame
         assert isinstance(results[engine]._nodes, expected)

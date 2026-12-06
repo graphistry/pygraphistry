@@ -120,8 +120,11 @@ def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypat
         _ex._execute_validated_call(graph, "native_cpu_test", {}, Engine.POLARS_GPU)
     assert len(calls) == 1
 
-    def native_gpu_test(g):
+    observed_engines = []
+
+    def native_gpu_test(g, engine="auto"):
         calls.append(g)
+        observed_engines.append(engine)
         return g
 
     monkeypatch.setattr(
@@ -136,6 +139,7 @@ def test_declared_native_polars_capability_is_generic_and_gpu_declines(monkeypat
     gpu_result = _ex._execute_validated_call(graph, "native_gpu_test", {}, Engine.POLARS_GPU)
     assert gpu_result._edges.equals(graph._edges)
     assert len(calls) == 2
+    assert observed_engines == [Engine.POLARS_GPU.value]
 
 
 # --------------------------------------------------------------------------- fixtures / helpers

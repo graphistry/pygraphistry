@@ -576,10 +576,9 @@ def compute_igraph(
 ) -> Plottable:
     """Enrich or replace graph using igraph methods
 
-    igraph is a CPU-only library. cuDF DataFrames are automatically converted to pandas
-    before calling igraph, and the result is converted back. Polars frames (eager or lazy)
-    also run on pandas and come back as eager Polars frames with their identifier dtypes.
-    For a GPU-native alternative, see :meth:`compute_cugraph`.
+    igraph computes on the CPU. Polars inputs are collected when needed, and vector or layout
+    results return as eager Polars frames. cuDF inputs return as cuDF frames. For a GPU-native
+    alternative, see :meth:`compute_cugraph`.
 
     :param alg: Name of an igraph.Graph method like `pagerank`
     :type alg: str
@@ -661,15 +660,22 @@ def compute_igraph(
 
     graph_result_methods = {"spanning_tree", "gomory_hu_tree"}
     if alg in graph_result_methods:
-        ig = self.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
+        eager_nodes = ensure_eager_df(self._nodes)
+        eager_edges = ensure_eager_df(self._edges)
+        eager_graph = self
+        if eager_nodes is not self._nodes or eager_edges is not self._edges:
+            eager_graph = self.nodes(eager_nodes, self._node).edges(
+                eager_edges, self._source, self._destination, edge=self._edge
+            )
+        ig = eager_graph.to_igraph(directed=True if directed is None else directed, use_vids=use_vids)
         try:
             out = _call_igraph_method(ig, alg, params)
         except NotImplementedError:
             if directed is not None:
                 raise
-            ig = self.to_igraph(directed=False, use_vids=use_vids)
+            ig = eager_graph.to_igraph(directed=False, use_vids=use_vids)
             out = _call_igraph_method(ig, alg, params)
-        return restore_engine(from_igraph(self, out), original_nodes, original_edges)
+        return restore_engine(from_igraph(eager_graph, out), original_nodes, original_edges)
 
     try:
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
@@ -824,17 +830,20 @@ def layout_igraph(
 
     original_nodes = self._nodes
     original_edges = self._edges
+    graph_params = dict(params)
+    if layout == "bipartite":
+        graph_params.setdefault("types", "type")
 
     try:
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
-            self, directed=True if directed is None else directed, use_vids=use_vids, params=params
+            self, directed=True if directed is None else directed, use_vids=use_vids, params=graph_params
         )
         assert ig is not None
         coordinates = ig.layout(layout, **params).coords
     except NotImplementedError:
         if directed is not None:
             raise
-        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=params)
+        ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(self, directed=False, use_vids=use_vids, params=graph_params)
         assert ig is not None
         coordinates = ig.layout(layout, **params).coords
 

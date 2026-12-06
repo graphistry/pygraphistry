@@ -183,7 +183,11 @@ def bridge_polars_graph(
                 )
             return result
 
-        _NATIVE_POLARS_METHODS[_native_method_key(fn.__name__)] = (
+        key = _native_method_key(fn.__name__)
+        registered = _NATIVE_POLARS_METHODS.get(key)
+        if registered is not None and getattr(registered[2], "__wrapped__", None) is not fn:
+            raise ValueError(f"Conflicting native Polars method registration for {key!r}")
+        _NATIVE_POLARS_METHODS[key] = (
             native_polars,
             native_engines,
             wrapper,

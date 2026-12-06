@@ -23617,3 +23617,18 @@ def test_issue_2252_typed_carried_scalar_survives_match_on_pandas_and_polars(eng
         {"event": pd.Timestamp("2020-01-01"), "messageCount": 2},
         {"event": pd.Timestamp("2020-01-02"), "messageCount": 2},
     ]
+
+
+def test_cypher_cpu_igraph_procedure_declines_polars_gpu():
+    from graphistry.compute.gfql.cypher.call_procedures import _execute_backend_call
+
+    graph = graphistry.edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    call = CompiledCypherProcedureCall(
+        procedure="graphistry.igraph.pagerank",
+        backend="igraph",
+        algorithm="pagerank",
+        call_function="compute_igraph",
+    )
+
+    with pytest.raises(NotImplementedError, match="no native polars-gpu capability"):
+        _execute_backend_call(graph, call, Engine.POLARS_GPU)
