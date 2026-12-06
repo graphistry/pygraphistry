@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Sequenc
 import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstract, is_polars_df, resolve_engine
+from graphistry.compute.dataframe_utils import is_cudf_obj
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.gfql.call.validation import validate_call_params
@@ -748,17 +749,16 @@ def _graph_row_result(base_graph: Plottable, rows_df: DataFrameT) -> Plottable:
     return out
 
 
-def _backend_status_rows(base_graph: Plottable) -> Any:
+def _backend_status_rows(base_graph: Plottable) -> DataFrameT:
     from graphistry.plugins.backends import available_backends
 
     rows = available_backends()
     graph_df = base_graph._nodes if base_graph._nodes is not None else base_graph._edges
-    module_name = type(graph_df).__module__ if graph_df is not None else ""
-    if "polars" in module_name:
+    if is_polars_df(graph_df):
         import polars as pl
 
         return pl.DataFrame(rows)
-    if "cudf" in module_name:
+    if is_cudf_obj(graph_df):
         import cudf
 
         return cudf.DataFrame(rows)
