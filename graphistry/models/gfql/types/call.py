@@ -36,6 +36,7 @@ CallMethodName = Literal[
     'compute_cugraph',
     'compute_igraph',
     'compute_scipy',
+    'compute_graphblas',
     'circle_layout',
     'description',
     'drop_nodes',
