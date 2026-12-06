@@ -2105,18 +2105,27 @@ _PATTERN_EXISTENCE_RE = re.compile(
 _EXISTS_IN_GRAPH_PIPELINE_RE = re.compile(
     r"\A\s*GRAPH\b", re.IGNORECASE
 )
-_EXISTS_ANYWHERE_RE = re.compile(r"\bexists\s*(?:/\*[\s\S]*?\*/\s*)*\{", re.IGNORECASE)
+_EXISTS_ANYWHERE_RE = re.compile(r"\bexists\s*\{", re.IGNORECASE)
 
 # EXISTS { } in a PROJECTION (RETURN/WITH segment, i.e. before the next clause
 # keyword): unsupported — marker columns are only wired into WHERE. WHERE-position
 # EXISTS parses via the EXISTS_SUBQUERY token instead (viz-filter L1).
-_EXISTS_IN_PROJECTION_RE = re.compile(
-    r"\b(?:RETURN|WITH)\b(?:(?!\b(?:MATCH|WHERE|UNWIND|UNION|CALL)\b).)*?"
-    r"\bnot\s+exists\s*(?:/\*[\s\S]*?\*/\s*)*\{"
-    r"|\b(?:RETURN|WITH)\b(?:(?!\b(?:MATCH|WHERE|UNWIND|UNION|CALL)\b).)*?"
-    r"\bexists\s*(?:/\*[\s\S]*?\*/\s*)*\{",
-    re.IGNORECASE | re.DOTALL,
+_PROJECTION_CLAUSE_BOUNDARY_RE = re.compile(
+    r"\b(RETURN|WITH|MATCH|WHERE|UNWIND|UNION|CALL)\b", re.IGNORECASE
 )
+
+
+def _has_exists_in_projection(masked: str) -> bool:
+    """Return whether a RETURN/WITH clause contains an EXISTS subquery."""
+    is_projection = False
+    segment_start = 0
+    for boundary in _PROJECTION_CLAUSE_BOUNDARY_RE.finditer(masked):
+        segment = masked[segment_start : boundary.start()]
+        if is_projection and _EXISTS_ANYWHERE_RE.search(segment):
+            return True
+        is_projection = boundary.group(1).upper() in {"RETURN", "WITH"}
+        segment_start = boundary.end()
+    return is_projection and _EXISTS_ANYWHERE_RE.search(masked[segment_start:]) is not None
 
 
 def _mask_quoted_backticked_and_commented_for_scan(expr: str) -> str:
@@ -2178,7 +2187,7 @@ def _check_unsupported_syntax_patterns(query: str) -> None:
             field="expression",
             value="pattern_existence",
         )
-    if _EXISTS_IN_PROJECTION_RE.search(masked):
+    if _has_exists_in_projection(masked):
         raise _to_unsupported(
             "Pattern existence expressions (exists { ... }) are not yet supported in "
             "RETURN/WITH projections in the local Cypher compiler (WHERE position is supported)",
