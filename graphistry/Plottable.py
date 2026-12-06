@@ -781,7 +781,7 @@ class Plottable(Protocol):
     ) -> 'Plottable':
         ...
 
-    def available_backends(self, include_details: bool = False) -> Any:
+    def available_backends(self, include_details: bool = False) -> List[Dict[str, object]]:
         """List optional graph algorithm backends; details are local diagnostics."""
         ...
 
