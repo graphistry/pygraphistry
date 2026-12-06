@@ -282,12 +282,6 @@ def _variable_length_cases():
                 if engine == "polars-gpu":
                     marks.append(pytest.mark.skipif(
                         os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
-                # polars-gpu shares the same unordered variable-length semi-join step.
-                if engine in ("polars", "polars-gpu") and "[*1..3]" in query:
-                    marks.append(pytest.mark.nondeterministic_order(
-                        issue=2465,
-                        reason="Polars semi-join does not guarantee variable-length result order",
-                    ))
                 query_id = "zero-to-two" if "[*0..2]" in query else "one-to-three"
                 case_id = f"{route_context}-{engine}-{query_id}"
                 yield pytest.param(engine, route_context, query, marks=marks, id=case_id)
@@ -311,7 +305,7 @@ def _assert_same_frame_multiset_and_schema(actual, expected, engine):
     list(_variable_length_cases()),
     indirect=["engine", "route_context"],
 )
-def test_variable_length_keeps_its_traversal_schema(engine, route_context, query, request):
+def test_variable_length_keeps_its_traversal_schema(engine, route_context, query):
     if route_context == "general-path":
         disabled_routes = [route for route in ROUTES if route != ROUTE]
         assert all(getattr(module, name) is _none for module, name in _targets(disabled_routes))
@@ -325,13 +319,20 @@ def test_variable_length_keeps_its_traversal_schema(engine, route_context, query
     _assert_same_frame_multiset_and_schema(actual._edges, expected._edges, engine)
     assert _frame_rows(actual._edges, engine) == _frame_rows(expected._edges, engine)
 
-    if request.node.get_closest_marker("nondeterministic_order") is not None:
-        request.node.add_marker(pytest.mark.xfail(
-            strict=False,
-            raises=AssertionError,
-            reason="Known order-only Polars variation in the variable-length semi-join; #2465",
-        ))
     assert_same_frame(actual._nodes, expected._nodes, engine)
+
+
+def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine):
+    """#2465: Polars unpinned joins emit the bigger side's order when the walk is small and the node table is wide."""
+    cons = df_cons(Engine(engine))
+    wide = 5000
+    g = graphistry.nodes(cons({"id": list(range(1, wide + 1))}), "id").edges(
+        cons({"s": [1, 1, 2000, 2000, 3000, 3000], "d": [3000, 2000, 500, 4, 10, 2]}), "s", "d")
+    query = "MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q"
+    for _ in range(3):
+        out = _run(g, query, engine)._nodes
+        # hop 1 in edge order, then each frontier node's out-edges in frontier order (the pandas order)
+        assert _frame_rows(out, engine) == [(1, q) for q in (3000, 2000, 10, 2, 500, 4)]
 
 
 @pytest.mark.route_engaged(ROUTE)
