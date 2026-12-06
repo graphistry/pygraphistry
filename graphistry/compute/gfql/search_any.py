@@ -28,7 +28,7 @@ def _is_searchable_string_dtype(dtype: DType) -> bool:
     if bool(pat.is_string_dtype(dtype)) or bool(pat.is_object_dtype(dtype)):
         return True
     if _is_categorical_dtype(dtype):
-        categories = dtype.categories  # type: ignore[union-attr]
+        categories = dtype.categories
         return categories is not None and bool(pat.is_string_dtype(categories.dtype))
     return False
 
