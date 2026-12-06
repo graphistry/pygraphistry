@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto`** (#2534): replaced remaining library `print()` calls in `graphistry/ai_utils.py` (`logger.debug`), `graphistry/nodexlistry.py` (`logger.warning`), and `graphistry/plugins/kusto.py` (removed duplicate `print()` alongside `logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
+- **Bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto`** (#2534, #2542): replaced remaining library `print()` calls in `graphistry/ai_utils.py` (`logger.debug`), `graphistry/nodexlistry.py` (`logger.warning`), and `graphistry/plugins/kusto.py` (removed duplicate `print()` alongside `logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
 
 - **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
 
@@ -77,6 +77,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @itzzdev09, who made their first contribution in #2526 (fixing verbose logging arguments in `ai_utils` edge inference).
 - Welcome to new contributor @seragAhmed (Serag Ahmed), who made their first contribution in #2531 (adding Ruff `PLE1205`/`PLE1206`/`T201` lint checks for logging format arguments and bare `print()` calls).
 - Welcome to new contributor @adeebkm (Adeeb Khaja Mohamed), who made their first contribution in #2530 (announcing Python 3.8 deprecation and removing the duplicate classifier in `setup.py`).
+- Welcome to new contributor @afiffathin31, who made their first contribution in #2542 (migrating bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto` to module logging).
 
 ### Added
 
