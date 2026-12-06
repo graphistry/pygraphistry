@@ -9,6 +9,16 @@ from graphistry.Engine import Engine
 from graphistry.graph_bridge import _NATIVE_POLARS_METHODS, _restore_binding_dtypes, bridge_polars_graph
 
 pl = pytest.importorskip("polars")
+_NATIVE_POLARS_METHODS_BASELINE = dict(_NATIVE_POLARS_METHODS)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test_native_method_registrations():
+    _NATIVE_POLARS_METHODS.clear()
+    _NATIVE_POLARS_METHODS.update(_NATIVE_POLARS_METHODS_BASELINE)
+    yield
+    _NATIVE_POLARS_METHODS.clear()
+    _NATIVE_POLARS_METHODS.update(_NATIVE_POLARS_METHODS_BASELINE)
 
 NODES = pd.DataFrame({"id": [0, 1, 2], "v": [1.0, 2.0, 3.0]})
 EDGES = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
