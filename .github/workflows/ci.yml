@@ -1253,13 +1253,14 @@ jobs:
         selected=()
         for backend in scipy graphblas networkit; do
           source="graphistry/plugins/${backend}.py"
+          package="graphistry/plugins/${backend}/__init__.py"
           test="graphistry/tests/plugins/test_${backend}.py"
           nested_tests=(graphistry/tests/plugins/$backend/*.py)
-          if contains_changed "$source" && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
-            echo "Changed backend source $source has no paired test suite" >&2
+          if { contains_changed "$source" || contains_changed "$package"; } && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
+            echo "Changed backend source $source or $package has no paired test suite" >&2
             exit 1
           fi
-          if contains_changed "$source" || contains_changed "$test"; then
+          if contains_changed "$source" || contains_changed "$package" || contains_changed "$test"; then
             if [[ -f "$test" ]]; then selected+=("$test"); backend_tests=$((backend_tests + 1)); fi
             for nested_test in "${nested_tests[@]}"; do
               [[ -f "$nested_test" ]] || continue

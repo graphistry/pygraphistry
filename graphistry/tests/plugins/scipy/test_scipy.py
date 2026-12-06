@@ -117,16 +117,16 @@ def test_compute_scipy_keeps_polars_frames_native(monkeypatch):
 
 def test_compute_scipy_prepares_graph_once(monkeypatch):
     pytest.importorskip("scipy")
-    from graphistry.plugins import scipy as plugin
+    from graphistry.plugins.scipy import _conversion
 
-    prepare = plugin.prepare_dense_graph_input
+    prepare = _conversion.prepare_dense_graph_input
     calls = []
 
     def count_prepare(*args, **kwargs):
         calls.append(None)
         return prepare(*args, **kwargs)
 
-    monkeypatch.setattr(plugin, "prepare_dense_graph_input", count_prepare)
+    monkeypatch.setattr(_conversion, "prepare_dense_graph_input", count_prepare)
     _graph().compute_scipy(directed=False, params={"weights": (1.0, 2.0, 3.0)})
     assert len(calls) == 1
 
