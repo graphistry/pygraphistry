@@ -72,6 +72,7 @@ def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> No
 
 
 def test_igraph_call_schema_survives_temporary_edge_id_cleanup() -> None:
+    pytest.importorskip("igraph")
     from graphistry.compute.ast import call
 
     result = _bound_graph().gfql(
