@@ -1383,7 +1383,7 @@ def _chain_impl(
                 called = g_out
                 # Rebuild from the caller to remove the temporary edge binding,
                 # while carrying schema effects produced by the call.
-                result_schema = getattr(g_out, "_gfql_schema", None)
+                result_schema = g_out._gfql_schema
                 g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
                     final_edges_df, edge=original_edge
                 )
