@@ -3,9 +3,7 @@
 SciPy sparse graphs and PageRank
 ================================
 
-Compare CPU algorithm options in :doc:`cpu_backends`.
-
-Use SciPy to build sparse adjacency matrices or compute PageRank on CPU. The
+SciPy builds sparse adjacency matrices and computes PageRank on the CPU. The
 plugin maps node IDs to dense row IDs and preserves the bound node table.
 
 Install the optional dependency:
@@ -49,26 +47,12 @@ Output and graph semantics
 
 PageRank adds a float64 node column named ``pagerank`` by default. Set
 ``out_col`` to choose another name. The plugin rejects an output name that
-matches the node ID or either edge endpoint column.
-
-SciPy follows edge direction by default. Set ``directed=False`` to treat each
-edge as undirected. Weights are strengths: parallel edges are summed before
-PageRank runs. Self-loops remain in the adjacency matrix. Invalid, negative,
-or non-finite weights raise ``ValueError``.
+matches the node ID or either edge endpoint column. Parallel-edge weights are
+summed before PageRank runs; self-loops remain in the adjacency matrix.
 
 Pandas, Polars, and cuDF input frames are supported. The result uses the input
 frame family. The plugin also works through GFQL and local Cypher, as shown
 below.
-
-When to choose another backend
-------------------------------
-
-Choose another backend for betweenness, community detection, or triangle
-counts. SciPy provides PageRank and sparse adjacency matrices. Use
-:doc:`networkit` for additional CPU algorithms.
-
-The graph argument can use pandas, Polars, or cuDF frames. Results keep the
-input frame family. Polars calls use the native Polars graph path.
 
 Python
 ------
@@ -128,9 +112,3 @@ API reference
    :show-inheritance:
 
 .. autodata:: graphistry.plugins.scipy.compute_algs
-
-Provenance
-----------
-
-``graphistry/tests/plugins/test_scipy.py`` checks PageRank parity, direction,
-weights, output dtypes, Polars frames, and cuDF frames.

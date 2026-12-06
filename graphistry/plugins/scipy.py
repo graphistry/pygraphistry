@@ -12,14 +12,34 @@ from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
     guard_pagerank_output_column,
     prepare_dense_graph_input,
-    to_csr,
     validate_pagerank_weights,
 )
 
 if TYPE_CHECKING:
-    from scipy.sparse import csr_matrix
+    from scipy.sparse import coo_matrix, csr_matrix
 
 compute_algs = ("pagerank",)
+
+
+def to_coo(
+    pairs: np.ndarray,
+    node_count: int,
+    weights: Optional[np.ndarray] = None,
+) -> "coo_matrix":
+    """Build an optional SciPy COO adjacency matrix from dense edge pairs."""
+    from scipy.sparse import coo_matrix
+
+    values = np.ones(len(pairs), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+    return coo_matrix((values, (pairs[:, 0], pairs[:, 1])), shape=(node_count, node_count))
+
+
+def to_csr(
+    pairs: np.ndarray,
+    node_count: int,
+    weights: Optional[np.ndarray] = None,
+) -> "csr_matrix":
+    """Build an optional SciPy CSR adjacency matrix from dense edge pairs."""
+    return to_coo(pairs, node_count, weights).tocsr()
 
 
 def to_scipy(
