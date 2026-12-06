@@ -75,6 +75,7 @@ from .varlen_rows import (
 # shared cypher-lowering constant, NOT a local literal.
 from .lowering_context import (
     SCHEMA as _SCHEMA,
+    ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
@@ -957,6 +958,18 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if left is None or right is None:
             return None
         ldt = rdt = None
+        if node.op == "+":
+            ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if isinstance(ldt, pl.List) and rdt == ldt.inner:
+                return left.list.concat(pl.concat_list(right))
+            if isinstance(rdt, pl.List) and ldt == rdt.inner:
+                return pl.concat_list(left).list.concat(right)
+            if isinstance(ldt, pl.List) and isinstance(node.right, Identifier):
+                if node.right.name in _ALL_NULL_COLUMNS.get():
+                    return left.list.concat(pl.concat_list(right.cast(ldt.inner)))
+            if isinstance(rdt, pl.List) and isinstance(node.left, Identifier):
+                if node.left.name in _ALL_NULL_COLUMNS.get():
+                    return pl.concat_list(left.cast(rdt.inner)).list.concat(right)
         if node.op in _NUMSTR_OPS:
             # decline (NIE): numeric-vs-string-like makes polars raise (compare AND arithmetic;
             # incl. AllOf-nested, all-null→String, Categorical). Output dtypes catch
@@ -1680,10 +1693,25 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     lowerable (honest NIE, no pandas bridge)."""
     table = _active_table(g)
     context_node_aliases = _declared_node_aliases(g)
-    exprs = _lower_with_schema(
-        table, lambda: lower_select_items(items, list(table.columns)),
-        node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
-    )
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    all_null_columns: FrozenSet[str] = frozenset()
+    if active_target() == ExecutionTarget.GPU and table.height > 0 and any(
+        isinstance(dtype, (pl.List, pl.Array)) for dtype in table.schema.values()
+    ):
+        all_null_columns = frozenset(
+            name for name, dtype in table.schema.items()
+            if dtype == pl.String and table.get_column(name).null_count() == table.height
+        )
+    null_columns_token = _ALL_NULL_COLUMNS.set(all_null_columns)
+    try:
+        exprs = _lower_with_schema(
+            table, lambda: lower_select_items(items, list(table.columns)),
+            node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
+        )
+    finally:
+        _ALL_NULL_COLUMNS.reset(null_columns_token)
     if exprs is None:
         return None
     out = None if extend else _lower_with_schema(
@@ -1969,8 +1997,18 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         # null, so drop_nulls first.
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
-        distinct_count = (col.n_unique() - (col.null_count() > 0).cast(pl.UInt32)
-                          if active_target() == ExecutionTarget.GPU else col.drop_nulls().n_unique())
+        if active_target() == ExecutionTarget.GPU:
+            from graphistry.compute.gfql.cudf_compat import cudf_version
+
+            if cudf_version() >= (26, 10):
+                # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
+                # aggregations; drop_nulls().n_unique() preserves the count
+                # semantics without that unsupported boolean expression.
+                distinct_count = col.drop_nulls().n_unique()
+            else:
+                distinct_count = col.n_unique() - (col.null_count() > 0).cast(pl.UInt32)
+        else:
+            distinct_count = col.drop_nulls().n_unique()
         return polars_conform_agg_dtype(distinct_count.fill_null(0), func, dtype, alias)
     if func == "collect":
         # collect(x) drops nulls, keeps within-group row order (pandas row/pipeline.py:4552-4582:
