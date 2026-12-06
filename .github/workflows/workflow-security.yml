@@ -10,8 +10,7 @@ on:
       - ".github/workflows/**"
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
-      - ".uv-version"
-      - "bin/ci/install-uv.sh"
+      - "requirements/uv.lock"
   push:
     branches:
       - master
@@ -20,8 +19,7 @@ on:
       - ".github/workflows/**"
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
-      - ".uv-version"
-      - "bin/ci/install-uv.sh"
+      - "requirements/uv.lock"
   workflow_dispatch:
 
 permissions:
@@ -69,7 +67,7 @@ jobs:
           persist-credentials: false
       - name: Install zizmor
         run: |
-          ./bin/ci/install-uv.sh python3
+          python3 -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
           python3 -m venv .venv-zizmor
           source .venv-zizmor/bin/activate
           uv pip install --upgrade zizmor
