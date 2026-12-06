@@ -66,10 +66,7 @@ PRINT_BASELINE: Dict[str, int] = {
     "graphistry/layout/circle.py": 1,
     "graphistry/layout/graph/graph.py": 1,
     "graphistry/networks.py": 3,
-    "graphistry/nodexlistry.py": 2,
-    "graphistry/plugins/kusto.py": 1,
     "graphistry/pygraphistry.py": 13,
-    "graphistry/tigeristry.py": 1,
 }
 
 
