@@ -109,7 +109,7 @@ class Graph(object):
         g = self.component_class(directed = self.directed)
         v = g.add_single_vertex(v)
         self.components.append(g)
-        logger.debug("add vertex %s into the Graph as a new component", v)
+        logger.debug("add vertex v into the Graph as a new component")
         return v
 
     def add_edge(self, e):
