@@ -186,6 +186,8 @@ def test_gpu_distinct_count_plan_null_identity(monkeypatch, values, expected):
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import group_by_polars
 
+    # This unit test inspects the 26.10 GPU plan while collecting it on CPU.
+    monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_version", lambda: (26, 10))
     monkeypatch.setattr(lazy, "collect", lambda plan: plan.collect())
     graph = graphistry.nodes(pl.DataFrame({"value": values}, schema={"value": pl.Int64}))
     with lazy.target_mode(lazy.ExecutionTarget.GPU):
@@ -239,6 +241,8 @@ def test_gpu_multiple_aggregate_dtype_boundaries(monkeypatch, request, device, k
 
     receipts = request.getfixturevalue("strict_aggregate_device") if device else None
     if not device:
+        # Exercise the 26.10 GPU plan while collecting it on CPU.
+        monkeypatch.setattr("graphistry.compute.gfql.cudf_compat.cudf_version", lambda: (26, 10))
         monkeypatch.setattr(lazy, "collect", lambda plan: plan.collect())
     dtype, non_null = {"integer": (pl.Int64, [1, 3]), "float": (pl.Float64, [1.5, 3.5]),
                        "boolean": (pl.Boolean, [False, True]), "string": (pl.String, ["a", "b"])}[kind]

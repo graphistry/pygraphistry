@@ -20,7 +20,7 @@ def print_gpu_memory_usage(prefix=""):
     used = mempool.used_bytes() / 1024**3  # Convert bytes to GB
     total = cp.cuda.Device().mem_info[1] / 1024**3  # Total available memory (in GB)
     free = total - used
-    print(f"{prefix} GPU Memory Usage: Used: {used:.2f} GB, Free: {free:.2f} GB, Total: {total:.2f} GB")
+    logger.debug("%s GPU Memory Usage: Used: %.2f GB, Free: %.2f GB, Total: %.2f GB", prefix, used, free, total)
 
 
 

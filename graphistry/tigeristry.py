@@ -1,7 +1,10 @@
 import requests
 import pandas as pd
 
+from graphistry.util import setup_logger
 from graphistry.utils.requests import log_requests_error
+
+logger = setup_logger(__name__)
 
 def merge_dicts(x, y):
     return dict(list(x.items()) + list(y.items()))
@@ -20,7 +23,7 @@ class Tigeristry(object):
 
     def __log(self, v):
         if self.tiger_config['verbose']:
-            print(v)
+            logger.debug("%s", v)
             
     # () -> 'http://site.com:9000'          
     def __base_url(self, mode = 'api'):
