@@ -1245,17 +1245,23 @@ jobs:
         source pygraphistry/bin/activate
         mkdir -p build/cpu-graph-plugin-coverage
         tests=()
+        backend_tests=0
         for path in \
           graphistry/tests/plugins/test_scipy.py \
           graphistry/tests/plugins/test_graphblas.py \
-          graphistry/tests/plugins/test_networkit.py \
-          graphistry/tests/plugins/test_cpu_graph_substrate.py; do
-          if [[ -f "$path" ]]; then tests+=("$path"); fi
+          graphistry/tests/plugins/test_networkit.py; do
+          if [[ -f "$path" ]]; then
+            tests+=("$path")
+            backend_tests=$((backend_tests + 1))
+          fi
         done
-        if [[ ${#tests[@]} -eq 0 ]]; then
-          echo "No CPU graph plugin test files are present on this head" >&2
+        if [[ $backend_tests -eq 0 ]]; then
+          echo "No CPU graph backend test file is present on this head" >&2
           exit 1
         fi
+        substrate_test=graphistry/tests/plugins/test_cpu_graph_substrate.py
+        if [[ -f "$substrate_test" ]]; then tests+=("$substrate_test"); fi
+        printf '%s\n' "${tests[@]}" > build/cpu-graph-plugin-coverage/selected-tests.txt
         printf 'Selected test files: %s\n' "${tests[*]}"
         COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
           python -B -m pytest -q -rs \
@@ -1273,18 +1279,12 @@ jobs:
         import xml.etree.ElementTree as ET
 
         report = ET.parse("build/cpu-graph-plugin-coverage/junit.xml")
-        candidates = (
-            "test_scipy.py",
-            "test_graphblas.py",
-            "test_networkit.py",
-            "test_cpu_graph_substrate.py",
-        )
-        targets = tuple(
-            target for target in candidates
-            if (Path("graphistry/tests/plugins") / target).is_file()
-        )
-        if not targets:
-            raise SystemExit("No CPU graph plugin test files are present on this head")
+        targets = tuple(Path(path).name for path in Path(
+            "build/cpu-graph-plugin-coverage/selected-tests.txt"
+        ).read_text(encoding="utf-8").splitlines() if path)
+        backend_targets = {"test_scipy.py", "test_graphblas.py", "test_networkit.py"}
+        if not any(target in backend_targets for target in targets):
+            raise SystemExit("No CPU graph backend test file was selected")
         cases = list(report.getroot().iter("testcase"))
         failed = False
         for target in targets:
