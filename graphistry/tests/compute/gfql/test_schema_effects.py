@@ -87,6 +87,20 @@ def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
     assert schema_effect_for_call("compute_graphblas", {}) is None
 
 
+def test_schema_effect_for_networkit_algorithm_declares_output_property():
+    effect = schema_effect_for_call(
+        "compute_networkit", {"alg": "louvain", "out_col": "community"}
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"community": ScalarType("int64")}
+    assert effect.confidence == "declared"
+
+
+def test_schema_effect_for_networkit_without_algorithm_is_unknown():
+    assert schema_effect_for_call("compute_networkit", {}) is None
+
+
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
     g = _bound_graph()
     with pytest.raises(GFQLValidationError):

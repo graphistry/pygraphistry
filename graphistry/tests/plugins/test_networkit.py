@@ -1,0 +1,824 @@
+"""Tests for the optional upstream NetworKit graph plugin."""
+
+import builtins
+import inspect
+import json
+import os
+import random
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+
+class FakeGraph:
+    def __init__(self, n, weighted=False, directed=False):
+        self.n = n
+        self.weighted = weighted
+        self.directed = directed
+        self.edge_input = None
+
+    def addEdges(self, data):
+        self.edge_input = data
+
+    def numberOfNodes(self):
+        return self.n
+
+    def degree(self, node):
+        return 2
+
+
+def _fake_networkit():
+    instances = []
+
+    class Scores:
+        def __init__(self, graph, **kwargs):
+            self.graph = graph
+            self.kwargs = kwargs
+            self.maxIterations = None
+            instances.append(self)
+
+        def run(self):
+            return self
+
+        def scores(self):
+            return [1.0 / self.graph.n] * self.graph.n
+
+    class Partition:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def getVector(self):
+            return [node % 2 for node in range(self.graph.n)]
+
+    class PLM:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def run(self):
+            return self
+
+        def getPartition(self):
+            return Partition(self.graph)
+
+    class LocalClusteringCoefficient(Scores):
+        def scores(self):
+            return [1.0] * self.graph.n
+
+    return SimpleNamespace(
+        Graph=FakeGraph,
+        centrality=SimpleNamespace(
+            PageRank=Scores,
+            Betweenness=Scores,
+            EstimateBetweenness=Scores,
+            LocalClusteringCoefficient=LocalClusteringCoefficient,
+        ),
+        community=SimpleNamespace(PLM=PLM),
+        _test_instances=instances,
+    )
+
+
+def _graph():
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
+    return graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+
+@pytest.mark.parametrize("input_family", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    ("node_binding", "out_col"),
+    [(None, "id"), ("id", "id"), ("src", "src"), ("dst", "dst")],
+    ids=["edges-only-materialized-id", "bound-id", "bound-source", "bound-destination"],
+)
+def test_networkit_pagerank_rejects_node_id_output_column(
+    input_family, node_binding, out_col
+):
+    pytest.importorskip("networkit")
+    import graphistry
+
+    edges = {"src": ["a", "b"], "dst": ["b", "a"]}
+    nodes = {node_binding: ["a", "b"]} if node_binding is not None else None
+    if input_family == "polars":
+        pl = pytest.importorskip("polars")
+        edges = pl.DataFrame(edges)
+        nodes = pl.DataFrame(nodes) if nodes is not None else None
+    else:
+        edges = pd.DataFrame(edges)
+        nodes = pd.DataFrame(nodes) if nodes is not None else None
+
+    graph = graphistry.edges(edges, "src", "dst")
+    if nodes is not None:
+        graph = graph.nodes(nodes, node_binding)
+
+    effective = graph.materialize_nodes() if graph._nodes is None else graph
+    original = effective._nodes[out_col]
+    before = original.to_list() if hasattr(original, "to_list") else original.tolist()
+    try:
+        result = graph.compute_networkit("pagerank", out_col=out_col)
+    except ValueError as exc:
+        assert f"PageRank output column '{out_col}' cannot overwrite the node ID column" in str(exc)
+    else:
+        overwritten = result._nodes[out_col]
+        after = overwritten.to_list() if hasattr(overwritten, "to_list") else overwritten.tolist()
+        pytest.fail(f"node ID was overwritten: column={out_col!r}, before={before!r}, after={after!r}")
+
+
+@pytest.mark.parametrize(
+    ("weight_dtype", "weight_values"),
+    [
+        ("int8", [100, 60, 1, 1, 1]),
+        ("uint8", [200, 100, 1, 1, 1]),
+        ("bool", [True, True, True, True, True]),
+    ],
+)
+def test_networkit_pagerank_narrow_weight_aggregation_matches_igraph(weight_dtype, weight_values):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {
+            "src": ["a", "a", "a", "b", "c"],
+            "dst": ["b", "b", "c", "a", "a"],
+            "weight": np.asarray(weight_values, dtype=weight_dtype),
+        }
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+    actual = graph.compute_networkit("pagerank", weights="weight")._nodes.set_index("id")["pagerank"]
+    expected = graph.compute_igraph("pagerank", params={"weights": "weight"})._nodes.set_index("id")["pagerank"]
+
+    np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("fixture_name", ["path4", "diamond", "star5"])
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_betweenness_matches_igraph_on_simple_graphs(fixture_name, directed, normalized):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    if fixture_name == "path4":
+        pairs = [("a", "b"), ("b", "c"), ("c", "d")]
+    elif fixture_name == "diamond":
+        pairs = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    else:
+        pairs = [("c", leaf) for leaf in ("a", "b", "d", "e")]
+    if directed:
+        pairs = pairs + [(dst, src) for src, dst in pairs]
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+    actual = graph.compute_networkit(
+        "betweenness", directed=directed, normalized=normalized
+    )._nodes.set_index("id")["betweenness"]
+    expected = graph.compute_igraph("betweenness", directed=directed)._nodes.set_index("id")["betweenness"]
+    if normalized:
+        n = len(expected)
+        denominator = (n - 1) * (n - 2)
+        expected = expected * (1 if directed else 2) / denominator
+    np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "pairs", "expected"),
+    [
+        (
+            "path4",
+            [("a", "b"), ("b", "c"), ("c", "d")],
+            {"a": 0.0, "b": 2.0, "c": 2.0, "d": 0.0},
+        ),
+        (
+            "diamond",
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": 0.5, "b": 0.5, "s": 0.5, "t": 0.5},
+        ),
+        (
+            "star5",
+            [("c", leaf) for leaf in ("a", "b", "d", "e")],
+            {"a": 0.0, "b": 0.0, "c": 6.0, "d": 0.0, "e": 0.0},
+        ),
+    ],
+)
+def test_networkit_undirected_raw_betweenness_matches_igraph(fixture_name, pairs, expected):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit("betweenness", directed=False, normalized=False)._nodes
+    oracle = graph.compute_igraph("betweenness", directed=False)._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    oracle_values = oracle.set_index("id")["betweenness"].sort_index()
+    assert oracle_values.to_dict() == expected, fixture_name
+    np.testing.assert_allclose(actual_values, oracle_values, rtol=1e-6, atol=1e-8)
+
+
+def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {
+            "src": ["s", "s", "a", "s", "b"],
+            "dst": ["a", "a", "t", "b", "t"],
+        }
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit("betweenness", directed=False)._nodes.set_index("id")["betweenness"]
+    expected = graph.compute_igraph("betweenness", directed=False)._nodes.set_index("id")["betweenness"]
+    np.testing.assert_allclose(actual.sort_index(), expected.sort_index(), rtol=1e-6, atol=1e-8)
+
+
+def _unweighted_multigraph_fixtures():
+    fixtures = []
+    for seed in range(25):
+        rng = random.Random(seed)
+        node_count = 4 + seed % 5
+        pairs = [(node, node + 1) for node in range(node_count - 1)]
+        pairs.extend((rng.randrange(node_count), rng.randrange(node_count)) for _ in range(2 * node_count))
+        duplicate = pairs[rng.randrange(len(pairs))]
+        pairs.extend([duplicate, duplicate])
+        if seed < 5:
+            pairs.append((seed % node_count, seed % node_count))
+        fixtures.append((seed, pairs))
+    return fixtures
+
+
+@pytest.mark.parametrize(
+    ("seed", "pairs"),
+    _unweighted_multigraph_fixtures(),
+    ids=[f"seed-{seed}" for seed, _pairs in _unweighted_multigraph_fixtures()],
+)
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_unweighted_betweenness_matches_igraph_on_seeded_multigraphs(
+    seed, pairs, directed, normalized
+):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit(
+        "betweenness", directed=directed, normalized=normalized
+    )._nodes
+    oracle = graph.compute_igraph("betweenness", directed=directed)._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    if normalized:
+        node_count = len(expected_values)
+        factor = 1.0 if directed else 2.0
+        expected_values = expected_values * factor / ((node_count - 1) * (node_count - 2))
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8, err_msg=f"seed={seed}")
+
+
+def _weighted_betweenness_fixtures():
+    fixtures = [
+        (
+            "diamond",
+            [("s", "a"), ("s", "a"), ("a", "t"), ("s", "b"), ("b", "t")],
+            [2.0, 5.0, 1.0, 3.0, 4.0],
+        )
+    ]
+    for seed in range(10):
+        rng = random.Random(1000 + seed)
+        node_count = 4 + seed % 5
+        pairs = [(node, node + 1) for node in range(node_count - 1)]
+        weights = [float(rng.randrange(1, 10)) for _ in pairs]
+        for _ in range(2 * node_count):
+            pairs.append((rng.randrange(node_count), rng.randrange(node_count)))
+            weights.append(float(rng.randrange(1, 10)))
+        duplicate_index = rng.randrange(len(pairs))
+        pairs.append(pairs[duplicate_index])
+        weights.append(float(rng.randrange(1, 10)))
+        fixtures.append((f"seed-{seed}", pairs, weights))
+    return fixtures
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "pairs", "weights"),
+    _weighted_betweenness_fixtures(),
+    ids=[fixture[0] for fixture in _weighted_betweenness_fixtures()],
+)
+@pytest.mark.parametrize("directed", [False, True])
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_weighted_betweenness_matches_igraph_with_parallel_edges(
+    fixture_name, pairs, weights, directed, normalized
+):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(pairs, columns=["src", "dst"])
+    edges["weight"] = weights
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    actual = graph.compute_networkit(
+        "betweenness", directed=directed, normalized=normalized, weights="weight"
+    )._nodes
+    oracle = graph.compute_igraph(
+        "betweenness", directed=directed, params={"weights": "weight"}
+    )._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    if normalized:
+        node_count = len(expected_values)
+        factor = 1.0 if directed else 2.0
+        expected_values = expected_values * factor / ((node_count - 1) * (node_count - 2))
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("directed", [False, True])
+def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplicates(directed):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["s", "s", "s"], "dst": ["a", "a", "a"], "weight": [2.0, 5.0, 1.0]}
+    )
+    nodes = pd.DataFrame({"id": ["s", "a", "isolated"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    actual = graph.compute_networkit("betweenness", directed=directed, weights="weight")._nodes
+    oracle = graph.compute_igraph(
+        "betweenness", directed=directed, params={"weights": "weight"}
+    )._nodes
+    actual_values = actual.set_index("id")["betweenness"].sort_index()
+    expected_values = oracle.set_index("id")["betweenness"].sort_index()
+    np.testing.assert_allclose(actual_values, expected_values, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "declared_type"),
+    [("pagerank", "float64"), ("betweenness", "float64"), ("louvain", "int64"), ("triangles", "int64")],
+)
+@pytest.mark.parametrize("shape", ["empty", "no-edges", "single-node"])
+@pytest.mark.parametrize("input_family", ["pandas", "polars"])
+def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_type, shape, input_family):
+    if shape != "empty":
+        pytest.importorskip("networkit")
+    import graphistry
+    import numpy as np
+
+    if input_family == "polars":
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame(schema={"id": pl.String}) if shape == "empty" else pl.DataFrame(
+            {"id": ["a"] if shape == "single-node" else ["a", "b"]}
+        )
+        edges = pl.DataFrame(schema={"src": pl.String, "dst": pl.String})
+    else:
+        nodes = pd.DataFrame({"id": pd.Series([], dtype=object)}) if shape == "empty" else pd.DataFrame(
+            {"id": ["a"] if shape == "single-node" else ["a", "b"]}
+        )
+        edges = pd.DataFrame({"src": pd.Series([], dtype=object), "dst": pd.Series([], dtype=object)})
+
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    if shape == "empty" and algorithm == "betweenness":
+        frame_setup = (
+            "import polars as pl\n"
+            "nodes = pl.DataFrame(schema={'id': pl.String})\n"
+            "edges = pl.DataFrame(schema={'src': pl.String, 'dst': pl.String})\n"
+            if input_family == "polars"
+            else "import pandas as pd\n"
+            "nodes = pd.DataFrame({'id': pd.Series([], dtype=object)})\n"
+            "edges = pd.DataFrame({'src': pd.Series([], dtype=object), 'dst': pd.Series([], dtype=object)})\n"
+        )
+        child = (
+            "import json, graphistry\n"
+            + frame_setup
+            + "graph = graphistry.nodes(nodes, 'id').edges(edges, 'src', 'dst')\n"
+            + f"result = graph.compute_networkit({algorithm!r})\n"
+            + f"series = result._nodes[{algorithm!r}]\n"
+            + "values = series.to_list() if hasattr(series, 'to_list') else series.tolist()\n"
+            + "print(json.dumps({'dtype': str(series.dtype), 'values': values}))\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=120, check=False
+        )
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        payload = json.loads(completed.stdout.strip().splitlines()[-1])
+        values, actual_dtype = payload["values"], payload["dtype"]
+    else:
+        result = graph.compute_networkit(algorithm)
+        assert result._nodes is not None
+        values = result._nodes[algorithm].tolist() if input_family == "pandas" else result._nodes[algorithm].to_list()
+        actual_dtype = str(result._nodes[algorithm].dtype)
+
+    node_count = 0 if shape == "empty" else 1 if shape == "single-node" else 2
+    assert len(values) == node_count
+    normalized_dtype = actual_dtype.lower()
+    assert normalized_dtype == declared_type
+    if algorithm == "pagerank":
+        expected = [] if node_count == 0 else [1.0 / node_count] * node_count
+        np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
+    elif algorithm in {"betweenness", "triangles"}:
+        assert values == [0] * node_count
+    elif node_count == 1:
+        assert values == [0]
+
+
+def test_to_networkit_uses_dense_numpy_edge_arrays(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    monkeypatch.setattr(plugin, "_networkit", _fake_networkit)
+    graph = _graph().to_networkit(directed=False)
+    assert isinstance(graph, FakeGraph)
+    assert graph.edge_input is not None
+    edge_arrays = graph.edge_input[1] if graph.weighted else graph.edge_input
+    assert all(isinstance(values, np.ndarray) for values in edge_arrays)
+    assert edge_arrays[0].dtype == np.int64
+    assert edge_arrays[1].dtype == np.int64
+
+
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain"])
+def test_compute_networkit_algorithms_attach_node_values(algorithm):
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    graph = _graph()
+    result = graph.compute_networkit(algorithm, directed=False)
+    assert result._nodes is not None
+    assert algorithm in result._nodes
+    actual = result._nodes.set_index("id")[algorithm].sort_index()
+    if algorithm == "louvain":
+        # A triangle has a unique modularity-maximizing partition: one group.
+        assert actual.nunique() == 1
+    else:
+        expected = graph.compute_igraph(algorithm, directed=False)._nodes.set_index("id")[algorithm].sort_index()
+        pd.testing.assert_series_equal(
+            actual, expected, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6
+        )
+
+
+def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges():
+    pytest.importorskip("networkit")
+    result = _graph().compute_networkit("triangles", directed=False)
+    assert result._nodes is not None
+    counts = result._nodes.set_index("id")["triangles"].sort_index()
+    assert str(counts.dtype) == "int64"
+    # The fixture is one triangle with a duplicated edge; each vertex is in one triangle.
+    assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "expected_type"),
+    [
+        ("pagerank", "float64"),
+        ("betweenness", "float64"),
+        ("louvain", "int64"),
+        ("triangles", "int64"),
+    ],
+)
+def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
+    pytest.importorskip("networkit")
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
+
+    result = _graph().compute_networkit(algorithm)
+    assert result._nodes is not None
+    effect = schema_effect_for_call("compute_networkit", {"alg": algorithm})
+    assert effect is not None
+    actual_dtype = str(result._nodes[algorithm].dtype)
+    assert actual_dtype == expected_type
+    assert effect.adds_node_properties[algorithm] == ScalarType(actual_dtype)
+
+
+def test_networkit_cypher_call_and_write(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    monkeypatch.setattr(plugin, "_networkit", _fake_networkit)
+    graph = _graph()
+    rows = graph.gfql(
+        "CALL graphistry.networkit.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank"
+    )
+    assert rows._nodes is not None and {"nodeId", "pagerank"}.issubset(rows._nodes.columns)
+    written = graph.gfql("CALL graphistry.networkit.louvain.write({out_col: 'cluster'})")
+    assert written._nodes is not None and "cluster" in written._nodes.columns
+
+
+def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    nk = _fake_networkit()
+    graphs = []
+
+    class RecordingGraph(FakeGraph):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            graphs.append(self)
+
+    nk.Graph = RecordingGraph
+    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    graph = _graph()
+    graph.compute_networkit("louvain")
+    assert graphs[-1].directed is False
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("louvain", directed=True)
+
+
+@pytest.mark.parametrize(
+    ("options", "error"),
+    [
+        ({"directed": True}, "directed=False"),
+        ({"directed": False, "weights": [1.0]}, "weights=None"),
+    ],
+)
+def test_networkit_triangles_reject_directed_or_weighted_inputs(options, error):
+    pytest.importorskip("networkit")
+
+    with pytest.raises(ValueError, match=error):
+        _graph().compute_networkit("triangles", **options)
+
+
+def test_networkit_reports_missing_optional_dependency(monkeypatch):
+    real_import = builtins.__import__
+
+    def without_networkit(name, *args, **kwargs):
+        if name == "networkit":
+            raise ImportError("blocked for test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_networkit)
+    from graphistry.plugins import networkit as plugin
+
+    with pytest.raises(ImportError, match="require the upstream networkit package"):
+        plugin.to_networkit(_graph())
+
+
+def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    nk = _fake_networkit()
+    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    graph = _graph()
+    graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
+    pagerank = nk._test_instances[-1]
+    assert pagerank.kwargs == {"damp": 0.7, "tol": 1e-7}
+    assert pagerank.maxIterations == 25
+
+    graph.compute_networkit("betweenness", directed=False, params={"nSamples": 2, "normalized": True})
+    assert nk._test_instances[-1].kwargs == {"nSamples": 2, "normalized": True}
+
+
+def test_networkit_weighted_numpy_addedges_matches_upstream_11():
+    pytest.importorskip("networkit")
+    edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
+    import graphistry
+
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    converted = graph.to_networkit(directed=False, weights=(2.0, 3.0, 5.0, 7.0))
+    assert converted.numberOfEdges() == 3
+    assert sorted(float(weight) for _, _, weight in converted.iterEdgesWeights()) == [3.0, 5.0, 9.0]
+
+
+def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    graph = _graph()
+    ranked = graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
+    assert ranked._nodes is not None
+    expected_ranked = graph.compute_igraph("pagerank", directed=False, params={"damping": 0.7})
+    pd.testing.assert_series_equal(
+        ranked._nodes.set_index("id")["pagerank"].sort_index(),
+        expected_ranked._nodes.set_index("id")["pagerank"].sort_index(),
+        check_names=False,
+        check_dtype=False,
+        atol=1e-6,
+        rtol=1e-6,
+    )
+    sampled = graph.compute_networkit(
+        "betweenness", directed=False, params={"nSamples": 2, "normalized": True}
+    )
+    assert sampled._nodes is not None
+    expected_betweenness = graph.compute_igraph("betweenness", directed=False)
+    pd.testing.assert_series_equal(
+        sampled._nodes.set_index("id")["betweenness"].sort_index(),
+        expected_betweenness._nodes.set_index("id")["betweenness"].sort_index(),
+        check_names=False,
+        check_dtype=False,
+    )
+
+
+def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edge_cases = [
+        (
+            pd.DataFrame({
+                "src": ["a", "a", "b", "b", "c", "a", "a", "a"],
+                "dst": ["b", "b", "a", "c", "b", "c", "a", "a"],
+            }),
+            None,
+        ),
+        (
+            pd.DataFrame({
+                "src": ["a", "a", "b", "b", "c", "a", "a", "a"],
+                "dst": ["b", "b", "a", "c", "b", "c", "a", "a"],
+                "weight": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0],
+            }),
+            "weight",
+        ),
+    ]
+    for edges, weights in edge_cases:
+        graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+        actual = graph.compute_networkit(
+            "pagerank", directed=False, weights=weights
+        )._nodes.set_index("id")["pagerank"]
+        oracle_kwargs = (
+            {"params": {"weights": weights}} if weights is not None else {}
+        )
+        expected = graph.compute_igraph(
+            "pagerank", directed=False, **oracle_kwargs
+        )._nodes.set_index("id")["pagerank"]
+        pd.testing.assert_series_equal(
+            actual.sort_index(), expected.sort_index(),
+            check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5,
+        )
+
+
+def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({"src": [0, 1, 0], "dst": [1, 0, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    for directed in (True, False):
+        actual = graph.compute_networkit(
+            "pagerank", directed=directed
+        )._nodes.set_index("id")["pagerank"].sort_index()
+        expected = graph.compute_igraph(
+            "pagerank", directed=directed
+        )._nodes.set_index("id")["pagerank"].sort_index()
+        assert actual.index.tolist() == nodes["id"].tolist()
+        assert np.isfinite(actual.to_numpy()).all()
+        assert actual.sum() == pytest.approx(1.0)
+        pd.testing.assert_series_equal(
+            actual, expected, check_names=False, atol=1e-6
+        )
+
+
+def test_networkit_pagerank_defaults_to_directed_edges():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "d"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    default = graph.compute_networkit("pagerank")._nodes.set_index("id")["pagerank"].sort_index()
+    directed = graph.compute_igraph("pagerank", directed=True)._nodes.set_index("id")["pagerank"].sort_index()
+    undirected = graph.compute_igraph("pagerank", directed=False)._nodes.set_index("id")["pagerank"].sort_index()
+
+    pd.testing.assert_series_equal(default, directed, check_names=False, atol=1e-5, rtol=1e-5)
+    assert not default.equals(undirected)
+
+
+def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+    import graphistry
+
+    edges = pl.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    for directed in (True, False):
+        actual = graph.compute_networkit("pagerank", directed=directed)
+        expected = graph.compute_igraph("pagerank", directed=directed)
+        assert isinstance(actual._nodes, pl.DataFrame)
+        assert isinstance(actual._edges, pl.DataFrame)
+        actual_scores = actual._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+        expected_scores = expected._nodes.to_pandas().set_index("id")["pagerank"].sort_index()
+        pd.testing.assert_series_equal(
+            actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5
+        )
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("networkit")
+    import graphistry
+
+    edges = cudf.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="cudf")
+    directed = algorithm in {"pagerank", "betweenness"}
+    result = graph.compute_networkit(algorithm, directed=directed)
+
+    assert isinstance(result._nodes, cudf.DataFrame)
+    assert algorithm in result._nodes.columns
+    expected_dtype = "float64" if algorithm in {"pagerank", "betweenness"} else "int64"
+    assert str(result._nodes[algorithm].dtype) == expected_dtype
+    actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+
+    if algorithm in {"pagerank", "betweenness"}:
+        pytest.importorskip("igraph")
+        expected = graph.compute_igraph(algorithm, directed=directed)
+        expected_values = expected._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+        pd.testing.assert_series_equal(
+            actual, expected_values, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6
+        )
+    elif algorithm == "triangles":
+        assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
+    else:
+        assert actual.nunique() == 1
+
+
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
+    pl = pytest.importorskip("polars")
+    pytest.importorskip("networkit")
+    import graphistry
+
+    edges = pl.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    directed = algorithm in {"pagerank", "betweenness"}
+    result = graph.compute_networkit(algorithm, directed=directed)
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert algorithm in result._nodes.columns
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness"} else pl.Int64
+    assert result._nodes[algorithm].dtype == expected_dtype
+    actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+
+    if algorithm in {"pagerank", "betweenness"}:
+        pytest.importorskip("igraph")
+        expected = graph.compute_igraph(algorithm, directed=directed)
+        expected_values = expected._nodes.to_pandas().set_index("id")[algorithm].sort_index()
+        pd.testing.assert_series_equal(
+            actual, expected_values, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6
+        )
+    elif algorithm == "triangles":
+        assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
+    else:
+        assert actual.nunique() == 1
+
+
+def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
+    pytest.importorskip("networkit")
+    pytest.importorskip("igraph")
+    import graphistry
+
+    edges = pd.DataFrame({"src": [0, 1], "dst": [1, 0], "weight": [0.0, 1.0]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(pd.DataFrame({"id": [0, 1]}), "id")
+    result = graph.compute_networkit("pagerank", directed=True, weights="weight", max_iter=100)
+    expected = graph.compute_igraph(
+        "pagerank", directed=True, params={"weights": "weight"}
+    )
+    scores = result._nodes["pagerank"].to_numpy()
+    assert np.isfinite(scores).all()
+    assert scores.sum() == pytest.approx(1.0)
+    np.testing.assert_allclose(scores, expected._nodes["pagerank"].to_numpy(), atol=1e-6)
+
+
+def test_networkit_gfql_schema_declares_output_column_and_integer_types():
+    from graphistry.compute.gfql.ir.types import ScalarType
+    from graphistry.compute.gfql.schema_effects import (
+        schema_effect_for_call,
+        schema_effect_for_procedure_output,
+    )
+
+    triangle = schema_effect_for_call(
+        "compute_networkit", {"alg": "triangles", "directed": False, "out_col": None}
+    )
+    assert triangle is not None
+    assert triangle.adds_node_properties == {"triangles": ScalarType("int64")}
+
+    louvain = schema_effect_for_call("compute_networkit", {"alg": "louvain"})
+    assert louvain is not None
+    assert louvain.adds_node_properties == {"louvain": ScalarType("int64")}
+
+    written_triangles = schema_effect_for_procedure_output(
+        backend="networkit", algorithm="triangles", row_kind="node", value_columns=("triangles",)
+    )
+    assert written_triangles is not None
+    assert written_triangles.adds_node_properties == {"triangles": ScalarType("int64")}
+
+
+def test_plottable_networkit_signature_exposes_algorithm_options():
+    from graphistry.Plottable import Plottable
+    from graphistry.plugins.networkit import compute_networkit
+
+    protocol_signature = inspect.signature(Plottable.compute_networkit)
+    runtime_signature = inspect.signature(compute_networkit)
+    assert list(protocol_signature.parameters) == list(runtime_signature.parameters)
+    for name in protocol_signature.parameters:
+        assert protocol_signature.parameters[name].default == runtime_signature.parameters[name].default
+    params = protocol_signature.parameters
+    assert {"damping", "tol", "max_iter", "k", "normalized", "params"}.issubset(params)
+    assert params["directed"].default is None
