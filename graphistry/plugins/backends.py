@@ -27,13 +27,13 @@ def available_backends(include_details: bool = False) -> List[Dict[str, object]]
         try:
             import_module(module_name)
         except Exception as exc:
-            result: Dict[str, object] = {"backend": backend, "status": "unavailable"}
+            unavailable_result: Dict[str, object] = {"backend": backend, "status": "unavailable"}
             if include_details:
-                result["reason"] = f"{type(exc).__name__}: {exc}"
-            results.append(result)
+                unavailable_result["reason"] = f"{type(exc).__name__}: {exc}"
+            results.append(unavailable_result)
             continue
 
-        result: Dict[str, object] = {"backend": backend, "status": "available"}
+        available_result: Dict[str, object] = {"backend": backend, "status": "available"}
         if include_details:
             installed_version: Optional[str] = None
             for distribution in distributions:
@@ -42,6 +42,6 @@ def available_backends(include_details: bool = False) -> List[Dict[str, object]]
                     break
                 except PackageNotFoundError:
                     continue
-            result["version"] = installed_version
-        results.append(result)
+            available_result["version"] = installed_version
+        results.append(available_result)
     return results

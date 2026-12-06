@@ -25,9 +25,10 @@ logger = logging.getLogger(__name__)
 
 def _available_backends() -> tuple[str, ...]:
     return tuple(
-        record["backend"]
+        backend
         for record in available_backends()
         if record["status"] == "available"
+        and isinstance((backend := record.get("backend")), str)
     )
 
 
