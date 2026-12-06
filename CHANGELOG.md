@@ -41,6 +41,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
+### Infrastructure
+
+- **Monthly lockfile refresh workflow** (#2543): `.github/workflows/refresh-lockfiles.yml` runs on the 1st of each month (and on `workflow_dispatch`) and calls the new `bin/refresh-lockfiles.sh`, which takes one `--exclude-newer` cutoff from the 6-day cooldown, bumps the direct pins in `requirements/spark-py3.14.in` under that cutoff, and regenerates `requirements/spark-py3.14.lock` and `requirements/rtd-py3.12.lock` with `bin/generate-lockfiles.sh`; a lockfile whose only change would be the `--exclude-newer` header is kept as committed. When `requirements/` changes, it force-pushes the fixed `ci/refresh-lockfiles` branch and opens or updates a single draft PR against `develop`, so `check-spark-lockfile` and `check-rtd-lockfile` keep matching. Run `BUMP_PINS=0 ./bin/refresh-lockfiles.sh` locally to regenerate without changing pins.
+
 ### Docs
 
 - **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).

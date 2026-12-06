@@ -1,0 +1,115 @@
+name: Refresh Lockfiles
+
+# Monthly refresh of the committed lockfiles under requirements/ (#2543).
+# Dependabot pip updates cannot do this: bumping requirements/*.in without re-running
+# ./bin/generate-lockfiles.sh breaks check-spark-lockfile, so this workflow runs
+# ./bin/refresh-lockfiles.sh and opens (or updates) one draft PR against develop.
+
+on:
+  schedule:
+    - cron: '17 6 1 * *'
+  workflow_dispatch:
+    inputs:
+      cooldown_days:
+        description: 'Supply-chain cooldown in days (default 6)'
+        required: false
+        default: '6'
+      bump_pins:
+        description: 'Bump direct pins in requirements/spark-py3.14.in before regenerating'
+        type: boolean
+        required: false
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: refresh-lockfiles
+  cancel-in-progress: false
+
+jobs:
+  refresh-lockfiles:
+    name: Refresh requirements/ lockfiles
+    if: github.repository == 'graphistry/pygraphistry'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write  # push the refreshed lockfiles to the ci/refresh-lockfiles branch
+      pull-requests: write  # open or update the single draft PR against develop
+    env:
+      BASE_BRANCH: develop
+      REFRESH_BRANCH: ci/refresh-lockfiles
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: pip install "uv==0.11.3"  # keep in sync with check-spark-lockfile / check-rtd-lockfile in ci.yml
+
+      - name: Refresh lockfiles
+        id: refresh
+        env:
+          COOLDOWN_DAYS: ${{ inputs.cooldown_days || '6' }}
+          BUMP_PINS: ${{ (github.event_name == 'schedule' || inputs.bump_pins) && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ./bin/refresh-lockfiles.sh 2>&1 | tee "${RUNNER_TEMP}/refresh.log"
+          if git diff --quiet -- requirements/; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "Committed lockfiles are already up to date."
+          else
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Open or update draft PR
+        if: steps.refresh.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          spark_cutoff=$(sed -n 's/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/spark-py3.14.lock | head -n 1)
+          rtd_cutoff=$(sed -n 's/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/rtd-py3.12.lock | head -n 1)
+          title="chore(deps): monthly refresh of committed lockfiles under requirements/"
+          body_file="${RUNNER_TEMP}/pr-body.md"
+          {
+            echo "Automated monthly refresh of the committed lockfiles under \`requirements/\` from [this run](${RUN_URL})."
+            echo
+            echo "- \`requirements/spark-py3.14.lock\`: \`--exclude-newer ${spark_cutoff}\`"
+            echo "- \`requirements/rtd-py3.12.lock\`: \`--exclude-newer ${rtd_cutoff}\`"
+            echo "- A lockfile whose only change would be the \`--exclude-newer\` header is left as committed."
+            echo "- Regenerated with \`./bin/refresh-lockfiles.sh\` (\`PROFILES=spark VERSIONS=3.14\` and \`PROFILES=rtd VERSIONS=3.12\` via \`./bin/generate-lockfiles.sh\`)"
+            echo
+            echo "Direct pin updates:"
+            echo
+            echo '```'
+            sed -n '/^Direct pin updates/,/^[^ ]/p' "${RUNNER_TEMP}/refresh.log" | grep '^  ' || echo "  (pin bump skipped)"
+            echo '```'
+            echo
+            echo '```'
+            git --no-pager diff --stat -- requirements/
+            echo '```'
+            echo
+            echo "Draft by design: review, then mark ready. PRs opened with the workflow token do not trigger \`CI Tests\`; push a commit or close/reopen this PR to run \`check-spark-lockfile\`, \`check-rtd-lockfile\` and \`test-spark\`."
+          } > "${body_file}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "${REFRESH_BRANCH}"
+          git add -- requirements/
+          git commit -m "${title}"
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${REFRESH_BRANCH}"
+
+          pr_number=$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${REFRESH_BRANCH}" --base "${BASE_BRANCH}" --state open --json number --jq '.[0].number // empty')
+          if [ -n "${pr_number}" ]; then
+            gh pr edit "${pr_number}" --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body_file}"
+            echo "Updated draft PR #${pr_number}"
+          else
+            gh pr create --repo "${GITHUB_REPOSITORY}" --base "${BASE_BRANCH}" --head "${REFRESH_BRANCH}" --draft --title "${title}" --body-file "${body_file}"
+          fi
