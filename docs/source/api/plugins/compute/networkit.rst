@@ -123,16 +123,24 @@ direction. NetworKit rejects weighted triangles and requires
 Local Cypher
 ------------
 
-Bare calls return node rows. Use ``.write()`` to keep the enriched graph for
-later GFQL operations.
+Bare calls return node rows. Use ``.write()`` to store results on the graph
+for later GFQL operations.
 
 .. code-block:: cypher
 
    CALL graphistry.networkit.pagerank({params: {damping: 0.85, max_iter: 100}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
 
+Each query calls one procedure. To run betweenness, use a separate query:
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
+
+To store triangle counts on the graph, run another query:
+
+.. code-block:: cypher
 
    CALL graphistry.networkit.triangles.write({directed: false})
 
