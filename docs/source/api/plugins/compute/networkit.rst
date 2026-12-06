@@ -3,13 +3,10 @@
 NetworKit graph algorithms
 ==========================
 
-Compare CPU algorithm options in :doc:`cpu_backends`.
-
-Use upstream NetworKit for CPU PageRank, betweenness, Louvain communities, and
-per-node triangle counts. ``to_networkit()`` maps bound node IDs to dense row
-IDs and aggregates parallel edges for conversion. Weighted betweenness keeps
-parallel edges as separate paths to match igraph; upstream multi-edge support is
-inconsistent, so this parity is test-pinned on NetworKit 11.3.
+NetworKit provides CPU PageRank, betweenness, Louvain communities, and per-node
+triangle counts. Weighted betweenness treats parallel edges as separate paths;
+PageRank and Louvain combine parallel weights. ``to_networkit()`` maps bound
+node IDs to dense row IDs for conversion.
 
 Install the optional dependency with pip:
 
@@ -113,13 +110,6 @@ For Polars input, results keep Polars frames:
    ).materialize_nodes(engine="polars")
    ranked_pl = g_pl.compute_networkit("pagerank", directed=False)
 
-When to choose another backend
-------------------------------
-
-Choose another backend when triangle counts must use weights or follow edge
-direction. NetworKit rejects weighted triangles and requires
-``directed=False``. See ``test_networkit_triangles_reject_directed_or_weighted_inputs``.
-
 Local Cypher
 ------------
 
@@ -155,11 +145,3 @@ API reference
    :show-inheritance:
 
 .. autodata:: graphistry.plugins.networkit.compute_algs
-
-Provenance
-----------
-
-``graphistry/tests/plugins/test_networkit.py`` checks PageRank and betweenness
-parity, Louvain and triangle contracts, output types, and Polars/cuDF frames.
-The weighted parallel-edge behavior is pinned against upstream NetworKit in
-``test_networkit_weighted_numpy_addedges_matches_upstream_11``.
