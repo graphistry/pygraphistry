@@ -116,6 +116,12 @@ def graph(engine, dtype="object"):
     if dtype in ("arrow-string", "arrow-large-string"):
         arrow = pytest.importorskip("pyarrow")
         dtype = pd.ArrowDtype(arrow.string() if dtype == "arrow-string" else arrow.large_string())
+    elif dtype == "arrow-string-view":
+        arrow = pytest.importorskip("pyarrow")
+        try:
+            dtype = pd.ArrowDtype(arrow.string_view())
+        except AttributeError:
+            pytest.skip("PyArrow does not expose string_view")
     elif dtype == "string[pyarrow]":
         pytest.importorskip("pyarrow")
     values = [f"user{i}@example.test" for i in range(400)]
@@ -170,6 +176,44 @@ def test_cudf_string_property_dtype_classifier(dtype):
         dtype = pd.ArrowDtype(pa.string() if dtype == "arrow-string" else pa.large_string())
     frame = pd.DataFrame({"email": pd.Series(["alice@example.test"], dtype=dtype)})
     assert is_string_property(frame, "email", Engine.CUDF)
+
+
+def test_pandas_arrow_string_view_property_index_is_used():
+    from graphistry.compute.gfql.index import with_index_policy
+
+    base = graph("pandas", dtype="arrow-string-view")
+    indexed = base.create_index("node_prop", column="email", engine="pandas")
+    with index_trace() as steps:
+        result = with_index_policy(indexed, "force").filter_nodes_by_dict(
+            {"email": "alice@example.test"}, engine="pandas",
+        )
+    assert [row["id"] for row in frame_records(result._nodes)] == [7, 9]
+    assert any(step.get("op") == "property_lookup" and step.get("path") == "index" for step in steps)
+
+
+def test_cudf_arrow_string_view_conversion_is_version_scoped():
+    pytest.importorskip("cudf")
+    arrow = pytest.importorskip("pyarrow")
+    try:
+        dtype = pd.ArrowDtype(arrow.string_view())
+    except AttributeError:
+        pytest.skip("PyArrow does not expose string_view")
+    nodes = pd.DataFrame({"id": [0, 1, 2], "email": pd.Series(["a", "b", "a"], dtype=dtype)})
+    try:
+        frame = df_to_engine(nodes, Engine.CUDF)
+    except (NotImplementedError, TypeError) as error:
+        assert "string_view" in str(error)
+        from graphistry.compute.gfql.cudf_compat import cudf_version
+        assert cudf_version() >= (26, 10)
+        return
+    from graphistry.compute.gfql.cudf_compat import cudf_version
+    assert cudf_version() < (26, 10)
+    from graphistry.compute.gfql.index import with_index_policy
+    indexed = graphistry.nodes(frame, "id").create_index("node_prop", column="email", engine="cudf")
+    with index_trace() as steps:
+        result = with_index_policy(indexed, "force").filter_nodes_by_dict({"email": "a"}, engine="cudf")
+    assert [row["id"] for row in frame_records(result._nodes)] == [0, 2]
+    assert any(step.get("path") == "index" for step in steps)
 
 
 @pytest.mark.parametrize("dtype", ["arrow-string", "arrow-large-string"])

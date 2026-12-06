@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 _NATIVE_STRING_DICTIONARY_MAX_BYTES = 8 * 1024 * 1024
 
 
+def is_arrow_string_view_dtype(dtype: pd.ArrowDtype) -> bool:
+    """Identify PyArrow string_view storage without requiring a recent PyArrow API."""
+    return isinstance(dtype, pd.ArrowDtype) and str(dtype.pyarrow_dtype) == "string_view"
+
+
 def is_string_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
     """Admit homogeneous text, without coercing mixed object or categorical keys."""
     if column not in frame.columns:
@@ -47,7 +52,11 @@ def is_string_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
     if isinstance(series.dtype, pd.ArrowDtype):
         import pyarrow as pa
         logical_type = series.dtype.pyarrow_dtype
-        return pa.types.is_string(logical_type) or pa.types.is_large_string(logical_type)
+        return (
+            pa.types.is_string(logical_type)
+            or pa.types.is_large_string(logical_type)
+            or is_arrow_string_view_dtype(series.dtype)
+        )
     return isinstance(series.dtype, pd.StringDtype) or series.dtype.kind == "U" or (
         series.dtype == np.dtype("object")
         and pd.api.types.infer_dtype(series, skipna=True) == "string"
@@ -62,7 +71,13 @@ def is_bool_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
         import polars as pl
         eager = as_eager_polars_frame(frame)
         return eager is not None and eager.schema[column] == pl.Boolean
-    return frame[column].dtype.kind == "b"
+    dtype = frame[column].dtype
+    if isinstance(dtype, pd.BooleanDtype):
+        return True
+    if isinstance(dtype, pd.ArrowDtype):
+        import pyarrow as pa
+        return pa.types.is_boolean(dtype.pyarrow_dtype)
+    return dtype.kind == "b"
 
 
 def bool_property_keys(frame: DataFrameT, column: str, engine: Engine) -> ArrayLike:
@@ -81,8 +96,8 @@ def bool_property_keys(frame: DataFrameT, column: str, engine: Engine) -> ArrayL
         # CUDF Boolean needs backend-native cuPy rather than NumPy materialization.
         return col_to_array(frame, column, engine)
     series = frame[column]
-    if isinstance(series.dtype, pd.BooleanDtype):
-        # Rows are null-filtered; explicit bool avoids pandas 2.0.3 object bridging.
+    if isinstance(series.dtype, (pd.BooleanDtype, pd.ArrowDtype)):
+        # Rows are null-filtered; explicit bool avoids nullable extension object bridging.
         return cast(ArrayLike, series.to_numpy(dtype="bool", na_value=False))  # hygiene-ok: explicit-cast -- nullable Boolean converts to a native bounded NumPy array
     return cast(ArrayLike, series.to_numpy())  # hygiene-ok: explicit-cast -- classified Boolean storage converts to a bounded NumPy array
 
