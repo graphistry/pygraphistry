@@ -433,8 +433,8 @@ def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypat
     assert available == ()
     assert "networkit" in imported
     with pytest.raises(
-        ImportError,
-        match=r"install at least one optional backend, for example graphistry\[scipy\]",
+        GFQLValidationError,
+        match="PageRank backend 'auto' is unavailable",
     ):
         dispatch._select_backend(Engine.PANDAS, "auto", available)
 
@@ -588,7 +588,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             "src", "dst",
         ).materialize_nodes()
         for _backend, engine, directed, with_weights, explicit_output in dimensions:
-            with pytest.raises(ImportError) as exc_info:
+            with pytest.raises(GFQLValidationError) as exc_info:
                 graph.compute_pagerank(
                     backend="auto",
                     engine=engine,
@@ -598,11 +598,11 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
                 )
             message = str(exc_info.value)
             if engine in ("cudf", "polars-gpu"):
-                assert "GPU PageRank requires cuGraph" in message
-                assert "install RAPIDS" in message
+                assert "PageRank backend 'cugraph' is unavailable" in message
+                assert "Install RAPIDS cuGraph" in message
             else:
-                assert "CPU PageRank requires" in message
-                assert "install at least one optional backend" in message
+                assert "PageRank backend 'auto' is unavailable" in message
+                assert "Install an optional backend" in message
                 assert "graphistry[scipy]" in message
             no_backend_unavailable += 1
         assert computed_count == 0
