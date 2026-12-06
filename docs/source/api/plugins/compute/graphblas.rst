@@ -111,13 +111,17 @@ For Polars input, results keep Polars frames:
 Local Cypher
 ------------
 
-Bare calls return node rows. Use ``.write()`` to keep the enriched graph for
-later GFQL operations.
+Use a bare call to return PageRank rows. Use ``.write()`` to store triangle
+counts on the graph for later GFQL operations.
 
 .. code-block:: cypher
 
    CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+To store triangle counts on the graph, run a separate query:
+
+.. code-block:: cypher
 
    CALL graphistry.graphblas.triangles.write({directed: false})
 
