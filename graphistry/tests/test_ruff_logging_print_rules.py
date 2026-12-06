@@ -56,15 +56,11 @@ def test_cli_entry_point_may_print() -> None:
 
 # The modules exempt from T201 in pyproject.toml, with their print() counts when the rule was added.
 PRINT_BASELINE: Dict[str, int] = {
-    "graphistry/ai_utils.py": 2,
     "graphistry/arrow_uploader.py": 4,
     "graphistry/compute/cluster.py": 2,
-    "graphistry/feature_utils.py": 2,
     "graphistry/features.py": 3,
     "graphistry/hyper_dask.py": 3,
     "graphistry/networks.py": 3,
-    "graphistry/nodexlistry.py": 2,
-    "graphistry/plugins/kusto.py": 1,
     "graphistry/pygraphistry.py": 13,
     "graphistry/tigeristry.py": 1,
 }

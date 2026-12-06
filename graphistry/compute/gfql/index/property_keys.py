@@ -34,7 +34,9 @@ def is_string_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
         return eager is not None and eager.schema[column] == pl.String
     series = frame[column]
     if engine == Engine.CUDF:
-        return series.dtype == np.dtype("object")
+        if series.dtype == np.dtype("object"):
+            return True
+        return isinstance(series.dtype, pd.StringDtype)
     if isinstance(series.dtype, pd.ArrowDtype):
         import pyarrow as pa
         logical_type = series.dtype.pyarrow_dtype

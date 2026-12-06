@@ -21,17 +21,17 @@ env:
   EXPECTED_REPOSITORY: graphistry/pygraphistry
   EXPECTED_WORKFLOW_PATH: .github/workflows/publish-pypi.yml
 
+permissions: {}
+
 jobs:
-  build-evidence:
-    name: Build release artifacts and evidence
+  build:
+    name: Build release artifacts and SBOM
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
       (github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      id-token: write
-      attestations: write
 
     steps:
       - uses: actions/checkout@v4
@@ -73,10 +73,10 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Python 3.8
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.8'
+          python-version: '3.12'
 
       - name: Normalize version for TestPyPI dispatch publishes
         if: >-
@@ -89,10 +89,10 @@ jobs:
           echo "Using synthetic TestPyPI version: ${synthetic_version}"
           git describe --tags --dirty --always --long
 
-      - name: Install uv (pinned)
+      - name: Install uv (pinned via requirements/uv.lock)
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check --no-deps "uv==0.11.3"
+          python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
 
       - name: Install pypa/build
         run: >-
@@ -105,16 +105,11 @@ jobs:
       - name: Generate SBOM (CycloneDX JSON)
         run: |
           set -euo pipefail
-          UV_SYSTEM_PYTHON=1 uv pip install cyclonedx-bom
+          build_python="$(command -v python)"
+          uv venv --python "${build_python}" .venv-sbom
+          uv pip install --python .venv-sbom/bin/python --require-hashes --no-deps -r requirements/sbom-py3.12.lock
           mkdir -p evidence
-          cyclonedx-py environment --of JSON -o evidence/sbom-cyclonedx.json
-
-      - name: Attest built distributions provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            dist/*.whl
-            dist/*.tar.gz
+          .venv-sbom/bin/cyclonedx-py environment "${build_python}" --output-format JSON --output-file evidence/sbom-cyclonedx.json
 
       - name: Upload built distributions
         uses: actions/upload-artifact@v4
@@ -133,9 +128,41 @@ jobs:
             evidence/sbom-cyclonedx.json
           if-no-files-found: error
 
+  attest:
+    name: Attest built distributions provenance
+    needs: build
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
+      (github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dists-${{ github.run_id }}
+          path: dist
+
+      - name: Verify dist files for provenance attestation
+        run: |
+          set -euo pipefail
+          ls -al dist
+          ls -1 dist/*.whl dist/*.tar.gz >/dev/null
+
+      - name: Attest built distributions provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+
   publish-testpypi:
     name: Publish distribution 📦 to Test PyPI
-    needs: build-evidence
+    needs: attest
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
       (github.event_name == 'workflow_dispatch' &&
@@ -145,7 +172,7 @@ jobs:
       id-token: write
 
     steps:
-      - name: Download release evidence artifacts
+      - name: Download built distributions
         uses: actions/download-artifact@v4
         with:
           name: release-dists-${{ github.run_id }}
@@ -166,7 +193,7 @@ jobs:
   publish-pypi:
     name: Publish distribution 📦 to PyPI
     needs:
-      - build-evidence
+      - attest
       - publish-testpypi
     if: >-
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
@@ -182,7 +209,7 @@ jobs:
       name: pypi-release
 
     steps:
-      - name: Download release evidence artifacts
+      - name: Download built distributions
         uses: actions/download-artifact@v4
         with:
           name: release-dists-${{ github.run_id }}
