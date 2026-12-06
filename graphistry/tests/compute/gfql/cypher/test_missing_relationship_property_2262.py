@@ -6,6 +6,7 @@ import pytest
 from typing import Any
 
 import graphistry
+from graphistry.tests.compute.gfql.cypher._null_assertions import assert_null_aware_equal
 from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError, GFQLValidationError
 
 
@@ -15,6 +16,8 @@ def _records(frame: Any) -> list[dict[str, Any]]:
     if hasattr(frame, "to_pandas"):
         return frame.to_pandas().to_dict(orient="records")
     return frame.to_dict(orient="records")
+
+
 
 
 ENGINES = [
@@ -68,7 +71,7 @@ def test_missing_relationship_property_does_not_return_alias_marker(engine: str)
     nullable_graph = graph(nullable_edges)
 
     missing_return = missing_graph.gfql("MATCH (a)-[r:X]->(b) RETURN r.r AS x", engine=engine)
-    assert _records(missing_return._nodes) == [{"x": None}]
+    assert_null_aware_equal(_records(missing_return._nodes), [{"x": None}])
     assert _records(
         missing_graph.gfql(
             "MATCH (a)-[r:X]->(b) WHERE r.r IS NULL RETURN b.id AS id", engine=engine
@@ -86,9 +89,10 @@ def test_missing_relationship_property_does_not_return_alias_marker(engine: str)
     assert _records(
         boolean_graph.gfql("MATCH (a)-[r:X]->(b) RETURN r.r AS x", engine=engine)._nodes
     ) == [{"x": False}]
-    assert _records(
-        missing_graph.gfql("MATCH (a)-[r:X]->(b) WITH r RETURN r.r AS x", engine=engine)._nodes
-    ) == [{"x": None}]
+    assert_null_aware_equal(
+        _records(missing_graph.gfql("MATCH (a)-[r:X]->(b) WITH r RETURN r.r AS x", engine=engine)._nodes),
+        [{"x": None}],
+    )
     assert _records(
         boolean_graph.gfql("MATCH (a)-[r:X]->(b) WITH r RETURN r.r AS x", engine=engine)._nodes
     ) == [{"x": False}]
@@ -98,9 +102,10 @@ def test_missing_relationship_property_does_not_return_alias_marker(engine: str)
 
     with pytest.raises(GFQLSchemaError):
         missing_graph.gfql("MATCH (a)-[r:X]->(b) RETURN r.r AS x", engine=engine, strict=True)
-    assert _records(
-        nullable_graph.gfql("MATCH (a)-[r:X]->(b) RETURN r.r AS x", engine=engine, strict=True)._nodes
-    ) == [{"x": None}]
+    assert_null_aware_equal(
+        _records(nullable_graph.gfql("MATCH (a)-[r:X]->(b) RETURN r.r AS x", engine=engine, strict=True)._nodes),
+        [{"x": None}],
+    )
     assert _records(
         present_graph.gfql(
             "MATCH (a)-[r:X]->(b) WHERE r.r IS NULL RETURN b.id AS id", engine=engine
@@ -117,9 +122,9 @@ def test_missing_relationship_property_does_not_return_alias_marker(engine: str)
         with pytest.raises(NotImplementedError, match="row op 'select'"):
             missing_graph.gfql(noncolliding_missing, engine=engine)
     else:
-        assert _records(missing_graph.gfql(noncolliding_missing, engine=engine)._nodes) == [
-            {"x": None}
-        ]
+        assert_null_aware_equal(
+            _records(missing_graph.gfql(noncolliding_missing, engine=engine)._nodes), [{"x": None}]
+        )
     assert _records(
         missing_graph.gfql(
             "MATCH (a)-[rel:X]->(b) WHERE rel.r IS NULL RETURN b.id AS id", engine=engine
@@ -173,6 +178,7 @@ def test_boolean_node_property_shadowing_alias_is_restored(engine: str) -> None:
     marker_only = graphistry.bind(
         source="s", destination="d", node="id", edge="type"
     ).nodes(marker_only_nodes).edges(edges)
-    assert _records(
-        marker_only.gfql("MATCH (a:P) RETURN a.a AS x", engine=engine)._nodes
-    ) == [{"x": None}, {"x": None}]
+    assert_null_aware_equal(
+        _records(marker_only.gfql("MATCH (a:P) RETURN a.a AS x", engine=engine)._nodes),
+        [{"x": None}, {"x": None}],
+    )
