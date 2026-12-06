@@ -92,7 +92,7 @@ jobs:
       - name: Install uv (pinned via .uv-version)
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check --no-deps "uv==$(tr -d '[:space:]' < .uv-version)"
+          ./bin/ci/install-uv.sh
 
       - name: Install pypa/build
         run: >-

@@ -11,6 +11,7 @@ on:
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
       - ".uv-version"
+      - "bin/ci/install-uv.sh"
   push:
     branches:
       - master
@@ -20,6 +21,7 @@ on:
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
       - ".uv-version"
+      - "bin/ci/install-uv.sh"
   workflow_dispatch:
 
 permissions:
@@ -67,7 +69,7 @@ jobs:
           persist-credentials: false
       - name: Install zizmor
         run: |
-          python3 -m pip install --disable-pip-version-check --no-cache-dir --no-deps "uv==$(tr -d '[:space:]' < .uv-version)"
+          ./bin/ci/install-uv.sh python3
           python3 -m venv .venv-zizmor
           source .venv-zizmor/bin/activate
           uv pip install --upgrade zizmor

@@ -86,7 +86,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip "uv==$(tr -d '[:space:]' < .uv-version)"
+        ./bin/ci/install-uv.sh
         uv pip install --extra-index-url=https://pypi.nvidia.com -e .[test,testai,ai,rapids]
         echo "skrub: `pip show skrub | grep Version`"
         echo "pandas: `pip show pandas | grep Version`"
