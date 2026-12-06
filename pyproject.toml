@@ -128,4 +128,3 @@ max-complexity = 10              # match previous flake8 --max-complexity
 "graphistry/hyper_dask.py" = ["T201"]
 "graphistry/networks.py" = ["T201"]
 "graphistry/pygraphistry.py" = ["T201"]
-"graphistry/tigeristry.py" = ["T201"]

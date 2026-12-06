@@ -14,7 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Library logging in three modules** (#2534): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
+- **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
+- **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
 - **Cypher `EXISTS` pre-scan performance**: simplify the `EXISTS { ... }` pre-scan on comment-masked queries in `graphistry/compute/gfql/cypher/parser.py` to use a linear clause-boundary scan instead of nested regex backtracking (for example `MATCH (n) WHERE EXISTS { (n)--() } RETURN n` remains accepted and `RETURN EXISTS { (n)--() }` remains rejected).
 - **Feature utility logging** (#2534, #2544): bad set column diagnostics and verbose edge featurization progress now use debug logging instead of writing to stdout.
 - **cuDF GFQL string property indexes** (#2522): recognize cuDF's `StringDtype` columns on 26.10 so explicit indexes build and matching queries use indexed lookup instead of scan fallback.
@@ -82,6 +83,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @adeebkm (Adeeb Khaja Mohamed), who made their first contribution in #2530 (announcing Python 3.8 deprecation and removing the duplicate classifier in `setup.py`).
 - Welcome to new contributor @stan270, who made their first contribution in #2544 (migrating `graphistry/feature_utils.py` bare `print()` calls to module logging).
 - Welcome to new contributor @afiffathin31, who made their first contribution in #2542 (migrating bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto` to module logging).
+- Welcome to new contributor @BlackYuriJDU (Arthur Araujo da Silva), who made their first contributions in #2538 and #2557 (migrating bare `print()` calls in `PlotterBase`, `layout/circle`, `layout/graph/graph`, and `tigeristry` to module logging).
 
 ### Added
 
