@@ -11,6 +11,7 @@ on:
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
       - "requirements/uv.lock"
+      - "requirements/sbom-py3.12.lock"
   push:
     branches:
       - master
@@ -20,6 +21,7 @@ on:
       - ".github/actionlint.yaml"
       - ".github/zizmor.yml"
       - "requirements/uv.lock"
+      - "requirements/sbom-py3.12.lock"
   workflow_dispatch:
 
 permissions:
