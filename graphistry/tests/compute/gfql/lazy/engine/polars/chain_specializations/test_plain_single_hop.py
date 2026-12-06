@@ -186,7 +186,7 @@ def test_gpu_target_one_hop_uses_bounded_lazy_collect_path(monkeypatch):
     ops = _ops("forward", aliases=7, filters=7)
     calls = []
 
-    def collect_all(lazy_frames):
+    def collect_all(lazy_frames, *, site=None):
         calls.append(len(lazy_frames))
         return [frame.collect() for frame in lazy_frames]
 
