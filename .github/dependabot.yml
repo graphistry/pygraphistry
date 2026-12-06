@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/requirements"
+    target-branch: "develop"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 6
+    open-pull-requests-limit: 3
+    groups:
+      requirements:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
