@@ -131,7 +131,11 @@ def compute_graphblas(
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
     params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
 ) -> Plottable:
-    """Compute GraphBLAS PageRank or per-node triangle counts."""
+    """Compute GraphBLAS PageRank or per-node triangle counts.
+
+    ``directed=None`` uses directed edges for PageRank and an undirected graph
+    for triangle counts. Triangle counts reject ``directed=True``.
+    """
     if alg not in compute_algs:
         raise ValueError("GraphBLAS supports alg='pagerank' or alg='triangles'; use NetworKit for betweenness or Louvain.")
     if directed is None:

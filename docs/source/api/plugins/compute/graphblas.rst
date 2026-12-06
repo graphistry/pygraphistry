@@ -3,8 +3,6 @@
 GraphBLAS graph algorithms
 ==========================
 
-Compare CPU algorithm options in :doc:`cpu_backends`.
-
 Use GraphBLAS for sparse matrix algorithms on CPU graphs. The plugin builds an
 adjacency matrix from bound node and edge tables, then adds results to nodes.
 
@@ -71,12 +69,7 @@ before PageRank runs. Self-loops remain in the PageRank adjacency matrix.
 Triangle counts reject weights and ``directed=True``. Invalid PageRank
 weights raise ``ValueError``.
 
-When to choose another backend
-------------------------------
-
-Choose another backend when triangle counts must use edge weights or follow
-edge direction. GraphBLAS rejects both inputs for triangle counts. The error
-cases are covered in ``test_graphblas.py``.
+Triangle counts use a simple undirected graph and do not accept weights.
 
 Python
 ------
@@ -136,10 +129,3 @@ API reference
    :show-inheritance:
 
 .. autodata:: graphistry.plugins.graphblas.compute_algs
-
-Provenance
-----------
-
-``graphistry/tests/plugins/test_graphblas.py`` checks PageRank parity and
-direction, triangle counts and errors, output dtypes, Polars frames, and cuDF
-frames.
