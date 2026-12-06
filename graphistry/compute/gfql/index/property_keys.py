@@ -34,9 +34,16 @@ def is_string_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
         return eager is not None and eager.schema[column] == pl.String
     series = frame[column]
     if engine == Engine.CUDF:
-        if series.dtype == np.dtype("object"):
+        dtype = series.dtype
+        if dtype == np.dtype("object"):
             return True
-        return isinstance(series.dtype, pd.StringDtype)
+        if isinstance(dtype, pd.StringDtype):
+            return True
+        if isinstance(dtype, pd.ArrowDtype):
+            import pyarrow as pa
+            logical_type = dtype.pyarrow_dtype
+            return pa.types.is_string(logical_type) or pa.types.is_large_string(logical_type)
+        return False
     if isinstance(series.dtype, pd.ArrowDtype):
         import pyarrow as pa
         logical_type = series.dtype.pyarrow_dtype

@@ -161,13 +161,29 @@ def test_string_business_key_query_parity_and_engagement(engine, dtype, query, e
         assert report["used_index"]
 
 
-@pytest.mark.parametrize("dtype", ["object", "string"])
+@pytest.mark.parametrize("dtype", ["object", "string", "arrow-string", "arrow-large-string"])
 def test_cudf_string_property_dtype_classifier(dtype):
     from graphistry.compute.gfql.index.property_keys import is_string_property
 
-    # cuDF 26.10 returns pandas.StringDtype for its native string columns.
+    if dtype.startswith("arrow-"):
+        pa = pytest.importorskip("pyarrow")
+        dtype = pd.ArrowDtype(pa.string() if dtype == "arrow-string" else pa.large_string())
     frame = pd.DataFrame({"email": pd.Series(["alice@example.test"], dtype=dtype)})
     assert is_string_property(frame, "email", Engine.CUDF)
+
+
+@pytest.mark.parametrize("dtype", ["arrow-string", "arrow-large-string"])
+def test_cudf_arrow_string_dtype_property_index_is_used(dtype):
+    pytest.importorskip("cudf")
+    base = graph("cudf", dtype=dtype)
+    indexed = base.create_index("node_prop", column="email", engine="cudf")
+    with index_trace() as steps:
+        result = indexed.filter_nodes_by_dict({"email": "alice@example.test"}, engine="cudf")
+    assert [row["id"] for row in frame_records(result._nodes)] == [7, 9]
+    assert any(
+        step.get("op") == "property_lookup" and step.get("engine") == "cudf" and step.get("path") == "index"
+        for step in steps
+    )
 
 
 def test_cudf_string_dtype_property_index_is_used():
