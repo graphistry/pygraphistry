@@ -1,11 +1,25 @@
-# Require maintainer review on high-risk supply-chain, CI, script, and agent-instruction paths.
+# Require maintainer review on high-risk supply-chain, CI, build, script, and agent-instruction paths.
 # See CONTRIBUTING.md ("What gets reviewed").
 
 /.github/ @lmeyerov
 /bin/ @lmeyerov
 /requirements/ @lmeyerov
 /setup.py @lmeyerov
+/setup.cfg @lmeyerov
 /pyproject.toml @lmeyerov
+/MANIFEST.in @lmeyerov
+/versioneer.py @lmeyerov
+/pipupload.sh @lmeyerov
+/.readthedocs.yml @lmeyerov
+/docker/ @lmeyerov
+/docs/docker/ @lmeyerov
+/docs/requirements-system.txt @lmeyerov
+/mypy.ini @lmeyerov
+/pyrightconfig.json @lmeyerov
+/pytest.ini @lmeyerov
 /AGENTS.md @lmeyerov
+/CLAUDE.md @lmeyerov
 /.agents/ @lmeyerov
+/.claude/ @lmeyerov
+/ai/ @lmeyerov
 /.githooks/ @lmeyerov
