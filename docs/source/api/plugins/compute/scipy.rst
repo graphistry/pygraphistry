@@ -102,14 +102,18 @@ For Polars input, Graphistry keeps Polars node and edge frames:
 Local Cypher
 ------------
 
-Bare calls return rows. Use ``.write()`` to keep the enriched graph available to
-later GFQL operations.
+Use a bare call to return PageRank rows. Use ``.write()`` to store the scores on
+the graph for later GFQL operations.
 
 .. code-block:: cypher
 
    CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
    YIELD nodeId, pagerank
    RETURN nodeId, pagerank
+
+To store the scores on the graph, run a separate query:
+
+.. code-block:: cypher
 
    CALL graphistry.scipy.pagerank.write({out_col: 'score'})
 
