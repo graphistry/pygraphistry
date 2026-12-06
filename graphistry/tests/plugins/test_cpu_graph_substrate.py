@@ -10,10 +10,9 @@ from graphistry.plugins._cpu_graph_substrate import (
     edge_multiplicity,
     prepare_dense_graph_input,
     simple_undirected_pairs,
-    to_coo,
-    to_csr,
     validate_pagerank_weights,
 )
+from graphistry.plugins.scipy import to_coo, to_csr
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
