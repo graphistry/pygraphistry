@@ -1,4 +1,7 @@
+import logging
 import os
+import sys
+import types
 import pytest
 import pandas as pd
 from unittest.mock import Mock, patch, PropertyMock
@@ -276,3 +279,45 @@ class TestKustoMocked:
             df = dfs[0]
             assert isinstance(df, pd.DataFrame)
             assert len(df) == 3
+
+    def test_kql_logs_result_summary_without_printing(
+        self, monkeypatch, caplog, capsys
+    ):
+        """Ensure _kql logs query summary via logger.info without stdout print()."""
+        fake_exceptions = types.ModuleType("azure.kusto.data.exceptions")
+        fake_exceptions.KustoServiceError = type("KustoServiceError", (Exception,), {})
+        fake_data = types.ModuleType("azure.kusto.data")
+        fake_data.exceptions = fake_exceptions
+        fake_kusto = types.ModuleType("azure.kusto")
+        fake_kusto.data = fake_data
+        fake_azure = types.ModuleType("azure")
+        fake_azure.kusto = fake_kusto
+
+        for mod_name, mod in (
+            ("azure", fake_azure),
+            ("azure.kusto", fake_kusto),
+            ("azure.kusto.data", fake_data),
+            ("azure.kusto.data.exceptions", fake_exceptions),
+        ):
+            monkeypatch.setitem(sys.modules, mod_name, mod)
+
+        mock_result = Mock()
+        mock_result.rows = [[1], [2]]
+        mock_result.columns = [Mock(column_name="val", column_type="int")]
+        mock_response = Mock()
+        mock_response.primary_results = [mock_result]
+        mock_client = Mock()
+        mock_client.execute.return_value = mock_response
+
+        g = graphistry.client().kusto_from_client(mock_client, "test-database")
+
+        with caplog.at_level(logging.INFO, logger="graphistry.plugins.kusto"):
+            results = g._kql("print 1")
+
+        assert len(results) == 1
+        assert results[0].data == [[1], [2]]
+        assert any(
+            r.levelno == logging.INFO and "Query returned 1 results" in r.getMessage()
+            for r in caplog.records
+        )
+        assert capsys.readouterr().out == ""
