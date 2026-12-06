@@ -25,6 +25,15 @@ def _rows(frame):
     return frame.to_dict("records")
 
 
+def _assert_values_match(actual, expected):
+    assert len(actual) == len(expected)
+    for actual_value, expected_value in zip(actual, expected):
+        if expected_value is None:
+            assert pd.isna(actual_value)
+        else:
+            assert actual_value == expected_value
+
+
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
 def engine(request):
     if request.param == "cudf":
@@ -53,7 +62,7 @@ def engine(request):
 def test_nonstring_string_predicates_return_null(engine, query, expected):
     graph = graphistry.nodes(_engine_frame(engine), "id")
     rows = _rows(graph.gfql(query, engine=engine)._nodes)
-    assert [row["v"] for row in rows] == expected
+    _assert_values_match([row["v"] for row in rows], expected)
 
 
 @pytest.mark.parametrize("query,expected,key", [
@@ -71,7 +80,7 @@ def test_nonstring_column_string_predicates_return_null(engine, query, expected,
     if expected and isinstance(expected[0], dict):
         assert rows == expected
     else:
-        assert [row[key] for row in rows] == expected
+        _assert_values_match([row[key] for row in rows], expected)
 
 
 def test_string_column_string_predicates_keep_the_contract(engine):

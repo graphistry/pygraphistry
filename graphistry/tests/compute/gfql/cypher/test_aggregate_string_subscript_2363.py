@@ -47,6 +47,17 @@ def _run(engine, query):
     return [{key: (list(value) if hasattr(value, "tolist") and not isinstance(value, (int, float, str)) else value) for key, value in row.items()} for row in out.to_dict("records")]
 
 
+def _assert_rows_match(actual, expected):
+    assert len(actual) == len(expected)
+    for actual_row, expected_row in zip(actual, expected):
+        assert actual_row.keys() == expected_row.keys()
+        for key, expected_value in expected_row.items():
+            if expected_value is None:
+                assert pd.isna(actual_row[key])
+            else:
+                assert actual_row[key] == expected_value
+
+
 def _rows(engine, query):
     """Rows of the query. The one decline today: polars-gpu when the installed cudf-polars cannot run the plan on the GPU
     (every aggregate on 25.02, the cartesian count on 26.02) raises NotImplementedError or GFQLUnsupportedError; that
@@ -127,7 +138,7 @@ def test_a_subscript_of_a_non_entity_value_keeps_its_outcome(engine, query, kind
         with pytest.raises(GFQLCallExecutionError):
             _run(engine, query)
     else:
-        assert _run(engine, query) == expected
+        _assert_rows_match(_run(engine, query), expected)
 
 
 # Where develop's pandas and cuDF disagree about an aggregate over a non-entity value, each keeps its own answer.
