@@ -93,6 +93,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **CODEOWNERS and PR dependency review**: add `.github/CODEOWNERS` covering CI, scripts, dependency manifests, and agent-instruction files, and add `.github/workflows/dependency-review.yml` (`actions/dependency-review-action@v4`, `fail-on-severity: high`) on PRs targeting `develop` and `master`.
 - **setup.py** (#2530): removed the duplicated `Programming Language :: Python :: 3.8` classifier.
 - **Lint guard for logging arguments and `print()` in library code** (#2528, #2531): ruff now checks `PLE1205` / `PLE1206`, so a print-style call such as `logger.debug(" - Batch has", len(df), "nodes")` fails lint instead of logging `--- Logging error ---` at run time (the #2526 bug class). `T201` rejects bare `print()` under `graphistry/`, except in `graphistry/tests/`, the `devschemas/export.py` command line, and the 14 modules that already print (39 calls). `graphistry/tests/test_ruff_logging_print_rules.py` pins the rule set and fails if any of those 14 modules gains a `print()`.
 - **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.
