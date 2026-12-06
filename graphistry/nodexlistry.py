@@ -9,7 +9,7 @@ class NodeXLGraphistryBase(object):
     def __init__(self, schema = {}, graphistry_binder = None, engine=None, verbose=None):
 
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')
+            print('WARNING: Engine currently ignored, please contact if critical')  # noqa: T201
 
         default_bindings = {
             'edges_df_transformer': NodeXLGraphistryBase.edges_df_transformer_default,
@@ -160,7 +160,7 @@ class NodeXLGraphistry(NodeXLGraphistryBase):
     def __init__(self, graphistry_binder=None, engine=None, verbose=None):
 
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')
+            print('WARNING: Engine currently ignored, please contact if critical')  # noqa: T201
 
         super().__init__(
             {

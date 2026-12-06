@@ -27,6 +27,13 @@ select = [
     # on a file and delete its line to retire the debt.
     "B009",    # get-attr-with-constant
     "B010",    # set-attr-with-constant
+
+    # --- logging and stdout hygiene (issue #2528) ---
+    # Library code logs instead of printing. Today's bare `print()` calls carry
+    # `# noqa: T201`; migrate one to `logger` and drop its noqa to retire it.
+    "PLE1205", # logging-too-many-args
+    "PLE1206", # logging-too-few-args
+    "T201",    # print
 ]
 
 # --- Ignored rules ---------------------------------------------------------
@@ -106,3 +113,7 @@ max-complexity = 10              # match previous flake8 --max-complexity
 "graphistry/tests/compute/gfql/test_engine_polars_with_match_reentry.py" = ["B009", "B010"]
 "graphistry/tests/compute/gfql/test_ir_compilation.py" = ["B009", "B010"]
 "graphistry/tests/compute/gfql/test_ir_m0b_conformance.py" = ["B009", "B010"]
+
+# Tests and the devschemas CLI print to stdout on purpose.
+"graphistry/tests/**" = ["T201"]
+"graphistry/devschemas/export.py" = ["T201"]

@@ -283,20 +283,20 @@ class GraphistryClient(AuthManagerProtocol):
             from IPython.core.display import HTML
             from IPython.display import display
             display(HTML(f'<a href="{auth_url}" target="_blank">Login SSO</a>'))
-            print("Please click the above URL to open browser to login")
-            print(f"If you cannot see the URL, please open browser, browse to this URL: {auth_url}")
-            print("Please close browser tab after SSO login to back to notebook")
+            print("Please click the above URL to open browser to login")  # noqa: T201
+            print(f"If you cannot see the URL, please open browser, browse to this URL: {auth_url}")  # noqa: T201
+            print("Please close browser tab after SSO login to back to notebook")  # noqa: T201
             # return HTML(make_iframe(auth_url, 20, extra_html=extra_html, override_html_style=override_html_style))
         elif sso_opt_into_type == 'browser':
-            print("Please minimize browser after your SSO login and go back to pygraphistry")
+            print("Please minimize browser after your SSO login and go back to pygraphistry")  # noqa: T201
 
             import webbrowser
             input("Press Enter to open browser ...")
             # open browser to auth_url
             webbrowser.open(auth_url)
         else:
-            print(f"Please open a browser, browse to this URL, and sign in: {auth_url}")
-            print("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
+            print(f"Please open a browser, browse to this URL, and sign in: {auth_url}")  # noqa: T201
+            print("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")  # noqa: T201
 
         if sso_timeout is not None:
             time.sleep(1)
@@ -309,7 +309,7 @@ class GraphistryClient(AuthManagerProtocol):
                     if not token:
                         if elapsed_time % 10 == 1:
                             count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                            print(count_down)
+                            print(count_down)  # noqa: T201
                             from IPython.core.display import HTML
                             from IPython.display import display
                             display(HTML(f'<strong>{count_down}</strong>'))
@@ -329,11 +329,11 @@ class GraphistryClient(AuthManagerProtocol):
                 self.session.org_name = org_name
                 # finish, set back to None
                 self.session.sso_state = None
-                print("Successfully logged in")
+                print("Successfully logged in")  # noqa: T201
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
-                print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
+                print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")  # noqa: T201
                 return None
         else:
             # print("Start getting token ...")
@@ -348,7 +348,7 @@ class GraphistryClient(AuthManagerProtocol):
             #     print("Keep trying to get token ...")
             #     time.sleep(5)
 
-            print("Please run graphistry.sso_get_token() to complete the authentication")
+            print("Please run graphistry.sso_get_token() to complete the authentication")  # noqa: T201
             return None
 
     def sso_get_token(self) -> Optional[str]:
@@ -423,7 +423,7 @@ class GraphistryClient(AuthManagerProtocol):
                 logger.debug("JWT refresh via creds")
                 logger.debug("2. @PyGraphistry refresh :relogin")
                 if isinstance(e, TokenExpireException):
-                    print("Token is expired, you need to relogin")                    
+                    print("Token is expired, you need to relogin")  # noqa: T201
                 return self.relogin()
 
             if not fail_silent:
@@ -780,7 +780,7 @@ class GraphistryClient(AuthManagerProtocol):
             self.session._is_authenticated = True
             self._maybe_switch_org(org_name)
         elif not (org_name is None) or is_sso_login:
-            print(MSG_REGISTER_ENTER_SSO_LOGIN)
+            print(MSG_REGISTER_ENTER_SSO_LOGIN)  # noqa: T201
             self.sso_login(org_name, idp_name, sso_timeout=sso_timeout, sso_opt_into_type=sso_opt_into_type)
         
         return self
@@ -1123,7 +1123,7 @@ class GraphistryClient(AuthManagerProtocol):
         """
 
         if not (engine is None):
-            print("WARNING: Engine currently ignored, please contact if critical")
+            print("WARNING: Engine currently ignored, please contact if critical")  # noqa: T201
 
         return cast(Plotter, self._plotter().nodexl(xls_or_url, source, engine, verbose))
 
