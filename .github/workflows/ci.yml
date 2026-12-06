@@ -352,7 +352,6 @@ jobs:
           '^graphistry/tests/plugins/'
 
         emit cpu_graph_plugins \
-          '^\.github/workflows/ci\.yml$' \
           '^graphistry/plugins/' \
           '^graphistry/plugins_types/' \
           '^graphistry/io/' \
