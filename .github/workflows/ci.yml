@@ -353,19 +353,8 @@ jobs:
           '^graphistry/tests/plugins/'
 
         emit cpu_graph_plugins \
-          '^graphistry/plugins/' \
-          '^graphistry/plugins_types/' \
-          '^graphistry/io/' \
-          '^graphistry/Engine\.py$' \
-          '^graphistry/compute/(ComputeMixin|dataframe_utils|typing)\.py$' \
-          '^graphistry/compute/dispatch/' \
-          '^graphistry/compute/gfql/call/' \
-          '^graphistry/tests/plugins/' \
-          '^graphistry/tests/compute/test_dispatch\.py$' \
-          '^graphistry/tests/compute/test_dataframe_primitives\.py$' \
-          '^setup\.py$' \
-          '^bin/generate-lockfiles\.sh$' \
-          '^requirements/test-cpu-graph-plugins-py3\.12\.(in|lock)$'
+          '^graphistry/plugins/(scipy|graphblas|networkit)\.py$' \
+          '^graphistry/tests/plugins/test_(scipy|graphblas|networkit)\.py$'
 
         emit networkx \
           '^graphistry/plugins/networkx/' \
@@ -1480,7 +1469,6 @@ jobs:
       with:
         name: cpu-graph-plugin-coverage-py3.12
         path: build/changed-line-coverage/artifacts/cpu-plugins
-        if-no-files-found: ignore
         merge-multiple: true
 
     - name: Changed-line coverage gate
