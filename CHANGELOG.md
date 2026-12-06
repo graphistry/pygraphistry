@@ -14,8 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **cuDF GFQL string property indexes** (#2522): recognize cuDF's `StringDtype` columns on 26.10 so explicit indexes build and matching queries use indexed lookup instead of scan fallback.
 - **Bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto`** (#2534, #2542): replaced remaining library `print()` calls in `graphistry/ai_utils.py` (`logger.debug`), `graphistry/nodexlistry.py` (`logger.warning`), and `graphistry/plugins/kusto.py` (removed duplicate `print()` alongside `logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
-
 - **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
 
 - **Neo4j spatial columns with a leading null** (#2513): `neo_df_to_pd_df` no longer raises `KeyError: 0` when the first row of a spatial column is null and later rows hold points, or when the frame's index does not start at 0; the first non-null value is now read by position instead of by index label.
@@ -96,7 +96,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **Contributor coordination guidance** (#2537): update `CONTRIBUTING.md`, `.agents/skills/{contribute,review}/SKILL.md`, `.github/pull_request_template.md`, and `.github/workflows/contributor-pointer.yml` so contributors and coding agents check for existing issues, recent notes (~7 days), and open PRs before starting, and explain context when picking up stalled/incomplete work or proposing an alternate approach.
 - **Spark CI lockfile (`requirements/spark-py3.14.{in,lock}`)** (#2536): upgrade pinned Python 3.14 Spark test-lane dependencies (`pyspark==4.3.0`, `pyarrow==26.0.1`, `pandas==3.1.1`, `numpy==2.5.5`, `requests==2.34.2`, `setuptools==84.2.1`, `pytest==9.2.0`, `typing-extensions==4.16.0`, `packaging==26.4`) under the 6-day cooldown and regenerate the hashed lockfile.
+- **CODEOWNERS and PR dependency review** (#2541): add `.github/CODEOWNERS` covering CI, build/packaging, scripts, dependency manifests, and agent-instruction files, and add `.github/workflows/dependency-review.yml` (`actions/dependency-review-action@v4`, `fail-on-severity: high`) on PRs targeting `develop` and `master`.
 - **setup.py** (#2530): removed the duplicated `Programming Language :: Python :: 3.8` classifier.
 - **Lint guard for logging arguments and `print()` in library code** (#2528, #2531): ruff now checks `PLE1205` / `PLE1206`, so a print-style call such as `logger.debug(" - Batch has", len(df), "nodes")` fails lint instead of logging `--- Logging error ---` at run time (the #2526 bug class). `T201` rejects bare `print()` under `graphistry/`, except in `graphistry/tests/`, the `devschemas/export.py` command line, and the 14 modules that already print (39 calls). `graphistry/tests/test_ruff_logging_print_rules.py` pins the rule set and fails if any of those 14 modules gains a `print()`.
 - **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.

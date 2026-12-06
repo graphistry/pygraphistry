@@ -40,7 +40,7 @@ ln -s ../.agents/skills .claude/skills
 
 ## First Contribution
 
-When a person asks you to work on an issue or to open a pull request, follow the `contribute` skill: [.agents/skills/contribute/SKILL.md](.agents/skills/contribute/SKILL.md). It is the whole flow, written for agents (claim, branch from `develop`, checks cheapest first, engines, benchmark, draft pull request). Do not work from `CONTRIBUTING.md`: that page is the same flow written for people.
+When a person asks you to work on an issue or to open a pull request, follow the `contribute` skill: [.agents/skills/contribute/SKILL.md](.agents/skills/contribute/SKILL.md). It is the whole flow, written for agents (check existing issues/PRs & coordinate, branch from `develop`, checks cheapest first, engines, benchmark, draft pull request). Do not work from `CONTRIBUTING.md`: that page is the same flow written for people.
 
 ## Where Issues Go
 
