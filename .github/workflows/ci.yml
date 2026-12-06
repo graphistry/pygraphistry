@@ -835,10 +835,14 @@ jobs:
         source pygraphistry/bin/activate
         ./bin/lint.sh
 
-    - name: Type check
+    - name: Type check (project environment ratchet)
       run: |
         source pygraphistry/bin/activate
-        ./bin/typecheck.sh
+        # Do not use bin/typecheck.sh here: it prefers uvx, whose isolated
+        # environment cannot see the NumPy/pandas stubs installed from the
+        # lockfile. The guard runs the venv's mypy and ratchets the existing
+        # error set (#2495).
+        python bin/ci/ci_mypy_guard.py
 
   python-pyright:
     name: python-pyright (py3.12)

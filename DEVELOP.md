@@ -183,6 +183,34 @@ Do **not** raise a cap with `--update-baseline` to make a new finding go away.
 Lowering caps after fixing debt is the intended use; commit the code change and
 the baseline update together.
 
+### Mypy Ratchet
+
+The `python-lint-types` matrix runs `bin/ci/ci_mypy_guard.py` after the lockfile
+install. The guard invokes `python -m mypy` from the activated venv — not
+`bin/typecheck.sh`, which prefers `uvx` for local convenience — so the pinned
+`numpy`, `pandas` and `pandas-stubs` are visible. Running `uvx mypy` instead uses
+an isolated environment, leaves those imports untyped, and makes the gate pass
+vacuously (issue #2495).
+
+Enforcement is a **per-file, per-Python-version ratchet** against
+`bin/ci/ci_mypy_baseline.json`: a file may not gain errors, and a file absent
+from the baseline must have none. The matrix pins a different mypy and stub set
+per Python version, so each version has its own entry.
+
+```bash
+python bin/ci/ci_mypy_guard.py                    # what CI runs
+python bin/ci/ci_mypy_guard.py --report           # current totals
+python bin/ci/ci_mypy_guard.py --update-baseline  # relock this Python's entry
+python bin/ci/ci_mypy_guard.py --strict           # fail when the baseline is looser
+```
+
+Lowering a budget after fixing debt is the intended use; updating it to make a
+new error disappear is not. If a dependency or lockfile refresh legitimately
+moves the counts, update the affected version's entry and explain the delta in
+the PR description. The separate `python-lint-types` job still runs
+`./bin/lint.sh` for Ruff, the type-hygiene ratchet and the comment-density
+ratchet.
+
 ### Pyright Ratchet
 
 The `python-pyright` CI job (py3.12) runs `bin/ci/ci_pyright_guard.py`, which invokes `bin/pyright.sh`

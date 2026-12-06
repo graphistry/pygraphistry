@@ -64,6 +64,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Contributor path (#2391)**: `CONTRIBUTING.md` is rewritten as the entry point for a first contribution (claim an issue, branch from `develop`, the local checks, the engine matrix, the benchmark expectation, pull request size, what CI does on a fork pull request, AI-assisted pull requests); each of `CONTRIBUTING.md`, `AGENTS.md`, `DEVELOP.md`, `ARCHITECTURE.md`, `CLAUDE.md` and `ai/README.md` says at the top who it is for (people follow `CONTRIBUTING.md`, coding agents follow `.agents/skills/contribute/SKILL.md` and `AGENTS.md`); `AGENTS.md` gains a "First Contribution" pointer to that skill and the outside-pull-request trust rule; the pull request template asks for the claimed issue, engines tested, a benchmark and an AI-assistance line; the bug and feature templates become issue forms, with a contributor-ready form and a config linking the community Discord; `benchmarks/gfql/README.md` gains a before-and-after recipe; the `plan` and `review` skills start with an outside-pull-request screen.
 
+### Infrastructure
+
+- **CI type checking runs inside the project environment** (#2495): `python-lint-types` now runs `bin/ci/ci_mypy_guard.py`, which invokes the venv's mypy instead of `uvx mypy`. The isolated `uvx` environment could not see the locked NumPy/pandas/`pandas-stubs`, so the job reported `Success` while the same tree under the installed stubs reports hundreds of errors. The guard holds those errors to a per-file, per-Python-version ratchet in `bin/ci/ci_mypy_baseline.json` so the gate can only shrink; `./bin/typecheck.sh` remains the local `uvx` convenience wrapper.
+
 ### New Contributors
 
 - Welcome to new contributor @MikeFTV (Mickael Saidi), who made their first contribution in #2361 (evaluating GFQL Cypher projected literals when a column shares the literal's name).
