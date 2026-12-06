@@ -422,6 +422,30 @@ def _align_computed_result_columns(
     compiled_call: CompiledCypherProcedureCall,
 ) -> Plottable:
     # Keep the local Cypher CALL surface stable even when backend column names differ.
+    if (
+        compiled_call.row_kind == "graph_only"
+        and computed_graph._edges is not None
+        and computed_graph._source is not None
+        and computed_graph._destination is not None
+    ):
+        # Graph procedures can return their endpoint columns in backend order.
+        # The graph binding still names the source/destination roles, so expose
+        # those columns first in the stable Graphistry order.
+        endpoints = [computed_graph._source, computed_graph._destination]
+        if all(name in computed_graph._edges.columns for name in endpoints):
+            columns = endpoints + [
+                name for name in computed_graph._edges.columns if name not in endpoints
+            ]
+            if list(computed_graph._edges.columns) != columns:
+                return cast(
+                    Plottable,
+                    computed_graph.edges(
+                        computed_graph._edges[columns],
+                        computed_graph._source,
+                        computed_graph._destination,
+                        computed_graph._edge,
+                    ),
+                )
     definition = _definition_from_compiled_call(compiled_call)
     source_columns = _source_value_columns(definition)
     output_columns = _normalized_value_columns(definition, compiled_call.call_params)

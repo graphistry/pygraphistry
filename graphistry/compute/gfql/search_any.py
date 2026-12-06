@@ -25,7 +25,12 @@ def is_numeric_term(term: str) -> bool:
 
 def _is_searchable_string_dtype(dtype: DType) -> bool:
     import pandas.api.types as pat  # cuDF mirrors the pandas dtype API
-    return bool(pat.is_string_dtype(dtype)) or bool(pat.is_object_dtype(dtype))
+    if bool(pat.is_string_dtype(dtype)) or bool(pat.is_object_dtype(dtype)):
+        return True
+    if _is_categorical_dtype(dtype):
+        categories = dtype.categories  # type: ignore[union-attr]
+        return categories is not None and bool(pat.is_string_dtype(categories.dtype))
+    return False
 
 
 def _is_int_dtype(dtype: DType) -> bool:
@@ -164,7 +169,7 @@ def search_any_mask(
                         if "cudf" in type(s).__module__
                         else render_float_pandas(s, float_precision))
             m = pred(rendered) & rendered.notna()
-        elif not _is_searchable_string_dtype(s.dtype):
+        elif not _is_searchable_string_dtype(s.dtype) or _is_categorical_dtype(s.dtype):
             # canonical toString for int / explicit columns; pandas astype(str)
             # stringifies nulls ("nan"/"<NA>") so mask them back out — null cells
             # never match on any engine (wave-1 I1)

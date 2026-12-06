@@ -17,6 +17,13 @@ from typing_extensions import Literal
 #: inference run for the NaN guard without a scan.
 SCHEMA: "contextvars.ContextVar[dict]" = contextvars.ContextVar("gfql_polars_schema", default={})
 
+# String columns found to contain only nulls while lowering an eager GPU projection.
+# cuDF 26.10 exposes an all-null object column as String; list-plus-scalar lowering
+# uses this set to recover the scalar's null type without scanning ordinary columns.
+ALL_NULL_COLUMNS: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
+    "gfql_polars_all_null_columns", default=frozenset()
+)
+
 #: Active graph node-id column name — lets ``lower_expr`` resolve the bare whole-entity identity
 #: sentinel (``same_path_types.NODE_IDENTITY_COLUMN``) to the real id column. None when unknown, so
 #: the identity sentinel then declines to an honest NIE rather than resolving to a wrong column.
