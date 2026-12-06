@@ -17,9 +17,7 @@ from typing_extensions import Literal
 #: inference run for the NaN guard without a scan.
 SCHEMA: "contextvars.ContextVar[dict]" = contextvars.ContextVar("gfql_polars_schema", default={})
 
-# String columns found to contain only nulls while lowering an eager GPU projection.
-# cuDF 26.10 exposes an all-null object column as String; list-plus-scalar lowering
-# uses this set to recover the scalar's null type without scanning ordinary columns.
+# All-null cuDF 26.10 string columns seen while lowering an eager GPU projection.
 ALL_NULL_COLUMNS: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
     "gfql_polars_all_null_columns", default=frozenset()
 )
