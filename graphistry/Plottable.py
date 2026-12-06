@@ -780,10 +780,7 @@ class Plottable(Protocol):
     ) -> 'Plottable':
         ...
 
-    @staticmethod
-    def available_backends(include_details: bool = False) -> List[Dict[str, object]]:
-        """List optional graph algorithm backends; details are local diagnostics."""
-        ...
+    available_backends: Callable[[bool], List[Dict[str, object]]]  # List optional algorithm backends.
 
     def from_cugraph(self,
         G,
