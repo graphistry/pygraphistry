@@ -671,6 +671,8 @@ def compute_igraph(
             out = _call_igraph_method(ig, alg, params)
         return restore_engine(from_igraph(eager_graph, out), original_nodes, original_edges)
 
+    guard_output_columns(self, out_col, context=f"igraph {alg}")
+
     try:
         ig, working, row_vids, pairs, weight_values = _igraph_graph_for_algorithm(
             self, directed=True if directed is None else directed, use_vids=use_vids, params=params
@@ -715,7 +717,6 @@ def compute_igraph(
 
     # Map explicit dense VIDs or default row-order VIDs back to node rows.
     result_in_row_order = [result_values[int(vid)] for vid in row_vids]
-    guard_output_columns(working, out_col, context=f"igraph {alg}")
     enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
     return restore_engine(enriched, original_nodes, original_edges)
 

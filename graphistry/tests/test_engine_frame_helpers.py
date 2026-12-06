@@ -285,6 +285,39 @@ def test_arrow_only_series_needs_no_numpy_method() -> None:
     assert series_to_numpy(values).tolist() == [7, 11]
 
 
+def test_ensure_eager_df_does_not_call_spark_collect() -> None:
+    class SparkLikeFrame:
+        collected = False
+
+        def collect(self):
+            self.collected = True
+            return []
+
+    frame = SparkLikeFrame()
+    assert ensure_eager_df(frame) is frame
+    assert not frame.collected
+
+
+def test_series_dtypes_equal_only_converts_zero_row_samples() -> None:
+    import pyarrow as pa
+    from graphistry.Engine import series_dtypes_equal
+
+    class ArrowSeries:
+        def __init__(self, dtype, *, empty=False):
+            self.dtype = dtype
+            self.empty = empty
+
+        def __getitem__(self, key):
+            assert key == slice(None, 0, None)
+            return ArrowSeries(self.dtype, empty=True)
+
+        def to_arrow(self):
+            assert self.empty
+            return pa.array([], type=pa.int64())
+
+    assert series_dtypes_equal(ArrowSeries("left"), ArrowSeries("right"))
+
+
 def test_resolve_engine_skips_pyspark_import_for_non_spark_frames(monkeypatch) -> None:
     import builtins
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
