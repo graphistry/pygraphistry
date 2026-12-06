@@ -62,7 +62,6 @@ PRINT_BASELINE: Dict[str, int] = {
     "graphistry/hyper_dask.py": 3,
     "graphistry/networks.py": 3,
     "graphistry/pygraphistry.py": 13,
-    "graphistry/tigeristry.py": 1,
 }
 
 
