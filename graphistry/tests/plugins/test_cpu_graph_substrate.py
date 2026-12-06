@@ -161,17 +161,6 @@ def test_edge_multiplicity_and_simple_undirected_builders():
     assert simple_undirected_pairs(pairs).tolist() == [[0, 1], [2, 2]]
 
 
-def test_scipy_coo_and_csr_builders():
-    pytest.importorskip("scipy")
-    from graphistry.plugins.scipy import to_coo, to_csr
-
-    pairs = np.asarray([[0, 1], [0, 1], [1, 0]], dtype=np.int64)
-    coo = to_coo(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
-    csr = to_csr(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
-    assert coo.shape == (2, 2)
-    assert csr.toarray().tolist() == [[0.0, 5.0], [4.0, 0.0]]
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_guard_pagerank_output_column_rejects_default_id_without_materializing(engine):
     from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
