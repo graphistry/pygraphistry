@@ -5056,7 +5056,8 @@ class RowPipelineMixin:
         handoff = read_handoff(self)
         binding_ops = serialize_binding_ops(ops)
         if handoff is not None and handoff.serves(binding_ops, engine) and not alias_prefilters:
-            assert handoff.state is not None  # narrowed by serves()
+            if handoff.state is None:
+                raise RuntimeError('a serving index handoff must carry its state')
             return handoff.state.state, handoff.state.alias_frames
         previously_declined = handoff is not None and handoff.declined(binding_ops)
         if (
@@ -5213,7 +5214,8 @@ class RowPipelineMixin:
                     ident_col,
                     null_missing_property_slot=False,
                 )
-                assert unshadowed is not None  # non-None in, non-None out
+                if unshadowed is None:
+                    raise RuntimeError('unshadowing an alias column must keep the frame')
                 edges_df_step = unshadowed
                 rename_map = {
                     col: f"{edge_alias}.{col}"
@@ -5569,7 +5571,8 @@ class RowPipelineMixin:
             lookup_source = self._gfql_unshadow_alias_marker_column(
                 lookup_source, alias, base_nodes, node_id
             )
-            assert lookup_source is not None  # The missing-alias path uses the non-null empty frame above.
+            if lookup_source is None:
+                raise RuntimeError('unshadowing an alias column must keep the frame')
             if alias == node_aliases[0] and row_token_column in bindings.columns:
                 # State rows retain carries per occurrence; later lookups attach entity fields only.
                 hidden_columns = [
@@ -5846,7 +5849,8 @@ class RowPipelineMixin:
                 lookup_source = self._gfql_unshadow_alias_marker_column(
                     matched_nodes, alias, base_nodes, str(node_id)
                 )
-                assert lookup_source is not None  # non-None in, non-None out
+                if lookup_source is None:
+                    raise RuntimeError('unshadowing an alias column must keep the frame')
                 frame = self._gfql_node_alias_lookup_frame(lookup_source, str(node_id), alias)
             else:
                 anon_col = RowPipelineMixin._gfql_fresh_col_name(matched_nodes.columns, f"__gfql_binding_node_{idx}__")
@@ -7036,7 +7040,8 @@ class _RowPipelineAdapter(RowPipelineMixin):
         self._edge = g._edge
 
     def bind(self) -> "Plottable":
-        assert self._g is not None  # set by __init__; kept Optional for the protocol
+        if self._g is None:
+            raise RuntimeError('row pipeline adapter has no graph bound')
         return self._g.bind()
 
 

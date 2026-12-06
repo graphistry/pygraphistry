@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL runtime checks survive `python -O`, part 1** (#2527): the 20 `assert` statements in `graphistry/compute/chain.py`, `graphistry/compute/hop.py` and `graphistry/compute/gfql/row/{pipeline,ordering}.py` are now explicit `if ...: raise` checks (`RuntimeError` for internal state, `TypeError` for wrong types) or restructured code, so they still run when Python strips asserts. Valid queries are unchanged, for example `g.gfql([n({"id": 1}), e_forward(), n()])` returns the same result; a broken internal invariant now raises a named error instead of failing later.
+
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
 - **RAPIDS 26.10 GFQL residuals** (#2548): preserve empty aggregate identities and nullable re-entry key dtypes, fix cuDF-Polars distinct count and list/scalar interop, recognize string-categorical `searchAny`, and normalize cuGraph graph-write endpoint order. Add CPU coverage for GPU plan branches. For example, `MATCH (n) UNWIND [] AS x RETURN sum(x) AS total` keeps the empty-stream identity `0` on cuDF 26.10.
