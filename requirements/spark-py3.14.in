@@ -10,14 +10,14 @@
 # - pyarrow/pandas: Spark<->DataFrame interchange surfaces used by those tests.
 # - requests: direct PyGraphistry runtime dependency included by the prior smoke env.
 # - pytest: test runner for the focused spark lane.
-numpy==2.4.4
+numpy==2.5.5
 palettable==3.3.3
-pandas==2.3.3
+pandas==3.1.1
 lark==1.3.1
-pyarrow==23.0.1
-requests==2.33.0
-typing-extensions==4.15.0
-packaging==26.2
-setuptools==84.1.0
-pyspark==4.0.1
-pytest==9.0.3
+pyarrow==26.0.1
+requests==2.34.2
+typing-extensions==4.16.0
+packaging==26.4
+setuptools==84.2.1
+pyspark==4.3.0
+pytest==9.2.0
