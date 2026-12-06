@@ -10,8 +10,6 @@ from graphistry.plugins._cpu_graph_substrate import (
     edge_multiplicity,
     prepare_dense_graph_input,
     simple_undirected_pairs,
-    to_coo,
-    to_csr,
 )
 
 
@@ -165,6 +163,8 @@ def test_edge_multiplicity_and_simple_undirected_builders():
 
 def test_scipy_coo_and_csr_builders():
     pytest.importorskip("scipy")
+    from graphistry.plugins.scipy import to_coo, to_csr
+
     pairs = np.asarray([[0, 1], [0, 1], [1, 0]], dtype=np.int64)
     coo = to_coo(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
     csr = to_csr(pairs, 2, np.asarray([2.0, 3.0, 4.0]))
