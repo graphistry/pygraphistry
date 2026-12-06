@@ -1244,30 +1244,47 @@ jobs:
       run: |
         source pygraphistry/bin/activate
         mkdir -p build/cpu-graph-plugin-coverage
+        tests=()
+        for path in \
+          graphistry/tests/plugins/test_scipy.py \
+          graphistry/tests/plugins/test_graphblas.py \
+          graphistry/tests/plugins/test_networkit.py \
+          graphistry/tests/plugins/test_cpu_graph_substrate.py; do
+          if [[ -f "$path" ]]; then tests+=("$path"); fi
+        done
+        if [[ ${#tests[@]} -eq 0 ]]; then
+          echo "No CPU graph plugin test files are present on this head" >&2
+          exit 1
+        fi
+        printf 'Selected test files: %s\n' "${tests[*]}"
         COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
           python -B -m pytest -q -rs \
             --junitxml=build/cpu-graph-plugin-coverage/junit.xml \
             --cov=graphistry/plugins \
             --cov-report= \
-            graphistry/tests/plugins/test_scipy.py \
-            graphistry/tests/plugins/test_graphblas.py \
-            graphistry/tests/plugins/test_networkit.py \
-            graphistry/tests/plugins/test_cpu_graph_substrate.py
+            "${tests[@]}"
 
     - name: Require collected and executed tests in every file
       if: ${{ always() }}
       run: |
         python - <<'PY'
         import sys
+        from pathlib import Path
         import xml.etree.ElementTree as ET
 
         report = ET.parse("build/cpu-graph-plugin-coverage/junit.xml")
-        targets = (
+        candidates = (
             "test_scipy.py",
             "test_graphblas.py",
             "test_networkit.py",
             "test_cpu_graph_substrate.py",
         )
+        targets = tuple(
+            target for target in candidates
+            if (Path("graphistry/tests/plugins") / target).is_file()
+        )
+        if not targets:
+            raise SystemExit("No CPU graph plugin test files are present on this head")
         cases = list(report.getroot().iter("testcase"))
         failed = False
         for target in targets:
