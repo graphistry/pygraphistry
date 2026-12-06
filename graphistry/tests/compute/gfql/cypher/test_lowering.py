@@ -9668,6 +9668,25 @@ def test_string_cypher_executes_bare_pagerank_call_in_row_state() -> None:
     assert result._nodes["pagerank"].gt(0).all()
 
 
+def test_string_cypher_bare_igraph_pagerank_keeps_polars_rows_native() -> None:
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+
+    graph = _mk_simple_path_graph()
+    polars_graph = graph.nodes(pl.from_pandas(graph._nodes), graph._node).edges(
+        pl.from_pandas(graph._edges), graph._source, graph._destination
+    )
+    result = polars_graph.gfql(
+        "CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank",
+        engine="polars",
+    )
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert list(result._nodes.columns) == ["nodeId", "pagerank"]
+    assert sorted(result._nodes["nodeId"].to_list()) == ["a", "b", "c"]
+    assert all(score > 0 for score in result._nodes["pagerank"].to_list())
+
+
 def test_string_cypher_executes_graph_preserving_degree_call() -> None:
     result = _mk_simple_path_graph().gfql("CALL graphistry.degree.write()")
 
@@ -23598,3 +23617,18 @@ def test_issue_2252_typed_carried_scalar_survives_match_on_pandas_and_polars(eng
         {"event": pd.Timestamp("2020-01-01"), "messageCount": 2},
         {"event": pd.Timestamp("2020-01-02"), "messageCount": 2},
     ]
+
+
+def test_cypher_cpu_igraph_procedure_declines_polars_gpu():
+    from graphistry.compute.gfql.cypher.call_procedures import _execute_backend_call
+
+    graph = graphistry.edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    call = CompiledCypherProcedureCall(
+        procedure="graphistry.igraph.pagerank",
+        backend="igraph",
+        algorithm="pagerank",
+        call_function="compute_igraph",
+    )
+
+    with pytest.raises(NotImplementedError, match="no native polars-gpu capability"):
+        _execute_backend_call(graph, call, Engine.POLARS_GPU)
