@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Library logging in `tigeristry`** (#2534): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Cypher `EXISTS` pre-scan performance**: simplify the `EXISTS { ... }` pre-scan on comment-masked queries in `graphistry/compute/gfql/cypher/parser.py` to use a linear clause-boundary scan instead of nested regex backtracking (for example `MATCH (n) WHERE EXISTS { (n)--() } RETURN n` remains accepted and `RETURN EXISTS { (n)--() }` remains rejected).
 - **Feature utility logging** (#2534, #2544): bad set column diagnostics and verbose edge featurization progress now use debug logging instead of writing to stdout.
 - **cuDF GFQL string property indexes** (#2522): recognize cuDF's `StringDtype` columns on 26.10 so explicit indexes build and matching queries use indexed lookup instead of scan fallback.

@@ -65,7 +65,6 @@ PRINT_BASELINE: Dict[str, int] = {
     "graphistry/layout/graph/graph.py": 1,
     "graphistry/networks.py": 3,
     "graphistry/pygraphistry.py": 13,
-    "graphistry/tigeristry.py": 1,
 }
 
 
