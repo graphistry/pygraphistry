@@ -87,6 +87,36 @@ def test_searchany_uses_the_index_and_agrees_with_the_render(monkeypatch):
     assert used, "searchAny did not take the index path"
 
 
+def test_timezone_aware_search_uses_pandas_calendar_fields_at_zone_boundary():
+    cudf = pytest.importorskip("cudf", reason="cuDF lane needs a GPU box")
+
+    zone = "America/Los_Angeles"
+    stamps = pd.DatetimeIndex(
+        [
+            pd.Timestamp("2024-01-01 02:00:00", tz="UTC").tz_convert(zone),
+            pd.Timestamp("2023-12-31 23:30:00", tz=zone),
+            pd.Timestamp("2024-01-01 00:30:00", tz=zone),
+            pd.NaT,
+        ]
+    )
+    pdf = pd.DataFrame({"when": stamps})
+    gdf = cudf.from_pandas(pdf)
+    expected = {
+        "2024": [True, True, True, False],
+        "2023": [False, False, False, False],
+        "Dec 31 2023": [False, False, False, False],
+        "Jan 1 2024": [True, True, True, False],
+    }
+
+    for term, want in expected.items():
+        clear_cache()
+        pandas_mask = search_any_mask(pdf, term, columns=["when"]).tolist()
+        assert pandas_mask == want, f"pandas changed for term={term!r}: {pandas_mask}"
+        clear_cache()
+        cudf_mask = search_any_mask(gdf, term, columns=["when"]).to_pandas().tolist()
+        assert cudf_mask == pandas_mask, f"cuDF/pandas mismatch for term={term!r}: {cudf_mask}"
+
+
 @pytest.mark.parametrize("kwargs", [{"regex": True}, {"case_sensitive": True}])
 def test_regex_and_case_sensitive_searches_still_agree(kwargs):
     """Those take the render path; they must not drift from it either."""
