@@ -90,10 +90,9 @@ class DatetimeSearchIndex:
             if isinstance(s.dtype, DatetimeTZDtype):
                 from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
 
-                localized = (
-                    s.dt.tz_convert(tz).dt.tz_localize(None)
-                    if uses_legacy_cudf_datetime_apis() else s
-                )
+                localized = s.dt.tz_convert(tz)
+                if uses_legacy_cudf_datetime_apis():
+                    localized = localized.dt.tz_localize(None)
             else:
                 localized = s
         else:
