@@ -266,10 +266,18 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
 
 def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
     """Materialize a lazy frame through its native collection protocol when present."""
-    collect = getattr(frame, "collect", None)
-    if callable(collect):
-        return collect()
+    if is_polars_df(frame):
+        import polars as pl
+        if isinstance(frame, pl.LazyFrame):
+            return frame.collect()
     return frame
+
+
+def _is_arrow_convertible_series(series: object) -> "TypeGuard[ArrowConvertibleSeries]":
+    """Runtime protocol check, imported lazily to keep Engine's import path acyclic."""
+    from graphistry.compute.typing import ArrowConvertibleSeries
+
+    return isinstance(series, ArrowConvertibleSeries)
 
 
 def series_to_arrow(
@@ -280,8 +288,10 @@ def series_to_arrow(
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         values = series
-    elif callable(getattr(series, "to_arrow", None)):
+    elif _is_arrow_convertible_series(series):
         values = series.to_arrow()
+        if not isinstance(values, (pa.Array, pa.ChunkedArray)):
+            raise TypeError("series.to_arrow() must return a PyArrow Array or ChunkedArray")
     else:
         values = pa.array(series, from_pandas=True)
     return values.combine_chunks() if isinstance(values, pa.ChunkedArray) else values
@@ -296,15 +306,13 @@ def series_to_numpy(
 
     if isinstance(series, (pa.Array, pa.ChunkedArray)):
         return np.asarray(series.to_numpy(zero_copy_only=False))
-    to_numpy = getattr(series, "to_numpy", None)
-    if callable(to_numpy):
+    if is_polars_series(series) or is_cudf_series(series) or isinstance(series, pd.Series):
         try:
-            return np.asarray(to_numpy())
+            return np.asarray(series.to_numpy())
         except Exception:
             pass
-    to_arrow = getattr(series, "to_arrow", None)
-    if callable(to_arrow):
-        return np.asarray(to_arrow().to_numpy(zero_copy_only=False))
+    if _is_arrow_convertible_series(series):
+        return np.asarray(series.to_arrow().to_numpy(zero_copy_only=False))
     return np.asarray(series)
 
 
@@ -1055,12 +1063,19 @@ def is_series_like(s: object) -> "TypeGuard[SeriesT]":
 
 def series_dtypes_equal(left: "SeriesT", right: "SeriesT") -> bool:
     """Compare engine-neutral Arrow dtypes, falling back to native dtype equality."""
-    left_dtype = getattr(left, "dtype", None)
-    right_dtype = getattr(right, "dtype", None)
+    left_dtype = left.dtype
+    right_dtype = right.dtype
     if str(left_dtype).lower() == str(right_dtype).lower():
         return True
+
+    def zero_row_sample(series: "SeriesT") -> "SeriesT":
+        try:
+            return series[:0]
+        except Exception:
+            return series
+
     try:
-        return series_to_arrow(left).type == series_to_arrow(right).type
+        return series_to_arrow(zero_row_sample(left)).type == series_to_arrow(zero_row_sample(right)).type
     except Exception:
         return left_dtype == right_dtype
 
@@ -1153,7 +1168,7 @@ def drop_columns(df: "DataFrameT", cols: Sequence[str]) -> "DataFrameT":
 def assign_columns(df: "DataFrameT", columns: Mapping[str, Iterable[object]]) -> "DataFrameT":
     """Attach named result columns while preserving pandas, Polars, or cuDF frames."""
     def _column_values(values: Iterable[object]) -> Iterable[object]:
-        if isinstance(values, (np.ndarray, list, pd.Series)) or callable(getattr(values, "to_arrow", None)):
+        if isinstance(values, (np.ndarray, list)) or is_series_like(values) or _is_arrow_convertible_series(values):
             return values
         return list(values)
 
