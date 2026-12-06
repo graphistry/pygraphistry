@@ -199,15 +199,16 @@ def test_cudf_arrow_string_view_conversion_is_version_scoped():
     except AttributeError:
         pytest.skip("PyArrow does not expose string_view")
     nodes = pd.DataFrame({"id": [0, 1, 2], "email": pd.Series(["a", "b", "a"], dtype=dtype)})
+    from graphistry.compute.gfql.cudf_compat import cudf_version
+    version = cudf_version()
+    supports_string_view = (25, 10) <= version < (26, 10)
     try:
         frame = df_to_engine(nodes, Engine.CUDF)
     except (NotImplementedError, TypeError) as error:
         assert "string_view" in str(error)
-        from graphistry.compute.gfql.cudf_compat import cudf_version
-        assert cudf_version() >= (26, 10)
+        assert not supports_string_view
         return
-    from graphistry.compute.gfql.cudf_compat import cudf_version
-    assert cudf_version() < (26, 10)
+    assert supports_string_view
     from graphistry.compute.gfql.index import with_index_policy
     indexed = graphistry.nodes(frame, "id").create_index("node_prop", column="email", engine="cudf")
     with index_trace() as steps:
