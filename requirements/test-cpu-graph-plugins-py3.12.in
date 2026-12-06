@@ -1,0 +1,4 @@
+-c test-py3.12.lock
+scipy
+python-graphblas
+networkit
