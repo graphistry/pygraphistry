@@ -1258,7 +1258,7 @@ jobs:
         COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
           python -B -m pytest -q -rs \
             --junitxml=build/cpu-graph-plugin-coverage/junit.xml \
-            --cov=graphistry.plugins \
+            --cov=graphistry/plugins \
             --cov-report= \
             graphistry/tests/plugins/test_scipy.py \
             graphistry/tests/plugins/test_graphblas.py \
@@ -1651,7 +1651,7 @@ jobs:
 
   test-core-python:
     needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && (needs.test-minimal-python.result == 'success' || needs.test-minimal-python.result == 'skipped') && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
