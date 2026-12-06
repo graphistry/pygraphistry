@@ -11,7 +11,7 @@ Say each step to the person as you do it.
 
 ## Flow
 
-1. **Claim**: draft the comment for the person to post on the issue, saying they are taking it, with the plan (one implementation per issue; a claim with no activity for 7 days lapses). Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.
+1. **Check for existing work & claim**: before coding, check whether an issue already exists on the topic, whether anyone commented claiming it in the last ~7 days, and whether an open pull request from the last ~7 days already addresses it. If someone is actively working on it, stop and tell the person so they do not duplicate work (one implementation per issue; a claim with no activity for 7 days lapses). Otherwise, draft the comment for the person to post on the issue saying they are taking it, with the plan. Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.
 2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`.
 3. **Small**: keep core code changes focused, usually about 400 changed lines or 10 files at most. Tests, infrastructure, and documentation may be much larger when the work needs it. Some changes should be bigger or split into a stack of pull requests; explain the shape in the proposal.
 4. **Test first**: write the test that fails before your change and passes after it. Include proof of the before-state failure in the pull request and name the test.

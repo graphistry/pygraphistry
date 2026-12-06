@@ -49,7 +49,7 @@ jobs:
 
           **Picking this up?** This issue is open for contributors and their coding agents.
 
-          - **Claim it first:** comment here before starting, so two people don't do the same work.
+          - **Check & claim first:** check recent comments and open PRs (last ~7 days) to make sure no one is already working on this, then comment here with your plan before starting so two people don't duplicate work (inactive claims lapse after 7 days).
           - **Humans:** read [CONTRIBUTING.md](https://github.com/graphistry/pygraphistry/blob/develop/CONTRIBUTING.md) for the path from claim to reviewed pull request. Questions are welcome here or on [Discord](https://discord.gg/JAnyW3JqCD) in #gfql.
           - **Coding agents:** read [AGENTS.md](https://github.com/graphistry/pygraphistry/blob/develop/AGENTS.md) and [`.agents/skills/contribute/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/contribute/SKILL.md) before writing code, and self-review against [`.agents/skills/review/SKILL.md`](https://github.com/graphistry/pygraphistry/blob/develop/.agents/skills/review/SKILL.md) before opening the PR.
           - **What a PR needs:** a test that fails on `develop` and passes with the change; `./bin/lint.sh`, `./bin/typecheck.sh` and `./bin/check-gfql.sh` output; a `CHANGELOG.md` entry with a short query example; the pull request template filled in. Target the `develop` branch.
