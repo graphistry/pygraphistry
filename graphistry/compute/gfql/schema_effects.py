@@ -224,7 +224,10 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg")
         if not isinstance(algorithm, str):
             return None
-        out_col = resolve_output_column(cast(Optional[str], params.get("out_col")), algorithm)
+        out_col_param = params.get("out_col")
+        if out_col_param is not None and not isinstance(out_col_param, str):
+            return None
+        out_col = resolve_output_column(out_col_param, algorithm)
         return SchemaEffect(
             adds_node_properties={
                 out_col: _INT64 if algorithm == "triangles" else _FLOAT64
