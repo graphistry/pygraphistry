@@ -626,6 +626,17 @@ def compiled_query_reentry_state(
     hidden_columns = [name for name in map(_reentry_hidden_column_name, carried_columns) if name in base_nodes.columns]
     merge_base = cast(DataFrameT, base_nodes.drop(columns=hidden_columns)) if hidden_columns else base_nodes
     node_rows = cast(DataFrameT, ordered_left_join(merge_base, carry_payload, on=id_column))
+    if node_rows is not None and is_cudf_obj(node_rows):
+        # A left join against the full node table introduces nulls for nodes
+        # without a carried row; cuDF may promote integer payload columns to
+        # float64. Restore the payload schema before selecting the carried rows
+        # so a later scalar re-entry does not inherit the widened dtype.
+        for output_name in carried_columns:
+            hidden_name = _reentry_hidden_column_name(output_name)
+            if hidden_name in node_rows.columns:
+                node_rows[hidden_name] = node_rows[hidden_name].astype(
+                    carry_payload[hidden_name].dtype
+                )
 
     dispatch_graph = _bind_reentry_graph(base_graph, node_rows)
     if plan.row_token_enabled:

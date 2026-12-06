@@ -6894,6 +6894,32 @@ class RowPipelineMixin:
                     method_name = GFQL_GROUPBY_AGG_METHODS.get(func)
                     if method_name is None:
                         raise ValueError(f"unsupported group_by aggregation function: {func!r}")
+                    empty_cudf_numeric = (
+                        type(table_df).__module__.startswith("cudf")
+                        and len(table_df) == 0
+                        and func in {"sum", "avg", "mean"}
+                    )
+                    if empty_cudf_numeric:
+                        # Empty UNWIND/global aggregates have no runtime dtype evidence.
+                        # cuDF 26.10 rejects sum/mean over the resulting Null/string
+                        # placeholder columns even though the terminal identity row is
+                        # synthesized after this step. Preserve an empty typed result so
+                        # later projections can run and the existing identity handling
+                        # can supply the observable value.
+                        import cudf
+                        import pandas.api.types as pd_types
+
+                        source_dtype = table_df[expr_col].dtype
+                        if func == "sum":
+                            result_dtype = (
+                                source_dtype if pd_types.is_float_dtype(source_dtype) else "int64"
+                            )
+                        else:
+                            result_dtype = "float64"
+                        agg_df = out_df[key_cols].iloc[0:0].copy()
+                        agg_df[alias] = cudf.Series([], dtype=result_dtype)
+                        out_df = out_df.merge(agg_df, on=key_cols, how="left", sort=False)
+                        continue
                     all_null_numeric = False
                     if func in GFQL_NUMERIC_ONLY_AGGREGATIONS:
                         # Cypher restricts sum()/avg() to INTEGER|FLOAT|DURATION -- see
