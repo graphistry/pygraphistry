@@ -4,6 +4,7 @@ from itertools import product
 from inspect import signature
 
 from graphistry.Engine import Engine
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.plugins.dispatch import _select_backend
 
 GPU_MATRIX_EXPECTED_BACKENDS = (
@@ -27,9 +28,9 @@ def test_auto_dispatch_uses_engine_and_preference(engine, available, expected):
 
 
 def test_auto_dispatch_fails_when_engine_has_no_supported_backend():
-    with pytest.raises(ImportError, match="requires cuGraph"):
+    with pytest.raises(GFQLValidationError, match="PageRank backend 'cugraph' is unavailable"):
         _select_backend(Engine.CUDF, "auto", ("scipy", "igraph"))
-    with pytest.raises(ImportError, match="CPU PageRank requires"):
+    with pytest.raises(GFQLValidationError, match="PageRank backend 'auto' is unavailable"):
         _select_backend(Engine.PANDAS, "auto", ())
 
 
@@ -115,9 +116,10 @@ def test_explicit_backend_import_error_does_not_fall_back(monkeypatch):
             return self
 
     monkeypatch.setattr(dispatch, "_available_backends", lambda: ("graphblas",))
-    with pytest.raises(ImportError, match="scipy is unavailable"):
+    with pytest.raises(GFQLValidationError, match="PageRank backend 'scipy' is unavailable") as exc:
         dispatch.compute_pagerank(FakeGraph(), backend="scipy", engine=Engine.PANDAS)
 
+    assert isinstance(exc.value.__cause__, ImportError)
     assert fallback_calls == []
 
 
@@ -388,6 +390,7 @@ def test_dispatch_rejects_negative_weights_before_duplicate_aggregation(backend,
 
 def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
+    from graphistry.plugins import backends
     from types import ModuleType
 
     imported = []
@@ -404,7 +407,7 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
             return igraph_stub
         raise ImportError("not installed")
 
-    monkeypatch.setattr(dispatch.importlib, "import_module", import_with_broken_graphblas)
+    monkeypatch.setattr(backends, "import_module", import_with_broken_graphblas)
     available = dispatch._available_backends()
     assert available == ("scipy", "igraph")
     assert "graphblas" in imported
@@ -414,6 +417,7 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
 
 def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
+    from graphistry.plugins import backends
 
     imported = []
 
@@ -423,7 +427,7 @@ def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypat
             raise ImportError("libnetworkit.so is unavailable")
         raise ImportError("optional backend is not installed")
 
-    monkeypatch.setattr(dispatch.importlib, "import_module", import_with_broken_networkit)
+    monkeypatch.setattr(backends, "import_module", import_with_broken_networkit)
     available = dispatch._available_backends()
 
     assert available == ()
@@ -437,6 +441,7 @@ def test_auto_dispatch_skips_import_broken_networkit_with_install_hint(monkeypat
 
 def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monkeypatch):
     import graphistry.plugins.dispatch as dispatch
+    from graphistry.plugins import backends
     from types import ModuleType
 
     igraph_stub = ModuleType("igraph")
@@ -448,7 +453,7 @@ def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monk
             return igraph_stub
         raise ImportError("not installed")
 
-    monkeypatch.setattr(dispatch.importlib, "import_module", import_without_graphblas_or_scipy)
+    monkeypatch.setattr(backends, "import_module", import_without_graphblas_or_scipy)
     available = dispatch._available_backends()
     assert available == ("igraph",)
     assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "igraph"
