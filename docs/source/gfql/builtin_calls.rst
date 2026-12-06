@@ -449,8 +449,8 @@ Node results retain the input dataframe family, including Polars frames.
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
-     - boolean, ``True``
-     - PageRank follows edge direction. Triangle counts require ``False``.
+     - boolean or ``None``, default ``None``
+     - ``None`` selects ``True`` for PageRank and ``False`` for triangle counts.
    * - ``damping``
      - float, ``0.85``
      - PageRank damping factor from 0 through 1.
@@ -655,8 +655,8 @@ family, including Polars frames.
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
-     - boolean, ``True``
-     - Triangle counts require ``False``.
+     - boolean or ``None``, default ``None``
+     - ``None`` selects ``True`` for PageRank and betweenness, and ``False`` for Louvain and triangle counts.
    * - ``damping``
      - float, ``0.85``
      - PageRank damping factor from 0 through 1.

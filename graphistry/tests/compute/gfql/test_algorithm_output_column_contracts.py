@@ -1,0 +1,152 @@
+"""The backend's result, declared schema, and Cypher projection share one name."""
+
+import pandas as pd
+import pytest
+
+from graphistry.compute.gfql.call.validation import SAFELIST_V1, validate_call_params
+from graphistry.compute.gfql.schema_effects import (
+    schema_effect_for_call,
+    schema_effect_for_procedure_output,
+)
+from graphistry.plugins.graphblas import compute_algs as graphblas_algs
+from graphistry.plugins.igraph import compute_algs as igraph_algs
+from graphistry.plugins.networkit import compute_algs as networkit_algs
+from graphistry.plugins.cugraph import node_compute_algs_to_attr as cugraph_node_algs
+
+
+ALGORITHM_CASES = [
+    # These two igraph methods return a graph, not a node score/label column.
+    *(("compute_igraph", "igraph", alg, alg) for alg in dict.fromkeys(igraph_algs) if alg not in {"spanning_tree", "gomory_hu_tree"}),
+    *(("compute_cugraph", "cugraph", alg, alg) for alg in cugraph_node_algs),
+    ("compute_scipy", "scipy", "pagerank", "pagerank"),
+    *(("compute_graphblas", "graphblas", alg, alg) for alg in graphblas_algs),
+    *(("compute_networkit", "networkit", alg, alg) for alg in networkit_algs),
+    *(("compute_pagerank", backend, "pagerank", "pagerank") for backend in ("igraph", "scipy", "graphblas", "networkit", "cugraph")),
+]
+RUNTIME_CASES = [
+    (backend, function, algorithm, backend)
+    for function, backend, algorithm, _default_name in ALGORITHM_CASES
+    if function not in {"compute_cugraph", "compute_pagerank"}
+]
+RUNTIME_CASES.extend(
+    ("dispatch", "compute_pagerank", "pagerank", backend)
+    for backend in ("igraph", "scipy", "graphblas", "networkit")
+)
+
+
+@pytest.mark.parametrize("function,backend,algorithm,default_name", ALGORITHM_CASES)
+@pytest.mark.parametrize(
+    "explicit_name,include_out_col",
+    [(None, False), (None, True), ("rank_custom", True)],
+)
+def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, default_name, explicit_name, include_out_col):
+    """Cover every safelisted CPU algorithm and both default/named output columns."""
+    params = {"out_col": explicit_name} if include_out_col else {}
+    if function == "compute_pagerank":
+        params["backend"] = backend
+    else:
+        params["alg"] = algorithm
+    validate_call_params(function, params)
+
+    expected = default_name if explicit_name is None else explicit_name
+    additions = SAFELIST_V1[function]["schema_effects"]["adds_node_cols"]
+    safelist_columns = additions(params) if callable(additions) else additions
+    call_effect = schema_effect_for_call(function, params)
+    procedure_effect = schema_effect_for_procedure_output(
+        backend=backend,
+        algorithm=algorithm,
+        row_kind="node",
+        value_columns=[expected],
+    )
+
+    assert expected in safelist_columns
+    assert call_effect is not None
+    assert expected in call_effect.adds_node_properties
+    assert procedure_effect is not None
+    assert expected in procedure_effect.adds_node_properties
+
+
+@pytest.mark.parametrize(
+    "backend,method,algorithm,dependency",
+    RUNTIME_CASES,
+)
+@pytest.mark.parametrize(
+    "include_out_col,out_col",
+    [(False, None), (True, None), (True, "rank_custom"), (True, "")],
+)
+def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, include_out_col, out_col):
+    pytest.importorskip(dependency)
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    rejects_empty = backend in {"scipy", "graphblas", "networkit"} or (
+        backend == "dispatch" and dependency in {"scipy", "graphblas", "networkit"}
+    )
+    output_args = {"out_col": out_col} if include_out_col else {}
+    if include_out_col and out_col == "" and rejects_empty:
+        with pytest.raises(ValueError, match="out_col"):
+            if backend == "dispatch":
+                graph.compute_pagerank(backend=dependency, **output_args)
+            else:
+                getattr(graph, method)(algorithm, directed=False, **output_args)
+        return
+
+    if backend == "dispatch":
+        result = graph.compute_pagerank(backend=dependency, **output_args)
+    else:
+        result = getattr(graph, method)(algorithm, directed=False, **output_args)
+
+    assert result._nodes is not None
+    preserves_empty = backend == "igraph" or (backend == "dispatch" and dependency == "igraph")
+    output_name = "" if include_out_col and out_col == "" and preserves_empty else algorithm if out_col in (None, "") else out_col
+    assert output_name in result._nodes.columns
+    function = "compute_pagerank" if backend == "dispatch" else method
+    params = {"backend": dependency} if backend == "dispatch" else {"alg": algorithm}
+    if include_out_col:
+        params["out_col"] = out_col
+    declared = schema_effect_for_call(function, params)
+    assert declared is not None
+    assert output_name in declared.adds_node_properties
+    if output_name == "":
+        # Igraph historically writes the empty column name. It is not a valid
+        # Cypher identifier, so the procedure-output schema omits it.
+        return
+    procedure = schema_effect_for_procedure_output(
+        backend=backend,
+        algorithm=algorithm,
+        row_kind="node",
+        value_columns=[output_name],
+    )
+    assert procedure is not None
+    assert list(procedure.adds_node_properties) == [output_name]
+
+
+@pytest.mark.parametrize(
+    "selected_backend,raises",
+    [("igraph", False), ("graphblas", True)],
+)
+def test_auto_dispatch_empty_name_uses_one_schema_rule(monkeypatch, selected_backend, raises):
+    """Auto dispatch preserves the requested empty name regardless of selection."""
+    pytest.importorskip(selected_backend)
+    import graphistry
+    import graphistry.plugins.dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "_available_backends", lambda: (selected_backend,))
+    params = {"backend": "auto", "out_col": ""}
+    validate_call_params("compute_pagerank", params)
+    additions = SAFELIST_V1["compute_pagerank"]["schema_effects"]["adds_node_cols"]
+    assert additions(params) == [""]
+    effect = schema_effect_for_call("compute_pagerank", params)
+    assert effect is not None
+    assert list(effect.adds_node_properties) == [""]
+
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    if raises:
+        with pytest.raises(ValueError, match="out_col"):
+            graph.compute_pagerank(backend="auto", out_col="")
+    else:
+        result = graph.compute_pagerank(backend="auto", out_col="")
+        assert result._nodes is not None
+        assert "" in result._nodes.columns

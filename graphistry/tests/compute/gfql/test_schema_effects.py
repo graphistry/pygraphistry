@@ -10,7 +10,11 @@ from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.call.executor import execute_call
 from graphistry.compute.gfql.ir.types import ScalarType
-from graphistry.compute.gfql.schema_effects import SchemaEffect, schema_effect_for_call
+from graphistry.compute.gfql.schema_effects import (
+    SchemaEffect,
+    schema_effect_for_call,
+    schema_effect_for_procedure_output,
+)
 from graphistry.schema import EdgeType, GraphSchema, NodeType
 
 
@@ -83,6 +87,40 @@ def test_schema_effect_for_graphblas_triangles_declares_integer_output():
     assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
 
 
+@pytest.mark.parametrize(
+    ("function", "params", "expected_column", "expected_type"),
+    [
+        ("compute_scipy", {"out_col": None}, "pagerank", "float64"),
+        ("compute_graphblas", {"alg": "pagerank", "out_col": None}, "pagerank", "float64"),
+        ("compute_graphblas", {"alg": "triangles", "out_col": None}, "triangles", "int64"),
+        ("compute_pagerank", {"out_col": None}, "pagerank", "float64"),
+    ],
+)
+def test_none_out_col_schema_effect_uses_algorithm_default(
+    function: str,
+    params: dict[str, Any],
+    expected_column: str,
+    expected_type: str,
+) -> None:
+    effect = schema_effect_for_call(function, params)
+
+    assert effect is not None
+    assert effect.adds_node_properties == {expected_column: ScalarType(expected_type)}
+
+
+def test_pagerank_ast_call_declared_type_matches_returned_column():
+    pytest.importorskip("scipy")
+    from graphistry.compute.ast import call
+
+    result = _bound_graph().gfql(
+        [call("compute_pagerank", {"backend": "scipy"})], engine=Engine.PANDAS
+    )
+
+    assert result._nodes is not None
+    assert result._nodes["pagerank"].dtype == "float64"
+    _assert_node_property_validates(result, "pagerank")
+
+
 def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
     assert schema_effect_for_call("compute_graphblas", {}) is None
 
@@ -99,6 +137,26 @@ def test_schema_effect_for_networkit_algorithm_declares_output_property():
 
 def test_schema_effect_for_networkit_without_algorithm_is_unknown():
     assert schema_effect_for_call("compute_networkit", {}) is None
+
+
+def test_schema_effect_for_networkit_triangles_uses_integer_node_property():
+    effect = schema_effect_for_call("compute_networkit", {"alg": "triangles"})
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
+
+
+def test_schema_effect_for_dispatch_pagerank_procedure_declares_float_output():
+    effect = schema_effect_for_procedure_output(
+        backend="dispatch",
+        algorithm="pagerank",
+        row_kind="node",
+        value_columns=("rank",),
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"rank": ScalarType("float64")}
+    assert effect.confidence == "declared"
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:

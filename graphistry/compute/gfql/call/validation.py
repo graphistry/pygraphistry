@@ -801,9 +801,9 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             'alg': is_string,
             'out_col': is_string_or_none,
             'directed': is_bool,
-            'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
-            'max_iter': lambda v: is_int(v) and v > 0,
-            'tol': lambda v: is_int_or_float(v) and v > 0,
+            'damping': lambda v: not isinstance(v, bool) and is_int_or_float(v) and 0 <= v <= 1,
+            'max_iter': lambda v: not isinstance(v, bool) and is_int(v) and v > 0,
+            'tol': lambda v: not isinstance(v, bool) and is_int_or_float(v) and v > 0,
             'weights': lambda v: v is None or is_string(v) or is_list(v),
             'params': is_dict,
         },
@@ -843,6 +843,25 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         description='Run upstream NetworKit graph algorithms',
         schema_effects=_schema_effects(
             adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+        ),
+    ),
+
+    'compute_pagerank': _safelist_entry(
+        {'backend', 'engine', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
+        param_validators={
+            'backend': lambda v: is_string(v) and v in {'auto', 'cugraph', 'graphblas', 'scipy', 'networkit', 'igraph'},
+            'engine': lambda v: is_string(v) and v in {'auto', 'pandas', 'cudf', 'polars', 'polars-gpu'},
+            'out_col': is_string_or_none,
+            'directed': is_bool,
+            'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
+            'max_iter': lambda v: is_int(v) and v > 0,
+            'tol': lambda v: is_int_or_float(v) and v > 0,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'params': is_dict,
+        },
+        description='Run PageRank with an engine-selected backend',
+        schema_effects=_schema_effects(
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), 'pagerank')]
         ),
     ),
 
