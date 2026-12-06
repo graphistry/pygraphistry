@@ -68,7 +68,10 @@ def _directed_varlen_reachable_polars(
     reachable: List["pl.LazyFrame"] = [state.select(state_cols)] if min_hops == 0 else []
     current = state
     for hop in range(1, max_hops + 1):
-        current = current.join(pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+        # left_right pins pandas' merge order (frontier order, then edge order); the default is unspecified.
+        current = current.join(
+            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner", maintain_order="left_right"
+        )
         if trail:
             for used_col in outer_trail + segment_trail_cols:
                 current = current.filter(
