@@ -123,7 +123,6 @@ max-complexity = 10              # match previous flake8 --max-complexity
 # Counts are capped by graphistry/tests/test_ruff_logging_print_rules.py. Retire
 # a file by moving its calls to `logging` and deleting its line and its PRINT_BASELINE entry.
 "graphistry/PlotterBase.py" = ["T201"]
-"graphistry/ai_utils.py" = ["T201"]
 "graphistry/arrow_uploader.py" = ["T201"]
 "graphistry/compute/cluster.py" = ["T201"]
 "graphistry/features.py" = ["T201"]
@@ -131,7 +130,5 @@ max-complexity = 10              # match previous flake8 --max-complexity
 "graphistry/layout/circle.py" = ["T201"]
 "graphistry/layout/graph/graph.py" = ["T201"]
 "graphistry/networks.py" = ["T201"]
-"graphistry/nodexlistry.py" = ["T201"]
-"graphistry/plugins/kusto.py" = ["T201"]
 "graphistry/pygraphistry.py" = ["T201"]
 "graphistry/tigeristry.py" = ["T201"]
