@@ -4,7 +4,10 @@
 from typing import List
 from .graphBase import GraphBase
 from graphistry.layout.utils import Poset
+from graphistry.util import setup_logger
 import pandas as np
+
+logger = setup_logger(__name__)
 
 
 class Graph(object):
@@ -106,7 +109,7 @@ class Graph(object):
         g = self.component_class(directed = self.directed)
         v = g.add_single_vertex(v)
         self.components.append(g)
-        print("add vertex v into the Graph as a new component")
+        logger.debug("add vertex %s into the Graph as a new component", v)
         return v
 
     def add_edge(self, e):
