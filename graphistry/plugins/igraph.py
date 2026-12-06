@@ -1,16 +1,16 @@
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
-from graphistry._output_column import resolve_output_column
+from graphistry.compute._output_column import resolve_output_column
 from graphistry.Engine import (
     assign_columns,
     ensure_eager_df,
-    is_polars_df,
     series_dtypes_equal,
     series_to_numpy,
 )
 from graphistry.plugins._cpu_graph_substrate import (
     dense_endpoint_ids as _dense_endpoint_ids,
+    guard_output_columns,
     prepare_dense_graph_input,
 )
 from graphistry.Plottable import Plottable
@@ -200,7 +200,7 @@ def from_igraph(self: Plottable,
             if len(g._nodes) != len(nodes_df):
                 logger.warning('node tables do not match in length; switch merge_if_existing to False or load_nodes to False or add missing nodes')
 
-            g_nodes_pandas = ensure_pandas(g._nodes) if is_polars_df(g._nodes) else g._nodes
+            g_nodes_pandas = ensure_pandas(g._nodes)
             g_nodes_trimmed = g_nodes_pandas[
                 [x for x in g_nodes_pandas if x not in nodes_df or x == g._node]
             ]
@@ -345,9 +345,7 @@ def from_igraph(self: Plottable,
             g_indexed = g
 
             if g._edge is None:
-                g_edges_original = (
-                    ensure_pandas(g._edges) if is_polars_df(g._edges) else g._edges
-                )
+                g_edges_original = ensure_pandas(g._edges)
                 g_indexed = g.edges(
                     g_edges_original.reset_index().rename(
                         columns={g_edges_original.index.name or 'index': '__edge_index__'}
@@ -360,11 +358,7 @@ def from_igraph(self: Plottable,
                 logger.warning('edge index g._edge %s missing as attribute in ig; using ig edge order for IDs', g_indexed._edge)
                 edges_df = edges_df.reset_index().rename(columns={edges_df.index.name or 'index': g_indexed._edge})
 
-            g_edges_frame = (
-                ensure_pandas(g_indexed._edges)
-                if is_polars_df(g_indexed._edges)
-                else g_indexed._edges
-            )
+            g_edges_frame = ensure_pandas(g_indexed._edges)
             if len(g_edges_frame.columns) == 3 and (len(g_edges_frame) == len(edges_df)):
                 #opt: skip merge: no old columns
                 pass
@@ -721,6 +715,7 @@ def compute_igraph(
 
     # Map explicit dense VIDs or default row-order VIDs back to node rows.
     result_in_row_order = [result_values[int(vid)] for vid in row_vids]
+    guard_output_columns(working, out_col, context=f"igraph {alg}")
     enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
     return restore_engine(enriched, original_nodes, original_edges)
 

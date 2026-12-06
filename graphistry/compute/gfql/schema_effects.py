@@ -13,7 +13,7 @@ from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Sequence, 
 
 from typing_extensions import Literal
 
-from graphistry._output_column import resolve_output_column
+from graphistry.compute._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.ir.types import LogicalType, ScalarType
 from graphistry.schema import EdgeType, GraphSchema, NodeType

@@ -1324,6 +1324,17 @@ def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
     assert laid_out._nodes[["x", "y"]].notna().all().all()
 
 
+@pytest.mark.parametrize("out_col", ["id", "dst"])
+def test_compute_igraph_node_algorithm_rejects_binding_output_collision(out_col):
+    pytest.importorskip("igraph")
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst"
+    )
+
+    with pytest.raises(ValueError, match="igraph betweenness output column"):
+        graph.compute_igraph("betweenness", out_col=out_col)
+
+
 @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
 def test_compute_igraph_and_layout_roundtrip_real_cudf_frames():
     import cudf
