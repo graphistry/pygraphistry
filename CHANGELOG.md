@@ -10,11 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Deprecated
 
-- **Python 3.8** (#2524): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
-
-### Infrastructure
-
-- **setup.py**: removed the duplicated `Programming Language :: Python :: 3.8` classifier.
+- **Python 3.8** (#2524, #2530): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
 
 ### Fixed
 
@@ -75,6 +71,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
 - Welcome to new contributor @mokshupadhyay (Moksh Upadhyay), who made their first contribution in #2513 (flattening Neo4j spatial columns whose first row is null).
 - Welcome to new contributor @itzzdev09, who made their first contribution in #2526 (fixing verbose logging arguments in `ai_utils` edge inference).
+- Welcome to new contributor @adeebkm (Adeeb Khaja Mohamed), who made their first contribution in #2530 (announcing Python 3.8 deprecation and removing the duplicate classifier in `setup.py`).
 
 ### Added
 
@@ -93,6 +90,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **setup.py** (#2530): removed the duplicated `Programming Language :: Python :: 3.8` classifier.
 - **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.
 - **Quick CI guards and Windows contributor instructions (#2443)**: `bin/lint.sh` runs `ci_gpu_gate_audit.py` and `ci_cypher_surface_guard.py` by default; Windows/no-Bash docs now give the matching direct commands. `LINT_QUICK_GUARDS=0` skips the two quick checks.
 - **`Engine.is_series_like` is a real type guard**: it returns a `TypeGuard` for the engine Series and decides by type (pandas `isinstance`, the cuDF and Polars series guards) instead of probing for `.dropna`, so a DataFrame is no longer "series-like" and mypy narrows the checked value (#2383).
@@ -1226,7 +1224,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 ### Added
 - **GFQL / Cypher**: Support variable-length relationships in connected multi-relationship patterns. `MATCH (a)-[:R*2]->()-[:R]->(c) RETURN c` now works — variable-length hops at any position (start, middle, end) are supported with exact, range, and open-range forms (#973).
 
-### Infrastructure
+### Infra
 - **CI**: Bump `test-minimal-python` timeout from 8 to 12 minutes (Python 3.14 suite exceeds 8 minutes on hosted runners).
 
 ## [0.53.11 - 2026-03-31]
@@ -1262,7 +1260,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 ### Docs
 - **GFQL**: Show Cypher string syntax above the fold in "10 Minutes to GFQL" and "Overview" pages so the first code a reader sees is familiar Cypher, not the native chain API.
 
-### Infrastructure
+### Infra
 - **CI**: Make GFQL doc example test CI-blocking instead of warning-only. Broken doc examples now fail the `test-docs` job.
 
 ## [0.53.7 - 2026-03-29]
@@ -1413,7 +1411,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **GFQL / Row pipeline**: Expanded unit coverage for projection aliasing, ordering/grouping semantics, DISTINCT/UNWIND flows, and parser/precedence regressions across pure-vector execution paths.
 - **GFQL / cuDF**: Added RAPIDS-focused regression coverage for schema validation, row projection precedence/list cases, and row-table preservation, keeping the supported string-Cypher TCK slice green on the latest GPU validation flow.
 
-### Infrastructure
+### Infra
 - **Docker / GPU tests**: Added an opt-in RAPIDS CUDA 13 GPU validation path for local/DGX cuDF testing while keeping the default Graphistry GPU image flow unchanged.
 - **CI**: Scoped the `docs_only_latest` optimization to push workflows so shallow PR refs do not suppress required jobs.
 
@@ -1448,7 +1446,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **GFQL / df_executor**: Added comprehensive test suite (core, amplify, patterns, dimension) with 200+ tests covering Yannakakis semijoin, WHERE clause filtering, multi-hop paths, and pandas/cuDF parity.
 - **GFQL / cuDF same-path**: Added strict/auto mode coverage for cuDF executor fallback behavior.
 
-### Infrastructure
+### Infra
 - **Benchmarks**: Added GFQL benchmark scripts and a CI job that runs a small subset on GFQL/benchmark changes and uploads `gfql-bench.md`.
 - **GFQL / same_path**: Modular architecture for WHERE execution: `same_path_types.py` (types), `df_executor.py` (execution), plus `same_path/` submodules for BFS, edge semantics, multihop, and WHERE filtering.
 - **GFQL / WHERE**: Added OTel detail counters for semijoin pair sizes and mid-intersection sizes to help diagnose dense multi-clause blowups.
@@ -1478,7 +1476,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **Docs / GFQL**: Updated datetime filtering and wire protocol examples to use pandas tz strings (no `pytz`).
 - **Demos**: Removed `pytz` from demo notebooks/HTML.
 
-### Infrastructure
+### Infra
 - **CI**: Added pandas 2.2.3/3.0.0 compatibility jobs and minimal suite coverage.
 
 ## [0.50.4 - 2026-01-15]
@@ -1512,7 +1510,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **GFQL / chain**: Fixed cuDF compatibility by replacing `.combine_first()` with `.where()` pattern (cuDF lacks `combine_first`)
 - **Compute / hop**: Fixed cuDF compatibility by making all operations engine-agnostic: vectorized `.isin()` instead of Python `set()`, engine-aware Series/concat construction, and `s_na(engine)` instead of `pd.NA` (fully GPU-accelerated)
 
-### Infrastructure
+### Infra
 - **Engine.py**: Added `s_to_numeric(engine)` and `s_na(engine)` polymorphic utilities for engine-agnostic numeric conversion and null assignment
 
 ### Tests
@@ -1541,7 +1539,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **Reference enumerator**: Added oracle parity tests for hop ranges and output slices to guard GFQL integrations.
 - **GFQL / chain**: Added 78 tests for backward pass and combine_steps optimizations covering edge cases, direction semantics, hop labels, and multi-step chains.
 
-### Infrastructure
+### Infra
 - **Tooling**: `bin/flake8.sh` / `bin/mypy.sh` now require installed tools (no auto-install), honor `FLAKE8_CMD` / `MYPY_CMD` and optional `MYPY_EXTRA_ARGS`; `bin/lint.sh` / `bin/typecheck.sh` resolve via uvx → python -m → bare.
 - **CI / typecheck**: Stop forcing `PYTHON_VERSION` for mypy; rely on the job interpreter and `mypy.ini` defaults.
 - **CI / GFQL**: Run the external `tck-gfql` conformance harness only when GFQL-related paths change (or on manual/scheduled runs).
@@ -1635,7 +1633,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 - **GFQL / Chain**: Added regression coverage that forces runtime `__call__` on AST operators to raise, confirming chain execution uses explicit `execute(...)` paths only.
 - **Layouts**: Added comprehensive test coverage for `circle_layout()` and `group_in_a_box_layout()` with partition support (CPU/GPU)
 
-### Infrastructure
+### Infra
 - **CI / HuggingFace cache**: Prewarm sentence-transformers models into a shared `HF_HOME` cache via Actions cache (per-OS key) using anonymous downloads, then run `test-core-umap` and `test-full-ai` with `HF_HUB_OFFLINE=1` to avoid HF 429s in `feature_utils` tests; no `HF_TOKEN` required (#853).
 - **CI / DGL isolation**: Moved DGL/embed tests into a legacy CPU job pinned to torch 2.0.1/torchdata 0.6.1/dgl 2.1 (CPU wheels only) and removed DGL from the main matrix. Extras split into `dgl-cpu` (pinned) and `dgl-gpu` (torch 2.4.1 + dgl-cu12 2.4.0, opt-in); main jobs stay on newer torch without DGL install to avoid wheel/ABI churn (#856).
 
@@ -1687,7 +1685,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
   * Available at `docs/source/gfql/spec/llm_guide.md` with reference label `gfql-spec-llm-guide`
   * Includes maintenance process guide at `ai/prompts/GFQL_LLM_GUIDE_MAINTENANCE.md` for keeping guide updated
 
-### Infrastructure
+### Infra
 - Refactored DataFrame type coercion into Engine module (#784)
   - Moved `safe_concat()` and `safe_merge()` from `compute/primitives.py` to `Engine.py`
   - Colocated with other polymorphic DataFrame methods (`df_concat`, `df_to_engine`, `resolve_engine`)
@@ -1848,7 +1846,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * **Compute: Fix get_degrees() to respect degree_in/degree_out parameters** (#788)
 * **GFQL: Fix chained ASTCall operations** - Pure `call()` chains now correctly apply sequentially (#786)
 
-### Infrastructure
+### Infra
 * **Tests: Column name restriction coverage** (#788)
 
 ## [0.44.1 - 2025-10-13]
@@ -2147,7 +2145,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
   * Fixed code indentation issues in about.rst and combo.rst
 * Logging: stop attaching a handler if one exists, let caller decide how to log
 
-### Infrastructure
+### Infra
 * Docs: Add RST validation tooling to prevent documentation syntax errors
   * Added rstcheck configuration to validate RST files
   * Integrated validation into Docker build process
@@ -2171,7 +2169,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * Docs: Fix case sensitivity in server toctree to link concurrency.rst (#723)
 * Docs: Fix notebook validation error in hop_and_chain_graph_pattern_mining.ipynb by adding missing 'outputs' field to code cell
 
-### Infrastructure
+### Infra
 * CI: Add explicit timeout-minutes to all CI jobs to prevent stuck workflows (#710)
 * CI: Add smart change detection to optimize CI runtime (#710)
   * Python changes trigger lint/type checks and Python tests
@@ -2197,7 +2195,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * Engine: Fix resolve_engine() to use dynamic import for Plottable isinstance check to avoid Jinja dependency from pandas df.style getter (#701)
 * Engine: Fix resolve_engine() to check both Plotter and Plottable classes for proper type detection
 
-### Infrastructure
+### Infra
 * CI: Enable parallel test execution in GPU CI with pytest-xdist (#703)
 
 ### Docs
@@ -2340,7 +2338,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * GFQL: Comprehensive tests for column name conflicts in chain pattern matching
 
-### Infrastructure
+### Infra
 
 * Add CLAUDE.md with performance guidelines
 
@@ -2365,7 +2363,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * Support cugraph 26.10+, numpy 2.0+
 * Add more umap, dbscan fields to `Plottable`
 
-### Infrastructure
+### Infra
 
 * `[umap-learn]` + `[ai]` unpin deps - scikit, scipy, torch (now 2), etc
 
@@ -2504,7 +2502,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * Add group-in-a-box layout tutorial
 
-### Infrastructure
+### Infra
 
 * Expose `scene_settings` in `Plottable`
 
@@ -2516,7 +2514,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * Add quicksheet for overall
 * More crosslinking
 
-### Infrastructure
+### Infra
 
 * Add markdown support to docsite
 * ReadTheDocs homepage reuses github README.md
@@ -2560,7 +2558,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * Types
 
-### Infrastructure
+### Infra
 
 * Enable more Python version checks
 
@@ -2601,7 +2599,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * RTD: Added cross-references
 * RTD: Cleaner navigation
 
-### Infrastructure
+### Infra
 
 * Python: Add Python 12 to CI and document support
 * Docs: Udated dependencies - Sphinx 8, Python 12, and various related
@@ -2633,7 +2631,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * GFQL: Fix `chain()`, `hop()` traverse filtering logic for a multi-hop edge scenarios
 * GFQL: Fix `hop()` predicate handling in multihop scenarios
 
-### Infrastructure
+### Infra
 
 * GFQL: Expand test suite around multihop edge predicates in `hop()` and `chain()`
 
@@ -2667,7 +2665,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * Tutorial for `modularity_weighted_layout`
 
-### Infrastructure
+### Infra
 
 * Upgrade tests to`docker compose` from `docker-compose` 
 * Remove deprecated `version` to address warnings
@@ -2689,7 +2687,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 ## [0.34.1 - 2024-07-17]
 
-### Infrastructure
+### Infra
 
 * Upgrade pypi automation to py3.8
 
@@ -2701,7 +2699,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * Plottable interface includes `encode_axis()`, `settings()`
 * Minimal global config manager
 
-### Infrastructure
+### Infra
 
 * Test GPU infra updated to Graphistry 2.41 (RAPIDS 23.10, CUDA 11.8)
 * Faster test preamble
@@ -2774,7 +2772,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * GFQL: `hop()` defaults to `debugging_hop=False`
 * GFQL: Edge cases around shortest-path multi-hop queries failing to enrich against target nodes during backwards pass
 
-### Infrastructure
+### Infra
 
 * Pin test env to work around test fails: `'test': ['flake8>=5.0', 'mock', 'mypy', 'pytest'] + stubs + test_workarounds,` +  `test_workarounds = ['scikit-learn<=1.3.2']`
 * Skip dbscan tests that require umap when it is not available
@@ -2791,7 +2789,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * GFQL and more of compute uses generic dataframe methods and threads through engine
 
-### Infrastructure
+### Infra
 
 * GPU tester threads through LOG_LEVEL
 
@@ -2849,7 +2847,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * hop: multi-hops reverse validation was mishandling intermediate nodes
 * compute logging no longer default-overrides level to DEBUG
 
-### Infrastructure
+### Infra
 
 * Docker tests support LOG_LEVEL
 
@@ -2880,7 +2878,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 * igraph: default coerce Graph-type node labels to strings, enabling plotting of g.compute_igraph('k_core')
 * igraph: fix coercions when using numeric IDs that were confused by igraph swizzling
 
-### Infrastructure
+### Infra
 
 * dask: Fixed parsing error in hypergraph dask tests
 * igraph: Ensure in compute_igraph tests that default mode results coerce to arrow tables
@@ -2915,7 +2913,7 @@ Documented public APIs remain available: `g.gfql(...)`, `g.gfql_remote(...)`, do
 
 * Lint: Dynamic type checks
 
-### Infrastructure
+### Infra
 
 * Adding Python 3.10, 3.11 to more of test matrix
 * Unpin `setuptools` and `pandas`
