@@ -2623,7 +2623,7 @@ class PlotterBase(Plottable):
     to_networkit = to_networkit
     compute_networkit = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_networkit)
     compute_pagerank = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_pagerank)
-    available_backends = staticmethod(available_backends)
+    available_backends = staticmethod(available_backends)  # type: ignore[assignment, unused-ignore]
 
 
     def pandas2igraph(self, edges: pd.DataFrame, directed: bool = True) -> Any:
