@@ -14,6 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Feature utility logging** (#2534): bad set column diagnostics and verbose edge featurization progress now use debug logging instead of writing to stdout.
+
 - **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
 
 - **Neo4j spatial columns with a leading null** (#2513): `neo_df_to_pd_df` no longer raises `KeyError: 0` when the first row of a spatial column is null and later rows hold points, or when the frame's index does not start at 0; the first non-null value is now read by position instead of by index label.

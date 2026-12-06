@@ -126,7 +126,6 @@ max-complexity = 10              # match previous flake8 --max-complexity
 "graphistry/ai_utils.py" = ["T201"]
 "graphistry/arrow_uploader.py" = ["T201"]
 "graphistry/compute/cluster.py" = ["T201"]
-"graphistry/feature_utils.py" = ["T201"]
 "graphistry/features.py" = ["T201"]
 "graphistry/hyper_dask.py" = ["T201"]
 "graphistry/layout/circle.py" = ["T201"]
