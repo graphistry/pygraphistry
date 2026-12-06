@@ -4,6 +4,7 @@ import sys
 import types
 
 import pandas as pd
+import pytest
 
 import graphistry
 
@@ -102,7 +103,7 @@ def test_graph_only_procedure_normalizes_endpoint_order_on_cpu():
 
 
 def test_polars_list_scalar_lowering_covers_gpu_null_context(monkeypatch):
-    import polars as pl
+    pl = pytest.importorskip("polars")
 
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline as rp
@@ -142,7 +143,7 @@ def test_polars_list_scalar_lowering_covers_gpu_null_context(monkeypatch):
 
 
 def test_polars_gpu_count_distinct_keeps_pre_26_10_plan(monkeypatch):
-    import polars as pl
+    pl = pytest.importorskip("polars")
 
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
