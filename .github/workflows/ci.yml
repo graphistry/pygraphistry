@@ -1254,12 +1254,25 @@ jobs:
         for backend in scipy graphblas networkit; do
           source="graphistry/plugins/${backend}.py"
           test="graphistry/tests/plugins/test_${backend}.py"
-          if contains_changed "$source" && [[ ! -f "$test" ]]; then
-            echo "Changed backend source $source has no paired test file $test" >&2
+          nested_tests=(graphistry/tests/plugins/$backend/*.py)
+          if contains_changed "$source" && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
+            echo "Changed backend source $source has no paired test suite" >&2
             exit 1
           fi
           if contains_changed "$source" || contains_changed "$test"; then
             if [[ -f "$test" ]]; then selected+=("$test"); backend_tests=$((backend_tests + 1)); fi
+            for nested_test in "${nested_tests[@]}"; do
+              [[ -f "$nested_test" ]] || continue
+              selected+=("$nested_test")
+              backend_tests=$((backend_tests + 1))
+            done
+          else
+            for nested_test in "${nested_tests[@]}"; do
+              if contains_changed "$nested_test"; then
+                selected+=("$nested_test")
+                backend_tests=$((backend_tests + 1))
+              fi
+            done
           fi
         done
         for path in graphistry/tests/plugins/test_igraph*.py graphistry/tests/compute/test_igraph*.py graphistry/tests/layout/test_igraph*.py; do
@@ -1279,6 +1292,9 @@ jobs:
           for backend in scipy graphblas networkit; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
           done
         fi
         lock_changed=false
@@ -1289,12 +1305,18 @@ jobs:
           for backend in scipy graphblas networkit; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
           done
         fi
         if [[ -z "$BASE_SHA" ]]; then
           for backend in scipy graphblas networkit; do
             test="graphistry/tests/plugins/test_${backend}.py"
             [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
           done
           for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
             [[ -f "$path" ]] && selected+=("$path")
@@ -1304,7 +1326,7 @@ jobs:
         for path in "${selected[@]}"; do printf '%s\n' "$path" >> build/cpu-graph-plugin-coverage/selected-tests.txt; done
         backend_tests=0
         for path in "${selected[@]}"; do
-          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py) backend_tests=$((backend_tests + 1));; esac
+          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py|graphistry/tests/plugins/scipy/*.py|graphistry/tests/plugins/graphblas/*.py|graphistry/tests/plugins/networkit/*.py) backend_tests=$((backend_tests + 1));; esac
         done
         if [[ "$backend_tests" -eq 0 ]]; then
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then

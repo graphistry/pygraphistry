@@ -40,6 +40,7 @@ from graphistry.plugins.cugraph import (
     node_compute_algs_to_attr,
 )
 from graphistry.plugins.igraph import compute_algs as _IGRAPH_COMPUTE_ALGS
+from graphistry.plugins.scipy import compute_algs as _SCIPY_COMPUTE_ALGS
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -168,9 +169,9 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
     algorithm = algorithm_parts[0]
 
     if backend_name == "scipy":
-        if algorithm != "pagerank":
+        if algorithm not in _SCIPY_COMPUTE_ALGS:
             raise _unsupported_call(
-                "Only graphistry.scipy.pagerank is supported",
+                "Unsupported graphistry.scipy.* procedure in the local compiler",
                 call=call,
                 value=call.procedure,
             )
@@ -180,7 +181,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             algorithm=algorithm,
             call_function="compute_scipy",
             result_kind="graph" if is_write else "rows",
-            row_kind="node",
+            row_kind="edge" if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching"} else "node",
         )
 
     if backend_name == "igraph":
@@ -396,7 +397,41 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "degree":
         return _DEGREE_OUTPUTS[1:]
 
-    if definition.backend in {"igraph", "scipy"}:
+    if definition.backend == "scipy":
+        assert definition.algorithm is not None
+        if definition.algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "reconstruct_path", "maximum_bipartite_matching"}:
+            return ()
+        if definition.algorithm == "min_weight_full_bipartite_matching":
+            return ("weight",)
+        if definition.algorithm == "yen":
+            return ("path_index", "step", "distance")
+        if definition.algorithm == "construct_dist_matrix":
+            return ("distance",)
+        if definition.algorithm == "maximum_flow":
+            return ("flow", "flow_value")
+        if definition.algorithm == "laplacian":
+            return ("laplacian",)
+        if definition.algorithm == "structural_rank":
+            return ("structural_rank",)
+        if definition.algorithm in {"connected_components", "strongly_connected_components"}:
+            return ("labels",)
+        if definition.algorithm in {
+            "breadth_first_order",
+            "depth_first_order",
+            "reverse_cuthill_mckee",
+        }:
+            return ("order",)
+        if definition.algorithm in {
+            "shortest_path",
+            "dijkstra",
+            "bellman_ford",
+            "johnson",
+            "floyd_warshall",
+        }:
+            return ("distance",)
+        return (definition.algorithm,)
+
+    if definition.backend == "igraph":
         assert definition.algorithm is not None
         return (definition.algorithm,)
 

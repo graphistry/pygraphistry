@@ -199,12 +199,35 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             confidence="declared",
         )
     if function == "compute_scipy":
+        algorithm = params.get("alg", "pagerank")
+        if not isinstance(algorithm, str):
+            return None
+        if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching", "structural_rank"}:
+            return SchemaEffect(confidence="declared")
         out_col_param = params.get("out_col")
         if out_col_param is not None and not isinstance(out_col_param, str):
             return None
-        out_col = resolve_output_column(out_col_param, "pagerank")
+        if algorithm in {"connected_components", "strongly_connected_components"}:
+            default_col = "labels"
+        elif algorithm in {
+            "breadth_first_order",
+            "depth_first_order",
+            "reverse_cuthill_mckee",
+        }:
+            default_col = "order"
+        elif algorithm in {
+            "shortest_path",
+            "dijkstra",
+            "bellman_ford",
+            "johnson",
+            "floyd_warshall",
+        }:
+            default_col = "distance"
+        else:
+            default_col = algorithm
+        out_col = resolve_output_column(out_col_param, default_col)
         return SchemaEffect(
-            adds_node_properties={out_col: _FLOAT64},
+            adds_node_properties={out_col: _INT64 if default_col in {"labels", "order"} else _FLOAT64},
             confidence="declared",
         )
     return None
