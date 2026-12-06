@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Deprecated
+
+- **Python 3.8** (#2524, #2530): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
+
 ### Fixed
 
 - **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
@@ -69,6 +73,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @furqan-khan07, who made their first contributions in #2496 and #2497 (keeping integer ids and attributes intact in GEXF, Graphviz and Mermaid export of all-numeric frames).
 - Welcome to new contributor @mokshupadhyay (Moksh Upadhyay), who made their first contribution in #2513 (flattening Neo4j spatial columns whose first row is null).
 - Welcome to new contributor @itzzdev09, who made their first contribution in #2526 (fixing verbose logging arguments in `ai_utils` edge inference).
+- Welcome to new contributor @seragAhmed (Serag Ahmed), who made their first contribution in #2531 (adding Ruff `PLE1205`/`PLE1206`/`T201` lint checks for logging format arguments and bare `print()` calls).
+- Welcome to new contributor @adeebkm (Adeeb Khaja Mohamed), who made their first contribution in #2530 (announcing Python 3.8 deprecation and removing the duplicate classifier in `setup.py`).
 
 ### Added
 
@@ -87,6 +93,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
+- **setup.py** (#2530): removed the duplicated `Programming Language :: Python :: 3.8` classifier.
+- **Lint guard for logging arguments and `print()` in library code** (#2528, #2531): ruff now checks `PLE1205` / `PLE1206`, so a print-style call such as `logger.debug(" - Batch has", len(df), "nodes")` fails lint instead of logging `--- Logging error ---` at run time (the #2526 bug class). `T201` rejects bare `print()` under `graphistry/`, except in `graphistry/tests/`, the `devschemas/export.py` command line, and the 14 modules that already print (39 calls). `graphistry/tests/test_ruff_logging_print_rules.py` pins the rule set and fails if any of those 14 modules gains a `print()`.
 - **Contributor pointers for labeled issues (#2482)**: add a fixed, idempotent guidance comment for open issues labeled `help wanted`, `good-first-issue` or `ai-friendly`, and align contributor instructions and issue forms with the comment.
 - **Quick CI guards and Windows contributor instructions (#2443)**: `bin/lint.sh` runs `ci_gpu_gate_audit.py` and `ci_cypher_surface_guard.py` by default; Windows/no-Bash docs now give the matching direct commands. `LINT_QUICK_GUARDS=0` skips the two quick checks.
 - **`Engine.is_series_like` is a real type guard**: it returns a `TypeGuard` for the engine Series and decides by type (pandas `isinstance`, the cuDF and Polars series guards) instead of probing for `.dropna`, so a DataFrame is no longer "series-like" and mypy narrows the checked value (#2383).
