@@ -41,6 +41,21 @@ def test_igraph_cpu_score_outputs_match_documented_dtypes(algorithm, directed, e
 
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_from_igraph_restores_polars_frame_family():
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(
+        pl.DataFrame({"id": ["a", "b", "c"]}), "id"
+    ).edges(pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst")
+
+    roundtrip = graph.from_igraph(graph.to_igraph())
+
+    assert isinstance(roundtrip._nodes, pl.DataFrame)
+    assert isinstance(roundtrip._edges, pl.DataFrame)
+    assert roundtrip._nodes.height == 3
+    assert roundtrip._edges.height == 2
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("use_vids", [False, True], ids=["dense-remap", "vertex-ids"])
 def test_dense_igraph_algorithm_graph_preserves_named_vertices_and_attribute_identity(use_vids):
     from graphistry.plugins.igraph import _igraph_graph_for_algorithm
