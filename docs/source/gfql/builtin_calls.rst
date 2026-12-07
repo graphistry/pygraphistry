@@ -776,6 +776,10 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs
    CALL graphistry.networkit.reachable_nodes()
    YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes
+   CALL graphistry.networkit.reachable_nodes_lower_bound()
+   YIELD nodeId, reachable_nodes_lower_bound RETURN nodeId, reachable_nodes_lower_bound
+   CALL graphistry.networkit.reachable_nodes_upper_bound()
+   YIELD nodeId, reachable_nodes_upper_bound RETURN nodeId, reachable_nodes_upper_bound
 
 get_degrees
 ~~~~~~~~~~~

@@ -102,6 +102,9 @@ BFS ignores edge weights and requires a source.
    * - ``reachable_nodes``
      - none
      - Return the exact count of nodes reachable from each node, including the source node itself.
+   * - ``reachable_nodes_lower_bound`` / ``reachable_nodes_upper_bound``
+     - none
+     - Return NetworKit's per-node reachable-count lower or upper bound. Directed graphs use its approximation; undirected graphs have exact component counts.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -131,6 +134,7 @@ approximate closeness, approximate betweenness, eigenvector centrality, and BFS 
 labels, component labels, core numbers, and
 triangle counts use int64 values.
 Reachable-node counts also use int64 values and include each node itself.
+Reachability bounds are int64 per-node columns.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
 
@@ -177,6 +181,8 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")
+   reach_lower = g.compute_networkit("reachable_nodes_lower_bound")
+   reach_upper = g.compute_networkit("reachable_nodes_upper_bound")
 
 For Polars input, results keep Polars frames:
 

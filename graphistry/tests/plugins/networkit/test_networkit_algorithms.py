@@ -110,6 +110,12 @@ def _fake_networkit():
         def numberOfReachableNodes(self, node):
             return self.graph.n
 
+        def numberOfReachableNodesLB(self, node):
+            return self.graph.n
+
+        def numberOfReachableNodesUB(self, node):
+            return self.graph.n
+
     class Distances(Scores):
         def getDistances(self):
             return [float(node) for node in range(self.graph.n)]
@@ -878,6 +884,8 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("approx_betweenness", "float64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
+        ("reachable_nodes_lower_bound", "int64"),
+        ("reachable_nodes_upper_bound", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -963,6 +971,12 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes"
     )
     assert reachable._nodes is not None and "reachable_nodes" in reachable._nodes.columns
+    for algorithm in ("reachable_nodes_lower_bound", "reachable_nodes_upper_bound"):
+        bounded = graph.gfql(
+            f"CALL graphistry.networkit.{algorithm}() "
+            f"YIELD nodeId, {algorithm} RETURN nodeId, {algorithm}"
+        )
+        assert bounded._nodes is not None and algorithm in bounded._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1211,7 +1225,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1411,6 +1425,29 @@ def test_networkit_reachable_nodes_matches_networkx_on_directed_graph():
     reference.add_nodes_from([0, 1, 2, 3, 4])
     for node in reference.nodes:
         assert actual.loc[node] == len(nx.descendants(reference, node)) + 1
+
+
+@pytest.mark.parametrize(
+    "algorithm", ["reachable_nodes_lower_bound", "reachable_nodes_upper_bound"]
+)
+def test_networkit_reachable_node_bounds_contain_exact_counts(algorithm):
+    _require_networkit()
+    import graphistry
+    import networkx as nx
+
+    edges = pd.DataFrame({"src": [0, 2, 2], "dst": [1, 1, 3]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4]}), "id"
+    )
+    actual = graph.compute_networkit(algorithm)._nodes.set_index("id")[algorithm]
+    reference = nx.DiGraph(edges.itertuples(index=False, name=None))
+    reference.add_nodes_from([0, 1, 2, 3, 4])
+    for node in reference.nodes:
+        expected = len(nx.descendants(reference, node)) + 1
+        if algorithm == "reachable_nodes_lower_bound":
+            assert actual.loc[node] <= expected
+        else:
+            assert actual.loc[node] >= expected
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():
