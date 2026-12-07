@@ -43,6 +43,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_lower_bound": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_upper_bound": NetworkitAlgorithm("node", "int64", None),
+    "independent_set": NetworkitAlgorithm("node", "int64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

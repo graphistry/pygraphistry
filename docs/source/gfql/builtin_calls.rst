@@ -780,6 +780,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, reachable_nodes_lower_bound RETURN nodeId, reachable_nodes_lower_bound
    CALL graphistry.networkit.reachable_nodes_upper_bound()
    YIELD nodeId, reachable_nodes_upper_bound RETURN nodeId, reachable_nodes_upper_bound
+   CALL graphistry.networkit.independent_set({directed: false})
+   YIELD nodeId, independent_set RETURN nodeId, independent_set
 
 get_degrees
 ~~~~~~~~~~~

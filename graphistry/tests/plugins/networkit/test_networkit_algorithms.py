@@ -116,6 +116,10 @@ def _fake_networkit():
         def numberOfReachableNodesUB(self, node):
             return self.graph.n
 
+    class Luby:
+        def run(self, graph):
+            return [node % 2 == 0 for node in range(graph.n)]
+
     class Distances(Scores):
         def getDistances(self):
             return [float(node) for node in range(self.graph.n)]
@@ -136,6 +140,7 @@ def _fake_networkit():
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances, ReverseBFS=Distances),
         reachability=SimpleNamespace(ReachableNodes=ReachableNodes),
+        independentset=SimpleNamespace(Luby=Luby),
         graphtools=SimpleNamespace(topologicalSort=lambda graph: list(range(graph.n))),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
@@ -886,6 +891,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("reachable_nodes", "int64"),
         ("reachable_nodes_lower_bound", "int64"),
         ("reachable_nodes_upper_bound", "int64"),
+        ("independent_set", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -977,6 +983,11 @@ def test_networkit_cypher_call_and_write(monkeypatch):
             f"YIELD nodeId, {algorithm} RETURN nodeId, {algorithm}"
         )
         assert bounded._nodes is not None and algorithm in bounded._nodes.columns
+    independent = graph.gfql(
+        "CALL graphistry.networkit.independent_set({directed: false}) "
+        "YIELD nodeId, independent_set RETURN nodeId, independent_set"
+    )
+    assert independent._nodes is not None and "independent_set" in independent._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1225,7 +1236,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1448,6 +1459,27 @@ def test_networkit_reachable_node_bounds_contain_exact_counts(algorithm):
             assert actual.loc[node] <= expected
         else:
             assert actual.loc[node] >= expected
+
+
+def test_networkit_independent_set_is_maximal_and_valid():
+    _require_networkit()
+    import graphistry
+    import networkx as nx
+
+    edges = pd.DataFrame({"src": [0, 1, 2, 3, 3], "dst": [1, 2, 3, 4, 0]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4]}), "id"
+    )
+    values = graph.compute_networkit("independent_set", directed=False)._nodes.set_index(
+        "id"
+    )["independent_set"]
+    selected = {node for node, value in values.items() if value == 1}
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    assert all(not (source in selected and target in selected) for source, target in reference.edges)
+    assert all(
+        node in selected or any(neighbor in selected for neighbor in reference.neighbors(node))
+        for node in reference.nodes
+    )
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():
