@@ -487,6 +487,7 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.networkit.reachable_nodes_lower_bound()`` / ``.write()``
   - ``CALL graphistry.networkit.reachable_nodes_upper_bound()`` / ``.write()``
   - ``CALL graphistry.networkit.independent_set()`` / ``.write()``
+  - ``CALL graphistry.networkit.k_path_centrality()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:

@@ -136,6 +136,7 @@ def _fake_networkit():
             LocalSquareClusteringCoefficient=Scores,
             ApproxCloseness=Scores,
             ApproxBetweenness=Scores,
+            KPathCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances, ReverseBFS=Distances),
@@ -892,6 +893,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("reachable_nodes_lower_bound", "int64"),
         ("reachable_nodes_upper_bound", "int64"),
         ("independent_set", "int64"),
+        ("k_path_centrality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -988,6 +990,12 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, independent_set RETURN nodeId, independent_set"
     )
     assert independent._nodes is not None and "independent_set" in independent._nodes.columns
+    k_path = graph.gfql(
+        "CALL graphistry.networkit.k_path_centrality({directed: false, "
+        "params: {alpha: 0.2, k: 4}}) "
+        "YIELD nodeId, k_path_centrality RETURN nodeId, k_path_centrality"
+    )
+    assert k_path._nodes is not None and "k_path_centrality" in k_path._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1236,7 +1244,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1252,7 +1260,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness", "reverse_bfs"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness", "reverse_bfs", "k_path_centrality"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1480,6 +1488,39 @@ def test_networkit_independent_set_is_maximal_and_valid():
         node in selected or any(neighbor in selected for neighbor in reference.neighbors(node))
         for node in reference.nodes
     )
+
+
+def test_networkit_k_path_centrality_matches_upstream_with_fixed_seed():
+    _require_networkit()
+    import networkit as nk
+    import graphistry
+
+    edges = pd.DataFrame({"src": [0, 1, 2, 2], "dst": [1, 2, 0, 3]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3]}), "id"
+    )
+    options = {"alpha": 0.2, "k": 4}
+    nk.engineering.setSeed(89, False)
+    expected = nk.centrality.KPathCentrality(
+        graph.to_networkit(directed=False), **options
+    ).run().scores()
+    nk.engineering.setSeed(89, False)
+    actual = graph.compute_networkit(
+        "k_path_centrality", directed=False, params=options
+    )._nodes.sort_values("id")["k_path_centrality"].to_numpy()
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
+    assert np.isfinite(actual).all()
+
+
+@pytest.mark.parametrize("options", [{"alpha": 0.6}, {"k": -1}, {"alpha": True}])
+def test_networkit_k_path_centrality_rejects_invalid_options(options):
+    import graphistry
+
+    graph = graphistry.edges(
+        pd.DataFrame({"src": [0], "dst": [1]}), "src", "dst"
+    ).materialize_nodes()
+    with pytest.raises(ValueError, match="k_path_centrality"):
+        graph.compute_networkit("k_path_centrality", params=options)
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

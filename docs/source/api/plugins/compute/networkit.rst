@@ -108,6 +108,9 @@ BFS ignores edge weights and requires a source.
    * - ``independent_set``
      - ``directed=False``
      - Return a maximal independent-set membership column (1 for selected nodes, 0 otherwise).
+   * - ``k_path_centrality``
+     - ``params={"alpha": 0.2, "k": 0}``
+     - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -139,6 +142,7 @@ triangle counts use int64 values.
 Reachable-node counts also use int64 values and include each node itself.
 Reachability bounds are int64 per-node columns.
 Independent-set membership is an int64 node column.
+K-path centrality scores are float64.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
 
@@ -188,6 +192,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    reach_lower = g.compute_networkit("reachable_nodes_lower_bound")
    reach_upper = g.compute_networkit("reachable_nodes_upper_bound")
    independent = g.compute_networkit("independent_set", directed=False)
+   k_path = g.compute_networkit(
+       "k_path_centrality", directed=False, params={"alpha": 0.2, "k": 4}
+   )
 
 For Polars input, results keep Polars frames:
 

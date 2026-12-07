@@ -159,6 +159,7 @@ def compute_networkit(
             "reachable_nodes_lower_bound": set(),
             "reachable_nodes_upper_bound": set(),
             "independent_set": set(),
+            "k_path_centrality": {"alpha", "k"},
             "weakly_connected_components": set(),
             "strongly_connected_components": set(),
             "eigenvector_centrality": {"tol"},
@@ -270,6 +271,16 @@ def compute_networkit(
             raise ValueError("NetworKit independent_set requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit independent_set is unweighted; pass weights=None.")
+    if alg == "k_path_centrality":
+        options = params or {}
+        alpha = options.get("alpha", 0.2)
+        path_length = options.get("k", 0)
+        if not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or not -0.5 <= alpha <= 0.5:
+            raise ValueError("NetworKit k_path_centrality alpha must be finite and in [-0.5, 0.5].")
+        if not isinstance(path_length, int) or isinstance(path_length, bool) or path_length < 0:
+            raise ValueError("NetworKit k_path_centrality k must be a non-negative integer.")
+        if weights is not None:
+            raise ValueError("NetworKit k_path_centrality is unweighted; pass weights=None.")
     if alg in {"bfs", "reverse_bfs", "dijkstra"} and (
         params is None or "source" not in params
     ):
@@ -369,7 +380,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -382,7 +393,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "k_path_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -394,7 +405,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -489,6 +500,13 @@ def compute_networkit(
             int(member)
             for member in nk.independentset.Luby().run(graph)
         ]
+    elif alg == "k_path_centrality":
+        options = params or {}
+        values = nk.centrality.KPathCentrality(
+            graph,
+            alpha=cast(float, options.get("alpha", 0.2)),
+            k=cast(int, options.get("k", 0)),
+        ).run().scores()
     elif alg == "dijkstra":
         assert params is not None
         source_id = params["source"]
