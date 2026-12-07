@@ -2,25 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 
 from graphistry.Engine import assign_columns, is_polars_df
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
-from ._conversion import _to_scipy_with_data
+from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, guard_output_columns
+from ._conversion import WeightInput, _to_scipy_with_data
 from ._traversal import tree_coordinate_pairs
-
-
-def _guard_endpoint_columns(data: DenseGraphInput, result_columns: Sequence[str]) -> None:
-    endpoints = {data.graph._source, data.graph._destination}
-    collisions = endpoints.intersection(result_columns)
-    if collisions:
-        raise ValueError(
-            f"SciPy synthetic result columns cannot overwrite bound edge endpoint columns: {sorted(collisions)!r}."
-        )
 
 
 def minimum_spanning_rows(
@@ -64,8 +55,8 @@ def run_minimum_spanning_tree(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
 ) -> Plottable:
     from ._paths import _shortest_path_adjacency
 
@@ -118,8 +109,8 @@ def run_structure_algorithm(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
 ) -> Plottable:
     if alg == "maximum_flow":
         if out_col is not None:
@@ -161,7 +152,7 @@ def run_structure_algorithm(
         nonzero = np.asarray(flow.data) != 0
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy maximum_flow requires bound edge endpoint columns.")
-        _guard_endpoint_columns(data, ("flow", "flow_value"))
+        guard_output_columns(data.graph, ("flow", "flow_value"), context=f"SciPy {alg}")
         edge_frame = pd.DataFrame(
             {
                 data.graph._source: np.asarray(data.row_vids)[flow.row[nonzero]],
@@ -196,7 +187,7 @@ def run_structure_algorithm(
         matrix = csr_matrix(matrix)
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy laplacian requires bound edge endpoint columns.")
-        _guard_endpoint_columns(data, ("laplacian",))
+        guard_output_columns(data.graph, ("laplacian",), context=f"SciPy {alg}")
         row_ids = np.repeat(data.row_vids, len(data.row_vids))
         column_ids = np.tile(data.row_vids, len(data.row_vids))
         edge_frame = pd.DataFrame(
@@ -301,7 +292,7 @@ def run_structure_algorithm(
             raise ValueError(f"SciPy {alg} requires bound edge endpoint columns.")
         columns = [data.graph._source, data.graph._destination]
         if alg == "min_weight_full_bipartite_matching":
-            _guard_endpoint_columns(data, ("weight",))
+            guard_output_columns(data.graph, ("weight",), context=f"SciPy {alg}")
             columns.append("weight")
         edge_frame = pd.DataFrame(pairs, columns=columns)
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
@@ -341,8 +332,8 @@ def run_connected_components(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     if alg in {"connected_components", "strongly_connected_components"}:
@@ -379,9 +370,7 @@ def run_connected_components(
             return_labels=True,
         )
         output = out_col or output_columns[alg]
-        reserved = {data.graph._node, data.graph._source, data.graph._destination}
-        if output in reserved:
-            raise ValueError(f"SciPy {alg} output column {output!r} cannot overwrite a node ID or edge endpoint column.")
+        guard_output_columns(data.graph, output, context=f"SciPy {alg}")
         nodes = data.graph._nodes
         if nodes is None or data.graph._node is None:
             raise ValueError("SciPy components require a bound node table; call materialize_nodes() before computing.")

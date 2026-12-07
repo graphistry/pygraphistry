@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Set, Tuple
+from typing import Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
 
 from graphistry.Engine import assign_columns, is_polars_df
 from graphistry.Plottable import Plottable
-from ._conversion import _to_scipy_with_data
+from graphistry.plugins._cpu_graph_substrate import guard_output_columns
+from ._conversion import WeightInput, _to_scipy_with_data
 
 
-def tree_coordinate_pairs(rows: Any, columns: Any) -> Set[Tuple[int, int]]:
+def tree_coordinate_pairs(rows: np.ndarray, columns: np.ndarray) -> Set[Tuple[int, int]]:
     if len(rows) != len(columns):
         raise ValueError("SciPy traversal tree returned mismatched coordinate lengths.")
     return {(int(source), int(target)) for source, target in zip(rows, columns)}
@@ -23,8 +24,8 @@ def run_traversal(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     if alg in {"breadth_first_order", "breadth_first_tree", "depth_first_order", "depth_first_tree", "reverse_cuthill_mckee"}:
@@ -104,9 +105,7 @@ def run_traversal(
             order, _predecessors = traversal(matrix, int(start_values[0]), directed=directed, return_predecessors=True)
             positions[np.asarray(order, dtype=np.int64)] = np.arange(len(order), dtype=np.int64)
         output = out_col or output_columns[alg]
-        reserved = {data.graph._node, data.graph._source, data.graph._destination}
-        if output in reserved:
-            raise ValueError(f"SciPy {alg} output column {output!r} cannot overwrite a node ID or edge endpoint column.")
+        guard_output_columns(data.graph, output, context=f"SciPy {alg}")
         nodes = data.graph._nodes
         if nodes is None or data.graph._node is None:
             raise ValueError(f"SciPy {alg} requires a bound node table; call materialize_nodes() before computing.")

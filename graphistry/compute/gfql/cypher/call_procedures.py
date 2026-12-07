@@ -41,6 +41,7 @@ from graphistry.plugins.cugraph import (
 )
 from graphistry.plugins.igraph import compute_algs as _IGRAPH_COMPUTE_ALGS
 from graphistry.plugins.scipy import compute_algs as _SCIPY_COMPUTE_ALGS
+from graphistry.plugins.scipy._registry import SCIPY_RESERVED_KEYS as _SCIPY_RESERVED_KEYS
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -53,7 +54,6 @@ _BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "index"]
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
-_SCIPY_RESERVED_KEYS = frozenset({"out_col", "directed", "params", "weights"})
 
 
 @dataclass(frozen=True)

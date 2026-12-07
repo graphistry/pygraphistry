@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Mapping, Optional
 
 import numpy as np
 import pandas as pd
 
-from graphistry._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
-from ._conversion import _to_scipy_with_data
+from graphistry.plugins._cpu_graph_substrate import guard_output_columns, validate_nonnegative_finite_weights
+from ._conversion import WeightInput, _to_scipy_with_data
 
 if TYPE_CHECKING:
     from scipy.sparse import csr_matrix
@@ -67,8 +67,8 @@ def run_iterative_centrality(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     if alg in {"eigenvector_centrality", "katz_centrality"}:
@@ -109,10 +109,7 @@ def run_iterative_centrality(
         original_nodes, original_edges = self._nodes, self._edges
         adjacency, data = _to_scipy_with_data(self, directed, weights)
         raw_weights = data.weight_values
-        if raw_weights is not None:
-            raw_weights = np.asarray(raw_weights, dtype=np.float64)
-            if not np.isfinite(raw_weights).all() or (raw_weights < 0).any():
-                raise ValueError(f"SciPy {alg} weights must be finite and non-negative.")
+        validate_nonnegative_finite_weights(raw_weights, context=f"SciPy {alg}")
         centrality_weights = np.asarray(adjacency.data, dtype=np.float64)
         if not np.isfinite(centrality_weights).all() or (centrality_weights < 0).any():
             raise ValueError(f"SciPy {alg} requires finite non-negative edge weights.")
@@ -145,9 +142,7 @@ def run_iterative_centrality(
                 raise ValueError("SciPy Katz normalization requires a finite non-zero score vector.")
             scores /= norm
         output = out_col or output_columns[alg]
-        reserved = {data.graph._node, data.graph._source, data.graph._destination}
-        if output in reserved:
-            raise ValueError(f"SciPy {alg} output column {output!r} cannot overwrite an ID or endpoint column.")
+        guard_output_columns(data.graph, output, context=f"SciPy {alg}")
         if data.graph._nodes is None or data.graph._node is None:
             raise ValueError(f"SciPy {alg} requires a bound node table; materialize nodes first.")
         result = data.graph.nodes(assign_columns(data.graph._nodes, {output: scores}), data.graph._node)
@@ -164,8 +159,8 @@ def run_pagerank(
     damping: float,
     max_iter: int,
     tol: float,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     personalization = None
@@ -217,9 +212,9 @@ def run_pagerank(
         raise ImportError("compute_scipy requires SciPy; install scipy or choose GraphBLAS, NetworKit, or igraph.") from exc
 
     original_nodes, original_edges = self._nodes, self._edges
-    matrix, data = _to_scipy_with_data(self, directed, weights, validate_pagerank=True)
+    matrix, data = _to_scipy_with_data(self, directed, weights, validate_nonnegative_finite=True)
     output = resolve_output_column(out_col, output_columns[alg])
-    guard_pagerank_output_column(data.graph, output)
+    guard_output_columns(data.graph, output, context=f"SciPy {alg}")
     personalization_values = None if personalization is None else np.asarray(personalization, dtype=np.float64)
     scores = _pagerank(
         matrix,
@@ -243,8 +238,8 @@ def run_degree_centrality(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     if alg in {"degree_centrality", "in_degree_centrality", "out_degree_centrality"}:
@@ -286,9 +281,7 @@ def run_degree_centrality(
             loop_rows = np.flatnonzero(matrix.diagonal())
             scores[loop_rows] += 1.0 / (len(data.row_vids) - 1)
         output = out_col or output_columns[alg]
-        reserved = {data.graph._node, data.graph._source, data.graph._destination}
-        if output in reserved:
-            raise ValueError(f"SciPy {alg} output column {output!r} cannot overwrite a node ID or edge endpoint column.")
+        guard_output_columns(data.graph, output, context=f"SciPy {alg}")
         nodes = data.graph._nodes
         if nodes is None or data.graph._node is None:
             raise ValueError(f"SciPy {alg} requires a bound node table; call materialize_nodes() before computing.")

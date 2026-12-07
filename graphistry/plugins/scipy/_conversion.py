@@ -11,8 +11,10 @@ from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
     prepare_dense_graph_input,
-    validate_pagerank_weights,
+    validate_nonnegative_finite_weights,
 )
+
+WeightInput = Optional[Union[str, Sequence[float], np.ndarray, pd.Series]]
 
 if TYPE_CHECKING:
     from scipy.sparse import coo_matrix, csr_matrix
@@ -42,7 +44,7 @@ def to_csr(
 def to_scipy(
     self: Plottable,
     directed: bool = True,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    weights: WeightInput = None,
 ) -> "csr_matrix":
     """Build a SciPy CSR adjacency matrix using dense row IDs."""
     matrix, _data = _to_scipy_with_data(self, directed, weights)
@@ -52,15 +54,15 @@ def to_scipy(
 def _to_scipy_with_data(
     self: Plottable,
     directed: bool,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+    weights: WeightInput,
     *,
-    validate_pagerank: bool = False,
+    validate_nonnegative_finite: bool = False,
 ) -> Tuple["csr_matrix", DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("SciPy directed must be a bool; pass True or False.")
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="SciPy")
-    if validate_pagerank:
-        validate_pagerank_weights(data.weight_values)
+    if validate_nonnegative_finite:
+        validate_nonnegative_finite_weights(data.weight_values, context="PageRank")
     pairs = data.pairs
     values = data.weight_values
     if not directed:

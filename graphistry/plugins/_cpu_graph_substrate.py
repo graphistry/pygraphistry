@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Iterator, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -49,13 +49,37 @@ def guard_output_columns(
         )
 
 
-def validate_pagerank_weights(weights: Optional[np.ndarray]) -> None:
-    """Validate raw PageRank edge weights before sparse duplicate aggregation."""
+def validate_nonnegative_finite_weights(
+    weights: Optional[np.ndarray],
+    *,
+    context: str = "algorithm",
+) -> None:
+    """Validate raw non-negative finite edge weights before sparse aggregation."""
     if weights is None:
         return
     values = np.asarray(weights, dtype=np.float64)
     if not np.isfinite(values).all() or (values < 0).any():
-        raise ValueError("PageRank weights must be finite and non-negative")
+        raise ValueError(f"{context} weights must be finite and non-negative")
+
+
+_LeftT = TypeVar("_LeftT")
+_RightT = TypeVar("_RightT")
+_ItemT = TypeVar("_ItemT", covariant=True)
+
+
+class _SizedIterable(Protocol[_ItemT]):
+    def __len__(self) -> int: ...
+
+    def __iter__(self) -> Iterator[_ItemT]: ...
+
+
+def _zip_equal(
+    left: _SizedIterable[_LeftT], right: _SizedIterable[_RightT], *, context: str
+) -> Iterator[Tuple[_LeftT, _RightT]]:
+    """Zip aligned outputs after checking equal lengths on Python 3.8+."""
+    if len(left) != len(right):
+        raise ValueError(f"SciPy {context} returned mismatched result lengths.")
+    return zip(left, right)
 
 
 def dense_endpoint_ids(

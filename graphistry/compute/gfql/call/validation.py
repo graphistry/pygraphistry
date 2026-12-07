@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from graphistry.utils._output_column import resolve_output_column
+from graphistry.plugins.scipy._registry import scipy_node_schema_columns
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.gfql.call.support import (
@@ -456,35 +457,6 @@ def _semi_apply_mark_added_node_cols(params: Dict[str, object]) -> Set[str]:
     return set()
 
 
-_SCIPY_GRAPH_OUTPUT_ALGS = frozenset(
-    {
-        "minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen",
-        "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian",
-        "maximum_bipartite_matching", "min_weight_full_bipartite_matching",
-    }
-)
-
-
-def _scipy_node_schema_columns(params: Dict[str, Any]) -> List[str]:
-    algorithm = params.get("alg", "pagerank")
-    if not isinstance(algorithm, str) or algorithm in _SCIPY_GRAPH_OUTPUT_ALGS:
-        return []
-    default_column = {
-        "connected_components": "labels",
-        "strongly_connected_components": "labels",
-        "breadth_first_order": "order",
-        "depth_first_order": "order",
-        "reverse_cuthill_mckee": "order",
-        "shortest_path": "distance",
-        "dijkstra": "distance",
-        "bellman_ford": "distance",
-        "johnson": "distance",
-        "floyd_warshall": "distance",
-        "structural_rank": "structural_rank",
-    }.get(algorithm, algorithm)
-    return [resolve_output_column(params.get("out_col"), default_column)]
-
-
 SAFELIST_V1: Dict[str, Dict[str, Any]] = {
     'rows': _safelist_entry(
         {'table', 'source', 'alias_endpoints', 'binding_ops', 'alias_prefilters', 'attach_prop_aliases', 'attach_prop_columns'},
@@ -838,7 +810,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run SciPy sparse graph algorithms',
         schema_effects=_schema_effects(
-            adds_node_cols=_scipy_node_schema_columns
+            adds_node_cols=scipy_node_schema_columns
         ),
     ),
 

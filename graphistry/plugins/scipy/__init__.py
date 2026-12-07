@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence, Union
+from typing import Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -14,10 +14,9 @@ from ._centrality import (
     run_iterative_centrality,
     run_pagerank,
 )
-from ._conversion import _to_scipy_with_data, to_coo, to_csr, to_scipy
+from ._conversion import WeightInput, _to_scipy_with_data, to_coo, to_csr, to_scipy
 from ._paths import run_path_graph_algorithm, run_shortest_path_algorithm
 from ._structure import (
-    _guard_endpoint_columns,
     run_connected_components,
     run_minimum_spanning_tree,
     run_structure_algorithm,
@@ -96,8 +95,8 @@ def compute_scipy(
     damping: float = 0.85,
     max_iter: int = 100,
     tol: float = 1e-6,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    weights: WeightInput = None,
+    params: Optional[Mapping[str, object]] = None,
 ) -> Plottable:
     """Compute a SciPy sparse graph algorithm and return its graph result."""
     if alg not in compute_algs:

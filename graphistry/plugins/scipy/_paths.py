@@ -2,31 +2,26 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Iterable, Mapping, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from graphistry.Engine import assign_columns, is_polars_df
 from graphistry.Plottable import Plottable
-from ._conversion import _to_scipy_with_data
-from ._structure import _guard_endpoint_columns, selected_path_rows
+from ._conversion import WeightInput, _to_scipy_with_data
+from ._structure import selected_path_rows
 from ._traversal import tree_coordinate_pairs
 
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
+from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, _zip_equal, guard_output_columns
 
 if TYPE_CHECKING:
     from scipy.sparse import csr_matrix
 
 
-def _zip_equal(left: Any, right: Any, *, context: str) -> Iterator[Tuple[Any, Any]]:
-    """Zip sequences after checking equal lengths for supported Python versions."""
-    if len(left) != len(right):
-        raise ValueError(f"SciPy {context} returned mismatched result lengths.")
-    return zip(left, right)
-
-
-def _shortest_path_adjacency(data: DenseGraphInput, directed: bool, csr_matrix_type: type) -> object:
+def _shortest_path_adjacency(
+    data: DenseGraphInput, directed: bool, csr_matrix_type: type["csr_matrix"]
+) -> "csr_matrix":
     """Build a simple weighted graph, using the lightest parallel-edge weight."""
     raw_weights = data.weight_values
     weights = np.ones(len(data.pairs), dtype=np.float64) if raw_weights is None else np.asarray(raw_weights, dtype=np.float64)
@@ -59,8 +54,8 @@ def run_path_graph_algorithm(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
 ) -> Plottable:
     if alg == "yen":
         if out_col is not None:
@@ -83,9 +78,9 @@ def run_path_graph_algorithm(
             import scipy  # noqa: F401
         except ImportError as exc:
             raise ImportError("compute_scipy requires SciPy; install scipy or choose another graph backend.") from exc
-        if not hasattr(csgraph, "yen"):
+        yen = getattr(csgraph, "yen", None)  # hygiene-ok: dynamic-attr -- scipy.csgraph.yen is optional by installed SciPy version.
+        if not callable(yen):
             raise ImportError("SciPy yen requires scipy>=1.14.0; upgrade SciPy to use this algorithm.")
-        yen = csgraph.yen
 
         original_nodes, original_edges = self._nodes, self._edges
         _adjacency, data = _to_scipy_with_data(self, True, weights)
@@ -108,7 +103,7 @@ def run_path_graph_algorithm(
         )
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy yen requires bound edge endpoint columns.")
-        _guard_endpoint_columns(data, ("path_index", "step", "distance"))
+        guard_output_columns(data.graph, ("path_index", "step", "distance"), context=f"SciPy {alg}")
         output_edges: list[dict[str, object]] = []
         if len(distances) != len(predecessors):
             raise ValueError("SciPy yen returned mismatched distance and predecessor counts.")
@@ -210,7 +205,7 @@ def run_path_graph_algorithm(
             raise ValueError("SciPy construct_dist_matrix predecessors must be -9999 or valid node indices.")
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy construct_dist_matrix requires bound edge endpoint columns.")
-        _guard_endpoint_columns(data, ("distance",))
+        guard_output_columns(data.graph, ("distance",), context=f"SciPy {alg}")
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
         distances = construct_dist_matrix(matrix, predecessors, directed=directed, null_value=float(null_value))
         row_ids = np.repeat(data.row_vids, node_count)
@@ -233,8 +228,8 @@ def run_shortest_path_algorithm(
     alg: str,
     out_col: Optional[str],
     directed: bool,
-    weights: Any,
-    params: Optional[Mapping[str, Any]],
+    weights: WeightInput,
+    params: Optional[Mapping[str, object]],
     output_columns: Mapping[str, str],
 ) -> Plottable:
     if alg in {"shortest_path", "dijkstra", "bellman_ford", "johnson", "floyd_warshall"}:
@@ -299,9 +294,7 @@ def run_shortest_path_algorithm(
         else:
             distances = shortest_path(matrix, method=method, directed=directed, indices=source_index)
         output = out_col or output_columns[alg]
-        reserved = {data.graph._node, data.graph._source, data.graph._destination}
-        if output in reserved:
-            raise ValueError(f"SciPy {alg} output column {output!r} cannot overwrite a node ID or edge endpoint column.")
+        guard_output_columns(data.graph, output, context=f"SciPy {alg}")
         nodes = data.graph._nodes
         if nodes is None or data.graph._node is None:
             raise ValueError(f"SciPy {alg} requires a bound node table; call materialize_nodes() before computing.")
