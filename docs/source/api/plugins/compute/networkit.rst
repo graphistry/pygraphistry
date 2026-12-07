@@ -79,6 +79,9 @@ BFS ignores edge weights and requires a source.
    * - ``normalized_core_number``
      - ``directed=False``
      - Return each node's k-core number divided by the graph's maximum degree.
+   * - ``forest_centrality``
+     - ``directed=False``, ``eps=0.1``, ``kappa=0.3``
+     - Return approximate forest-closeness scores for the original nodes. The adapter adds and removes the synthetic root required by NetworKit.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

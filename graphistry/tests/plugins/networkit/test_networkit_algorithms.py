@@ -547,6 +547,7 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
         ("degree_centrality", "float64"),
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
+        ("forest_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
     ],
@@ -744,6 +745,39 @@ def test_networkit_normalized_core_number_matches_networkx():
         "normalized_core_number"
     ]
     assert actual.to_dict() == pytest.approx(expected)
+
+
+def test_networkit_forest_centrality_matches_seeded_upstream():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    nk.setSeed(101, True)
+    augmented, root = nk.graphtools.GraphTools.createAugmentedGraph(native)
+    expected = nk.centrality.ForestCentrality(
+        augmented, root, eps=0.05, kappa=0.3
+    ).run().getDiagonal()
+    expected = np.asarray(
+        [score for node, score in enumerate(expected) if node != root], dtype=np.float64
+    )
+    nk.setSeed(101, True)
+    actual = graph.compute_networkit(
+        "forest_centrality", params={"eps": 0.05, "kappa": 0.3}
+    )._nodes.sort_values("id")["forest_centrality"].to_numpy()
+    assert actual.shape == (len(graph._nodes),)
+    assert np.isfinite(actual).all()
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("params", [{"eps": 0}, {"eps": float("nan")}, {"kappa": -1}])
+def test_networkit_forest_centrality_rejects_invalid_options(params):
+    _require_networkit()
+    with pytest.raises(ValueError, match="forest_centrality"):
+        _graph().compute_networkit("forest_centrality", params=params)
 
 
 def test_networkit_harmonic_closeness_includes_disconnected_nodes():
@@ -1003,6 +1037,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("degree_centrality", "float64"),
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
+        ("forest_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
         ("bfs", "float64"),
