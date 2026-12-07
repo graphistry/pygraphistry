@@ -324,15 +324,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit group_closeness_local_swaps requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit group_closeness_local_swaps is unweighted; pass weights=None.")
-    if alg == "group_closeness_local_search":
-        options = params or {}
-        initial_group = options.get("group")
-        if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_local_search requires a non-empty params.group of public node IDs.")
-        if directed:
-            raise ValueError("NetworKit group_closeness_local_search requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit group_closeness_local_search is unweighted; pass weights=None.")
     if alg == "top_closeness":
         options = params or {}
         group_size = options.get("k", 1)

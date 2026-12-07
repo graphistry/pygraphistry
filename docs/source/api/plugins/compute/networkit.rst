@@ -181,9 +181,6 @@ BFS ignores edge weights and requires a source.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``
      - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
-   * - ``group_closeness_local_search``
-     - ``group`` (required)
-     - Run NetworKit's default local search on a connected unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
      - Return node membership for the exact top-k closeness set on an unweighted graph.
@@ -324,10 +321,6 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    group_swapped = g.compute_networkit(
        "group_closeness_local_swaps", directed=False,
        params={"group": ["a", "b"], "maxSwaps": 2}
-   )
-   group_searched = g.compute_networkit(
-       "group_closeness_local_search", directed=False,
-       params={"group": ["a", "b"]}
    )
    top_close = g.compute_networkit(
        "top_closeness", params={"k": 3, "first_heu": True, "sec_heu": True}

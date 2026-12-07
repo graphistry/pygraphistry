@@ -242,15 +242,6 @@ def run_networkit_community(
         selected = set(int(node) for node in group)
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
         return values
-    elif alg == "group_closeness_local_search":
-        options = params or {}
-        initial_group = _option_group_node_ids(options, data, context=alg)
-        group = nk.centrality.GroupClosenessLocalSearch(
-            graph, initial_group
-        ).run().groupMaxCloseness()
-        selected = set(int(node) for node in group)
-        values = [int(node in selected) for node in range(graph.numberOfNodes())]
-        return values
     elif alg == "top_closeness":
         options = params or {}
         group_size = _option_int(options, "k", 1)

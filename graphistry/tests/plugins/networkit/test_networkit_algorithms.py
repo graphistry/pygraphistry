@@ -171,12 +171,6 @@ def _fake_networkit():
             super().__init__(graph, group)
             self.max_swaps = maxSwaps
 
-    class GroupClosenessLocalSearch(GroupClosenessGrowShrink):
-        def __init__(self, graph, group, runGrowShrink=False, maxIterations=1):
-            super().__init__(graph, group)
-            self.run_grow_shrink = runGrowShrink
-            self.max_iterations = maxIterations
-
     class TopCloseness:
         def __init__(self, graph, k=1, first_heu=True, sec_heu=True):
             self.graph = graph
@@ -249,7 +243,6 @@ def _fake_networkit():
             GroupCloseness=GroupCloseness,
             GroupClosenessGrowShrink=GroupClosenessGrowShrink,
             GroupClosenessLocalSwaps=GroupClosenessLocalSwaps,
-            GroupClosenessLocalSearch=GroupClosenessLocalSearch,
             TopCloseness=TopCloseness,
             TopHarmonicCloseness=TopHarmonicCloseness,
             KPathCentrality=Scores,
@@ -1381,7 +1374,6 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("group_harmonic_closeness", "int64"),
         ("group_closeness", "int64"),
         ("group_closeness_local_swaps", "int64"),
-        ("group_closeness_local_search", "int64"),
         ("top_closeness", "int64"),
         ("top_harmonic_closeness", "int64"),
         ("reverse_bfs", "float64"),
@@ -1410,7 +1402,6 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
         params["seed"] = "a"
     if algorithm in {
         "group_closeness_local_swaps",
-        "group_closeness_local_search",
     }:
         params["group"] = ["a"]
     options = {"params": params} if params else {}
@@ -1544,13 +1535,6 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert group_swaps._nodes is not None
     assert "group_closeness_local_swaps" in group_swaps._nodes.columns
-    group_search = graph.gfql(
-        "CALL graphistry.networkit.group_closeness_local_search({directed: false, "
-        "params: {group: [0, 1], runGrowShrink: false, maxIterations: 3}}) "
-        "YIELD nodeId, group_closeness_local_search RETURN nodeId, group_closeness_local_search"
-    )
-    assert group_search._nodes is not None
-    assert "group_closeness_local_search" in group_search._nodes.columns
     sampled_between = graph.gfql(
         "CALL graphistry.networkit.estimate_betweenness({params: "
         "{nSamples: 8, normalized: true, parallel: false}}) "
@@ -1847,7 +1831,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points", "louvain_map_equation", "spectral_coloring"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_local_swaps", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points", "louvain_map_equation", "spectral_coloring"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1863,7 +1847,6 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         "local_partition_coverage": {"partition": [0, 0, 1]},
         "permanence_centrality": {"partition": [0, 0, 1]},
         "group_closeness_local_swaps": {"group": ["a", "b"]},
-        "group_closeness_local_search": {"group": ["a", "b"]},
         "reverse_bfs": {"source": "a"},
         "louvain_map_equation": {
             "hierarchical": False,
@@ -1873,7 +1856,6 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     }.get(algorithm)
     if algorithm in {
         "group_closeness_local_swaps",
-        "group_closeness_local_search",
     }:
         directed = False
     result = graph.compute_networkit(algorithm, directed=directed, params=options)
@@ -2476,38 +2458,6 @@ def test_networkit_group_closeness_local_swaps_matches_upstream():
         "group_closeness_local_swaps", directed=False, params=options
     )._nodes.sort_values("id")["group_closeness_local_swaps"].to_numpy()
     assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
-
-
-def test_networkit_group_closeness_local_search_matches_upstream():
-    _require_networkit()
-    import networkit as nk
-    from graphistry.plugins import networkit as plugin
-    from graphistry.plugins.networkit._conversion import resolve_networkit_node_ids
-
-    options = {"group": ["a", "b"]}
-    graph = _graph()
-    native, _data = plugin._networkit_graph(
-        graph, directed=False, weights=None, simple=True
-    )
-    dense_group = resolve_networkit_node_ids(_data, options["group"], context="test")
-    expected = nk.centrality.GroupClosenessLocalSearch(
-        native, dense_group
-    ).run().groupMaxCloseness()
-    actual = graph.compute_networkit(
-        "group_closeness_local_search", directed=False, params=options
-    )._nodes.sort_values("id")["group_closeness_local_search"].to_numpy()
-    assert len(np.flatnonzero(actual == 1)) == len(expected)
-
-
-@pytest.mark.parametrize(
-    "options", [{}, {"group": []}, {"group": ["a", "b"], "maxIterations": 2}]
-)
-def test_networkit_group_closeness_local_search_rejects_invalid_options(options):
-    _require_networkit()
-    with pytest.raises(ValueError, match="group_closeness_local_search"):
-        _graph().compute_networkit(
-            "group_closeness_local_search", directed=False, params=options
-        )
 
 
 def test_networkit_estimate_betweenness_matches_seeded_upstream():

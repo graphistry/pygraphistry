@@ -70,7 +70,6 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "group_harmonic_closeness": NetworkitAlgorithm("node", "int64", None),
     "group_closeness": NetworkitAlgorithm("node", "int64", None),
     "group_closeness_local_swaps": NetworkitAlgorithm("node", "int64", None),
-    "group_closeness_local_search": NetworkitAlgorithm("node", "int64", None),
     "top_closeness": NetworkitAlgorithm("node", "int64", None),
     "top_harmonic_closeness": NetworkitAlgorithm("node", "int64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
@@ -94,7 +93,6 @@ NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset({
     "group_harmonic_closeness",
     "group_closeness",
     "group_closeness_local_swaps",
-    "group_closeness_local_search",
     "forest_centrality",
     "cut_clustering",
     "scipy_eigenvector_centrality",
@@ -129,7 +127,6 @@ NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset({
     "approx_group_betweenness",
     "group_degree",
     "group_closeness_local_swaps",
-    "group_closeness_local_search",
 })
 
 NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
@@ -196,7 +193,6 @@ NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
     "group_harmonic_closeness": {"k"},
     "group_closeness": {"k", "H"},
     "group_closeness_local_swaps": {"group", "maxSwaps"},
-    "group_closeness_local_search": {"group"},
     "top_closeness": {"k", "first_heu", "sec_heu"},
     "top_harmonic_closeness": {"k", "useNBbound"},
 }
