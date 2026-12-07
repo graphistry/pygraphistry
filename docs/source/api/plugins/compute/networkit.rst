@@ -84,6 +84,9 @@ BFS ignores edge weights and requires a source.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``
      - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
+   * - ``approx_betweenness``
+     - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
+     - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -118,7 +121,7 @@ Output and graph semantics
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
 PageRank, betweenness, degree centrality, closeness, harmonic closeness,
-approximate closeness, eigenvector centrality, and BFS distance columns use float64 values. Louvain
+approximate closeness, approximate betweenness, eigenvector centrality, and BFS distance columns use float64 values. Louvain
 labels, component labels, core numbers, and
 triangle counts use int64 values.
 Algorithms reject an output name that matches the node ID or an edge endpoint
@@ -161,6 +164,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    degree = g.compute_networkit("degree_centrality", directed=False, params={"normalized": True})
    approx = g.compute_networkit(
        "approx_closeness", directed=False, params={"nSamples": 64, "epsilon": 0.1}
+   )
+   approx_between = g.compute_networkit(
+       "approx_betweenness", directed=False, params={"epsilon": 0.2, "delta": 0.1}
    )
 
 For Polars input, results keep Polars frames:

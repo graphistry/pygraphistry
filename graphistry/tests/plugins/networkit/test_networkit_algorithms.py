@@ -113,6 +113,8 @@ def _fake_networkit():
             Sfigality=Scores,
             LaplacianCentrality=Scores,
             LocalSquareClusteringCoefficient=Scores,
+            ApproxCloseness=Scores,
+            ApproxBetweenness=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances),
@@ -861,6 +863,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("laplacian_centrality", "float64"),
         ("local_square_clustering_coefficient", "float64"),
         ("approx_closeness", "float64"),
+        ("approx_betweenness", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -928,6 +931,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert approx_closeness._nodes is not None
     assert "approx_closeness" in approx_closeness._nodes.columns
+    approx_betweenness = graph.gfql(
+        "CALL graphistry.networkit.approx_betweenness({directed: false, "
+        "params: {epsilon: 0.2, delta: 0.1}}) "
+        "YIELD nodeId, approx_betweenness RETURN nodeId, approx_betweenness"
+    )
+    assert approx_betweenness._nodes is not None
+    assert "approx_betweenness" in approx_betweenness._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1176,7 +1186,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1192,7 +1202,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1298,6 +1308,48 @@ def test_networkit_approx_closeness_rejects_invalid_options(options):
     ).materialize_nodes()
     with pytest.raises(ValueError, match="approx_closeness"):
         graph.compute_networkit("approx_closeness", params=options)
+
+
+def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():
+    _require_networkit()
+    import networkit as nk
+    import graphistry
+
+    edges = pd.DataFrame({"src": [0, 1, 2, 3], "dst": [1, 2, 3, 4]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4]}), "id"
+    )
+    options = {"epsilon": 0.2, "delta": 0.1, "universalConstant": 1.0}
+    nk.engineering.setSeed(53, False)
+    expected = nk.centrality.ApproxBetweenness(
+        graph.to_networkit(directed=False), **options
+    ).run().scores()
+    nk.engineering.setSeed(53, False)
+    actual = graph.compute_networkit(
+        "approx_betweenness", directed=False, params=options
+    )._nodes.sort_values("id")["approx_betweenness"].to_numpy()
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
+    assert np.isfinite(actual).all()
+
+
+@pytest.mark.parametrize(
+    ("options", "directed"),
+    [
+        ({"epsilon": 0.0}, False),
+        ({"epsilon": 1.0}, False),
+        ({"delta": float("nan")}, False),
+        ({"universalConstant": 0}, False),
+        ({}, True),
+    ],
+)
+def test_networkit_approx_betweenness_rejects_invalid_options(options, directed):
+    import graphistry
+
+    graph = graphistry.edges(
+        pd.DataFrame({"src": [0], "dst": [1]}), "src", "dst"
+    ).materialize_nodes()
+    with pytest.raises(ValueError, match="approx_betweenness"):
+        graph.compute_networkit("approx_betweenness", directed=directed, params=options)
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

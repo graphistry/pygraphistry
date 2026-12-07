@@ -38,6 +38,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "laplacian_centrality": NetworkitAlgorithm("node", "float64", None),
     "local_square_clustering_coefficient": NetworkitAlgorithm("node", "float64", None),
     "approx_closeness": NetworkitAlgorithm("node", "float64", None),
+    "approx_betweenness": NetworkitAlgorithm("node", "float64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

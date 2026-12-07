@@ -481,6 +481,7 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.networkit.louvain()`` / ``.write()``
   - ``CALL graphistry.networkit.triangles()`` / ``.write()``
   - ``CALL graphistry.networkit.approx_closeness()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_betweenness()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:

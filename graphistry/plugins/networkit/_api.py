@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -168,6 +168,7 @@ def compute_networkit(
             "laplacian_centrality": {"normalized"},
             "local_square_clustering_coefficient": set(),
             "approx_closeness": {"nSamples", "epsilon", "normalized"},
+            "approx_betweenness": {"epsilon", "delta", "universalConstant"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -243,6 +244,20 @@ def compute_networkit(
             raise ValueError("NetworKit approx_closeness normalized must be a bool.")
         if weights is not None:
             raise ValueError("NetworKit approx_closeness is unweighted; pass weights=None.")
+    if alg == "approx_betweenness":
+        options = params or {}
+        epsilon = options.get("epsilon", 0.01)
+        delta = options.get("delta", 0.1)
+        universal_constant = options.get("universalConstant", 1.0)
+        for name, value in (("epsilon", epsilon), ("delta", delta)):
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f"NetworKit approx_betweenness {name} must be finite and in (0, 1).")
+        if not isinstance(universal_constant, (int, float)) or isinstance(universal_constant, bool) or not np.isfinite(universal_constant) or universal_constant <= 0:
+            raise ValueError("NetworKit approx_betweenness universalConstant must be positive and finite.")
+        if directed:
+            raise ValueError("NetworKit approx_betweenness requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit approx_betweenness is unweighted; pass weights=None.")
     if alg == "eigenvector_centrality" and (
         not isinstance(tol, (int, float))
         or isinstance(tol, bool)
@@ -338,7 +353,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -351,7 +366,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -363,7 +378,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -479,6 +494,14 @@ def compute_networkit(
             nSamples=cast(int, options.get("nSamples", 64)),
             epsilon=cast(float, options.get("epsilon", 0.1)),
             normalized=cast(bool, options.get("normalized", normalized)),
+        ).run().scores()
+    elif alg == "approx_betweenness":
+        options = params or {}
+        values = nk.centrality.ApproxBetweenness(
+            graph,
+            epsilon=cast(float, options.get("epsilon", 0.01)),
+            delta=cast(float, options.get("delta", 0.1)),
+            universalConstant=cast(float, options.get("universalConstant", 1.0)),
         ).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()

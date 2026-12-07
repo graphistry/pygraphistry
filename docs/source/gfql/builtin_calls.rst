@@ -770,6 +770,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, topological_sort RETURN nodeId, topological_sort
    CALL graphistry.networkit.approx_closeness({directed: false, params: {nSamples: 64, epsilon: 0.1}})
    YIELD nodeId, approx_closeness RETURN nodeId, approx_closeness
+   CALL graphistry.networkit.approx_betweenness({directed: false, params: {epsilon: 0.2, delta: 0.1}})
+   YIELD nodeId, approx_betweenness RETURN nodeId, approx_betweenness
 
 get_degrees
 ~~~~~~~~~~~
