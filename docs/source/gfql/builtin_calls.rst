@@ -691,7 +691,7 @@ compute_networkit
 
 Run CPU PageRank, betweenness, Louvain, Parallel Leiden, label-propagation, or
 parallel connected-components detection; compute per-node triangles or local
-clustering coefficients, or single-source Dijkstra distances with upstream
+clustering coefficients and Sfigality, or single-source Dijkstra distances with upstream
 NetworKit. For directed acyclic graphs, ``topological_sort`` adds each node's
 rank in a valid topological order. Node results keep the input dataframe family,
 including Polars frames.
@@ -705,7 +705,7 @@ including Polars frames.
      - Description
    * - ``alg``
      - string
-     - ``pagerank``, ``betweenness``, ``dijkstra``, ``topological_sort``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
+     - ``pagerank``, ``betweenness``, ``dijkstra``, ``topological_sort``, ``sfigality``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
    * - ``out_col``
      - string, algorithm name
      - Name for the output node column.

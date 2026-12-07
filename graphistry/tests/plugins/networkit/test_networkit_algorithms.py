@@ -110,6 +110,7 @@ def _fake_networkit():
             Betweenness=Scores,
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
+            Sfigality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances),
@@ -711,6 +712,36 @@ def test_networkit_local_clustering_coefficient_matches_networkx():
         graph.compute_networkit("local_clustering_coefficient", directed=True)
 
 
+def test_networkit_sfigality_matches_networkx_and_checks_graph_contract():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["a", "a", "b", "c", "d"], "dst": ["b", "c", "c", "d", "e"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": ["a", "b", "c", "d", "e", "isolated"]}), "id"
+    )
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    reference.add_node("isolated")
+    degree = dict(reference.degree())
+    expected = {
+        node: (
+            sum(degree[neighbor] > degree[node] for neighbor in reference.neighbors(node)) / degree[node]
+            if degree[node]
+            else 0.0
+        )
+        for node in reference
+    }
+    actual = graph.compute_networkit("sfigality", directed=False)._nodes.set_index("id")["sfigality"]
+    assert actual.to_dict() == pytest.approx(expected)
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("sfigality", directed=True)
+    with pytest.raises(ValueError, match="does not support edge weights"):
+        graph.compute_networkit("sfigality", directed=False, weights=[1.0] * len(edges))
+
+
 def test_networkit_eigenvector_centrality_matches_networkx_after_normalization():
     _require_networkit()
     nx = pytest.importorskip("networkx")
@@ -774,6 +805,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("local_clustering_coefficient", "float64"),
         ("dijkstra", "float64"),
         ("topological_sort", "int64"),
+        ("sfigality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -817,6 +849,11 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert clustering._nodes is not None
     assert "local_clustering_coefficient" in clustering._nodes.columns
+    sfigality = graph.gfql(
+        "CALL graphistry.networkit.sfigality({directed: false}) "
+        "YIELD nodeId, sfigality RETURN nodeId, sfigality"
+    )
+    assert sfigality._nodes is not None and "sfigality" in sfigality._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
