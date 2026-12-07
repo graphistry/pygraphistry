@@ -10,11 +10,18 @@ set -euo pipefail
 #   COOLDOWN_DAYS=10 ./bin/refresh-lockfiles.sh # stricter cooldown
 #   EXCLUDE_NEWER=2026-11-30T00:00:00Z ./bin/refresh-lockfiles.sh  # explicit cutoff
 #
-# Requires: uv (CI installs the hashed pin in requirements/uv.lock, the same uv as check-spark-lockfile / check-rtd-lockfile), python3
+# Requires: uv (CI installs the hashed pin in requirements/uv.lock, the same uv as check-spark-lockfile / check-rtd-lockfile), python3, git
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$REPO_ROOT"
+
+for cmd in git uv python3; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Required command not found in PATH: ${cmd}" >&2
+        exit 1
+    fi
+done
 
 COOLDOWN_DAYS="${COOLDOWN_DAYS:-6}"
 BUMP_PINS="${BUMP_PINS:-1}"
@@ -25,9 +32,16 @@ if ! [[ "$COOLDOWN_DAYS" =~ ^[0-9]+$ ]]; then
     echo "COOLDOWN_DAYS must be a non-negative integer, got: ${COOLDOWN_DAYS}" >&2
     exit 1
 fi
-if [ -n "$EXCLUDE_NEWER" ] && ! [[ "$EXCLUDE_NEWER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
-    echo "EXCLUDE_NEWER must be an ISO-8601 UTC timestamp like 2026-11-30T00:00:00Z, got: ${EXCLUDE_NEWER}" >&2
+if [[ "$BUMP_PINS" != "0" && "$BUMP_PINS" != "1" ]]; then
+    echo "BUMP_PINS must be 0 or 1, got: ${BUMP_PINS}" >&2
     exit 1
+fi
+if [ -n "$EXCLUDE_NEWER" ]; then
+    if ! [[ "$EXCLUDE_NEWER" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+        || ! python3 -c 'from datetime import datetime; import sys; datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ")' "$EXCLUDE_NEWER" 2>/dev/null; then
+        echo "EXCLUDE_NEWER must be a valid ISO-8601 UTC timestamp like 2026-11-30T00:00:00Z, got: ${EXCLUDE_NEWER}" >&2
+        exit 1
+    fi
 fi
 
 # Always pin an explicit cutoff: check-*-lockfile jobs read --exclude-newer back from the lockfile header.
@@ -42,11 +56,11 @@ echo "Refreshing lockfiles with --exclude-newer ${EXCLUDE_NEWER}"
 
 if [ "$BUMP_PINS" = "1" ]; then
     tmp_dir=$(mktemp -d)
-    trap 'rm -rf "$tmp_dir"' EXIT
+    trap 'rm -rf -- "${tmp_dir:-}"' EXIT
 
-    # Resolve the direct requirements unpinned, under the same cutoff and Python as the spark lockfile.
+    # Resolve direct pins unpinned while honoring setup.py core_requires bounds (e.g., lark >= 1.1, < 2).
     sed -E 's/^([A-Za-z0-9._-]+)==[^[:space:]#;]+/\1/' "$SPARK_IN" > "${tmp_dir}/spark-unpinned.in"
-    uv pip compile "${tmp_dir}/spark-unpinned.in" \
+    uv pip compile "${tmp_dir}/spark-unpinned.in" setup.py \
         --python-version 3.14 \
         --exclude-newer "$EXCLUDE_NEWER" \
         --no-header \
@@ -77,7 +91,8 @@ out_lines = []
 changes = []
 with open(in_path, encoding="utf-8") as f:
     for line in f:
-        m = pin_re.match(line.rstrip("\n"))
+        stripped = line.rstrip("\r\n")
+        m = pin_re.match(stripped)
         if m:
             name, old, rest = m.groups()
             new = resolved.get(canonical(name))
@@ -85,8 +100,8 @@ with open(in_path, encoding="utf-8") as f:
                 sys.exit(f"{name} is pinned in {in_path} but missing from the resolved set")
             if new != old:
                 changes.append(f"{name}: {old} -> {new}")
-                line = f"{name}=={new}{rest}\n"
-        out_lines.append(line)
+                stripped = f"{name}=={new}{rest}"
+        out_lines.append(stripped + "\n")
 
 with open(in_path, "w", encoding="utf-8", newline="\n") as f:
     f.writelines(out_lines)
