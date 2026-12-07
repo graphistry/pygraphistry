@@ -76,6 +76,9 @@ BFS ignores edge weights and requires a source.
    * - ``core_number``
      - ``directed=False``
      - Return each node's unnormalized k-core number on a simple undirected graph.
+   * - ``normalized_core_number``
+     - ``directed=False``
+     - Return each node's k-core number divided by the graph's maximum degree.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

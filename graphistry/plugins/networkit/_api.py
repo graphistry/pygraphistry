@@ -447,10 +447,10 @@ def compute_networkit(
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "normalized_core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
-    if alg == "core_number" and directed:
-        raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
+    if alg in {"core_number", "normalized_core_number"} and directed:
+        raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
     if alg == "bfs" and (params is None or "source" not in params):
         raise ValueError("NetworKit bfs requires params.source to name a node in the graph.")
     if alg == "bfs" and weights is not None:
@@ -472,7 +472,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -485,7 +485,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "estimate_betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "k_path_centrality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "estimate_betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "k_path_centrality", "normalized_core_number"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -497,7 +497,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -563,6 +563,8 @@ def compute_networkit(
         ).run().scores()
     elif alg == "core_number":
         values = [int(value) for value in nk.centrality.CoreDecomposition(graph).run().scores()]
+    elif alg == "normalized_core_number":
+        values = [float(value) for value in nk.centrality.CoreDecomposition(graph, normalized=True).run().scores()]
     elif alg == "closeness":
         variant_name = "generalized" if params is None else params.get("variant", "generalized")
         variant = (

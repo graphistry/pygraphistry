@@ -9681,6 +9681,13 @@ def test_compile_cypher_call_preserves_networkit_reserved_options():
     }
 
 
+def test_compile_cypher_call_accepts_normalized_networkit_core_decomposition():
+    compiled = _compile_query("CALL graphistry.networkit.normalized_core_number()")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "normalized_core_number"
+
+
 def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
     original_import = builtins.__import__
 

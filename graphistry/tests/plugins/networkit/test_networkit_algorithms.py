@@ -546,6 +546,7 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
         ("connected_components", "int64"),
         ("degree_centrality", "float64"),
         ("core_number", "int64"),
+        ("normalized_core_number", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
     ],
@@ -725,6 +726,24 @@ def test_networkit_core_number_and_closeness_match_igraph_on_path():
     )._nodes.set_index("id")["closeness"].sort_index()
     expected = graph.compute_igraph("closeness", directed=False)._nodes.set_index("id")["closeness"].sort_index()
     pd.testing.assert_series_equal(actual, expected, check_names=False, check_dtype=False, rtol=1e-6, atol=1e-8)
+
+
+def test_networkit_normalized_core_number_matches_networkx():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame(
+        {"src": ["a", "b", "c", "c"], "dst": ["b", "c", "a", "d"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    core = nx.core_number(reference)
+    max_degree = max(dict(reference.degree()).values())
+    expected = {node: value / max_degree for node, value in core.items()}
+    actual = graph.compute_networkit("normalized_core_number")._nodes.set_index("id")[
+        "normalized_core_number"
+    ]
+    assert actual.to_dict() == pytest.approx(expected)
 
 
 def test_networkit_harmonic_closeness_includes_disconnected_nodes():
@@ -983,6 +1002,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("triangles", "int64"),
         ("degree_centrality", "float64"),
         ("core_number", "int64"),
+        ("normalized_core_number", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
         ("bfs", "float64"),
