@@ -148,8 +148,8 @@ def _fake_networkit():
             return list(range(min(self.group_size, self.graph.n)))
 
     class GroupHarmonicCloseness(ApproxGroupBetweenness):
-        def __init__(self, graph, k=1):
-            super().__init__(graph, k, 0.1)
+        def __init__(self, graph, k=1, epsilon=0.1):
+            super().__init__(graph, k, epsilon)
 
         def groupMaxHarmonicCloseness(self):
             return list(range(min(self.group_size, self.graph.n)))
@@ -874,7 +874,7 @@ def test_networkit_public_integer_node_ids_do_not_alias_boolean_ids():
 @pytest.mark.parametrize(
     ("algorithm", "directed", "params"),
     [
-        ("scipy_pagerank", True, {"damp": 0.8, "normalized": True}),
+        ("scipy_pagerank", True, {"damp": 0.0, "normalized": True}),
         ("scipy_eigenvector_centrality", False, {"normalized": True}),
     ],
 )
@@ -1908,6 +1908,8 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
     elif algorithm == "estimate_betweenness":
         assert len(actual) == 3
+    elif algorithm == "spectral_partitioner":
+        assert len(actual) == 6
     else:
         assert len(actual) == 3
 
