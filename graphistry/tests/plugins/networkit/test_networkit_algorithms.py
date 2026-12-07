@@ -835,6 +835,24 @@ def test_networkit_bfs_matches_networkx_and_rejects_unknown_sources():
         graph.compute_networkit("bfs")
 
 
+def test_networkit_public_integer_node_ids_do_not_alias_boolean_ids():
+    _require_networkit()
+    graphistry = __import__("graphistry")
+    graph = graphistry.edges(
+        pd.DataFrame({"src": [0], "dst": [1]}), "src", "dst"
+    ).materialize_nodes()
+    actual = graph.compute_networkit("bfs", params={"source": 1})._nodes.set_index("id")[
+        "bfs"
+    ]
+    assert actual.to_dict() == {0: float("inf"), 1: 0.0}
+    with pytest.raises(ValueError, match="source True is not in the graph"):
+        graph.compute_networkit("bfs", params={"source": True})
+    with pytest.raises(ValueError, match="node ID True is not in the graph"):
+        graph.compute_networkit(
+            "group_closeness_grow_shrink", directed=False, params={"group": [True]}
+        )
+
+
 def test_networkit_dijkstra_matches_networkx_and_rejects_unknown_sources():
     _require_networkit()
     nx = pytest.importorskip("networkx")

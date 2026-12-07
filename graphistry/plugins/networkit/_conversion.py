@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import types
+from collections.abc import Hashable
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -94,6 +95,19 @@ def _networkit_graph(
     return graph, data
 
 
+def _networkit_node_lookup_key(value: Hashable) -> Optional[tuple[Hashable, ...]]:
+    if isinstance(value, (bool, np.bool_)):
+        return ("bool", bool(value))
+    if isinstance(value, (int, np.integer)):
+        return ("int", int(value))
+    if isinstance(value, (float, np.floating)):
+        number = float(value)
+        return ("float", "nan" if np.isnan(number) else number)
+    if isinstance(value, str):
+        return ("str", str(value))
+    return (type(value), value)
+
+
 def resolve_networkit_node_ids(
     data: DenseGraphInput,
     public_node_ids: Union[Sequence[object], np.ndarray],
@@ -101,19 +115,24 @@ def resolve_networkit_node_ids(
     context: str,
 ) -> list[int]:
     """Map public Graphistry IDs to dense NetworKit IDs for node parameters."""
+    node_lookup: dict[tuple[object, ...], Optional[int]] = {}
+    for dense_id, public_id in enumerate(data.node_ids.tolist()):
+        key = _networkit_node_lookup_key(public_id) if isinstance(public_id, Hashable) else None
+        if key is None:
+            continue
+        node_lookup[key] = dense_id if key not in node_lookup else None
+
     dense_ids: list[int] = []
     for public_id in public_node_ids:
-        try:
-            matches = np.flatnonzero(data.node_ids == public_id)
-        except (TypeError, ValueError):
-            matches = np.empty(0, dtype=np.int64)
-        if matches.size != 1:
+        key = _networkit_node_lookup_key(public_id) if isinstance(public_id, Hashable) else None
+        matched_dense_id = None if key is None else node_lookup.get(key)
+        if matched_dense_id is None:
             parameter = "source" if context in {"bfs", "reverse_bfs", "dijkstra"} else "node ID"
             raise ValueError(
                 f"NetworKit {context} {parameter} {public_id!r} is not in the graph; "
                 "pass a bound public node ID."
             )
-        dense_ids.append(int(matches[0]))
+        dense_ids.append(matched_dense_id)
     if len(set(dense_ids)) != len(dense_ids):
         raise ValueError(f"NetworKit {context} node IDs must not contain duplicates.")
     return dense_ids
