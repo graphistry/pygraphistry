@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import types
 from typing import Mapping, Optional, Protocol, Sequence
 
 import numpy as np
@@ -106,7 +107,10 @@ def run_networkit_centrality(
         ).run().scores()
         return values
     elif alg == "eigenvector_centrality":
-        spectral_fallback = directed or nk.graphtools.isBipartite(graph)
+        if directed:
+            values = _directed_eigenvector(nk, graph, tol=tol, max_iter=max_iter)
+            return values
+        spectral_fallback = nk.graphtools.isBipartite(graph)
         if not spectral_fallback:
             spectral_fallback = (
                 nk.components.ConnectedComponents(graph).run().numberOfComponents() != 1
@@ -204,3 +208,33 @@ def _canonicalize_eigenvector(values: Sequence[object]) -> Sequence[object]:
     if array.size and array[int(np.argmax(np.abs(array)))] < 0:
         array = -array
     return array.tolist()
+
+
+def _directed_eigenvector(
+    nk: types.ModuleType,
+    graph: NativeGraph,
+    *,
+    tol: float,
+    max_iter: Optional[int],
+) -> Sequence[object]:
+    node_count = graph.numberOfNodes()
+    if node_count == 1:
+        return [1.0]
+    matrix = nk.algebraic.adjacencyMatrix(graph).transpose()
+    if node_count <= 2:
+        eigenvalues, eigenvectors = np.linalg.eig(matrix.toarray())
+        leading = int(np.argmax(eigenvalues.real))
+        values = np.abs(eigenvectors[:, leading])
+    else:
+        from scipy.sparse.linalg import eigs
+
+        _eigenvalues, eigenvectors = eigs(
+            matrix,
+            k=1,
+            which="LR",
+            tol=tol,
+            maxiter=max_iter or 1000,
+        )
+        values = np.abs(eigenvectors[:, 0])
+    norm = float(np.linalg.norm(values))
+    return _canonicalize_eigenvector(values / norm if norm > 0.0 else values)
