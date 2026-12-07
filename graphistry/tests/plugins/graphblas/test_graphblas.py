@@ -26,6 +26,50 @@ def _graph():
     return graphistry.edges(edges, "src", "dst").materialize_nodes()
 
 
+def test_graphblas_result_normalizers_cover_mapping_contracts():
+    from graphistry.plugins.graphblas._algorithms import (
+        _all_pairs_bellman_ford,
+        _node_bool_values,
+        _node_float_values,
+        _node_int_values,
+        _node_values,
+        _pair_float_values,
+    )
+
+    np.testing.assert_array_equal(
+        _node_values({0: 1.5, 2: 3.0, 8: 99.0}, 4),
+        np.asarray([1.5, 0.0, 3.0, 0.0]),
+    )
+    np.testing.assert_array_equal(
+        _node_float_values({1: 2, 9: 5}, 3, missing=-1.0),
+        np.asarray([-1.0, 2.0, -1.0]),
+    )
+    np.testing.assert_array_equal(
+        _node_bool_values({0: True, 5: True}, 3),
+        np.asarray([True, False, False]),
+    )
+    np.testing.assert_array_equal(
+        _node_int_values({2: 7, 9: 8}, 4),
+        np.asarray([-1, -1, 7, -1]),
+    )
+    np.testing.assert_array_equal(
+        _pair_float_values({0: {1: 2.5}, 2: {0: 4}}, 3),
+        np.asarray([[0.0, 2.5, 0.0], [0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]),
+    )
+    with pytest.raises(TypeError, match="must return a matrix or nested mapping"):
+        _pair_float_values(object(), 2)
+
+    class Algorithms:
+        @staticmethod
+        def single_source_bellman_ford_path_length(_graph, source):
+            return {source: 0, (source + 1) % 3: 1.0}
+
+    np.testing.assert_array_equal(
+        _all_pairs_bellman_ford(Algorithms, object(), 3),
+        np.asarray([[0.0, 1.0, np.inf], [np.inf, 0.0, 1.0], [1.0, np.inf, 0.0]]),
+    )
+
+
 def test_graphblas_common_neighbors_maps_original_ids_and_cypher_write():
     pytest.importorskip("graphblas")
     pytest.importorskip("graphblas_algorithms")
