@@ -83,7 +83,7 @@ def test_scipy_breadth_first_order_cypher_call_and_write():
         "YIELD nodeId, visit_order RETURN nodeId, visit_order"
     )
     assert rows._nodes is not None
-    assert {"nodeId", "order"}.issubset(rows._nodes.columns)
+    assert {"nodeId", "visit_order"}.issubset(rows._nodes.columns)
 
     written = graph.gfql(
         "CALL graphistry.scipy.depth_first_order.write({params: {start: 'a'}, out_col: 'dfs_order'})"
