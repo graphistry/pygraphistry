@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -165,6 +165,7 @@ def compute_networkit(
             "dijkstra": {"source"},
             "topological_sort": set(),
             "sfigality": set(),
+            "laplacian_centrality": {"normalized"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -204,6 +205,11 @@ def compute_networkit(
             out_degree = params.get("outDeg", True)
             if not isinstance(param_normalized, bool) or not isinstance(out_degree, bool):
                 raise ValueError("NetworKit degree centrality normalized and outDeg options must be bool values.")
+            normalized = param_normalized
+        if alg == "laplacian_centrality":
+            param_normalized = params.get("normalized", normalized)
+            if not isinstance(param_normalized, bool):
+                raise ValueError("NetworKit laplacian_centrality normalized must be a bool; pass True or False.")
             normalized = param_normalized
         if alg in {"closeness", "harmonic_closeness"}:
             param_normalized = params.get("normalized", normalized)
@@ -292,7 +298,7 @@ def compute_networkit(
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "core_number" and directed:
         raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
@@ -306,12 +312,16 @@ def compute_networkit(
         raise ValueError("NetworKit topological_sort does not use edge weights; pass weights=None.")
     if alg == "sfigality" and directed:
         raise ValueError("NetworKit sfigality requires directed=False; pass an undirected graph.")
+    if alg == "laplacian_centrality" and directed:
+        raise ValueError("NetworKit laplacian_centrality requires directed=False; pass an undirected graph.")
+    if alg == "laplacian_centrality" and not isinstance(normalized, bool):
+        raise ValueError("NetworKit laplacian_centrality normalized must be a bool; pass True or False.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -324,7 +334,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -336,7 +346,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -441,6 +451,8 @@ def compute_networkit(
         values = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
     elif alg == "sfigality":
         values = nk.centrality.Sfigality(graph).run().scores()
+    elif alg == "laplacian_centrality":
+        values = nk.centrality.LaplacianCentrality(graph, normalized=normalized).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [

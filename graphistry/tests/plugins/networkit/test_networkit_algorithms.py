@@ -111,6 +111,7 @@ def _fake_networkit():
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
             Sfigality=Scores,
+            LaplacianCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances),
@@ -742,6 +743,28 @@ def test_networkit_sfigality_matches_networkx_and_checks_graph_contract():
         graph.compute_networkit("sfigality", directed=False, weights=[1.0] * len(edges))
 
 
+@pytest.mark.parametrize("normalized", [False, True])
+def test_networkit_laplacian_centrality_matches_networkx(normalized):
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "c", "d"]})
+    node_ids = ["a", "b", "c", "d", "isolate"]
+    graph = graphistry.edges(edges, "src", "dst").nodes(pd.DataFrame({"id": node_ids}), "id")
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    reference.add_nodes_from(node_ids)
+    expected = nx.laplacian_centrality(reference, normalized=normalized)
+    actual = graph.compute_networkit(
+        "laplacian_centrality", directed=False, params={"normalized": normalized}
+    )._nodes.set_index("id")["laplacian_centrality"]
+    assert actual.to_dict() == pytest.approx(expected)
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("laplacian_centrality", directed=True)
+    with pytest.raises(ValueError, match="does not support edge weights"):
+        graph.compute_networkit("laplacian_centrality", directed=False, weights=[1.0] * len(edges))
+
+
 def test_networkit_eigenvector_centrality_matches_networkx_after_normalization():
     _require_networkit()
     nx = pytest.importorskip("networkx")
@@ -806,6 +829,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("dijkstra", "float64"),
         ("topological_sort", "int64"),
         ("sfigality", "float64"),
+        ("laplacian_centrality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -854,6 +878,11 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, sfigality RETURN nodeId, sfigality"
     )
     assert sfigality._nodes is not None and "sfigality" in sfigality._nodes.columns
+    laplacian = graph.gfql(
+        "CALL graphistry.networkit.laplacian_centrality({directed: false}) "
+        "YIELD nodeId, laplacian_centrality RETURN nodeId, laplacian_centrality"
+    )
+    assert laplacian._nodes is not None and "laplacian_centrality" in laplacian._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
