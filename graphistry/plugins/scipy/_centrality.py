@@ -90,14 +90,14 @@ def run_iterative_centrality(
         alpha = 0.1 if params is None else params.get("alpha", 0.1)
         beta = 1.0 if params is None else params.get("beta", 1.0)
         normalized = True if params is None else params.get("normalized", True)
-        if alg == "katz_centrality" and (
-            not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or alpha < 0
-        ):
-            raise ValueError("SciPy Katz alpha must be finite and non-negative.")
-        if alg == "katz_centrality" and (
-            not isinstance(beta, (int, float)) or isinstance(beta, bool) or not np.isfinite(beta)
-        ):
-            raise ValueError("SciPy Katz beta must be finite and numeric.")
+        if alg == "katz_centrality":
+            if not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or alpha < 0:
+                raise ValueError("SciPy Katz alpha must be finite and non-negative.")
+            if not isinstance(beta, (int, float)) or isinstance(beta, bool) or not np.isfinite(beta):
+                raise ValueError("SciPy Katz beta must be finite and numeric.")
+            alpha_value, beta_value = float(alpha), float(beta)
+        else:
+            alpha_value, beta_value = 0.1, 1.0
         if not isinstance(normalized, bool):
             raise ValueError("SciPy Katz normalized must be a bool.")
         try:
@@ -122,7 +122,7 @@ def run_iterative_centrality(
                 if alg == "eigenvector_centrality":
                     candidate = np.asarray(matrix @ scores).reshape(-1) + scores
                 else:
-                    candidate = float(alpha) * np.asarray(matrix @ scores).reshape(-1) + float(beta)
+                    candidate = alpha_value * np.asarray(matrix @ scores).reshape(-1) + beta_value
                 if not np.isfinite(candidate).all():
                     raise ValueError(f"SciPy {alg} did not produce a finite score vector.")
                 if alg == "eigenvector_centrality":
@@ -149,6 +149,7 @@ def run_iterative_centrality(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy iterative centrality algorithm {alg!r}.")
 
 
 def run_pagerank(
@@ -212,7 +213,13 @@ def run_pagerank(
         raise ImportError("compute_scipy requires SciPy; install scipy or choose GraphBLAS, NetworKit, or igraph.") from exc
 
     original_nodes, original_edges = self._nodes, self._edges
-    matrix, data = _to_scipy_with_data(self, directed, weights, validate_nonnegative_finite=True)
+    matrix, data = _to_scipy_with_data(
+        self,
+        directed,
+        weights,
+        validate_nonnegative_finite=True,
+        weight_context="PageRank",
+    )
     output = resolve_output_column(out_col, output_columns[alg])
     guard_output_columns(data.graph, output, context=f"SciPy {alg}")
     personalization_values = None if personalization is None else np.asarray(personalization, dtype=np.float64)
@@ -289,3 +296,4 @@ def run_degree_centrality(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy degree centrality algorithm {alg!r}.")

@@ -20,7 +20,7 @@ def minimum_spanning_rows(
     selected_pairs: Iterable[Tuple[int, int]],
 ) -> List[int]:
     """Select the lightest original row per canonical pair in one pass."""
-    row_by_pair = {}
+    row_by_pair: Dict[Tuple[int, int], int] = {}
     for row, (source, target) in enumerate(pairs):
         key = (min(int(source), int(target)), max(int(source), int(target)))
         previous = row_by_pair.get(key)
@@ -102,6 +102,7 @@ def run_minimum_spanning_tree(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy minimum spanning tree algorithm {alg!r}.")
 
 
 def run_structure_algorithm(
@@ -247,6 +248,7 @@ def run_structure_algorithm(
         unique_edges = sorted(set(zip(rows, columns)))
         rows = [row for row, _column in unique_edges]
         columns = [column for _row, column in unique_edges]
+        pairs: List[Tuple[object, ...]] = []
         if alg == "maximum_bipartite_matching":
             biadjacency = csr_matrix(
                 (np.ones(len(rows), dtype=np.int8), (rows, columns)),
@@ -290,11 +292,11 @@ def run_structure_algorithm(
             ]
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError(f"SciPy {alg} requires bound edge endpoint columns.")
-        columns = [data.graph._source, data.graph._destination]
+        edge_columns = [data.graph._source, data.graph._destination]
         if alg == "min_weight_full_bipartite_matching":
             guard_output_columns(data.graph, ("weight",), context=f"SciPy {alg}")
-            columns.append("weight")
-        edge_frame = pd.DataFrame(pairs, columns=columns)
+            edge_columns.append("weight")
+        edge_frame = pd.DataFrame(pairs, columns=edge_columns)
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
         from graphistry.compute.engine_coercion import restore_engine
 
@@ -325,6 +327,7 @@ def run_structure_algorithm(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy structure algorithm {alg!r}.")
 
 
 def run_connected_components(
@@ -378,3 +381,4 @@ def run_connected_components(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy connected components algorithm {alg!r}.")

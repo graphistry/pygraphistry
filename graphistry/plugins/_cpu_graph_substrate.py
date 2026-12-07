@@ -78,7 +78,7 @@ def _zip_equal(
 ) -> Iterator[Tuple[_LeftT, _RightT]]:
     """Zip aligned outputs after checking equal lengths on Python 3.8+."""
     if len(left) != len(right):
-        raise ValueError(f"SciPy {context} returned mismatched result lengths.")
+        raise ValueError(f"{context} returned mismatched result lengths.")
     return zip(left, right)
 
 

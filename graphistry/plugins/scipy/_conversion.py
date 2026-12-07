@@ -14,7 +14,12 @@ from graphistry.plugins._cpu_graph_substrate import (
     validate_nonnegative_finite_weights,
 )
 
-WeightInput = Optional[Union[str, Sequence[float], np.ndarray, pd.Series]]
+if TYPE_CHECKING:
+    from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
+
+WeightInput = Optional[
+    Union[str, Sequence[float], np.ndarray, "SeriesT", "ArrowConvertibleSeries"]
+]
 
 if TYPE_CHECKING:
     from scipy.sparse import coo_matrix, csr_matrix
@@ -57,12 +62,13 @@ def _to_scipy_with_data(
     weights: WeightInput,
     *,
     validate_nonnegative_finite: bool = False,
+    weight_context: str = "algorithm",
 ) -> Tuple["csr_matrix", DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("SciPy directed must be a bool; pass True or False.")
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="SciPy")
     if validate_nonnegative_finite:
-        validate_nonnegative_finite_weights(data.weight_values, context="PageRank")
+        validate_nonnegative_finite_weights(data.weight_values, context=weight_context)
     pairs = data.pairs
     values = data.weight_values
     if not directed:

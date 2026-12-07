@@ -113,3 +113,4 @@ def run_traversal(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy traversal algorithm {alg!r}.")

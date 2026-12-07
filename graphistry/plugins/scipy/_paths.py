@@ -221,6 +221,7 @@ def run_path_graph_algorithm(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy path graph algorithm {alg!r}.")
 
 
 def run_shortest_path_algorithm(
@@ -305,3 +306,4 @@ def run_shortest_path_algorithm(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
+    raise ValueError(f"unsupported SciPy shortest path algorithm {alg!r}.")
