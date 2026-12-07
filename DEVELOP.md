@@ -185,17 +185,26 @@ the baseline update together.
 
 ### Mypy Ratchet
 
-The `python-lint-types` matrix runs `bin/ci/ci_mypy_guard.py` after the lockfile
-install. The guard invokes `python -m mypy` from the activated venv — not
-`bin/typecheck.sh`, which prefers `uvx` for local convenience — so the pinned
-`numpy`, `pandas` and `pandas-stubs` are visible. Running `uvx mypy` instead uses
-an isolated environment, leaves those imports untyped, and makes the gate pass
-vacuously (issue #2495).
+The `python-lint-types` matrix (Python 3.8–3.14) runs
+`bin/ci/ci_mypy_guard.py` after the lockfile install. The guard runs
+`./bin/typecheck.sh`, the same entrypoint a local check uses, which delegates to
+`bin/mypy.sh`. That runner prefers the activated project venv's mypy, so the
+pinned `numpy`, `pandas` and `pandas-stubs` are visible, and falls back to
+`uvx mypy` only in a bare shell with no project mypy. An isolated `uvx`
+environment leaves those imports untyped and makes the gate pass vacuously
+(issue #2495). Activate the project venv before running either script; do not add
+a separate `mypy` invocation to CI.
 
 Enforcement is a **per-file, per-Python-version ratchet** against
 `bin/ci/ci_mypy_baseline.json`: a file may not gain errors, and a file absent
 from the baseline must have none. The matrix pins a different mypy and stub set
-per Python version, so each version has its own entry.
+per Python version, so each version has its own entry. The gate is fail-closed: a
+mypy crash, non-JSON or truncated output, exit 1 with no parsed errors, an
+invalid baseline, a zero `files_checked`, or a run that sees materially fewer
+source files than the baseline all fail rather than read as an improvement. Scope
+comes from `mypy.ini`'s `exclude`, and a regression prints the actual
+`file:line: message` diagnostics plus the running and baseline mypy versions
+(the `test-py*.lock` files refresh weekly).
 
 ```bash
 python bin/ci/ci_mypy_guard.py                    # what CI runs

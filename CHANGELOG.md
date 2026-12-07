@@ -66,7 +66,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infrastructure
 
-- **CI type checking runs inside the project environment** (#2495): `python-lint-types` now runs `bin/ci/ci_mypy_guard.py`, which invokes the venv's mypy instead of `uvx mypy`. The isolated `uvx` environment could not see the locked NumPy/pandas/`pandas-stubs`, so the job reported `Success` while the same tree under the installed stubs reports hundreds of errors. The guard holds those errors to a per-file, per-Python-version ratchet in `bin/ci/ci_mypy_baseline.json` so the gate can only shrink; `./bin/typecheck.sh` remains the local `uvx` convenience wrapper.
+- **CI type checking runs inside the project environment** (#2495): `python-lint-types` now runs `bin/ci/ci_mypy_guard.py`, which reuses `./bin/typecheck.sh` / `bin/mypy.sh` and therefore the activated venv's mypy; `uvx` is only a bare-shell fallback. The isolated `uvx` environment could not see the locked NumPy/pandas/`pandas-stubs`, so the job reported `Success` while the same tree under the installed stubs reports hundreds of errors. The guard holds those errors to a per-file, per-Python-version ratchet in `bin/ci/ci_mypy_baseline.json` for all seven Python versions (3.8–3.14); scope is derived from `mypy.ini`, and crashes, non-JSON or truncated output, exit 1 with no parsed errors, invalid baseline values, and a collapsed file count fail closed. On regression it prints the `file:line: message` diagnostics and the running vs baseline mypy version.
 
 ### New Contributors
 

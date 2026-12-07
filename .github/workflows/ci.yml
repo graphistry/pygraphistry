@@ -838,10 +838,11 @@ jobs:
     - name: Type check (project environment ratchet)
       run: |
         source pygraphistry/bin/activate
-        # Do not use bin/typecheck.sh here: it prefers uvx, whose isolated
-        # environment cannot see the NumPy/pandas stubs installed from the
-        # lockfile. The guard runs the venv's mypy and ratchets the existing
-        # error set (#2495).
+        # The guard runs the same ./bin/typecheck.sh -> ./bin/mypy.sh path as a
+        # local check: both prefer the activated venv's mypy and use uvx only as
+        # a bare-shell fallback. A separate `mypy` invocation here would bypass
+        # the per-file ratchet and reintroduce the stubless isolated environment
+        # (#2495).
         python bin/ci/ci_mypy_guard.py
 
   python-pyright:
