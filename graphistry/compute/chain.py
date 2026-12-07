@@ -902,7 +902,7 @@ def _handle_boundary_calls(
                 # threw them away, so merely naming the middle silently attached every alias's
                 # properties. The excluded params above cannot be present here.
                 rows_call = suffix[0]
-                if not isinstance(rows_call, ASTCall):
+                if not isinstance(rows_call, ASTCall):  # pragma: no cover - the rewrite gate requires rows()
                     raise TypeError(f'rows rewrite expects an ASTCall suffix, got {type(rows_call)}')
                 prev_params = rows_call.params
                 attach_prop_columns = prev_params.get("attach_prop_columns")
@@ -1480,11 +1480,11 @@ def _chain_impl(
                 )
 
                 if use_fast_backward:
-                    if not isinstance(op, ASTEdge):
+                    if not isinstance(op, ASTEdge):  # pragma: no cover - use_fast_backward checks it
                         raise TypeError(f'fast backward pass expects an ASTEdge, got {type(op)}')
                     edges_df = g_step._edges
                     node_id, src_col, dst_col = g._node, g._source, g._destination
-                    if node_id is None or src_col is None or dst_col is None:
+                    if node_id is None or src_col is None or dst_col is None:  # pragma: no cover - checked above
                         raise RuntimeError('fast backward pass requires node, source and destination bindings')
                     is_undirected = op.direction == 'undirected'
                     prev_ids = prev_wavefront_nodes[node_id] if prev_wavefront_nodes is not None else None

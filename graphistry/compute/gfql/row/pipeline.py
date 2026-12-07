@@ -5056,7 +5056,7 @@ class RowPipelineMixin:
         handoff = read_handoff(self)
         binding_ops = serialize_binding_ops(ops)
         if handoff is not None and handoff.serves(binding_ops, engine) and not alias_prefilters:
-            if handoff.state is None:
+            if handoff.state is None:  # pragma: no cover - serves() requires a state
                 raise RuntimeError('a serving index handoff must carry its state')
             return handoff.state.state, handoff.state.alias_frames
         previously_declined = handoff is not None and handoff.declined(binding_ops)
@@ -5214,7 +5214,7 @@ class RowPipelineMixin:
                     ident_col,
                     null_missing_property_slot=False,
                 )
-                if unshadowed is None:
+                if unshadowed is None:  # pragma: no cover - a frame in returns a frame
                     raise RuntimeError('unshadowing an alias column must keep the frame')
                 edges_df_step = unshadowed
                 rename_map = {
@@ -5571,7 +5571,7 @@ class RowPipelineMixin:
             lookup_source = self._gfql_unshadow_alias_marker_column(
                 lookup_source, alias, base_nodes, node_id
             )
-            if lookup_source is None:
+            if lookup_source is None:  # pragma: no cover - a frame in returns a frame
                 raise RuntimeError('unshadowing an alias column must keep the frame')
             if alias == node_aliases[0] and row_token_column in bindings.columns:
                 # State rows retain carries per occurrence; later lookups attach entity fields only.
@@ -5849,7 +5849,7 @@ class RowPipelineMixin:
                 lookup_source = self._gfql_unshadow_alias_marker_column(
                     matched_nodes, alias, base_nodes, str(node_id)
                 )
-                if lookup_source is None:
+                if lookup_source is None:  # pragma: no cover - a frame in returns a frame
                     raise RuntimeError('unshadowing an alias column must keep the frame')
                 frame = self._gfql_node_alias_lookup_frame(lookup_source, str(node_id), alias)
             else:

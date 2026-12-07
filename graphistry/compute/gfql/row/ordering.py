@@ -522,7 +522,7 @@ def build_temporal_sort_columns(
             raise ValueError("date order_by duration support currently requires whole-day offsets")
         day_time_shift = nanosecond_shift // day_nanos
     else:
-        if (
+        if (  # pragma: no cover - every non-date mode parses time fields
             hour is None
             or minute is None
             or second is None

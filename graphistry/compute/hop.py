@@ -693,7 +693,7 @@ def hop(self: Plottable,
 
         current_hop += 1
 
-        if len(wave_front.columns) != 1:
+        if len(wave_front.columns) != 1:  # pragma: no cover - built from node ids only
             raise RuntimeError('hop wave front must hold only the node id column')
         wave_front_base = traversal_seeds[[node_col]] if first_iter else wave_front
         if allowed_source_series is None:
@@ -1025,7 +1025,7 @@ def hop(self: Plottable,
 
     # UNCONDITIONAL, matching polars: gating on `self._nodes` left edges-only graphs inconsistent.
     rich_nodes = self._nodes if self._nodes is not None else g2._nodes
-    if rich_nodes is None:
+    if rich_nodes is None:  # pragma: no cover - materialize_nodes always sets nodes
         raise RuntimeError('materialize_nodes must provide a node frame')
     if target_wave_front is not None:
         rich_nodes = concat([rich_nodes, target_wave_front], ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
@@ -1215,7 +1215,7 @@ def hop(self: Plottable,
         and node_hop_col is not None
     ):
         def _ensure_node_hop_col() -> None:
-            if node_hop_col is None or g_out._nodes is None:
+            if node_hop_col is None or g_out._nodes is None:  # pragma: no cover - the caller checks both
                 raise RuntimeError('node hop labels require a hop column and a node frame')
             g_out._nodes = _nodes_with_hop_label_column(g_out._nodes, node_hop_col)
 
