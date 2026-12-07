@@ -9758,6 +9758,14 @@ def test_compile_cypher_call_accepts_networkit_selective_community_algorithms(al
     assert compiled.procedure_call.call_params["alg"] == algorithm
 
 
+def test_compile_cypher_call_accepts_networkit_stable_partition_nodes():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.stable_partition_nodes({directed: false, params: {partition: [0, 0, 1]}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "stable_partition_nodes"
+
+
 def test_compile_cypher_call_accepts_networkit_articulation_points():
     compiled = _compile_query(
         "CALL graphistry.networkit.articulation_points({directed: false})"

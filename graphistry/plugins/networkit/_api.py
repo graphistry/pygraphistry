@@ -322,6 +322,19 @@ def compute_networkit(
             raise ValueError("NetworKit local_partition_coverage partition labels must be non-negative integers.")
         if weights is not None:
             raise ValueError("NetworKit local_partition_coverage is unweighted; pass weights=None.")
+    if alg == "stable_partition_nodes":
+        labels = (params or {}).get("partition")
+        if not isinstance(labels, (list, tuple)) or any(
+            not isinstance(value, (int, np.integer))
+            or isinstance(value, (bool, np.bool_))
+            or value < 0
+            for value in labels
+        ):
+            raise ValueError("NetworKit stable_partition_nodes requires params.partition as non-negative integer labels in dense node order.")
+        if directed:
+            raise ValueError("NetworKit stable_partition_nodes requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit stable_partition_nodes is unweighted; pass weights=None.")
     if alg == "permanence_centrality":
         options = params or {}
         partition_values = options.get("partition")
@@ -636,7 +649,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "stable_partition_nodes", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -954,6 +967,18 @@ def compute_networkit(
         partition = nk.structures.Partition([int(label) for label in labels])
         algorithm = nk.centrality.PermanenceCentrality(graph, partition)
         values = [algorithm.getPermanence(node) for node in range(graph.numberOfNodes())]
+    elif alg == "stable_partition_nodes":
+        labels = (params or {})["partition"]
+        if not isinstance(labels, (list, tuple)) or len(labels) != graph.numberOfNodes():
+            raise ValueError("NetworKit stable_partition_nodes partition must have one label per dense graph node.")
+        int_labels: list[int] = []
+        for label in labels:
+            if not isinstance(label, (int, np.integer)) or isinstance(label, (bool, np.bool_)):
+                raise ValueError("NetworKit stable_partition_nodes partition labels must be integers.")
+            int_labels.append(int(label))
+        partition = nk.structures.Partition(int_labels)
+        evaluation = nk.community.StablePartitionNodes(graph, partition)
+        values = [int(evaluation.isStable(node)) for node in range(graph.numberOfNodes())]
     elif alg == "approx_group_betweenness":
         options = params or {}
         group_size = _option_int(options, "groupSize", 1)

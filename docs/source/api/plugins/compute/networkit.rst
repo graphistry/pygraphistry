@@ -136,6 +136,9 @@ BFS ignores edge weights and requires a source.
    * - ``two_phase_l``
      - ``directed=False``, ``params={"seed": public_node_id}``
      - Return node membership for one unweighted two-phase L community.
+   * - ``stable_partition_nodes``
+     - ``directed=False``, ``params={"partition": labels_in_dense_node_order}``
+     - Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

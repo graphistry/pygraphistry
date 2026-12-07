@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.
 - NetworKit plugin: add seeded `approximate_pagerank` scores using public Graphistry node IDs.
 - NetworKit plugin: add seeded node-membership procedures for CliqueDetect, GCE, LFMLocal, LocalT, LocalTightnessExpansion, PageRankNibble, TCE, and TwoPhaseL.
+- NetworKit plugin: add `stable_partition_nodes` for supplied partition labels.
 
 ### Deprecated
 

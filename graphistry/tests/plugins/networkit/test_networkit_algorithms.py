@@ -2306,6 +2306,34 @@ def test_networkit_selective_community_rejects_invalid_options(algorithm, option
         )
 
 
+def test_networkit_stable_partition_nodes_matches_upstream():
+    _require_networkit()
+    import graphistry
+    import networkit as nk
+
+    nodes = pd.DataFrame({"id": ["x0", "x1", "x2", "x3"]})
+    edges = pd.DataFrame({"src": ["x0", "x1", "x2"], "dst": ["x1", "x2", "x3"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    native = nk.Graph(4, weighted=False, directed=False)
+    native.addEdges([(0, 1), (1, 2), (2, 3)])
+    partition = nk.structures.Partition([0, 0, 0, 1])
+    expected = [int(nk.community.StablePartitionNodes(native, partition).isStable(node)) for node in range(4)]
+
+    actual = graph.compute_networkit(
+        "stable_partition_nodes", directed=False, params={"partition": [0, 0, 0, 1]}
+    )._nodes.sort_values("id")["stable_partition_nodes"].tolist()
+    assert actual == expected
+
+
+@pytest.mark.parametrize("partition", [[0], [0, -1, 0, 0], [True, 0, 0, 0]])
+def test_networkit_stable_partition_nodes_rejects_invalid_partition(partition):
+    _require_networkit()
+    with pytest.raises(ValueError, match="stable_partition_nodes"):
+        _graph().compute_networkit(
+            "stable_partition_nodes", directed=False, params={"partition": partition}
+        )
+
+
 @pytest.mark.parametrize("k", [0, 4, True])
 def test_networkit_group_harmonic_closeness_rejects_invalid_k(k):
     _require_networkit()
