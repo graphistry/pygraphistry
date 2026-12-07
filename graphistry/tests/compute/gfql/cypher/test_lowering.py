@@ -9729,6 +9729,15 @@ def test_compile_cypher_call_accepts_networkit_articulation_points():
     assert compiled.procedure_call.call_params["alg"] == "articulation_points"
 
 
+def test_compile_cypher_call_accepts_networkit_louvain_map_equation():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.louvain_map_equation({directed: false, params: {parallelizationStrategy: 'none'}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "louvain_map_equation"
+
+
 @pytest.mark.parametrize(
     ("procedure", "algorithm"),
     [

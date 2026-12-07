@@ -97,6 +97,9 @@ BFS ignores edge weights and requires a source.
    * - ``articulation_points``
      - ``directed=False``
      - Return an int64 node indicator for articulation points, derived from biconnected components.
+   * - ``louvain_map_equation``
+     - ``directed=False``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
+     - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

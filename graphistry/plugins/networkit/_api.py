@@ -241,6 +241,17 @@ def compute_networkit(
             raise ValueError("NetworKit articulation_points requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit articulation_points is unweighted; pass weights=None.")
+    if alg == "louvain_map_equation":
+        options = params or {}
+        if not isinstance(options.get("hierarchical", False), bool):
+            raise ValueError("NetworKit louvain_map_equation hierarchical must be a bool.")
+        if _option_int(options, "maxIterations", 32) <= 0:
+            raise ValueError("NetworKit louvain_map_equation maxIterations must be positive.")
+        strategy = options.get("parallelizationStrategy", "relaxmap")
+        if not isinstance(strategy, str) or strategy not in {"relaxmap", "synchronous", "none"}:
+            raise ValueError(
+                "NetworKit louvain_map_equation parallelizationStrategy must be 'relaxmap', 'synchronous', or 'none'."
+            )
     if alg == "approx_betweenness":
         options = params or {}
         epsilon = options.get("epsilon", 0.01)
@@ -756,6 +767,19 @@ def compute_networkit(
             for node in component:
                 membership_counts[int(node)] += 1
         values = (membership_counts > 1).astype(np.int64)
+    elif alg == "louvain_map_equation":
+        options = params or {}
+        strategy = options.get("parallelizationStrategy", "relaxmap")
+        if not isinstance(strategy, str):
+            raise ValueError(
+                "NetworKit louvain_map_equation parallelizationStrategy must be a string."
+            )
+        values = nk.community.LouvainMapEquation(
+            graph,
+            hierarchical=_option_bool(options, "hierarchical", False),
+            maxIterations=_option_int(options, "maxIterations", 32),
+            parallelizationStrategy=strategy,
+        ).run().getPartition().getVector()
     elif alg == "katz_centrality":
         katz_options = params or {}
         values = nk.centrality.KatzCentrality(
