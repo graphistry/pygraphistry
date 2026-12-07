@@ -49,6 +49,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "group_closeness": NetworkitAlgorithm("node", "int64", None),
     "group_closeness_grow_shrink": NetworkitAlgorithm("node", "int64", None),
     "group_closeness_local_swaps": NetworkitAlgorithm("node", "int64", None),
+    "group_closeness_local_search": NetworkitAlgorithm("node", "int64", None),
     "top_closeness": NetworkitAlgorithm("node", "int64", None),
     "top_harmonic_closeness": NetworkitAlgorithm("node", "int64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
