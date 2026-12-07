@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -159,6 +159,7 @@ def compute_networkit(
             "eigenvector_centrality": {"tol"},
             "katz_centrality": {"alpha", "beta", "tol"},
             "parallel_leiden": {"randomize", "iterations", "gamma", "weights"},
+            "label_propagation": {"maxIterations", "updateThreshold"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -244,6 +245,18 @@ def compute_networkit(
             raise ValueError("NetworKit parallel_leiden iterations must be a positive integer.")
         if not isinstance(gamma, (int, float)) or isinstance(gamma, bool) or not np.isfinite(gamma) or gamma < 0:
             raise ValueError("NetworKit parallel_leiden gamma must be finite and non-negative.")
+    if alg == "label_propagation":
+        options = params or {}
+        max_iterations = options.get("maxIterations")
+        update_threshold = options.get("updateThreshold")
+        if max_iterations is not None and (
+            not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or max_iterations <= 0
+        ):
+            raise ValueError("NetworKit label_propagation maxIterations must be a positive integer or None.")
+        if update_threshold is not None and (
+            not isinstance(update_threshold, int) or isinstance(update_threshold, bool) or update_threshold < 0
+        ):
+            raise ValueError("NetworKit label_propagation updateThreshold must be a non-negative integer or None.")
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -268,9 +281,11 @@ def compute_networkit(
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
     if alg == "parallel_leiden" and directed:
         raise ValueError("NetworKit parallel_leiden requires directed=False; pass an undirected graph.")
+    if alg == "label_propagation" and directed:
+        raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "core_number" and directed:
         raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
@@ -283,7 +298,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -308,7 +323,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -338,6 +353,13 @@ def compute_networkit(
             randomize=cast(bool, options.get("randomize", False)),
             iterations=cast(int, options.get("iterations", 3)),
             gamma=cast(float, options.get("gamma", 1.0)),
+        ).run().getPartition().getVector()
+    elif alg == "label_propagation":
+        options = params or {}
+        values = nk.community.PLP(
+            graph,
+            updateThreshold=cast(Optional[int], options.get("updateThreshold")),
+            maxIterations=cast(Optional[int], options.get("maxIterations")),
         ).run().getPartition().getVector()
     elif alg == "connected_components":
         values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()

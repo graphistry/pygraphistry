@@ -79,6 +79,12 @@ def _fake_networkit():
             self.kwargs = kwargs
             instances.append(self)
 
+    class LabelPropagation(PLM):
+        def __init__(self, graph, **kwargs):
+            super().__init__(graph)
+            self.kwargs = kwargs
+            instances.append(self)
+
     class LocalClusteringCoefficient(Scores):
         def scores(self):
             return [1.0] * self.graph.n
@@ -91,7 +97,7 @@ def _fake_networkit():
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
         ),
-        community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden),
+        community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
     )
 
@@ -527,6 +533,24 @@ def test_networkit_parallel_leiden_labels_form_a_partition():
     assert labels.dtype == "int64"
 
 
+def test_networkit_label_propagation_partition_and_parameter_validation(monkeypatch):
+    from graphistry.plugins import networkit as plugin
+
+    fake = _fake_networkit()
+    monkeypatch.setattr(plugin, "_networkit", lambda: fake)
+    graph = _graph()
+    result = graph.compute_networkit(
+        "label_propagation", params={"maxIterations": 10, "updateThreshold": 0}
+    )
+    assert result._nodes is not None
+    assert result._nodes["label_propagation"].dtype == "int64"
+    assert fake._test_instances[-1].kwargs == {"maxIterations": 10, "updateThreshold": 0}
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("label_propagation", directed=True)
+    with pytest.raises(ValueError, match="maxIterations must be a positive integer"):
+        graph.compute_networkit("label_propagation", params={"maxIterations": 0})
+
+
 def test_networkit_core_number_and_closeness_match_igraph_on_path():
     _require_networkit()
     pytest.importorskip("igraph")
@@ -652,6 +676,7 @@ def test_networkit_katz_centrality_matches_networkx():
         ("eigenvector_centrality", "float64"),
         ("katz_centrality", "float64"),
         ("parallel_leiden", "int64"),
+        ("label_propagation", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):

@@ -29,6 +29,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "eigenvector_centrality": NetworkitAlgorithm("node", "float64", None),
     "katz_centrality": NetworkitAlgorithm("node", "float64", None),
     "parallel_leiden": NetworkitAlgorithm("node", "int64", "strength"),
+    "label_propagation": NetworkitAlgorithm("node", "int64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {
