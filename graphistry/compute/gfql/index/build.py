@@ -313,7 +313,16 @@ def build_property_index(
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp, exclude_nan=True)
         keys = float_property_keys(valid_nodes, column, engine)
     elif is_string_property(nodes, column, engine):
-        valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
+        key_source = nodes
+        if engine == Engine.PANDAS:
+            import pandas as pd
+            from .property_keys import is_arrow_string_view_dtype
+            if is_arrow_string_view_dtype(nodes[column].dtype):
+                # PyArrow lacks `take`/`filter` kernels for string_view; materialize only this key column.
+                key_source = nodes.copy()
+                values = nodes[column].array.__arrow_array__().to_pylist()
+                key_source[column] = pd.Series(values, index=nodes.index, dtype=object)
+        valid_nodes, original_rows = _non_null_id_rows(key_source, (column,), engine, xp)
         keys, dictionary = string_property_keys(valid_nodes, column, engine)
     elif is_bool_property(nodes, column, engine):
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)

@@ -116,6 +116,12 @@ def graph(engine, dtype="object"):
     if dtype in ("arrow-string", "arrow-large-string"):
         arrow = pytest.importorskip("pyarrow")
         dtype = pd.ArrowDtype(arrow.string() if dtype == "arrow-string" else arrow.large_string())
+    elif dtype == "arrow-string-view":
+        arrow = pytest.importorskip("pyarrow")
+        try:
+            dtype = pd.ArrowDtype(arrow.string_view())
+        except AttributeError:
+            pytest.skip("PyArrow does not expose string_view")
     elif dtype == "string[pyarrow]":
         pytest.importorskip("pyarrow")
     values = [f"user{i}@example.test" for i in range(400)]
@@ -161,13 +167,68 @@ def test_string_business_key_query_parity_and_engagement(engine, dtype, query, e
         assert report["used_index"]
 
 
-@pytest.mark.parametrize("dtype", ["object", "string"])
+@pytest.mark.parametrize("dtype", ["object", "string", "arrow-string", "arrow-large-string"])
 def test_cudf_string_property_dtype_classifier(dtype):
     from graphistry.compute.gfql.index.property_keys import is_string_property
 
-    # cuDF 26.10 returns pandas.StringDtype for its native string columns.
+    if dtype.startswith("arrow-"):
+        pa = pytest.importorskip("pyarrow")
+        dtype = pd.ArrowDtype(pa.string() if dtype == "arrow-string" else pa.large_string())
     frame = pd.DataFrame({"email": pd.Series(["alice@example.test"], dtype=dtype)})
     assert is_string_property(frame, "email", Engine.CUDF)
+
+
+def test_pandas_arrow_string_view_property_index_is_used():
+    from graphistry.compute.gfql.index import with_index_policy
+
+    base = graph("pandas", dtype="arrow-string-view")
+    indexed = base.create_index("node_prop", column="email", engine="pandas")
+    with index_trace() as steps:
+        result = with_index_policy(indexed, "force").filter_nodes_by_dict(
+            {"email": "alice@example.test"}, engine="pandas",
+        )
+    assert [row["id"] for row in frame_records(result._nodes)] == [7, 9]
+    assert any(step.get("op") == "property_lookup" and step.get("path") == "index" for step in steps)
+
+
+def test_cudf_arrow_string_view_conversion_is_version_scoped():
+    pytest.importorskip("cudf")
+    arrow = pytest.importorskip("pyarrow")
+    try:
+        dtype = pd.ArrowDtype(arrow.string_view())
+    except AttributeError:
+        pytest.skip("PyArrow does not expose string_view")
+    nodes = pd.DataFrame({"id": [0, 1, 2], "email": pd.Series(["a", "b", "a"], dtype=dtype)})
+    from graphistry.compute.gfql.cudf_compat import cudf_version
+    version = cudf_version()
+    supports_string_view = (25, 10) <= version < (26, 10)
+    try:
+        frame = df_to_engine(nodes, Engine.CUDF)
+    except (NotImplementedError, TypeError) as error:
+        assert "string_view" in str(error)
+        assert not supports_string_view
+        return
+    assert supports_string_view
+    from graphistry.compute.gfql.index import with_index_policy
+    indexed = graphistry.nodes(frame, "id").create_index("node_prop", column="email", engine="cudf")
+    with index_trace() as steps:
+        result = with_index_policy(indexed, "force").filter_nodes_by_dict({"email": "a"}, engine="cudf")
+    assert [row["id"] for row in frame_records(result._nodes)] == [0, 2]
+    assert any(step.get("path") == "index" for step in steps)
+
+
+@pytest.mark.parametrize("dtype", ["arrow-string", "arrow-large-string"])
+def test_cudf_arrow_string_dtype_property_index_is_used(dtype):
+    pytest.importorskip("cudf")
+    base = graph("cudf", dtype=dtype)
+    indexed = base.create_index("node_prop", column="email", engine="cudf")
+    with index_trace() as steps:
+        result = indexed.filter_nodes_by_dict({"email": "alice@example.test"}, engine="cudf")
+    assert [row["id"] for row in frame_records(result._nodes)] == [7, 9]
+    assert any(
+        step.get("op") == "property_lookup" and step.get("engine") == "cudf" and step.get("path") == "index"
+        for step in steps
+    )
 
 
 def test_cudf_string_dtype_property_index_is_used():

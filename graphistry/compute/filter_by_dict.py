@@ -71,7 +71,7 @@ def _is_temporal_dtype(dtype: DType) -> bool:
             pd.api.types.is_datetime64_any_dtype(dtype)
             or pd.api.types.is_timedelta64_dtype(dtype)
         )
-    except (TypeError, ValueError):
+    except (NotImplementedError, TypeError, ValueError):
         return False
 
 
