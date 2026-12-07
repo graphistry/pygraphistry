@@ -60,6 +60,7 @@ def test_compute_networkx_node_algorithm_surface():
 
 
 def test_compute_networkx_hits_outputs_hubs_and_authorities():
+    pytest.importorskip("scipy")
     # NOT a pure cycle: a directed cycle's adjacency is a permutation matrix
     # (all singular values equal), so networkx HITS (via scipy ``svds(k=1)``)
     # returns an ARBITRARY vector from the degenerate singular space -- whose
