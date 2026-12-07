@@ -103,6 +103,9 @@ BFS ignores edge weights and requires a source.
    * - ``spectral_coloring``
      - ``directed=False``
      - Return int64 node color IDs from NetworKit's spectral coloring; self-loops are rejected.
+   * - ``approx_spanning_edge_centrality``
+     - ``directed=False``, ``params={"eps": value}``
+     - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

@@ -9720,6 +9720,16 @@ def test_compile_cypher_call_accepts_networkit_spanning_edge_centrality():
     assert compiled.procedure_call.call_params["alg"] == "spanning_edge_centrality"
 
 
+def test_compile_cypher_call_accepts_networkit_approx_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approx_spanning_edge_centrality({directed: false, params: {eps: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "approx_spanning_edge_centrality"
+
+
 def test_compile_cypher_call_accepts_networkit_articulation_points():
     compiled = _compile_query(
         "CALL graphistry.networkit.articulation_points({directed: false})"
