@@ -259,7 +259,12 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
     """
     if series is None or "cudf" not in type(series).__module__:
         return False
-    import cudf
+    try:
+        import cudf
+    except ModuleNotFoundError as exc:
+        if exc.name != "cudf":
+            raise
+        return False
 
     return isinstance(series, cudf.Series)
 
