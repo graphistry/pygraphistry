@@ -86,7 +86,7 @@ BFS ignores edge weights and requires a source.
      - Return leading-eigenvector scores normalized to unit length.
    * - ``katz_centrality``
      - ``params={"alpha": 0, "beta": 0.1, "tol": 1e-8}``
-     - Return L2-normalized Katz scores. NetworKit chooses alpha from maximum degree when alpha is zero.
+     - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``.
    * - ``bfs``
      - ``params={"source": node_id}``
      - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.

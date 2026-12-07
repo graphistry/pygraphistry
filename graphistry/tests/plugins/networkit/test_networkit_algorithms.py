@@ -642,7 +642,7 @@ def test_networkit_eigenvector_centrality_matches_networkx_after_normalization()
     np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
 
 
-def test_networkit_katz_centrality_matches_networkx():
+def test_networkit_katz_centrality_matches_11_3_reference_equation():
     _require_networkit()
     nx = pytest.importorskip("networkx")
     graphistry = __import__("graphistry")
@@ -652,10 +652,16 @@ def test_networkit_katz_centrality_matches_networkx():
     actual = graph.compute_networkit(
         "katz_centrality", directed=False, params=options
     )._nodes.set_index("id")["katz_centrality"].sort_index()
-    expected_map = nx.katz_centrality(
-        nx.Graph(edges.itertuples(index=False, name=None)), **options, max_iter=1000
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    node_ids = sorted(reference.nodes())
+    adjacency = nx.to_numpy_array(reference, nodelist=node_ids, dtype=np.float64, weight=None)
+    identity = np.eye(len(node_ids), dtype=np.float64)
+    ones = np.ones(len(node_ids), dtype=np.float64)
+    expected = np.linalg.solve(
+        identity - options["alpha"] * adjacency,
+        options["beta"] * ones + options["alpha"] * adjacency @ ones,
     )
-    expected = np.asarray([expected_map[node] for node in sorted(expected_map)], dtype=np.float64)
+    expected /= np.linalg.norm(expected)
     np.testing.assert_allclose(actual.to_numpy(), expected, rtol=1e-6, atol=1e-8)
     np.testing.assert_allclose(np.linalg.norm(actual.to_numpy()), 1.0, rtol=1e-7, atol=1e-9)
 
