@@ -374,6 +374,9 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
         ("triangles", "int64"),
         ("connected_components", "int64"),
         ("degree_centrality", "float64"),
+        ("core_number", "int64"),
+        ("closeness", "float64"),
+        ("harmonic_closeness", "float64"),
     ],
 )
 @pytest.mark.parametrize("shape", ["empty", "no-edges", "single-node"])
@@ -483,6 +486,33 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
     assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
 
 
+def test_networkit_core_number_and_closeness_match_igraph_on_path():
+    _require_networkit()
+    pytest.importorskip("igraph")
+    graph = __import__("graphistry").edges(
+        pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "d"]}),
+        "src",
+        "dst",
+    ).materialize_nodes()
+    core = graph.compute_networkit("core_number")._nodes.set_index("id")["core_number"]
+    assert core.to_dict() == {"a": 1, "b": 1, "c": 1, "d": 1}
+    actual = graph.compute_networkit(
+        "closeness", directed=False, params={"variant": "standard", "normalized": True}
+    )._nodes.set_index("id")["closeness"].sort_index()
+    expected = graph.compute_igraph("closeness", directed=False)._nodes.set_index("id")["closeness"].sort_index()
+    pd.testing.assert_series_equal(actual, expected, check_names=False, check_dtype=False, rtol=1e-6, atol=1e-8)
+
+
+def test_networkit_harmonic_closeness_includes_disconnected_nodes():
+    _require_networkit()
+    graph = __import__("graphistry").edges(
+        pd.DataFrame({"src": ["a"], "dst": ["b"]}), "src", "dst"
+    ).materialize_nodes()
+    graph = graph.nodes(pd.DataFrame({"id": ["a", "b", "isolated"]}), "id")
+    scores = graph.compute_networkit("harmonic_closeness")._nodes.set_index("id")["harmonic_closeness"]
+    assert scores.to_dict() == {"a": 1.0, "b": 1.0, "isolated": 0.0}
+
+
 @pytest.mark.parametrize(
     ("algorithm", "expected_type"),
     [
@@ -491,6 +521,9 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
         ("louvain", "int64"),
         ("triangles", "int64"),
         ("degree_centrality", "float64"),
+        ("core_number", "int64"),
+        ("closeness", "float64"),
+        ("harmonic_closeness", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):

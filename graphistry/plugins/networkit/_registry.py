@@ -20,6 +20,9 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "triangles": NetworkitAlgorithm("node", "int64", None),
     "connected_components": NetworkitAlgorithm("node", "int64", None),
     "degree_centrality": NetworkitAlgorithm("node", "float64", None),
+    "core_number": NetworkitAlgorithm("node", "int64", None),
+    "closeness": NetworkitAlgorithm("node", "float64", None),
+    "harmonic_closeness": NetworkitAlgorithm("node", "float64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

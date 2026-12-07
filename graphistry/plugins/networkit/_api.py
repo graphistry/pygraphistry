@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from graphistry._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.Plottable import Plottable
@@ -129,7 +129,7 @@ def compute_networkit(
     max_iter: Optional[int] = None,
     k: Optional[int] = None,
     normalized: bool = False,
-    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, _ArrowConvertibleSeries]]] = None,
+    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]]] = None,
 ) -> Plottable:
     """Compute NetworKit algorithms.
 
@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -150,6 +150,9 @@ def compute_networkit(
             "triangles": set(),
             "connected_components": set(),
             "degree_centrality": {"normalized", "outDeg"},
+            "core_number": set(),
+            "closeness": {"normalized", "variant"},
+            "harmonic_closeness": {"normalized"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -190,6 +193,13 @@ def compute_networkit(
             if not isinstance(param_normalized, bool) or not isinstance(out_degree, bool):
                 raise ValueError("NetworKit degree centrality normalized and outDeg options must be bool values.")
             normalized = param_normalized
+        if alg in {"closeness", "harmonic_closeness"}:
+            param_normalized = params.get("normalized", normalized)
+            if not isinstance(param_normalized, bool):
+                raise ValueError(f"NetworKit {alg} normalized must be a bool; pass True or False.")
+            normalized = param_normalized
+            if alg == "closeness" and params.get("variant", "generalized") not in {"generalized", "standard"}:
+                raise ValueError("NetworKit closeness variant must be 'generalized' or 'standard'.")
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -214,14 +224,16 @@ def compute_networkit(
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
+    if alg == "core_number" and directed:
+        raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -234,7 +246,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -246,7 +258,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -278,6 +290,18 @@ def compute_networkit(
             normalized=normalized,
             outDeg=bool(out_degree),
         ).run().scores()
+    elif alg == "core_number":
+        values = [int(value) for value in nk.centrality.CoreDecomposition(graph).run().scores()]
+    elif alg == "closeness":
+        variant_name = "generalized" if params is None else params.get("variant", "generalized")
+        variant = (
+            nk.centrality.ClosenessVariant.GENERALIZED
+            if variant_name == "generalized"
+            else nk.centrality.ClosenessVariant.STANDARD
+        )
+        values = nk.centrality.Closeness(graph, normalized=normalized, variant=variant).run().scores()
+    elif alg == "harmonic_closeness":
+        values = nk.centrality.HarmonicCloseness(graph, normalized=normalized).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [

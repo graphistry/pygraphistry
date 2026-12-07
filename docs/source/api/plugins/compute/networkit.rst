@@ -4,7 +4,8 @@ NetworKit graph algorithms
 ==========================
 
 NetworKit provides CPU PageRank, betweenness, Louvain communities, per-node
-triangle counts, connected components, and degree centrality. Weighted
+triangle counts, connected components, degree centrality, core numbers, and
+closeness scores. Weighted
 betweenness treats parallel edges as separate paths; PageRank and Louvain
 combine parallel weights. ``to_networkit()`` maps bound node IDs to dense row
 IDs for conversion.
@@ -28,9 +29,11 @@ Algorithms and parameters
 ``compute_networkit`` adds algorithm results to the bound node table.
 
 ``directed`` defaults to ``True`` for PageRank, betweenness, and degree
-centrality. Louvain, connected components, and triangle counts default to
+centrality and closeness scores. Louvain, connected components, core numbers,
+and triangle counts default to
 ``False`` because NetworKit requires undirected input for these algorithms.
-Connected components and degree centrality reject edge weights.
+Connected components, degree centrality, core numbers, and closeness algorithms
+reject edge weights.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -57,6 +60,15 @@ Connected components and degree centrality reject edge weights.
    * - ``degree_centrality``
      - ``normalized=False``, ``outDeg=True``
      - Return node out-degree centrality for directed graphs or degree centrality for undirected graphs. Set ``outDeg=False`` to use in-degree centrality.
+   * - ``core_number``
+     - ``directed=False``
+     - Return each node's unnormalized k-core number on a simple undirected graph.
+   * - ``closeness``
+     - ``normalized=False``, ``variant='generalized'``
+     - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
+   * - ``harmonic_closeness``
+     - ``normalized=False``
+     - Return harmonic node closeness, which remains defined for disconnected graphs.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -76,8 +88,9 @@ Output and graph semantics
 --------------------------
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
-PageRank, betweenness, and degree centrality columns use float64 values.
-Louvain labels, component labels, and triangle counts use int64 values.
+PageRank, betweenness, degree centrality, closeness, and harmonic closeness
+columns use float64 values. Louvain labels, component labels, core numbers, and
+triangle counts use int64 values.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
 
@@ -92,7 +105,10 @@ weights raise ``ValueError``.
 
 Degree centrality uses distinct neighbors: duplicate edge rows count once, and
 self-loops are ignored. Connected components likewise ignores duplicate edges
-and self-loops.
+and self-loops. Core numbers use a simple projection that removes self-loops
+and duplicate edges. Closeness defaults to NetworKit's generalized definition;
+choose ``params={"variant": "standard"}`` for connected graphs when matching
+standard closeness semantics.
 
 Python
 ------
