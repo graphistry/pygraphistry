@@ -57,6 +57,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness**: expose greedy group-closeness node membership with bounded-horizon options, Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied dense node group on undirected unweighted input.
+- **NetworKit group local swaps**: expose bounded local-swap refinement for caller-supplied dense node groups on undirected unweighted input.
 
 - **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
 
