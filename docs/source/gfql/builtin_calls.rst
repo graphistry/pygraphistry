@@ -784,6 +784,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, independent_set RETURN nodeId, independent_set
    CALL graphistry.networkit.k_path_centrality({directed: false, params: {alpha: 0.2, k: 4}})
    YIELD nodeId, k_path_centrality RETURN nodeId, k_path_centrality
+   CALL graphistry.networkit.spectral_partitioner({directed: false, params: {count: 2}})
+   YIELD nodeId, spectral_partitioner RETURN nodeId, spectral_partitioner
 
 get_degrees
 ~~~~~~~~~~~

@@ -79,6 +79,18 @@ def _fake_networkit():
             self.kwargs = kwargs
             instances.append(self)
 
+    class SpectralPartitioner:
+        def __init__(self, graph, count, balances=True):
+            self.graph = graph
+            self.count = count
+            self.balances = balances
+
+        def run(self):
+            return self
+
+        def getPartition(self):
+            return Partition(self.graph)
+
     class LabelPropagation(PLM):
         def __init__(self, graph, **kwargs):
             super().__init__(graph)
@@ -143,7 +155,12 @@ def _fake_networkit():
         reachability=SimpleNamespace(ReachableNodes=ReachableNodes),
         independentset=SimpleNamespace(Luby=Luby),
         graphtools=SimpleNamespace(topologicalSort=lambda graph: list(range(graph.n))),
-        community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
+        community=SimpleNamespace(
+            PLM=PLM,
+            ParallelLeiden=ParallelLeiden,
+            PLP=LabelPropagation,
+            SpectralPartitioner=SpectralPartitioner,
+        ),
         _test_instances=instances,
     )
 
@@ -894,6 +911,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("reachable_nodes_upper_bound", "int64"),
         ("independent_set", "int64"),
         ("k_path_centrality", "float64"),
+        ("spectral_partitioner", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -996,6 +1014,12 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, k_path_centrality RETURN nodeId, k_path_centrality"
     )
     assert k_path._nodes is not None and "k_path_centrality" in k_path._nodes.columns
+    spectral = graph.gfql(
+        "CALL graphistry.networkit.spectral_partitioner({directed: false, "
+        "params: {count: 2, balances: true}}) "
+        "YIELD nodeId, spectral_partitioner RETURN nodeId, spectral_partitioner"
+    )
+    assert spectral._nodes is not None and "spectral_partitioner" in spectral._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1244,7 +1268,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1521,6 +1545,43 @@ def test_networkit_k_path_centrality_rejects_invalid_options(options):
     ).materialize_nodes()
     with pytest.raises(ValueError, match="k_path_centrality"):
         graph.compute_networkit("k_path_centrality", params=options)
+
+
+def test_networkit_spectral_partitioner_matches_upstream_partition():
+    _require_networkit()
+    import graphistry
+    import networkit as nk
+
+    edges = pd.DataFrame({"src": [0, 1, 2, 3, 4, 5], "dst": [1, 2, 0, 4, 5, 3]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4, 5]}), "id"
+    )
+    options = {"count": 2, "balances": True}
+    expected = nk.community.SpectralPartitioner(
+        graph.to_networkit(directed=False), **options
+    ).run().getPartition().getVector()
+    actual = graph.compute_networkit(
+        "spectral_partitioner", directed=False, params=options
+    )._nodes.sort_values("id")["spectral_partitioner"].to_numpy()
+
+    def groups(labels):
+        result = {}
+        for node, label in enumerate(labels):
+            result.setdefault(int(label), []).append(node)
+        return sorted(tuple(group) for group in result.values())
+
+    assert groups(actual) == groups(expected)
+
+
+@pytest.mark.parametrize("options", [{"count": 0}, {"count": True}, {"balances": 1}])
+def test_networkit_spectral_partitioner_rejects_invalid_options(options):
+    import graphistry
+
+    graph = graphistry.edges(
+        pd.DataFrame({"src": [0], "dst": [1]}), "src", "dst"
+    ).materialize_nodes()
+    with pytest.raises(ValueError, match="spectral_partitioner"):
+        graph.compute_networkit("spectral_partitioner", params=options)
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

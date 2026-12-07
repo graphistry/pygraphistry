@@ -111,6 +111,9 @@ BFS ignores edge weights and requires a source.
    * - ``k_path_centrality``
      - ``params={"alpha": 0.2, "k": 0}``
      - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
+   * - ``spectral_partitioner``
+     - ``count=2``, ``balances=True``, ``directed=False``
+     - Assign each node to one of the requested spectral partitions. Partition labels are arbitrary integers.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -143,6 +146,7 @@ Reachable-node counts also use int64 values and include each node itself.
 Reachability bounds are int64 per-node columns.
 Independent-set membership is an int64 node column.
 K-path centrality scores are float64.
+Spectral partition labels are int64 and should be compared modulo label permutation.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
 
@@ -194,6 +198,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    independent = g.compute_networkit("independent_set", directed=False)
    k_path = g.compute_networkit(
        "k_path_centrality", directed=False, params={"alpha": 0.2, "k": 4}
+   )
+   spectral = g.compute_networkit(
+       "spectral_partitioner", directed=False, params={"count": 2}
    )
 
 For Polars input, results keep Polars frames:

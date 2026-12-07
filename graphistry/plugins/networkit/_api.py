@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "independent_set"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "independent_set", "spectral_partitioner"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -160,6 +160,7 @@ def compute_networkit(
             "reachable_nodes_upper_bound": set(),
             "independent_set": set(),
             "k_path_centrality": {"alpha", "k"},
+            "spectral_partitioner": {"count", "balances"},
             "weakly_connected_components": set(),
             "strongly_connected_components": set(),
             "eigenvector_centrality": {"tol"},
@@ -281,6 +282,18 @@ def compute_networkit(
             raise ValueError("NetworKit k_path_centrality k must be a non-negative integer.")
         if weights is not None:
             raise ValueError("NetworKit k_path_centrality is unweighted; pass weights=None.")
+    if alg == "spectral_partitioner":
+        options = params or {}
+        count = options.get("count", 2)
+        balances = options.get("balances", True)
+        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            raise ValueError("NetworKit spectral_partitioner count must be a positive integer.")
+        if not isinstance(balances, bool):
+            raise ValueError("NetworKit spectral_partitioner balances must be a bool.")
+        if directed:
+            raise ValueError("NetworKit spectral_partitioner requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit spectral_partitioner is unweighted; pass weights=None.")
     if alg in {"bfs", "reverse_bfs", "dijkstra"} and (
         params is None or "source" not in params
     ):
@@ -380,7 +393,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -405,7 +418,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -507,6 +520,13 @@ def compute_networkit(
             alpha=cast(float, options.get("alpha", 0.2)),
             k=cast(int, options.get("k", 0)),
         ).run().scores()
+    elif alg == "spectral_partitioner":
+        options = params or {}
+        values = nk.community.SpectralPartitioner(
+            graph,
+            cast(int, options.get("count", 2)),
+            balances=cast(bool, options.get("balances", True)),
+        ).run().getPartition().getVector()
     elif alg == "dijkstra":
         assert params is not None
         source_id = params["source"]
