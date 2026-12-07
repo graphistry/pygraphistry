@@ -40,7 +40,6 @@ if TYPE_CHECKING:
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
 from graphistry.plugins.networkit._options import (
-    GraphSeries,
     OptionValue,
     _option_bool,
     _option_float,
