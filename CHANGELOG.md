@@ -14,7 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **Library logging in `hyper_dask`** (#2534): `hypergraph(..., verbose=True)` reports its link, event and entity counts through the module logger instead of `print()`; the T201 exemption for the file is retired.
+- **Library logging in `hyper_dask`** (#2534, #2560): `hypergraph(..., verbose=True)` reports its link, event and entity counts through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
 - **RAPIDS 26.10 GFQL residuals** (#2548): preserve empty aggregate identities and nullable re-entry key dtypes, fix cuDF-Polars distinct count and list/scalar interop, recognize string-categorical `searchAny`, and normalize cuGraph graph-write endpoint order. Add CPU coverage for GPU plan branches. For example, `MATCH (n) UNWIND [] AS x RETURN sum(x) AS total` keeps the empty-stream identity `0` on cuDF 26.10.
@@ -86,6 +86,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @stan270, who made their first contribution in #2544 (migrating `graphistry/feature_utils.py` bare `print()` calls to module logging).
 - Welcome to new contributor @afiffathin31, who made their first contribution in #2542 (migrating bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto` to module logging).
 - Welcome to new contributor @BlackYuriJDU (Arthur Araujo da Silva), who made their first contributions in #2538 and #2557 (migrating bare `print()` calls in `PlotterBase`, `layout/circle`, `layout/graph/graph`, and `tigeristry` to module logging).
+- Welcome to new contributor @ChetanChekuri, who made their first contribution in #2560 (migrating bare `print()` calls in `hyper_dask` to module logging).
 
 ### Added
 
