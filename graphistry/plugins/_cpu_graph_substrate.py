@@ -193,7 +193,10 @@ def prepare_dense_graph_input(
     if node_count != len(nodes):
         raise ValueError("invalid node ID column")
     if node_values is None:
-        node_values = series_to_numpy(node_series)
+        if node_array is not None and pa.types.is_integer(node_array.type):
+            node_values = np.asarray(node_array.to_numpy(zero_copy_only=False))
+        else:
+            node_values = series_to_numpy(node_series)
     assert node_values is not None
 
     row_vids: np.ndarray
