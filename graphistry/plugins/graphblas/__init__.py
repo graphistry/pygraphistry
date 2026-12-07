@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from graphistry._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
@@ -15,7 +15,6 @@ from graphistry.plugins._cpu_graph_substrate import (
     guard_output_columns,
     prepare_dense_graph_input,
     simple_undirected_pairs,
-    validate_pagerank_weights,
 )
 from graphistry.plugins.graphblas._algorithms import (
     run_graphblas_algorithm,
@@ -205,7 +204,13 @@ def compute_graphblas(
             dup_op=gb.binary.plus,
         )
     else:
-        adjacency, data = _to_graphblas_with_data(self, directed, weights, validate_pagerank=alg == "pagerank")
+        adjacency, data = _to_graphblas_with_data(
+            self,
+            directed,
+            weights,
+            validate_nonnegative_finite=alg == "pagerank",
+            weight_context="GraphBLAS PageRank",
+        )
     output = resolve_output_column(out_col, alg)
     guard_output_columns(data.graph, output, context=f"GraphBLAS {alg}")
     values = (

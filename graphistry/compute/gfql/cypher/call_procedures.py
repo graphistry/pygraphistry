@@ -452,10 +452,9 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
             return ("distance",)
         return (definition.algorithm,)
 
-    if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
-        return _GRAPHBLAS_NODE_MULTI_OUTPUTS[definition.algorithm]
-    if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
-        return _GRAPHBLAS_PAIR_MULTI_OUTPUTS[definition.algorithm]
+    if definition.backend == "graphblas":
+        assert definition.algorithm is not None
+        return _graphblas_output_columns(definition.algorithm)
     if definition.backend in {"igraph", "graphblas"}:
         assert definition.algorithm is not None
         if definition.backend == "graphblas":

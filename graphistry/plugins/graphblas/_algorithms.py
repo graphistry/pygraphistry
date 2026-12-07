@@ -10,9 +10,9 @@ import numpy as np
 import pandas as pd
 
 from graphistry.Engine import assign_columns, is_polars_df, series_to_numpy
-from graphistry._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, guard_output_columns
+from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, _zip_equal, guard_output_columns
 from graphistry.plugins.graphblas._conversion import _graphblas, _to_graphblas_with_data
 from graphistry.plugins.graphblas._registry import (
     GRAPH_ALGORITHMS,
@@ -31,12 +31,18 @@ from graphistry.plugins.graphblas._registry import (
 
 def _graphblas_algorithms() -> Any:
     try:
-        import graphblas_algorithms as ga
+        import graphblas_algorithms as ga  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ImportError(
             "This GraphBLAS algorithm requires graphblas-algorithms; install graphistry[graphblas] on Python 3.9 or newer."
         ) from exc
     return ga
+
+
+def _run_algorithm(algorithm: Optional[Any], graph: Any, *args: Any, **kwargs: Any) -> Any:
+    if algorithm is None:
+        raise ValueError("This GraphBLAS algorithm uses a Graphistry adapter.")
+    return algorithm(graph, *args, **kwargs)
 
 
 def _node_values(result: Any, node_count: int) -> np.ndarray:
@@ -144,7 +150,7 @@ def _original_node_ids(data: DenseGraphInput) -> np.ndarray:
 
 
 def _core_numbers(data: DenseGraphInput) -> np.ndarray:
-    neighbors = [set() for _ in data.row_vids]
+    neighbors: list[set[int]] = [set() for _ in data.row_vids]
     for source, target in data.pairs:
         source, target = int(source), int(target)
         if source != target:
@@ -295,7 +301,7 @@ def run_graphblas_algorithm(
         self,
         directed,
         weights,
-        validate_nonnegative_weights=alg
+        validate_nonnegative_finite=alg
         in {
             "betweenness_centrality",
             "eigenvector_centrality",
@@ -312,6 +318,7 @@ def run_graphblas_algorithm(
             "single_source_bellman_ford_path_length",
             "ego_graph",
         },
+        weight_context=f"GraphBLAS {alg}",
     )
     graph_type = ga.DiGraph if directed else ga.Graph
     graph = graph_type(adjacency)
@@ -512,7 +519,7 @@ def run_graphblas_algorithm(
             raise ValueError("GraphBLAS common_neighbors is unweighted and does not accept weights.")
         if set(options) != {"u", "v"}:
             raise ValueError("GraphBLAS common_neighbors requires params.u and params.v.")
-        neighbor_sets = [set() for _ in data.row_vids]
+        neighbor_sets: list[set[int]] = [set() for _ in data.row_vids]
         for source, target in data.pairs:
             neighbor_sets[int(source)].add(int(target))
             neighbor_sets[int(target)].add(int(source))
@@ -755,12 +762,12 @@ def run_graphblas_algorithm(
                 options["is_weighted"] = True
             elif options.get("distance") is not None:
                 raise ValueError("GraphBLAS ego_graph selects edge weights through the weights argument.")
-            result = algorithm(graph, **options)
+            result = _run_algorithm(algorithm, graph, **options)
             return _ego_graph_result(data, result)
         if alg == "edge_boundary":
             if out_col is not None:
                 raise ValueError("GraphBLAS edge_boundary returns a graph and does not accept out_col.")
-            boundary = algorithm(graph, **options)
+            boundary = _run_algorithm(algorithm, graph, **options)
             return _selected_graph_edges(data, boundary, directed=bool(directed))
         if alg in {"complement", "reverse"}:
             if out_col is not None:
@@ -779,7 +786,7 @@ def run_graphblas_algorithm(
                 pair_count = possible_pairs - existing_pairs
                 if pair_count > 1_000_000:
                     raise ValueError("GraphBLAS complement is limited to at most 1,000,000 output pairs.")
-            result = algorithm(graph, **options)
+            result = _run_algorithm(algorithm, graph, **options)
             return _graph_from_matrix(data, result.matrix, directed=bool(directed))
         if out_col is not None:
             raise ValueError(f"GraphBLAS {alg} returns a graph and does not accept out_col.")
@@ -790,7 +797,7 @@ def run_graphblas_algorithm(
         k = options.pop("k", None)
         if not isinstance(k, int) or isinstance(k, bool) or k < 2:
             raise ValueError("GraphBLAS k_truss requires integer params.k >= 2.")
-        result = algorithm(graph, k, **options)
+        result = _run_algorithm(algorithm, graph, k, **options)
         compact_to_dense = {int(compact): int(original) for original, compact in result._key_to_id.items()}
         return _selected_graph_edges(data, result.matrix, directed=directed, compact_to_dense=compact_to_dense)
     if alg in NODE_FLOAT_OUTPUTS:
@@ -803,7 +810,7 @@ def run_graphblas_algorithm(
                 normalized=options.get("normalized", True),
             )
         else:
-            result = algorithm(graph, **options)
+            result = _run_algorithm(algorithm, graph, **options)
         if alg == "single_source_bellman_ford_path_length":
             values = _node_float_values(result, len(data.row_vids))
         else:
@@ -815,7 +822,7 @@ def run_graphblas_algorithm(
             raise ValueError(f"GraphBLAS {alg} requires a bound node table; materialize nodes first.")
         return data.graph.nodes(assign_columns(nodes, {output: values}), data.graph._node)
     if alg in NODE_BOOL_OUTPUTS:
-        result = precomputed_result if precomputed_result is not None else algorithm(graph, **options)
+        result = precomputed_result if precomputed_result is not None else _run_algorithm(algorithm, graph, **options)
         if alg == "lowest_common_ancestor":
             values = np.zeros(len(data.row_vids), dtype=bool)
             if result is not None:
@@ -835,7 +842,7 @@ def run_graphblas_algorithm(
             raise ValueError(f"GraphBLAS {alg} returns multiple node columns and does not accept out_col.")
         if weights is not None:
             raise ValueError(f"GraphBLAS {alg} is unweighted and does not accept weights.")
-        result_values = algorithm(graph, **options)
+        result_values = _run_algorithm(algorithm, graph, **options)
         nodes = data.graph._nodes
         if nodes is None or data.graph._node is None:
             raise ValueError(f"GraphBLAS {alg} requires a bound node table; materialize nodes first.")
@@ -843,7 +850,8 @@ def run_graphblas_algorithm(
         columns = NODE_MULTI_OUTPUTS[alg]
         guard_output_columns(data.graph, columns, context=f"GraphBLAS {alg}")
         values = {
-            column: _node_values(result, len(data.row_vids)) for column, result in zip(columns, result_values)
+            column: _node_values(result, len(data.row_vids))
+            for column, result in _zip_equal(columns, result_values, context=f"GraphBLAS {alg}")
         }
         return data.graph.nodes(assign_columns(nodes, values), data.graph._node)
     if alg in NODE_INT_OUTPUTS:
@@ -862,7 +870,7 @@ def run_graphblas_algorithm(
                 values[np.asarray(member_indices, dtype=np.intp)] = label
                 label += 1
         elif alg == "bellman_ford_path":
-            path = algorithm(graph, **options)
+            path = _run_algorithm(algorithm, graph, **options)
             values = np.full(len(data.row_vids), -1, dtype=np.int64)
             for position, node in enumerate(path):
                 values[int(node)] = position
@@ -870,11 +878,11 @@ def run_graphblas_algorithm(
             values = _core_numbers(data)
         elif alg == "bfs_layers":
             values = np.full(len(data.row_vids), -1, dtype=np.int64)
-            for layer_index, layer in enumerate(algorithm(graph, **options)):
+            for layer_index, layer in enumerate(_run_algorithm(algorithm, graph, **options)):
                 layer_nodes, _layer_values = layer.to_coo()
                 values[layer_nodes] = layer_index
         else:
-            values = _node_int_values(algorithm(graph, **options), len(data.row_vids))
+            values = _node_int_values(_run_algorithm(algorithm, graph, **options), len(data.row_vids))
         output = resolve_output_column(out_col, NODE_INT_OUTPUTS[alg])
         guard_output_columns(data.graph, output, context=f"GraphBLAS {alg}")
         nodes = data.graph._nodes
@@ -882,7 +890,7 @@ def run_graphblas_algorithm(
             raise ValueError(f"GraphBLAS {alg} requires a bound node table; materialize nodes first.")
         return data.graph.nodes(assign_columns(nodes, {output: values}), data.graph._node)
     if alg in PAIR_INT_OUTPUTS:
-        result = algorithm(graph, **options)
+        result = _run_algorithm(algorithm, graph, **options)
         distances = np.asarray(result.to_dense(fill_value=-1), dtype=np.int64)
         sources = np.repeat(node_ids, len(node_ids))
         destinations = np.tile(node_ids, len(node_ids))
@@ -912,7 +920,7 @@ def run_graphblas_algorithm(
             )
             return _synthetic_edge_result(data, edges)
         if alg == "floyd_warshall":
-            result = algorithm(graph, is_weighted=weights is not None)
+            result = _run_algorithm(algorithm, graph, is_weighted=weights is not None)
             distances = np.asarray(result.to_dense(fill_value=np.inf), dtype=np.float64)
         elif alg == "all_pairs_bellman_ford_path_length":
             distances = _all_pairs_bellman_ford(ga, graph, len(data.row_vids))
@@ -925,9 +933,9 @@ def run_graphblas_algorithm(
                 "modularity_matrix",
                 "directed_modularity_matrix",
             }:
-                result = algorithm(graph, is_weighted=weights is not None, **options)
+                result = _run_algorithm(algorithm, graph, is_weighted=weights is not None, **options)
             else:
-                result = algorithm(graph, **options)
+                result = _run_algorithm(algorithm, graph, **options)
             missing = np.inf if alg == "all_pairs_bellman_ford_path_length" else 0.0
             distances = _pair_float_values(result, len(data.row_vids), missing=missing)
         sources = np.repeat(node_ids, len(node_ids))
@@ -943,7 +951,9 @@ def run_graphblas_algorithm(
         )
         return _synthetic_edge_result(data, edges)
     if alg in PAIR_MULTI_OUTPUTS:
-        predecessor_matrix, distance_matrix = algorithm(graph, is_weighted=weights is not None, compute_predecessors=True)
+        predecessor_matrix, distance_matrix = _run_algorithm(
+            algorithm, graph, is_weighted=weights is not None, compute_predecessors=True
+        )
         predecessors = np.asarray(predecessor_matrix.to_dense(fill_value=-1), dtype=np.int64)
         distances = np.asarray(distance_matrix.to_dense(fill_value=np.inf), dtype=np.float64)
         sources = np.repeat(node_ids, len(node_ids))
@@ -960,7 +970,7 @@ def run_graphblas_algorithm(
         )
         return _synthetic_edge_result(data, edges)
     if alg in SCALAR_FLOAT_OUTPUTS or alg in SCALAR_INT_OUTPUTS or alg in SCALAR_BOOL_OUTPUTS:
-        result = precomputed_result if precomputed_result is not None else algorithm(graph, **options)
+        result = precomputed_result if precomputed_result is not None else _run_algorithm(algorithm, graph, **options)
         if alg in SCALAR_FLOAT_OUTPUTS:
             result = float(result)
         default_column = SCALAR_FLOAT_OUTPUTS.get(alg, SCALAR_INT_OUTPUTS.get(alg, SCALAR_BOOL_OUTPUTS.get(alg)))

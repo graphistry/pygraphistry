@@ -6,10 +6,17 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import pandas as pd
-
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, prepare_dense_graph_input, validate_pagerank_weights
+from graphistry.plugins._cpu_graph_substrate import (
+    DenseGraphInput,
+    prepare_dense_graph_input,
+    validate_nonnegative_finite_weights,
+)
+
+if TYPE_CHECKING:
+    from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
+
+WeightInput = Optional[Union[str, Sequence[float], np.ndarray, "SeriesT", "ArrowConvertibleSeries"]]
 
 if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
@@ -28,7 +35,7 @@ def _graphblas() -> ModuleType:
 def to_graphblas(
     self: Plottable,
     directed: bool = True,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    weights: WeightInput = None,
 ) -> "gb.Matrix":
     """Build a GraphBLAS adjacency matrix from bound node and edge tables."""
     matrix, _data = _to_graphblas_with_data(self, directed, weights)
@@ -38,22 +45,18 @@ def to_graphblas(
 def _to_graphblas_with_data(
     self: Plottable,
     directed: bool,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+    weights: WeightInput,
     *,
-    validate_pagerank: bool = False,
-    validate_nonnegative_weights: bool = False,
+    validate_nonnegative_finite: bool = False,
     validate_finite_weights: bool = False,
+    weight_context: str = "algorithm",
 ) -> Tuple["gb.Matrix", DenseGraphInput]:
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
     gb = _graphblas()
     data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
-    if validate_pagerank:
-        validate_pagerank_weights(data.weight_values)
-    elif validate_nonnegative_weights and data.weight_values is not None:
-        raw_weights = np.asarray(data.weight_values, dtype=np.float64)
-        if not np.isfinite(raw_weights).all() or (raw_weights < 0).any():
-            raise ValueError("GraphBLAS centrality weights must be finite and non-negative.")
+    if validate_nonnegative_finite:
+        validate_nonnegative_finite_weights(data.weight_values, context=weight_context)
     elif validate_finite_weights and data.weight_values is not None:
         try:
             raw_weights = np.asarray(data.weight_values, dtype=np.float64)
