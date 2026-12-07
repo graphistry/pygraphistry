@@ -82,6 +82,9 @@ BFS ignores edge weights and requires a source.
    * - ``forest_centrality``
      - ``directed=False``, ``eps=0.1``, ``kappa=0.3``
      - Return approximate forest-closeness scores for the original nodes. The adapter adds and removes the synthetic root required by NetworKit.
+   * - ``cut_clustering``
+     - ``directed=False``, ``params={"alpha": value}``
+     - Return node community labels from NetworKit's cut-clustering algorithm.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

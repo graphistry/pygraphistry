@@ -9700,6 +9700,16 @@ def test_compile_cypher_call_accepts_networkit_forest_centrality():
     }
 
 
+def test_compile_cypher_call_accepts_networkit_cut_clustering():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.cut_clustering({directed: false, params: {alpha: 0.5}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "cut_clustering"
+    assert compiled.procedure_call.call_params["params"] == {"alpha": 0.5}
+
+
 def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
     original_import = builtins.__import__
 

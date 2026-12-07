@@ -780,6 +780,35 @@ def test_networkit_forest_centrality_rejects_invalid_options(params):
         _graph().compute_networkit("forest_centrality", params=params)
 
 
+def test_networkit_cut_clustering_matches_upstream_partition():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    native, data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    expected = nk.community.CutClustering(native, 0.5).run().getPartition().getVector()
+    actual = graph.compute_networkit(
+        "cut_clustering", directed=False, params={"alpha": 0.5}
+    )._nodes.set_index("id")["cut_clustering"]
+    expected_groups = {}
+    for node_id, label in zip(data.node_ids.tolist(), expected):
+        expected_groups.setdefault(int(label), set()).add(node_id)
+    actual_groups = {}
+    for node_id, label in actual.items():
+        actual_groups.setdefault(int(label), set()).add(node_id)
+    assert sorted(map(sorted, actual_groups.values())) == sorted(map(sorted, expected_groups.values()))
+
+
+@pytest.mark.parametrize("alpha", [0, float("nan")])
+def test_networkit_cut_clustering_rejects_invalid_alpha(alpha):
+    _require_networkit()
+    with pytest.raises(ValueError, match="cut_clustering alpha"):
+        _graph().compute_networkit("cut_clustering", params={"alpha": alpha})
+
+
 def test_networkit_harmonic_closeness_includes_disconnected_nodes():
     _require_networkit()
     graph = __import__("graphistry").edges(

@@ -57,6 +57,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit estimated betweenness**: expose the separate sampled estimator with explicit sample count, normalization, and parallel options.
 - **NetworKit normalized core number**: expose each node's k-core number divided by the graph's maximum degree.
 - **NetworKit forest centrality**: expose approximate forest-closeness scores while managing NetworKit's synthetic augmented-graph root.
+- **NetworKit cut clustering**: expose NetworKit's cut-clustering partition as node labels.
 - **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness**: expose greedy group-closeness node membership with bounded-horizon options, Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied group of public Graphistry node IDs on undirected unweighted input.
