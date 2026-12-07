@@ -85,12 +85,6 @@ BFS ignores edge weights and requires a source.
    * - ``cut_clustering``
      - ``directed=False``, ``params={"alpha": value}``
      - Return node community labels from NetworKit's cut-clustering algorithm.
-   * - ``scipy_pagerank``
-     - ``damp=0.95``, ``normalized=False``
-     - Return PageRank scores from NetworKit's SciPy-backed spectral implementation.
-   * - ``scipy_eigenvector_centrality``
-     - ``directed=False``, ``normalized=False``
-     - Return eigenvector scores from NetworKit's SciPy-backed spectral implementation.
    * - ``spanning_edge_centrality``
      - ``directed=False``, ``params={"tol": value}``
      - Return approximate spanning-tree centrality scores on edges; duplicate input edges share a score and self-loops receive zero.

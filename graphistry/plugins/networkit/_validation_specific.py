@@ -77,18 +77,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit cut_clustering requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit cut_clustering is unweighted; pass weights=None.")
-    if alg in {"scipy_pagerank", "scipy_eigenvector_centrality"} and weights is not None:
-        raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
-    if alg == "scipy_pagerank":
-        options = params or {}
-        damp = options.get("damp", 0.95)
-        if not isinstance(damp, (int, float)) or isinstance(damp, bool) or not np.isfinite(damp) or not 0 <= damp < 1:
-            raise ValueError("NetworKit scipy_pagerank damp must be finite and in [0, 1).")
-        _option_bool(options, "normalized", False)
-    if alg == "scipy_eigenvector_centrality":
-        _option_bool(params or {}, "normalized", False)
-        if directed:
-            raise ValueError("NetworKit scipy_eigenvector_centrality requires directed=False.")
     if alg in {"spanning_edge_centrality", "approx_spanning_edge_centrality"}:
         if directed:
             raise ValueError(f"NetworKit {alg} requires directed=False.")
@@ -446,7 +434,7 @@ def validate_networkit_algorithm_options(
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "normalized_core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "scipy_pagerank", "scipy_eigenvector_centrality"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "normalized_core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg in {"core_number", "normalized_core_number"} and directed:
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")

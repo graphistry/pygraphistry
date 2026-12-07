@@ -237,7 +237,6 @@ def _fake_networkit():
         Graph=FakeGraph,
         centrality=SimpleNamespace(
             PageRank=Scores,
-            SciPyPageRank=Scores,
             Betweenness=Scores,
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
@@ -575,8 +574,6 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
         ("forest_centrality", "float64"),
-        ("scipy_pagerank", "float64"),
-        ("scipy_eigenvector_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
     ],
@@ -640,8 +637,6 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
     if algorithm == "pagerank":
         expected = [] if node_count == 0 else [1.0 / node_count] * node_count
         np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
-    elif node_count == 1 and algorithm in {"scipy_pagerank", "scipy_eigenvector_centrality"}:
-        assert values == [1]
     elif algorithm in {"betweenness", "triangles"}:
         assert values == [0] * node_count
     elif node_count == 1:
@@ -881,47 +876,6 @@ def test_networkit_public_integer_node_ids_do_not_alias_boolean_ids():
         )
 
 
-def test_networkit_scipy_pagerank_returns_normalized_finite_scores():
-    _require_networkit()
-    graph = _graph()
-    scores = graph.compute_networkit(
-        "scipy_pagerank", directed=True,
-        params={"damp": 0.8, "normalized": True},
-    )._nodes["scipy_pagerank"].to_numpy()
-    assert np.isfinite(scores).all()
-    assert (scores >= 0.0).all()
-    assert float(scores.sum()) == pytest.approx(1.0)
-
-
-def test_networkit_scipy_pagerank_passes_parameters_to_upstream(monkeypatch):
-    fake = _fake_networkit()
-    _patch_networkit_fake(monkeypatch, fake)
-    _graph().compute_networkit(
-        "scipy_pagerank", params={"damp": 0.8, "normalized": True}
-    )
-    algorithm = fake._test_instances[-1]
-    assert algorithm.kwargs == {"damp": 0.8, "normalized": True}
-
-
-def test_networkit_scipy_eigenvector_centrality_matches_upstream():
-    _require_networkit()
-    import networkit as nk
-    from graphistry.plugins import networkit as plugin
-
-    graph = _graph()
-    native, _data = plugin._networkit_graph(
-        graph, directed=False, weights=None, simple=True
-    )
-    expected = nk.centrality.SciPyEVZ(native, normalized=True).run().scores()
-    actual = graph.compute_networkit(
-        "scipy_eigenvector_centrality", directed=False, params={"normalized": True}
-    )._nodes.set_index("id")["scipy_eigenvector_centrality"]
-    expected_by_id = dict(zip(_data.node_ids.tolist(), expected))
-    expected = np.asarray([abs(expected_by_id[node_id]) for node_id in actual.index])
-    actual = np.abs(actual.to_numpy())
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
-
-
 @pytest.mark.parametrize(
     "algorithm",
     ["spanning_edge_centrality", "approx_spanning_edge_centrality"],
@@ -1102,22 +1056,6 @@ def test_networkit_spectral_coloring_rejects_self_loops():
     ).materialize_nodes()
     with pytest.raises(ValueError, match="self-loops"):
         graph.compute_networkit("spectral_coloring", directed=False)
-
-
-@pytest.mark.parametrize(
-    ("algorithm", "directed", "params"),
-    [
-        ("scipy_pagerank", True, {"damp": 1.0}),
-        ("scipy_pagerank", True, {"normalized": 1}),
-        ("scipy_eigenvector_centrality", True, {}),
-    ],
-)
-def test_networkit_scipy_spectral_centralities_reject_invalid_options(
-    algorithm, directed, params
-):
-    _require_networkit()
-    with pytest.raises(ValueError, match="NetworKit"):
-        _graph().compute_networkit(algorithm, directed=directed, params=params)
 
 
 def test_networkit_dijkstra_matches_networkx_and_rejects_unknown_sources():
@@ -1380,8 +1318,6 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
         ("forest_centrality", "float64"),
-        ("scipy_pagerank", "float64"),
-        ("scipy_eigenvector_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
         ("bfs", "float64"),

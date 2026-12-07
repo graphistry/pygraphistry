@@ -65,7 +65,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit normalized core number**: expose each node's k-core number divided by the graph's maximum degree.
 - **NetworKit forest centrality**: expose approximate forest-closeness scores while managing NetworKit's synthetic augmented-graph root.
 - **NetworKit cut clustering**: expose NetworKit's cut-clustering partition as node labels.
-- **NetworKit SciPy spectral centralities**: expose the SciPy-backed PageRank and eigenvector implementations as separate node-score procedures.
 - **NetworKit spanning-edge centrality**: expose approximate undirected spanning-tree edge scores as an edge property.
 - **NetworKit articulation points**: expose undirected articulation-point membership derived from biconnected components.
 - **NetworKit Louvain Map Equation**: expose an additional weighted-compatible community detection algorithm.

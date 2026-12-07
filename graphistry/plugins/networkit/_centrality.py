@@ -41,14 +41,6 @@ def run_networkit_centrality(
             pagerank.maxIterations = max_iter
         values = pagerank.run().scores()
         return values
-    elif alg == "scipy_pagerank":
-        options = params or {}
-        values = nk.centrality.SciPyPageRank(
-            graph,
-            damp=_option_float(options, "damp", 0.95),
-            normalized=_option_bool(options, "normalized", False),
-        ).run().scores()
-        return values
     elif alg == "betweenness":
         if k is None:
             algorithm = nk.centrality.Betweenness(graph, normalized=normalized)
@@ -121,12 +113,6 @@ def run_networkit_centrality(
         else:
             values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
         return values
-    elif alg == "scipy_eigenvector_centrality":
-        options = params or {}
-        values = nk.centrality.SciPyEVZ(
-            graph, normalized=_option_bool(options, "normalized", False)
-        ).run().scores()
-        return _canonicalize_eigenvector(values)
     elif alg == "katz_centrality":
         katz_options = params or {}
         values = nk.centrality.KatzCentrality(
