@@ -2164,6 +2164,41 @@ def test_networkit_group_harmonic_closeness_matches_upstream():
     assert set(np.flatnonzero(actual == 1).tolist()) == set(expected_group)
 
 
+def test_networkit_gedwalk_matches_upstream_group_for_public_string_ids():
+    _require_networkit()
+    import graphistry
+    import networkit as nk
+
+    nodes = pd.DataFrame({"id": ["n0", "n1", "n2", "n3"]})
+    edges = pd.DataFrame({"src": ["n0", "n1", "n2"], "dst": ["n1", "n2", "n3"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    options = {"k": 2, "epsilon": 0.05, "alpha": -1.0}
+    native = nk.Graph(4, weighted=False, directed=False)
+    native.addEdges([(0, 1), (1, 2), (2, 3)])
+    expected_group = set(nk.centrality.GedWalk(native, **options).run().groupMaxGedWalk())
+
+    actual = graph.compute_networkit("gedwalk", directed=False, params=options)
+    selected = set(actual._nodes.loc[actual._nodes["gedwalk"] == 1, "id"])
+    assert selected == {f"n{node}" for node in expected_group}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"k": 0},
+        {"epsilon": 0.0},
+        {"alpha": float("inf")},
+        {"spectralDelta": 1.0},
+        {"bs": "unknown"},
+        {"gs": []},
+    ],
+)
+def test_networkit_gedwalk_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="gedwalk"):
+        _graph().compute_networkit("gedwalk", directed=False, params=options)
+
+
 @pytest.mark.parametrize("k", [0, 4, True])
 def test_networkit_group_harmonic_closeness_rejects_invalid_k(k):
     _require_networkit()

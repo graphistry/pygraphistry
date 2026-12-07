@@ -106,6 +106,9 @@ BFS ignores edge weights and requires a source.
    * - ``approx_spanning_edge_centrality``
      - ``directed=False``, ``params={"eps": value}``
      - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator.
+   * - ``gedwalk``
+     - ``directed=False``, ``k=1``, ``epsilon=0.1``, ``alpha=-1.0``, ``bs='geometric'``, ``gs='lazy'``, ``spectralDelta=0.5``
+     - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``bs`` accepts ``no``, ``spectral``, ``geometric``, or ``adaptive_geometric``; ``gs`` accepts ``lazy`` or ``stochastic``.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

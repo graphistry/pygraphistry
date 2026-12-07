@@ -330,6 +330,30 @@ def compute_networkit(
             raise ValueError("NetworKit approx_group_betweenness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_group_betweenness is unweighted; pass weights=None.")
+    if alg == "gedwalk":
+        options = params or {}
+        group_size = _option_int(options, "k", 1)
+        epsilon = _option_float(options, "epsilon", 0.1)
+        alpha = _option_float(options, "alpha", -1.0)
+        spectral_delta = _option_float(options, "spectralDelta", 0.5)
+        if group_size <= 0:
+            raise ValueError("NetworKit gedwalk k must be a positive integer.")
+        if not np.isfinite(epsilon) or epsilon <= 0:
+            raise ValueError("NetworKit gedwalk epsilon must be positive and finite.")
+        if not np.isfinite(alpha):
+            raise ValueError("NetworKit gedwalk alpha must be finite.")
+        if not np.isfinite(spectral_delta) or not 0 < spectral_delta < 1:
+            raise ValueError("NetworKit gedwalk spectralDelta must be finite and between 0 and 1.")
+        bound_strategy = options.get("bs", "geometric")
+        greedy_strategy = options.get("gs", "lazy")
+        if not isinstance(bound_strategy, str) or bound_strategy not in {"no", "spectral", "geometric", "adaptive_geometric"}:
+            raise ValueError("NetworKit gedwalk bs must be no, spectral, geometric, or adaptive_geometric.")
+        if not isinstance(greedy_strategy, str) or greedy_strategy not in {"lazy", "stochastic"}:
+            raise ValueError("NetworKit gedwalk gs must be lazy or stochastic.")
+        if directed:
+            raise ValueError("NetworKit gedwalk requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit gedwalk is unweighted; pass weights=None.")
     if alg == "group_degree":
         options = params or {}
         group_size = options.get("k", 1)
@@ -543,7 +567,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -580,7 +604,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -870,6 +894,37 @@ def compute_networkit(
             graph, groupSize=group_size, epsilon=_option_float(options, "epsilon", 0.1)
         ).run().groupMaxBetweenness()
         selected = set(int(node) for node in group)
+        values = [int(node in selected) for node in range(graph.numberOfNodes())]
+    elif alg == "gedwalk":
+        options = params or {}
+        if _option_int(options, "k", 1) > graph.numberOfNodes():
+            raise ValueError("NetworKit gedwalk k cannot exceed the node count.")
+        if graph.numberOfNodes() and nk.components.ConnectedComponents(graph).run().numberOfComponents() != 1:
+            raise ValueError("NetworKit gedwalk requires a connected graph.")
+        bound_strategies = {
+            "no": nk.centrality.BoundStrategy.NO,
+            "spectral": nk.centrality.BoundStrategy.SPECTRAL,
+            "geometric": nk.centrality.BoundStrategy.GEOMETRIC,
+            "adaptive_geometric": nk.centrality.BoundStrategy.ADAPTIVE_GEOMETRIC,
+        }
+        greedy_strategies = {
+            "lazy": nk.centrality.GreedyStrategy.LAZY,
+            "stochastic": nk.centrality.GreedyStrategy.STOCHASTIC,
+        }
+        bound_strategy = options.get("bs", "geometric")
+        greedy_strategy = options.get("gs", "lazy")
+        if not isinstance(bound_strategy, str) or not isinstance(greedy_strategy, str):
+            raise ValueError("NetworKit gedwalk strategies must be strings.")
+        algorithm = nk.centrality.GedWalk(
+            graph,
+            k=_option_int(options, "k", 1),
+            epsilon=_option_float(options, "epsilon", 0.1),
+            alpha=_option_float(options, "alpha", -1.0),
+            bs=bound_strategies[bound_strategy],
+            gs=greedy_strategies[greedy_strategy],
+            spectralDelta=_option_float(options, "spectralDelta", 0.5),
+        ).run()
+        selected = set(int(node) for node in algorithm.groupMaxGedWalk())
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_degree":
         options = params or {}
