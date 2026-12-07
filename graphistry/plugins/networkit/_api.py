@@ -12,6 +12,7 @@ from graphistry.Engine import assign_columns
 from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
+    DenseGraphInput,
     guard_output_columns,
     prepare_dense_graph_input,
     validate_nonnegative_finite_weights,
@@ -57,6 +58,15 @@ def _option_float(options: Mapping[str, OptionValue], name: str, default: float)
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"NetworKit {name} must be a non-bool number.")
     return float(value)
+
+
+def _option_group_node_ids(
+    options: Mapping[str, OptionValue], data: DenseGraphInput, *, context: str
+) -> list[int]:
+    value = options.get("group")
+    if not isinstance(value, (list, tuple, np.ndarray)) or len(value) == 0:
+        raise ValueError(f"NetworKit {context} requires a non-empty params.group of public node IDs.")
+    return resolve_networkit_node_ids(data, value, context=context)
 
 
 def _option_optional_int(options: Mapping[str, OptionValue], name: str) -> Optional[int]:
@@ -595,7 +605,7 @@ def compute_networkit(
         ).run().getDiagonal()
         values = [float(value) for node, value in enumerate(diagonal) if node != root]
     elif alg == "cut_clustering":
-        alpha = float((params or {})["alpha"])
+        alpha = _option_float(params or {}, "alpha", 0.5)
         values = nk.community.CutClustering(graph, alpha).run().getPartition().getVector()
     elif alg == "closeness":
         variant_name = "generalized" if params is None else params.get("variant", "generalized")
@@ -774,7 +784,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_grow_shrink":
         options = params or {}
-        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
+        initial_group = _option_group_node_ids(options, data, context=alg)
         group = nk.centrality.GroupClosenessGrowShrink(
             graph,
             initial_group,
@@ -785,7 +795,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_local_swaps":
         options = params or {}
-        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
+        initial_group = _option_group_node_ids(options, data, context=alg)
         group = nk.centrality.GroupClosenessLocalSwaps(
             graph, initial_group, maxSwaps=_option_int(options, "maxSwaps", 0)
         ).run().groupMaxCloseness()
@@ -793,7 +803,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_local_search":
         options = params or {}
-        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
+        initial_group = _option_group_node_ids(options, data, context=alg)
         group = nk.centrality.GroupClosenessLocalSearch(
             graph,
             initial_group,
