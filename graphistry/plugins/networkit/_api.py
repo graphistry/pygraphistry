@@ -213,6 +213,8 @@ def compute_networkit(
             "approx_group_betweenness": {"groupSize", "epsilon"},
             "group_degree": {"k", "countGroupNodes"},
             "group_harmonic_closeness": {"k"},
+            "top_closeness": {"k", "first_heu", "sec_heu"},
+            "top_harmonic_closeness": {"k", "useNBbound"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -389,6 +391,25 @@ def compute_networkit(
             raise ValueError("NetworKit group_harmonic_closeness k must be a positive integer.")
         if weights is not None:
             raise ValueError("NetworKit group_harmonic_closeness is unweighted; pass weights=None.")
+    if alg == "top_closeness":
+        options = params or {}
+        group_size = options.get("k", 1)
+        for name in ("first_heu", "sec_heu"):
+            if not isinstance(options.get(name, True), bool):
+                raise ValueError(f"NetworKit top_closeness {name} must be a bool.")
+        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
+            raise ValueError("NetworKit top_closeness k must be a positive integer.")
+        if weights is not None:
+            raise ValueError("NetworKit top_closeness is unweighted; pass weights=None.")
+    if alg == "top_harmonic_closeness":
+        options = params or {}
+        group_size = options.get("k", 1)
+        if not isinstance(options.get("useNBbound", False), bool):
+            raise ValueError("NetworKit top_harmonic_closeness useNBbound must be a bool.")
+        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
+            raise ValueError("NetworKit top_harmonic_closeness k must be a positive integer.")
+        if weights is not None:
+            raise ValueError("NetworKit top_harmonic_closeness is unweighted; pass weights=None.")
     if alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"} and weights is not None:
         raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
     if alg == "independent_set":
@@ -517,7 +538,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -542,7 +563,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -767,6 +788,31 @@ def compute_networkit(
             graph, k=group_size
         ).run().groupMaxHarmonicCloseness()
         selected = set(int(node) for node in group)
+        values = [int(node in selected) for node in range(graph.numberOfNodes())]
+    elif alg == "top_closeness":
+        options = params or {}
+        group_size = _option_int(options, "k", 1)
+        if group_size > graph.numberOfNodes():
+            raise ValueError("NetworKit top_closeness k cannot exceed the node count.")
+        algorithm = nk.centrality.TopCloseness(
+            graph,
+            k=group_size,
+            first_heu=_option_bool(options, "first_heu", True),
+            sec_heu=_option_bool(options, "sec_heu", True),
+        ).run()
+        selected = set(int(node) for node in algorithm.topkNodesList())
+        values = [int(node in selected) for node in range(graph.numberOfNodes())]
+    elif alg == "top_harmonic_closeness":
+        options = params or {}
+        group_size = _option_int(options, "k", 1)
+        if group_size > graph.numberOfNodes():
+            raise ValueError("NetworKit top_harmonic_closeness k cannot exceed the node count.")
+        algorithm = nk.centrality.TopHarmonicCloseness(
+            graph,
+            k=group_size,
+            useNBbound=_option_bool(options, "useNBbound", False),
+        ).run()
+        selected = set(int(node) for node in algorithm.topkNodesList())
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()

@@ -54,6 +54,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **SciPy graph plugin**: added CSR conversion, sparse PageRank, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **GraphBLAS graph plugin**: added sparse PageRank and triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **NetworKit graph plugin**: added PageRank, betweenness, Louvain, triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
+- **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
 
 - **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
 

@@ -109,6 +109,12 @@ BFS ignores edge weights and requires a source.
    * - ``group_harmonic_closeness``
      - ``k=1``
      - Return node membership for NetworKit's group-harmonic-closeness selection.
+   * - ``top_closeness``
+     - ``k=1``, ``first_heu=True``, ``sec_heu=True``
+     - Return node membership for the exact top-k closeness set on an unweighted graph.
+   * - ``top_harmonic_closeness``
+     - ``k=1``, ``useNBbound=False``
+     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -233,6 +239,12 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    harmonic_group = g.compute_networkit(
        "group_harmonic_closeness", params={"k": 3}
+   )
+   top_close = g.compute_networkit(
+       "top_closeness", params={"k": 3, "first_heu": True, "sec_heu": True}
+   )
+   top_harmonic = g.compute_networkit(
+       "top_harmonic_closeness", params={"k": 3, "useNBbound": False}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")
