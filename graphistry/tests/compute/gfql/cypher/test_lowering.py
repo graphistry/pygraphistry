@@ -9738,6 +9738,14 @@ def test_compile_cypher_call_accepts_networkit_gedwalk():
     assert compiled.procedure_call.call_params["alg"] == "gedwalk"
 
 
+def test_compile_cypher_call_accepts_networkit_approximate_pagerank():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approximate_pagerank({params: {seed: 'n1', alpha: 0.98, epsilon: 0.0001}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "approximate_pagerank"
+
+
 def test_compile_cypher_call_accepts_networkit_articulation_points():
     compiled = _compile_query(
         "CALL graphistry.networkit.articulation_points({directed: false})"

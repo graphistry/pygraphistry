@@ -354,6 +354,26 @@ def compute_networkit(
             raise ValueError("NetworKit gedwalk requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit gedwalk is unweighted; pass weights=None.")
+    if alg == "approximate_pagerank":
+        options = params or {}
+        seed_value = options.get("seed")
+        seed_values: list[object]
+        if isinstance(seed_value, (int, np.integer)) and not isinstance(seed_value, (bool, np.bool_)):
+            seed_values = [seed_value]
+        elif isinstance(seed_value, (list, tuple, np.ndarray)):
+            seed_values = list(seed_value)
+        else:
+            raise ValueError("NetworKit approximate_pagerank requires params.seed as a public node ID or non-empty sequence of public node IDs.")
+        if not seed_values:
+            raise ValueError("NetworKit approximate_pagerank requires at least one public seed node ID.")
+        alpha = _option_float(options, "alpha", 0.98)
+        epsilon = _option_float(options, "epsilon", 1e-4)
+        if not np.isfinite(alpha) or not 0 < alpha < 1:
+            raise ValueError("NetworKit approximate_pagerank alpha must be finite and between 0 and 1.")
+        if not np.isfinite(epsilon) or epsilon <= 0:
+            raise ValueError("NetworKit approximate_pagerank epsilon must be positive and finite.")
+        if weights is not None:
+            raise ValueError("NetworKit approximate_pagerank is unweighted; pass weights=None.")
     if alg == "group_degree":
         options = params or {}
         group_size = options.get("k", 1)
@@ -567,7 +587,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -604,7 +624,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -926,6 +946,26 @@ def compute_networkit(
         ).run()
         selected = set(int(node) for node in algorithm.groupMaxGedWalk())
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
+    elif alg == "approximate_pagerank":
+        options = params or {}
+        seed_value = options["seed"]
+        public_seeds: list[object]
+        if isinstance(seed_value, (int, np.integer)) and not isinstance(seed_value, (bool, np.bool_)):
+            public_seeds = [seed_value]
+        elif isinstance(seed_value, (list, tuple, np.ndarray)):
+            public_seeds = list(seed_value)
+        else:
+            raise ValueError("NetworKit approximate_pagerank requires a public node ID or non-empty sequence of public node IDs.")
+        seeds = _option_group_node_ids(
+            {"group": public_seeds}, data, context=alg
+        )
+        sparse_scores = nk.scd.ApproximatePageRank(
+            graph,
+            alpha=_option_float(options, "alpha", 0.98),
+            epsilon=_option_float(options, "epsilon", 1e-4),
+        ).run(seeds)
+        score_by_node = {int(node): float(score) for node, score in sparse_scores}
+        values = [score_by_node.get(node, 0.0) for node in range(graph.numberOfNodes())]
     elif alg == "group_degree":
         options = params or {}
         group_size = _option_int(options, "k", 1)

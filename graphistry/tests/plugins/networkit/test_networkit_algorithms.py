@@ -2199,6 +2199,44 @@ def test_networkit_gedwalk_rejects_invalid_options(options):
         _graph().compute_networkit("gedwalk", directed=False, params=options)
 
 
+def test_networkit_approximate_pagerank_matches_upstream_public_string_seed():
+    _require_networkit()
+    import graphistry
+    import networkit as nk
+
+    nodes = pd.DataFrame({"id": ["n0", "n1", "n2", "n3"]})
+    edges = pd.DataFrame({"src": ["n0", "n1", "n2"], "dst": ["n1", "n2", "n3"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    native = nk.Graph(4, weighted=False, directed=False)
+    native.addEdges([(0, 1), (1, 2), (2, 3)])
+    options = {"seed": "n1", "alpha": 0.98, "epsilon": 1e-4}
+    expected = {
+        int(node): float(score)
+        for node, score in nk.scd.ApproximatePageRank(
+            native, alpha=options["alpha"], epsilon=options["epsilon"]
+        ).run([1])
+    }
+
+    actual = graph.compute_networkit("approximate_pagerank", directed=False, params=options)
+    scores = actual._nodes.set_index("id").loc[["n0", "n1", "n2", "n3"], "approximate_pagerank"]
+    np.testing.assert_allclose(
+        scores.to_numpy(),
+        [expected.get(node, 0.0) for node in range(4)],
+        rtol=0,
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"seed": True}, {"seed": []}, {"seed": "missing"}, {"seed": "n1", "alpha": 1.0}, {"seed": "n1", "epsilon": 0.0}],
+)
+def test_networkit_approximate_pagerank_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="approximate_pagerank"):
+        _graph().compute_networkit("approximate_pagerank", params=options)
+
+
 @pytest.mark.parametrize("k", [0, 4, True])
 def test_networkit_group_harmonic_closeness_rejects_invalid_k(k):
     _require_networkit()

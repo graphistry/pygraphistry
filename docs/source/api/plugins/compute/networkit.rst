@@ -109,6 +109,9 @@ BFS ignores edge weights and requires a source.
    * - ``gedwalk``
      - ``directed=False``, ``k=1``, ``epsilon=0.1``, ``alpha=-1.0``, ``bs='geometric'``, ``gs='lazy'``, ``spectralDelta=0.5``
      - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``bs`` accepts ``no``, ``spectral``, ``geometric``, or ``adaptive_geometric``; ``gs`` accepts ``lazy`` or ``stochastic``.
+   * - ``approximate_pagerank``
+     - ``params={"seed": public_node_id_or_ids, "alpha": 0.98, "epsilon": 0.0001}``
+     - Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
