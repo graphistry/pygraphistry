@@ -70,7 +70,11 @@ def run_networkit_components(
         try:
             coloring = nk.coloring.SpectralColoring(graph)
             coloring.run()
-            values = coloring.getColoring()
+            coloring_values = coloring.getColoring()
+            if isinstance(coloring_values, dict):
+                values = [coloring_values[node] for node in range(graph.numberOfNodes())]
+            else:
+                values = coloring_values
         except RuntimeError:
             adjacency: list[set[int]] = [set() for _ in range(graph.numberOfNodes())]
             for source, target in graph.iterEdges():
