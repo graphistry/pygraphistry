@@ -9738,6 +9738,15 @@ def test_compile_cypher_call_accepts_networkit_louvain_map_equation():
     assert compiled.procedure_call.call_params["alg"] == "louvain_map_equation"
 
 
+def test_compile_cypher_call_accepts_networkit_spectral_coloring():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spectral_coloring({directed: false})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "spectral_coloring"
+
+
 @pytest.mark.parametrize(
     ("procedure", "algorithm"),
     [

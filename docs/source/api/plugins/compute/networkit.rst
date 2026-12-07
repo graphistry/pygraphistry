@@ -100,6 +100,9 @@ BFS ignores edge weights and requires a source.
    * - ``louvain_map_equation``
      - ``directed=False``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
      - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths.
+   * - ``spectral_coloring``
+     - ``directed=False``
+     - Return int64 node color IDs from NetworKit's spectral coloring; self-loops are rejected.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

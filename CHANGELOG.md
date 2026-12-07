@@ -62,6 +62,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit spanning-edge centrality**: expose approximate undirected spanning-tree edge scores as an edge property.
 - **NetworKit articulation points**: expose undirected articulation-point membership derived from biconnected components.
 - **NetworKit Louvain Map Equation**: expose an additional weighted-compatible community detection algorithm.
+- **NetworKit spectral coloring**: expose valid undirected node colors as an int64 node property.
 - **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness**: expose greedy group-closeness node membership with bounded-horizon options, Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied group of public Graphistry node IDs on undirected unweighted input.

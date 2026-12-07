@@ -1020,6 +1020,41 @@ def test_networkit_louvain_map_equation_rejects_invalid_options(params):
         )
 
 
+def test_networkit_spectral_coloring_is_valid_for_every_edge():
+    _require_networkit()
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_networkit("spectral_coloring", directed=False)
+    colors = result._nodes.set_index("id")["spectral_coloring"]
+    assert colors.dtype == np.dtype("int64")
+    for source, target in edges.itertuples(index=False, name=None):
+        assert colors[source] != colors[target]
+
+
+@pytest.mark.parametrize("directed,weights", [(True, None), (False, [1.0])])
+def test_networkit_spectral_coloring_rejects_unsupported_graphs(directed, weights):
+    _require_networkit()
+    with pytest.raises(ValueError, match="spectral_coloring"):
+        _graph().compute_networkit(
+            "spectral_coloring", directed=directed, weights=weights
+        )
+
+
+def test_networkit_spectral_coloring_rejects_self_loops():
+    _require_networkit()
+    import graphistry
+
+    graph = graphistry.edges(
+        pd.DataFrame({"src": ["a"], "dst": ["a"]}), "src", "dst"
+    ).materialize_nodes()
+    with pytest.raises(ValueError, match="self-loops"):
+        graph.compute_networkit("spectral_coloring", directed=False)
+
+
 @pytest.mark.parametrize(
     ("algorithm", "directed", "params"),
     [
@@ -1310,6 +1345,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("spectral_partitioner", "int64"),
         ("articulation_points", "int64"),
         ("louvain_map_equation", "int64"),
+        ("spectral_coloring", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -1759,7 +1795,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points", "louvain_map_equation"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points", "louvain_map_equation", "spectral_coloring"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
