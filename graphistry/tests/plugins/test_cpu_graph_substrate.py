@@ -1,0 +1,186 @@
+"""Shared dense-ID and sparse edge builders for optional CPU graph plugins."""
+
+import numpy as np
+import os
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.plugins._cpu_graph_substrate import (
+    edge_multiplicity,
+    prepare_dense_graph_input,
+    simple_undirected_pairs,
+)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("edges_only", [False, True])
+def test_guard_output_columns_rejects_effective_node_binding(engine, edges_only):
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
+
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": ["a", "b"]})
+        edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": ["a", "b"]})
+        edges = pl.DataFrame({"src": ["a"], "dst": ["b"]})
+    graph = graphistry.edges(edges, "src", "dst") if edges_only else graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    effective = graph.materialize_nodes() if edges_only else graph
+    assert effective._node is not None
+
+    with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
+        guard_output_columns(graph, effective._node, context="igraph betweenness")
+
+
+def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():
+    graph = graphistry.nodes(pd.DataFrame({"id": ["z", "a", "m"]}), "id").edges(
+        pd.DataFrame({"s": ["a", "z"], "d": ["m", "a"], "w": [2.5, 4.0]}),
+        "s", "d",
+    )
+    prepared = prepare_dense_graph_input(graph, use_vids=False, params={"weights": "w"})
+
+    assert prepared.row_vids.tolist() == [0, 1, 2]
+    assert prepared.pairs.tolist() == [[1, 2], [0, 1]]
+    assert prepared.pairs.flags.c_contiguous
+    assert prepared.weight_values.tolist() == [2.5, 4.0]
+
+
+def test_prepare_dense_graph_input_validates_vids_and_weight_lengths():
+    graph = graphistry.nodes(pd.DataFrame({"id": [1, 2]}), "id").edges(
+        pd.DataFrame({"s": [1], "d": [2]}), "s", "d"
+    )
+    with pytest.raises(ValueError, match="from 0 through N-1"):
+        prepare_dense_graph_input(graph, use_vids=True, params={})
+    with pytest.raises(ValueError, match="one value per edge"):
+        prepare_dense_graph_input(graph, use_vids=False, params={"weights": [1, 2]})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_use_vids_accepts_int32_endpoints(engine):
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": pd.Series([0, 1], dtype="Int32")})
+        edges = pd.DataFrame({
+            "s": pd.Series([0], dtype="Int32"),
+            "d": pd.Series([1], dtype="Int32"),
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": pl.Series("id", [0, 1], dtype=pl.Int32)})
+        edges = pl.DataFrame({
+            "s": pl.Series("s", [0], dtype=pl.Int32),
+            "d": pl.Series("d", [1], dtype=pl.Int32),
+        })
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    prepared = prepare_dense_graph_input(graph, use_vids=True, params={})
+
+    assert prepared.row_vids.tolist() == [0, 1]
+    assert prepared.pairs.tolist() == [[0, 1]]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "endpoint_kind,exception",
+    [
+        ("fractional", TypeError),
+        ("string", TypeError),
+        ("boolean", TypeError),
+        ("null", ValueError),
+    ],
+)
+def test_use_vids_rejects_non_integer_and_null_endpoints(engine, endpoint_kind, exception):
+    if engine == "pandas":
+        nodes = pd.DataFrame({"id": np.asarray([0, 1], dtype=np.int32)})
+        source = pd.Series([0], dtype=np.int32)
+        destinations = {
+            "fractional": pd.Series([0.5], dtype=np.float64),
+            "string": pd.Series(["1"], dtype="string"),
+            "boolean": pd.Series([True], dtype=bool),
+            "null": pd.Series([pd.NA], dtype="Int32"),
+        }
+        edges = pd.DataFrame({"s": source, "d": destinations[endpoint_kind]})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    else:
+        pl = pytest.importorskip("polars")
+        nodes = pl.DataFrame({"id": pl.Series("id", [0, 1], dtype=pl.Int32)})
+        source = pl.Series("s", [0], dtype=pl.Int32)
+        destinations = {
+            "fractional": pl.Series("d", [0.5], dtype=pl.Float64),
+            "string": pl.Series("d", ["1"], dtype=pl.String),
+            "boolean": pl.Series("d", [True], dtype=pl.Boolean),
+            "null": pl.Series("d", [None], dtype=pl.Int32),
+        }
+        edges = pl.DataFrame([source, destinations[endpoint_kind]])
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    with pytest.raises(exception):
+        prepare_dense_graph_input(graph, use_vids=True, params={})
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+def test_use_vids_cudf_endpoint_dtypes():
+    import cudf
+
+    nodes = cudf.DataFrame({"id": cudf.Series([0, 1], dtype="int32")})
+    valid_edges = cudf.DataFrame({
+        "s": cudf.Series([0], dtype="int32"),
+        "d": cudf.Series([1], dtype="int32"),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d")
+    prepared = prepare_dense_graph_input(graph, use_vids=True, params={})
+    assert prepared.pairs.tolist() == [[0, 1]]
+
+    invalid_cases = [
+        (cudf.Series([0.5], dtype="float64"), TypeError),
+        (cudf.Series(["1"], dtype="str"), TypeError),
+        (cudf.Series([None], dtype="int32"), ValueError),
+    ]
+    for destination, error in invalid_cases:
+        edges = cudf.DataFrame({"s": cudf.Series([0], dtype="int32"), "d": destination})
+        graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        with pytest.raises(error):
+            prepare_dense_graph_input(graph, use_vids=True, params={})
+
+    computed = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d").compute_igraph(
+        "pagerank", use_vids=True
+    )
+    laid_out = graphistry.nodes(nodes, "id").edges(valid_edges, "s", "d").layout_igraph(
+        "circle", use_vids=True
+    )
+    assert isinstance(computed._nodes, cudf.DataFrame)
+    assert isinstance(laid_out._nodes, cudf.DataFrame)
+
+
+def test_edge_multiplicity_and_simple_undirected_builders():
+    pairs = np.asarray([[0, 1], [0, 1], [1, 0], [2, 2]], dtype=np.int64)
+    unique, counts = edge_multiplicity(pairs)
+    assert unique.tolist() == [[0, 1], [1, 0], [2, 2]]
+    assert counts.tolist() == [2, 1, 1]
+    assert simple_undirected_pairs(pairs).tolist() == [[0, 1], [2, 2]]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_guard_output_columns_rejects_default_id_without_materializing(engine):
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
+
+    if engine == "pandas":
+        edges = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+    else:
+        pl = pytest.importorskip("polars")
+        edges = pl.DataFrame({"src": ["a"], "dst": ["b"]})
+    graph = graphistry.edges(edges, "src", "dst")
+
+    with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
+        guard_output_columns(graph, "id")
+
+
+def test_guard_output_columns_checks_all_result_columns():
+    from graphistry.plugins._cpu_graph_substrate import guard_output_columns
+
+    graph = graphistry.nodes(pd.DataFrame({"id": [0]}), "id").edges(
+        pd.DataFrame({"src": [0], "dst": [0]}), "src", "dst"
+    )
+    with pytest.raises(ValueError, match="'dst'.*edge endpoint"):
+        guard_output_columns(graph, ["score", "dst"], context="igraph hits")

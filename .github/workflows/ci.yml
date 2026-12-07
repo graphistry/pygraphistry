@@ -78,6 +78,7 @@ jobs:
       docs_test_only: ${{ steps.filter.outputs.docs_test_only }}
       benchmarks_only: ${{ steps.filter.outputs.benchmarks_only }}
       gfql_only: ${{ steps.filter.outputs.gfql_only }}
+      cpu_graph_plugins: ${{ steps.filter.outputs.cpu_graph_plugins }}
       narrow_python_only: ${{ steps.filter.outputs.narrow_python_only }}
       docs_only_latest: ${{ steps.docs_only_latest.outputs.docs_only_latest }}
     steps:
@@ -96,7 +97,7 @@ jobs:
         HEAD_SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
-        keys=(infra python spark gfql cypher_frontend_ci benchmarks ai docs core plugins networkx docs_test schema_lane pandas_compat graphviz_lane neo4j_lane build_package dgl_lane networkx_test_only docs_test_only benchmarks_only gfql_only graphviz_only neo4j_only build_package_only narrow_python_only)
+        keys=(infra python spark gfql cypher_frontend_ci benchmarks ai docs core plugins networkx docs_test schema_lane pandas_compat graphviz_lane neo4j_lane build_package dgl_lane networkx_test_only docs_test_only benchmarks_only gfql_only graphviz_only neo4j_only build_package_only cpu_graph_plugins narrow_python_only)
 
         emit_all() {
           # $1 = "true" or "false" — emit the same value for every key
@@ -350,6 +351,19 @@ jobs:
           '^graphistry/plugins/' \
           '^graphistry/plugins_types/' \
           '^graphistry/tests/plugins/'
+
+        emit cpu_graph_plugins \
+          '^graphistry/plugins/(scipy|graphblas|networkit)\.py$' \
+          '^graphistry/tests/plugins/test_(scipy|graphblas|networkit)\.py$' \
+          '^graphistry/plugins/_cpu_graph_substrate\.py$' \
+          '^graphistry/tests/plugins/test_cpu_graph_substrate\.py$' \
+          '^graphistry/plugins/igraph\.py$' \
+          '^graphistry/tests/plugins/test_igraph[^/]*\.py$' \
+          '^graphistry/tests/compute/test_igraph[^/]*\.py$' \
+          '^graphistry/tests/layout/test_igraph[^/]*\.py$' \
+          '^graphistry/Engine\.py$' \
+          '^graphistry/graph_bridge\.py$' \
+          '^requirements/test-cpu-graph-plugins-py3\.12\.(in|lock)$'
 
         emit networkx \
           '^graphistry/plugins/networkx/' \
@@ -1199,6 +1213,194 @@ jobs:
         ./bin/test-minimal.sh -n auto
 
 
+  # Keep each CPU graph backend's plugin tests in one optional-dependency job.
+  test-cpu-graph-plugins:
+    needs: [changes, generate-lockfiles]
+    if: ${{ needs.changes.outputs.cpu_graph_plugins == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    outputs:
+      coverage_available: ${{ steps.select-tests.outputs.coverage_available }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        lfs: true
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Select changed CPU graph plugin suites
+      id: select-tests
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+        mkdir -p build/cpu-graph-plugin-coverage
+        : > build/cpu-graph-plugin-coverage/selected-tests.txt
+        changed_files=()
+        if [[ -n "$BASE_SHA" ]]; then
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" > build/cpu-graph-plugin-coverage/changed-files.txt
+          mapfile -t changed_files < build/cpu-graph-plugin-coverage/changed-files.txt
+        else
+          printf '%s\n' "" > build/cpu-graph-plugin-coverage/changed-files.txt
+        fi
+        contains_changed() {
+          local target="$1"
+          if [[ -z "$BASE_SHA" ]]; then return 1; fi
+          printf '%s\n' "${changed_files[@]}" | grep -Fxq "$target"
+        }
+        backend_tests=0
+        selected=()
+        for backend in scipy graphblas networkit; do
+          source="graphistry/plugins/${backend}.py"
+          test="graphistry/tests/plugins/test_${backend}.py"
+          if contains_changed "$source" && [[ ! -f "$test" ]]; then
+            echo "Changed backend source $source has no paired test file $test" >&2
+            exit 1
+          fi
+          if contains_changed "$source" || contains_changed "$test"; then
+            if [[ -f "$test" ]]; then selected+=("$test"); backend_tests=$((backend_tests + 1)); fi
+          fi
+        done
+        for path in graphistry/tests/plugins/test_igraph*.py graphistry/tests/compute/test_igraph*.py graphistry/tests/layout/test_igraph*.py; do
+          [[ -f "$path" ]] || continue
+          if contains_changed "$path" || contains_changed graphistry/plugins/igraph.py; then
+            selected+=("$path")
+          fi
+        done
+        shared_changed=false
+        for path in graphistry/plugins/_cpu_graph_substrate.py graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/Engine.py graphistry/graph_bridge.py; do
+          if contains_changed "$path"; then shared_changed=true; fi
+        done
+        if [[ "$shared_changed" == true ]]; then
+          for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
+            [[ -f "$path" ]] && selected+=("$path")
+          done
+          for backend in scipy graphblas networkit; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+          done
+        fi
+        lock_changed=false
+        if contains_changed requirements/test-cpu-graph-plugins-py3.12.in || contains_changed requirements/test-cpu-graph-plugins-py3.12.lock; then
+          lock_changed=true
+        fi
+        if [[ "$lock_changed" == true ]]; then
+          for backend in scipy graphblas networkit; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+          done
+        fi
+        if [[ -z "$BASE_SHA" ]]; then
+          for backend in scipy graphblas networkit; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+          done
+          for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
+            [[ -f "$path" ]] && selected+=("$path")
+          done
+        fi
+        mapfile -t selected < <(printf '%s\n' "${selected[@]}" | awk 'NF && !seen[$0]++')
+        for path in "${selected[@]}"; do printf '%s\n' "$path" >> build/cpu-graph-plugin-coverage/selected-tests.txt; done
+        backend_tests=0
+        for path in "${selected[@]}"; do
+          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py) backend_tests=$((backend_tests + 1));; esac
+        done
+        if [[ "$backend_tests" -eq 0 ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then
+            echo "No optional CPU backend tests exist on this head; skipping lane"
+            echo "coverage_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ${#selected[@]} -eq 0 ]]; then
+            echo "No changed CPU graph plugin test suites selected"
+            echo "coverage_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
+        echo "Selected test files: ${selected[*]}"
+        echo "coverage_available=true" >> "$GITHUB_OUTPUT"
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install --require-hashes -r requirements/test-cpu-graph-plugins-py3.12.lock
+
+    - name: Run CPU graph plugin tests with raw coverage
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        source pygraphistry/bin/activate
+        mapfile -t tests < build/cpu-graph-plugin-coverage/selected-tests.txt
+        printf 'Selected test files: %s\n' "${tests[*]}"
+        COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
+          python -B -m pytest -q -rs \
+            --junitxml=build/cpu-graph-plugin-coverage/junit.xml \
+            --cov=graphistry/plugins \
+            --cov-report= \
+            "${tests[@]}"
+
+    - name: Require collected and executed tests in every file
+      if: ${{ always() && steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        python - <<'PY'
+        import sys
+        from pathlib import Path
+        import xml.etree.ElementTree as ET
+
+        report = ET.parse("build/cpu-graph-plugin-coverage/junit.xml")
+        targets = tuple(Path(path).name for path in Path(
+            "build/cpu-graph-plugin-coverage/selected-tests.txt"
+        ).read_text(encoding="utf-8").splitlines() if path)
+        if not targets:
+            raise SystemExit("No CPU graph plugin test file was selected")
+        cases = list(report.getroot().iter("testcase"))
+        failed = False
+        for target in targets:
+            module = target.removesuffix(".py")
+            selected = [
+                case for case in cases
+                if case.get("file", "").endswith(target)
+                or case.get("classname", "").endswith(module)
+                or f".{module}." in case.get("classname", "")
+            ]
+            skipped = sum(case.find("skipped") is not None for case in selected)
+            print(f"{target}: collected={len(selected)} skipped={skipped}")
+            if not selected or skipped == len(selected):
+                failed = True
+        sys.exit(1 if failed else 0)
+        PY
+
+    - name: Upload optional raw CPU plugin coverage
+      if: ${{ always() && steps.select-tests.outputs.coverage_available == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: cpu-graph-plugin-coverage-py3.12
+        path: build/cpu-graph-plugin-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
+
   # GFQL-heavy tests split out of the minimal gate to reduce critical path.
   # Runs in parallel with downstream jobs instead of blocking them.
   # test-polars (gated on test-minimal-python) and gfql-routes-off (gated on python-lint-types)
@@ -1318,8 +1520,8 @@ jobs:
     # PR hygiene only: combine coverage collected by existing CPU test jobs and
     # gate executable package lines touched by this PR. Historical uncovered
     # lines outside the diff are intentionally ignored.
-    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles]
-    if: ${{ github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
+    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins]
+    if: ${{ always() && github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -1367,6 +1569,14 @@ jobs:
         name: polars-coverage-py3.12
         path: build/changed-line-coverage/artifacts/polars
 
+    - name: Download optional CPU plugin coverage
+      if: ${{ needs.test-cpu-graph-plugins.result == 'success' && needs.test-cpu-graph-plugins.outputs.coverage_available == 'true' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: cpu-graph-plugin-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/cpu-plugins
+        merge-multiple: true
+
     - name: Changed-line coverage gate
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1374,11 +1584,16 @@ jobs:
       run: |
         source pygraphistry/bin/activate
         mkdir -p build/changed-line-coverage
-        python -m coverage combine \
+        coverage_inputs=( \
           --data-file=build/changed-line-coverage/combined.coverage \
           build/changed-line-coverage/artifacts/core/coverage.core-py3.14 \
           build/changed-line-coverage/artifacts/gfql/coverage.gfql-py3.12 \
-          build/changed-line-coverage/artifacts/polars/coverage.polars-py3.12
+          build/changed-line-coverage/artifacts/polars/coverage.polars-py3.12 \
+        )
+        if [[ -f build/changed-line-coverage/artifacts/cpu-plugins/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/cpu-plugins/.coverage)
+        fi
+        python -m coverage combine "${coverage_inputs[@]}"
         python bin/ci/changed_line_coverage.py \
           --data-file build/changed-line-coverage/combined.coverage \
           --base-ref "$BASE_SHA" \
@@ -1530,7 +1745,7 @@ jobs:
 
   test-core-python:
     needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && (needs.test-minimal-python.result == 'success' || needs.test-minimal-python.result == 'skipped') && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -2316,6 +2531,7 @@ jobs:
       - test-spark
       - test-neo4j
       - test-build
+      - test-cpu-graph-plugins
       - docs-latex-unicode-guard
       - test-docs
       - test-readme

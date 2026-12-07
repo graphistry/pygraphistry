@@ -8,6 +8,8 @@ DST = "_dst_implicit"
 NODE = '_n_implicit'  # Is this being use anymore??
 WEIGHT = "_weight"
 BATCH = "_batch"
+# Default node identity column assigned by ComputeMixin.materialize_nodes().
+DEFAULT_NODE_ID_COLUMN = "id"
 # for UMAP reserved namespace
 X = "x"
 Y = "y"

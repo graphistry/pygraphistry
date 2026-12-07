@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
     from graphistry.compute.gfql.hop_limits import HopLimits
+    from graphistry.schema import GraphSchema
     import polars as pl
     try:
         from umap import UMAP
@@ -75,6 +76,7 @@ class Plottable(Protocol):
     _gfql_rows_edge_aliases: Optional[Iterable[str]]
     _gfql_rows_node_aliases: Optional[Iterable[str]]
     _gfql_search_any_categorical_columns: Dict[str, FrozenSet[str]]
+    _gfql_schema: Optional["GraphSchema"]
     _gfql_shortest_path_backend: str
     _cypher_entity_projection_kinds: Optional[Dict[str, GraphEntityKind]]
     _cypher_entity_projection_presence: Dict[str, "DataFrameT"]

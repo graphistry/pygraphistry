@@ -4,6 +4,7 @@ This module handles the actual execution of safelisted methods
 after parameter validation.
 """
 
+import inspect
 import threading
 import time
 import warnings
@@ -21,6 +22,7 @@ from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.policy import PolicyContext, PolicyException
 from graphistry.compute.gfql.policy.stats import extract_graph_stats
 from graphistry.compute.gfql.schema_effects import apply_call_schema_effect
+from graphistry.graph_bridge import get_native_polars_method
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -150,6 +152,28 @@ def _execute_validated_call(g: Plottable, function: str, validated_params: Dict[
             f"Plottable has no method '{function}'. "
             f"This should not happen if safelist is properly configured."
         )
+
+    # Native-Polars capabilities stay on their declared frame path, without a method-name list.
+    if _active_frames_are_polars(g):
+        native_method = get_native_polars_method(function)
+        if native_method is not None:
+            is_native, native_engines, method = native_method
+            if engine == Engine.POLARS and Engine.POLARS in native_engines:
+                native_params = dict(validated_params)
+                if "engine" in inspect.signature(method).parameters:
+                    native_params["engine"] = engine.value
+                return method(g, **native_params)
+            if engine == Engine.POLARS_GPU:
+                if Engine.POLARS_GPU in native_engines:
+                    native_params = dict(validated_params)
+                    if "engine" in inspect.signature(method).parameters:
+                        native_params["engine"] = engine.value
+                    return method(g, **native_params)
+                if is_native:
+                    raise NotImplementedError(
+                        f"GFQL engine='polars-gpu' call '{function}' has no native GPU capability; "
+                        "GPU execution declines instead of routing through cuDF."
+                    )
 
     # Off-engine analytic (no native polars impl — the row-pipeline + native-degree paths
     # above already returned for the native ops). Under a polars engine, bridge to pandas/cuDF

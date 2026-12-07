@@ -13,6 +13,7 @@ from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Sequence, 
 
 from typing_extensions import Literal
 
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.ir.types import LogicalType, ScalarType
 from graphistry.schema import EdgeType, GraphSchema, NodeType
@@ -171,16 +172,17 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         if not isinstance(algorithm, str):
             return None
         if algorithm in _CUGRAPH_EDGE_DEFAULT_COLUMNS:
-            out_col = cast(Optional[str], params.get("out_col")) or _CUGRAPH_EDGE_DEFAULT_COLUMNS[algorithm]
+            out_col = resolve_output_column(
+                cast(Optional[str], params.get("out_col")),
+                _CUGRAPH_EDGE_DEFAULT_COLUMNS[algorithm],
+            )
             return SchemaEffect(
                 adds_edge_properties={
                     str(out_col): _property_type_for_algorithm(algorithm, table="edges")
                 },
                 confidence="declared",
             )
-        out_col = cast(Optional[str], params.get("out_col")) or algorithm
-        if out_col is None:
-            return None
+        out_col = resolve_output_column(cast(Optional[str], params.get("out_col")), algorithm)
         properties = {str(out_col): _property_type_for_algorithm(algorithm, table="nodes")}
         if algorithm == "hits":
             properties["authorities"] = _FLOAT64
@@ -189,7 +191,7 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg")
         if not isinstance(algorithm, str):
             return None
-        out_col = cast(Optional[str], params.get("out_col")) or algorithm
+        out_col = resolve_output_column(cast(Optional[str], params.get("out_col")), algorithm)
         return SchemaEffect(
             adds_node_properties={
                 str(out_col): _property_type_for_algorithm(algorithm, table="nodes")
