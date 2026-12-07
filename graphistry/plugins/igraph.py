@@ -181,7 +181,7 @@ def from_igraph(self: Plottable,
             ):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
                 node_dtype = _pandas_dtype(g._nodes, g._node)
-                if node_dtype is not None:
+                if node_dtype is not None and nodes_df[node_col].dtype != node_dtype:
                     nodes_df[node_col] = nodes_df[node_col].astype(node_dtype)
             elif ('name' in nodes_df) and (g._nodes is None):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
