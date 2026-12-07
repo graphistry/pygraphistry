@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import types
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -13,21 +12,20 @@ from graphistry.Engine import assign_columns
 from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
-    DenseGraphInput,
-    edge_multiplicity,
     guard_output_columns,
     prepare_dense_graph_input,
-    simple_undirected_pairs,
     validate_nonnegative_finite_weights,
     _zip_equal,
 )
 
-if TYPE_CHECKING:
-    from networkit import Graph  # type: ignore[import-not-found]
-
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
     compute_algs,
+)
+from graphistry.plugins.networkit._conversion import (
+    _networkit,
+    _networkit_graph,
+    to_networkit,
 )
 
 if TYPE_CHECKING:
@@ -63,89 +61,6 @@ def _option_optional_int(options: Mapping[str, OptionValue], name: str) -> Optio
     if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
         raise ValueError(f"NetworKit {name} must be an integer or None.")
     return value
-
-
-def _networkit() -> types.ModuleType:
-    try:
-        import networkit as nk
-    except ImportError as exc:
-        raise ImportError("NetworKit operations require the upstream networkit package; install networkit or choose SciPy, GraphBLAS, or igraph for PageRank.") from exc
-    return nk
-
-
-def _networkit_graph(
-    self: Plottable,
-    directed: bool,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]],
-    *,
-    simple: bool = False,
-    pagerank: bool = False,
-    unweighted_betweenness: bool = False,
-    aggregate_parallel_edges: bool = True,
-    prepared_data: Optional[DenseGraphInput] = None,
-) -> Tuple["Graph", DenseGraphInput]:
-    nk = _networkit()
-    params = {} if simple else {"weights": weights}
-    data = prepared_data or prepare_dense_graph_input(self, False, params, plugin_name="NetworKit")
-    pairs = data.pairs
-    edge_weights = data.weight_values
-    if simple:
-        pairs = np.unique(pairs, axis=0) if directed else simple_undirected_pairs(pairs)
-        pairs = pairs[pairs[:, 0] != pairs[:, 1]]
-        edge_weights = None
-    elif not directed:
-        pairs = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
-
-    if edge_weights is None:
-        if not unweighted_betweenness:
-            unique_pairs, multiplicity = edge_multiplicity(pairs)
-            pairs = unique_pairs
-            if multiplicity.size and bool((multiplicity != 1).any()):
-                edge_weights = multiplicity.astype(np.float64)
-    else:
-        values = np.asarray(edge_weights, dtype=np.float64)
-        if values.shape != (len(pairs),):
-            raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows; correct them or pass weights=None for unweighted computation.")
-        validate_nonnegative_finite_weights(values, context="NetworKit edge")
-        if not aggregate_parallel_edges:
-            edge_weights = values
-        else:
-            unique_pairs, inverse = np.unique(pairs, axis=0, return_inverse=True)
-            summed = np.zeros(len(unique_pairs), dtype=np.float64)
-            np.add.at(summed, inverse, values)
-            pairs, edge_weights = unique_pairs, summed
-
-    if pagerank:
-        if not directed:
-            pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
-            if edge_weights is not None:
-                edge_weights = np.concatenate((edge_weights, edge_weights))
-        if edge_weights is not None:
-            positive = edge_weights > 0
-            pairs, edge_weights = pairs[positive], edge_weights[positive]
-        # NetworKit loses PageRank mass on isolates in undirected mode, so build a symmetric directed graph.
-        directed = True
-
-    graph = nk.Graph(len(data.row_vids), weighted=edge_weights is not None, directed=directed)
-    sources = np.ascontiguousarray(pairs[:, 0], dtype=np.int64)
-    targets = np.ascontiguousarray(pairs[:, 1], dtype=np.int64)
-    if edge_weights is None:
-        graph.addEdges((sources, targets))
-    else:
-        graph.addEdges((np.ascontiguousarray(edge_weights, dtype=np.float64), (sources, targets)))
-    return graph, data
-
-
-def to_networkit(
-    self: Plottable,
-    directed: bool = True,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]] = None,
-) -> Graph:
-    """Build a NetworKit graph with dense IDs; weighted betweenness keeps parallel edges."""
-    if not isinstance(directed, bool):
-        raise ValueError("NetworKit directed must be a bool; pass True or False.")
-    graph, _data = _networkit_graph(self, directed, weights)
-    return graph
 
 
 def compute_networkit(
