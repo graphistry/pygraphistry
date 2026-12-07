@@ -106,6 +106,9 @@ BFS ignores edge weights and requires a source.
    * - ``group_degree``
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
      - Return node membership for the maximum group-degree set. ``countGroupNodes`` controls whether members count in the score.
+   * - ``group_harmonic_closeness``
+     - ``k=1``
+     - Return node membership for NetworKit's group-harmonic-closeness selection.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -227,6 +230,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    degree_group = g.compute_networkit(
        "group_degree", directed=False, params={"k": 3, "countGroupNodes": True}
+   )
+   harmonic_group = g.compute_networkit(
+       "group_harmonic_closeness", params={"k": 3}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")

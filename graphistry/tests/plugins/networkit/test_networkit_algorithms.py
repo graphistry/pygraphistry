@@ -138,6 +138,10 @@ def _fake_networkit():
         def groupMaxDegree(self):
             return list(range(min(self.group_size, self.graph.n)))
 
+    class GroupHarmonicCloseness(ApproxGroupBetweenness):
+        def groupMaxHarmonicCloseness(self):
+            return list(range(min(self.group_size, self.graph.n)))
+
     class ParallelConnectedComponents:
         def __init__(self, graph):
             self.graph = graph
@@ -191,6 +195,7 @@ def _fake_networkit():
             PermanenceCentrality=PermanenceCentrality,
             ApproxGroupBetweenness=ApproxGroupBetweenness,
             GroupDegree=GroupDegree,
+            GroupHarmonicCloseness=GroupHarmonicCloseness,
             KPathCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
@@ -954,6 +959,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("permanence_centrality", "float64"),
         ("approx_group_betweenness", "int64"),
         ("group_degree", "int64"),
+        ("group_harmonic_closeness", "int64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
         ("reachable_nodes_lower_bound", "int64"),
@@ -1078,6 +1084,12 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert group_degree._nodes is not None
     assert "group_degree" in group_degree._nodes.columns
+    group_harmonic = graph.gfql(
+        "CALL graphistry.networkit.group_harmonic_closeness({params: {k: 2}}) "
+        "YIELD nodeId, group_harmonic_closeness RETURN nodeId, group_harmonic_closeness"
+    )
+    assert group_harmonic._nodes is not None
+    assert "group_harmonic_closeness" in group_harmonic._nodes.columns
     reverse_distances = graph.gfql(
         "CALL graphistry.networkit.reverse_bfs({params: {source: 'a'}}) "
         "YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs"
@@ -1360,7 +1372,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1663,6 +1675,33 @@ def test_networkit_group_degree_rejects_invalid_options(options):
     _require_networkit()
     with pytest.raises(ValueError, match="group_degree"):
         _graph().compute_networkit("group_degree", directed=False, params=options)
+
+
+def test_networkit_group_harmonic_closeness_matches_upstream():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    options = {"k": 2}
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    expected = nk.centrality.GroupHarmonicCloseness(native, k=options["k"])
+    expected_group = expected.run().groupMaxHarmonicCloseness()
+    actual = graph.compute_networkit(
+        "group_harmonic_closeness", directed=False, params=options
+    )._nodes.sort_values("id")["group_harmonic_closeness"].to_numpy()
+    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected_group)
+
+
+@pytest.mark.parametrize("k", [0, 4, True])
+def test_networkit_group_harmonic_closeness_rejects_invalid_k(k):
+    _require_networkit()
+    with pytest.raises(ValueError, match="group_harmonic_closeness"):
+        _graph().compute_networkit(
+            "group_harmonic_closeness", params={"k": k}
+        )
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():
