@@ -2053,7 +2053,8 @@ def test_graphblas_google_matrix_matches_networkx_and_returns_bounded_pair_edges
     def assert_matches(result, personalization=None, *, row_table="edges"):
         table = result._nodes if row_table == "nodes" else result._edges
         assert table is not None
-        actual = table.set_index(["src", "dst"])["google_matrix"]
+        endpoint_columns = ["source", "destination"] if row_table == "nodes" else ["src", "dst"]
+        actual = table.set_index(endpoint_columns)["google_matrix"]
         expected_matrix = nx.google_matrix(
             reference,
             alpha=0.9,
