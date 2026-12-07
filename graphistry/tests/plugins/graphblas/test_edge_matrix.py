@@ -2,6 +2,12 @@
 
 import pandas as pd
 import pytest
+from importlib import metadata
+
+try:
+    metadata.version("python-graphblas")
+except metadata.PackageNotFoundError:
+    pytest.skip("GraphBLAS plugin tests require python-graphblas", allow_module_level=True)
 
 
 def _graph(ids, edges):

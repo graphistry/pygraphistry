@@ -41,11 +41,6 @@ SELF = "graphistry/tests/compute/gfql/test_polars_lane_completeness.py"
 # Modules that mention polars but are NOT polars-gated, each with the reason. A new entry
 # here is a deliberate, reviewable statement -- which is the point of the guard.
 NOT_POLARS_GATED: Dict[str, str] = {
-    "graphistry/tests/plugins/graphblas/test_graphblas.py": (
-        "GraphBLAS backend suite is selected as a complete suite in the CPU graph plugin CI "
-        "lane; its Polars-specific cases run there with the inherited GraphBLAS/Polars lock, "
-        "so the separate general Polars lane would only skip backend-gated cases"
-    ),
     "graphistry/tests/test_pandas_without_polars.py": (
         "the ANTI-polars pin: a subprocess hard-blocks the polars import and asserts the "
         "pandas engine works without ever importing it -- running it in the polars lane "

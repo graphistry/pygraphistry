@@ -28,6 +28,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/test_cpu_graph_substrate.py
     graphistry/tests/plugins/test_scipy.py
     graphistry/tests/plugins/test_graphblas.py
+    graphistry/tests/plugins/graphblas/test_graphblas.py
     graphistry/tests/plugins/test_igraph.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.
     graphistry/tests/compute/gfql/index/test_float64_round_signed_zero.py

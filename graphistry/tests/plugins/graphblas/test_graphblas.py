@@ -2,9 +2,21 @@
 
 import builtins
 import os
+from importlib import metadata
+
 import pandas as pd
 import numpy as np
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _skip_tests_when_graphblas_distribution_is_absent(request):
+    if request.node.name.partition("[")[0] == "test_graphblas_reports_missing_optional_dependency":
+        return
+    try:
+        metadata.version("python-graphblas")
+    except metadata.PackageNotFoundError:
+        pytest.skip("GraphBLAS plugin tests require python-graphblas")
 
 
 def _graph():
