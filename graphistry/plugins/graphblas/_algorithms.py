@@ -373,7 +373,9 @@ def run_graphblas_algorithm(
             dense_partition.append(dense_community)
         if assigned != set(range(len(data.row_vids))):
             raise ValueError(f"GraphBLAS {alg} params.partition must cover every graph node exactly once.")
-        options["partition"] = dense_partition
+        options["partition"] = [
+            graph.set_to_vector(sorted(community)) for community in dense_partition
+        ]
     for key in ("source", "target", "node", "n", "node1", "node2", "default", "u", "v", "s", "t"):
         if key not in options:
             continue
