@@ -1172,7 +1172,7 @@ def drop_columns(df: "DataFrameT", cols: Sequence[str]) -> "DataFrameT":
 
 def assign_columns(df: "DataFrameT", columns: Mapping[str, Iterable[object]]) -> "DataFrameT":
     """Attach named result columns while preserving pandas, Polars, or cuDF frames."""
-    def _column_values(values: Iterable[object]) -> Iterable[object]:
+    def _column_values(values: Iterable[object]) -> Union[Iterable[object], "ArrowConvertibleSeries"]:
         if isinstance(values, (np.ndarray, list)) or is_series_like(values) or _is_arrow_convertible_series(values):
             return values
         return list(values)
