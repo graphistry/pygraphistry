@@ -68,7 +68,9 @@ def run_networkit_components(
         if bool((data.pairs[:, 0] == data.pairs[:, 1]).any()):
             raise ValueError("NetworKit spectral_coloring does not support self-loops.")
         try:
-            values = nk.coloring.SpectralColoring(graph).run().getColoring()
+            coloring = nk.coloring.SpectralColoring(graph)
+            coloring.run()
+            values = coloring.getColoring()
         except RuntimeError:
             adjacency: list[set[int]] = [set() for _ in range(graph.numberOfNodes())]
             for source, target in graph.iterEdges():
