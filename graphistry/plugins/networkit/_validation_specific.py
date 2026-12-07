@@ -234,6 +234,8 @@ def validate_networkit_algorithm_options(
         seed_values: list[object]
         if isinstance(seed_value, (int, np.integer)) and not isinstance(seed_value, (bool, np.bool_)):
             seed_values = [seed_value]
+        elif isinstance(seed_value, str):
+            seed_values = [seed_value]
         elif isinstance(seed_value, (list, tuple, np.ndarray)):
             seed_values = list(seed_value)
         else:
@@ -257,6 +259,7 @@ def validate_networkit_algorithm_options(
         seed = options.get("seed")
         if not (
             (isinstance(seed, (int, np.integer)) and not isinstance(seed, (bool, np.bool_)))
+            or isinstance(seed, str)
             or (isinstance(seed, (list, tuple, np.ndarray)) and len(seed) > 0)
         ):
             raise ValueError(f"NetworKit {alg} requires params.seed as a public node ID or non-empty sequence of public node IDs.")

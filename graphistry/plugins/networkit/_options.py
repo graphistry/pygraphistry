@@ -54,6 +54,8 @@ def _option_seed_node_ids(
     value = options.get("seed")
     if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
         seeds: list[object] = [value]
+    elif isinstance(value, str):
+        seeds = [value]
     elif isinstance(value, (list, tuple, np.ndarray)):
         seeds = list(value)
     else:

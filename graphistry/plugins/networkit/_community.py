@@ -78,9 +78,7 @@ def run_networkit_community(
         labels = options["partition"]
         if not isinstance(labels, (list, tuple)) or len(labels) != graph.numberOfNodes():
             raise ValueError("NetworKit permanence_centrality partition must have one label per dense graph node.")
-        partition = nk.structures.Partition(len(labels))
-        for node, label in enumerate(labels):
-            partition.addToSubset(int(label), node)
+        partition = nk.structures.Partition(len(labels), [int(label) for label in labels])
         algorithm = nk.centrality.PermanenceCentrality(graph, partition)
         values = [algorithm.getPermanence(node) for node in range(graph.numberOfNodes())]
         return values
@@ -93,9 +91,7 @@ def run_networkit_community(
             if not isinstance(label, (int, np.integer)) or isinstance(label, (bool, np.bool_)):
                 raise ValueError("NetworKit stable_partition_nodes partition labels must be integers.")
             int_labels.append(int(label))
-        partition = nk.structures.Partition(len(int_labels))
-        for node, label in enumerate(int_labels):
-            partition.addToSubset(label, node)
+        partition = nk.structures.Partition(len(int_labels), int_labels)
         evaluation = nk.community.StablePartitionNodes(graph, partition)
         values = [int(evaluation.isStable(node)) for node in range(graph.numberOfNodes())]
         return values
@@ -147,6 +143,8 @@ def run_networkit_community(
         seed_value = options["seed"]
         public_seeds: list[object]
         if isinstance(seed_value, (int, np.integer)) and not isinstance(seed_value, (bool, np.bool_)):
+            public_seeds = [seed_value]
+        elif isinstance(seed_value, str):
             public_seeds = [seed_value]
         elif isinstance(seed_value, (list, tuple, np.ndarray)):
             public_seeds = list(seed_value)
@@ -245,12 +243,14 @@ def run_networkit_community(
     elif alg == "group_closeness_local_search":
         options = params or {}
         initial_group = _option_group_node_ids(options, data, context=alg)
-        group = nk.centrality.GroupClosenessLocalSearch(
+        algorithm = nk.centrality.GroupClosenessLocalSearch(
             graph,
             initial_group,
-            useGrowShrink=_option_bool(options, "runGrowShrink", False),
-            maxIterations=_option_int(options, "maxIterations", 0),
-        ).run().groupMaxCloseness()
+            _option_bool(options, "runGrowShrink", False),
+            _option_int(options, "maxIterations", 0),
+        )
+        algorithm.run()
+        group = algorithm.groupMaxCloseness()
         selected = set(int(node) for node in group)
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
         return values

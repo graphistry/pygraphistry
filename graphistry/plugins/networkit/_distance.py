@@ -73,11 +73,13 @@ def run_networkit_distance(
         return values
     elif alg == "spectral_partitioner":
         options = params or {}
-        values = nk.community.SpectralPartitioner(
+        algorithm = nk.community.SpectralPartitioner(
             graph,
             _option_int(options, "count", 2),
             _option_bool(options, "balances", True),
-        ).run().getPartition().getVector()
+        )
+        algorithm.run()
+        values = algorithm.getPartition().getVector()
         return values
     elif alg == "dijkstra":
         assert params is not None
@@ -103,4 +105,11 @@ def run_networkit_distance(
 
 def _normalize_distance_sentinels(values: Sequence[object]) -> Sequence[object]:
     limit = np.finfo(np.float64).max
-    return [float("inf") if float(value) >= limit else value for value in values]
+    normalized: list[object] = []
+    for value in values:
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            number = float(value)
+            normalized.append(float("inf") if number >= limit else value)
+        else:
+            normalized.append(value)
+    return normalized

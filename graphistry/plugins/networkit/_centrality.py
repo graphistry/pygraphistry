@@ -106,9 +106,12 @@ def run_networkit_centrality(
         ).run().scores()
         return values
     elif alg == "eigenvector_centrality":
-        # NetworKit's power iteration can fail to converge on directed cycles.
-        # The spectral solver handles those inputs without an unbounded iteration.
-        if directed:
+        spectral_fallback = directed or nk.graphtools.isBipartite(graph)
+        if not spectral_fallback:
+            spectral_fallback = (
+                nk.components.ConnectedComponents(graph).run().numberOfComponents() != 1
+            )
+        if spectral_fallback:
             values = nk.centrality.SciPyEVZ(graph, normalized=True).run().scores()
             values = _canonicalize_eigenvector(values)
         else:
@@ -143,13 +146,6 @@ def run_networkit_centrality(
         return values
     elif alg == "laplacian_centrality":
         values = nk.centrality.LaplacianCentrality(graph, normalized=normalized).run().scores()
-        if normalized:
-            total_degree = sum(graph.degree(node) for node in range(graph.numberOfNodes()))
-            total_energy = sum(
-                graph.degree(node) ** 2 for node in range(graph.numberOfNodes())
-            ) + total_degree
-            if total_energy > 0:
-                values = [float(value) / total_energy for value in values]
         return values
     elif alg == "local_square_clustering_coefficient":
         values = nk.centrality.LocalSquareClusteringCoefficient(graph).run().scores()
@@ -197,9 +193,7 @@ def run_networkit_centrality(
         labels = options["partition"]
         if not isinstance(labels, (list, tuple)) or len(labels) != graph.numberOfNodes():
             raise ValueError("NetworKit local_partition_coverage partition must have one label per dense graph node.")
-        partition = nk.structures.Partition(len(labels))
-        for node, label in enumerate(labels):
-            partition.addToSubset(int(label), node)
+        partition = nk.structures.Partition(len(labels), [int(label) for label in labels])
         values = nk.centrality.LocalPartitionCoverage(graph, partition).run().scores()
         return values
     return None

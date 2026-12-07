@@ -70,7 +70,7 @@ def run_networkit_components(
         try:
             values = nk.coloring.SpectralColoring(graph).run().getColoring()
         except RuntimeError:
-            adjacency = [set() for _ in range(graph.numberOfNodes())]
+            adjacency: list[set[int]] = [set() for _ in range(graph.numberOfNodes())]
             for source, target in graph.iterEdges():
                 adjacency[source].add(target)
                 adjacency[target].add(source)
