@@ -352,6 +352,11 @@ Install
    # 'cudf' and 'polars-gpu' require the NVIDIA RAPIDS stack (GPU);
    # 'polars-gpu' additionally uses cudf_polars.
 
+For supported RAPIDS floors (``cudf``: RAPIDS 25.02+; ``polars-gpu``: RAPIDS 25.10+ / Polars 1.32+;
+**26.02+ recommended**) and tracked platform notes, see :ref:`rapids-version-support`.
+GPU operator coverage grows with your installed ``cudf-polars`` release; unsupported expressions
+raise ``GFQLUnsupportedError`` under strict ``engine='polars-gpu'``.
+
 Provenance
 ----------
 
