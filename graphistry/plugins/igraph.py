@@ -148,6 +148,8 @@ def from_igraph(self: Plottable,
 
     """
 
+    original_nodes = self._nodes
+    original_edges = self._edges
     g = self.bind()
 
     #Compute nodes: need indexing for edges
@@ -378,6 +380,12 @@ def from_igraph(self: Plottable,
 
         g = g.edges(edges_df, src_col, dst_col)
 
+    original_frame = original_nodes if original_nodes is not None else original_edges
+    if original_frame is not None:
+        from graphistry.Engine import EngineAbstract, graph_frames_to_engine, resolve_engine
+
+        engine = resolve_engine(EngineAbstract.AUTO, original_frame)
+        g = graph_frames_to_engine(g, engine)
     return g
 
 
