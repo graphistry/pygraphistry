@@ -197,7 +197,9 @@ def run_networkit_centrality(
         labels = options["partition"]
         if not isinstance(labels, (list, tuple)) or len(labels) != graph.numberOfNodes():
             raise ValueError("NetworKit local_partition_coverage partition must have one label per dense graph node.")
-        partition = nk.structures.Partition([int(label) for label in labels])
+        partition = nk.structures.Partition(len(labels))
+        for node, label in enumerate(labels):
+            partition.addToSubset(int(label), node)
         values = nk.centrality.LocalPartitionCoverage(graph, partition).run().scores()
         return values
     return None

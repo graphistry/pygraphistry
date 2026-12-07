@@ -289,6 +289,11 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         if out_col_param is not None and not isinstance(out_col_param, str):
             return None
         out_col = resolve_output_column(out_col_param, algorithm)
+        if _NETWORKIT_REGISTRY[algorithm].row_kind == "edge":
+            return SchemaEffect(
+                adds_edge_properties={out_col: _FLOAT64},
+                confidence="declared",
+            )
         return SchemaEffect(
             adds_node_properties={
                 out_col: _INT64

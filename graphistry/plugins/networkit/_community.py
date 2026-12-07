@@ -78,7 +78,9 @@ def run_networkit_community(
         labels = options["partition"]
         if not isinstance(labels, (list, tuple)) or len(labels) != graph.numberOfNodes():
             raise ValueError("NetworKit permanence_centrality partition must have one label per dense graph node.")
-        partition = nk.structures.Partition([int(label) for label in labels])
+        partition = nk.structures.Partition(len(labels))
+        for node, label in enumerate(labels):
+            partition.addToSubset(int(label), node)
         algorithm = nk.centrality.PermanenceCentrality(graph, partition)
         values = [algorithm.getPermanence(node) for node in range(graph.numberOfNodes())]
         return values
@@ -91,7 +93,9 @@ def run_networkit_community(
             if not isinstance(label, (int, np.integer)) or isinstance(label, (bool, np.bool_)):
                 raise ValueError("NetworKit stable_partition_nodes partition labels must be integers.")
             int_labels.append(int(label))
-        partition = nk.structures.Partition(int_labels)
+        partition = nk.structures.Partition(len(int_labels))
+        for node, label in enumerate(int_labels):
+            partition.addToSubset(label, node)
         evaluation = nk.community.StablePartitionNodes(graph, partition)
         values = [int(evaluation.isStable(node)) for node in range(graph.numberOfNodes())]
         return values
@@ -244,7 +248,7 @@ def run_networkit_community(
         group = nk.centrality.GroupClosenessLocalSearch(
             graph,
             initial_group,
-            runGrowShrink=_option_bool(options, "runGrowShrink", False),
+            useGrowShrink=_option_bool(options, "runGrowShrink", False),
             maxIterations=_option_int(options, "maxIterations", 0),
         ).run().groupMaxCloseness()
         selected = set(int(node) for node in group)

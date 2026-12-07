@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -70,6 +70,12 @@ def compute_networkit(
     directed = validate_networkit_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )
+    if params is not None:
+        if alg == "betweenness":
+            k = cast(Optional[int], params.get("k", params.get("nSamples", k)))
+            normalized = cast(bool, params.get("normalized", normalized))
+        elif alg in {"degree_centrality", "laplacian_centrality", "closeness", "harmonic_closeness"}:
+            normalized = cast(bool, params.get("normalized", normalized))
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(

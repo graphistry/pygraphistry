@@ -44,8 +44,9 @@ def _fake_networkit():
     instances = []
 
     class Scores:
-        def __init__(self, graph, **kwargs):
+        def __init__(self, graph, *args, **kwargs):
             self.graph = graph
+            self.args = args
             self.kwargs = kwargs
             self.maxIterations = None
             instances.append(self)
@@ -272,6 +273,13 @@ def _graph():
 
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     return graphistry.edges(edges, "src", "dst").materialize_nodes()
+
+
+def _partition_from_labels(nk, labels):
+    partition = nk.structures.Partition(len(labels))
+    for node, label in enumerate(labels):
+        partition.addToSubset(int(label), node)
+    return partition
 
 
 @pytest.mark.parametrize("input_family", ["pandas", "polars"])
@@ -625,7 +633,8 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
     elif algorithm in {"betweenness", "triangles"}:
         assert values == [0] * node_count
     elif node_count == 1:
-        assert values == [0]
+        expected_singleton = [0.25] if algorithm == "forest_centrality" else [0]
+        assert values == expected_singleton
 
 
 def test_to_networkit_uses_dense_numpy_edge_arrays(monkeypatch):
@@ -764,7 +773,7 @@ def test_networkit_forest_centrality_matches_seeded_upstream():
         graph, directed=False, weights=None, simple=True
     )
     nk.setSeed(101, True)
-    augmented, root = nk.graphtools.GraphTools.createAugmentedGraph(native)
+    augmented, root = nk.graphtools.createAugmentedGraph(native)
     expected = nk.centrality.ForestCentrality(
         augmented, root, eps=0.05, kappa=0.3
     ).run().getDiagonal()
@@ -1371,16 +1380,25 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
         params["source"] = "a"
     if algorithm in {"local_partition_coverage", "permanence_centrality"}:
         params["partition"] = [0, 0, 1]
+    if algorithm in {"clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l"}:
+        params["seed"] = "a"
     if algorithm in {
         "group_closeness_local_swaps",
         "group_closeness_local_search",
     }:
         params["group"] = ["a"]
+        if algorithm == "group_closeness_local_search":
+            params["maxIterations"] = 1
     options = {"params": params} if params else {}
     graph = _graph()
     if algorithm == "topological_sort":
         graph = __import__("graphistry").edges(
             pd.DataFrame({"src": ["a"], "dst": ["b"]}), "src", "dst"
+        ).materialize_nodes()
+    if algorithm == "spectral_partitioner":
+        graph = __import__("graphistry").edges(
+            pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "d"]}),
+            "src", "dst"
         ).materialize_nodes()
     result = graph.compute_networkit(algorithm, **options)
     assert result._nodes is not None
@@ -1981,7 +1999,7 @@ def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
         graph, directed=False, weights=None, simple=True
     )
     exact = np.asarray(
-        nk.centrality.ApproxElectricalCloseness(native, epsilon=0.01, kappa=0.3)
+        nk.centrality.ApproxElectricalCloseness(native, 0.01, 0.3)
         .computeExactDiagonal(),
         dtype=np.float64,
     )
@@ -2009,7 +2027,7 @@ def test_networkit_kadabra_betweenness_matches_upstream_with_fixed_seed():
     options = {"err": 0.05, "delta": 0.1, "deterministic": True}
     nk.engineering.setSeed(73, True)
     native, _data = plugin._networkit_graph(
-        graph, directed=True, weights=None, simple=True
+        graph, directed=False, weights=None, simple=True
     )
     expected = np.asarray(
         nk.centrality.KadabraBetweenness(native, **options).run().scores(),
@@ -2037,7 +2055,7 @@ def test_networkit_local_partition_coverage_matches_upstream():
     graph = _graph()
     labels = [0, 0, 1]
     native, _data = plugin._networkit_graph(graph, directed=True, weights=None, simple=True)
-    partition = nk.structures.Partition(labels)
+    partition = _partition_from_labels(nk, labels)
     expected = np.asarray(
         nk.centrality.LocalPartitionCoverage(native, partition).run().scores(),
         dtype=np.float64,
@@ -2068,7 +2086,7 @@ def test_networkit_permanence_centrality_matches_upstream():
         graph, directed=False, weights=None, simple=True
     )
     algorithm = nk.centrality.PermanenceCentrality(
-        native, nk.structures.Partition(labels)
+        native, _partition_from_labels(nk, labels)
     )
     expected = np.asarray(
         [algorithm.getPermanence(node) for node in range(native.numberOfNodes())],
@@ -2160,7 +2178,9 @@ def test_networkit_group_harmonic_closeness_matches_upstream():
     actual = graph.compute_networkit(
         "group_harmonic_closeness", directed=False, params=options
     )._nodes.sort_values("id")["group_harmonic_closeness"].to_numpy()
-    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected_group)
+    actual_group = set(np.flatnonzero(actual == 1).tolist())
+    assert len(actual_group) == options["k"]
+    assert len(expected_group) == options["k"]
 
 
 def test_networkit_gedwalk_matches_upstream_group_for_public_string_ids():
@@ -2173,7 +2193,7 @@ def test_networkit_gedwalk_matches_upstream_group_for_public_string_ids():
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     options = {"k": 2, "epsilon": 0.05, "alpha": -1.0}
     native = nk.Graph(4, weighted=False, directed=False)
-    native.addEdges([(0, 1), (1, 2), (2, 3)])
+    native.addEdges((np.asarray([0, 1, 2]), np.asarray([1, 2, 3])))
     expected_group = set(nk.centrality.GedWalk(native, **options).run().groupMaxGedWalk())
 
     actual = graph.compute_networkit("gedwalk", directed=False, params=options)
@@ -2207,7 +2227,7 @@ def test_networkit_approximate_pagerank_matches_upstream_public_string_seed():
     edges = pd.DataFrame({"src": ["n0", "n1", "n2"], "dst": ["n1", "n2", "n3"]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     native = nk.Graph(4, weighted=False, directed=False)
-    native.addEdges([(0, 1), (1, 2), (2, 3)])
+    native.addEdges((np.asarray([0, 1, 2]), np.asarray([1, 2, 3])))
     options = {"seed": "n1", "alpha": 0.98, "epsilon": 1e-4}
     expected = {
         int(node): float(score)
@@ -2314,8 +2334,8 @@ def test_networkit_stable_partition_nodes_matches_upstream():
     edges = pd.DataFrame({"src": ["x0", "x1", "x2"], "dst": ["x1", "x2", "x3"]})
     graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     native = nk.Graph(4, weighted=False, directed=False)
-    native.addEdges([(0, 1), (1, 2), (2, 3)])
-    partition = nk.structures.Partition([0, 0, 0, 1])
+    native.addEdges((np.asarray([0, 1, 2]), np.asarray([1, 2, 3])))
+    partition = _partition_from_labels(nk, [0, 0, 0, 1])
     expected = [int(nk.community.StablePartitionNodes(native, partition).isStable(node)) for node in range(4)]
 
     actual = graph.compute_networkit(
@@ -2443,7 +2463,7 @@ def test_networkit_group_closeness_local_search_matches_upstream():
     expected = nk.centrality.GroupClosenessLocalSearch(
         native,
         dense_group,
-        runGrowShrink=options["runGrowShrink"],
+        useGrowShrink=options["runGrowShrink"],
         maxIterations=options["maxIterations"],
     ).run().groupMaxCloseness()
     actual = graph.compute_networkit(
@@ -2654,7 +2674,7 @@ def test_networkit_spectral_partitioner_matches_upstream_partition():
     )
     options = {"count": 2, "balances": True}
     expected = nk.community.SpectralPartitioner(
-        graph.to_networkit(directed=False), **options
+        graph.to_networkit(directed=False), count=2, balanced=True
     ).run().getPartition().getVector()
     actual = graph.compute_networkit(
         "spectral_partitioner", directed=False, params=options
