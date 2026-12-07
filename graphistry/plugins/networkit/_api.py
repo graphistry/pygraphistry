@@ -171,7 +171,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "independent_set", "spectral_partitioner", "permanence_centrality"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "independent_set", "spectral_partitioner", "permanence_centrality", "approx_group_betweenness"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -210,6 +210,7 @@ def compute_networkit(
             "kadabra_betweenness": {"err", "delta", "deterministic", "k", "unionSample", "startFactor"},
             "local_partition_coverage": {"partition"},
             "permanence_centrality": {"partition"},
+            "approx_group_betweenness": {"groupSize", "epsilon"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -356,6 +357,18 @@ def compute_networkit(
             raise ValueError("NetworKit permanence_centrality requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit permanence_centrality is unweighted; pass weights=None.")
+    if alg == "approx_group_betweenness":
+        options = params or {}
+        group_size = options.get("groupSize", 1)
+        epsilon = options.get("epsilon", 0.1)
+        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
+            raise ValueError("NetworKit approx_group_betweenness groupSize must be a positive integer.")
+        if not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool) or not np.isfinite(epsilon) or epsilon <= 0:
+            raise ValueError("NetworKit approx_group_betweenness epsilon must be positive and finite.")
+        if directed:
+            raise ValueError("NetworKit approx_group_betweenness requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit approx_group_betweenness is unweighted; pass weights=None.")
     if alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"} and weights is not None:
         raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
     if alg == "independent_set":
@@ -484,7 +497,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -509,7 +522,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -704,6 +717,16 @@ def compute_networkit(
         partition = nk.structures.Partition([int(label) for label in labels])
         algorithm = nk.centrality.PermanenceCentrality(graph, partition)
         values = [algorithm.getPermanence(node) for node in range(graph.numberOfNodes())]
+    elif alg == "approx_group_betweenness":
+        options = params or {}
+        group_size = _option_int(options, "groupSize", 1)
+        if group_size > graph.numberOfNodes():
+            raise ValueError("NetworKit approx_group_betweenness groupSize cannot exceed the node count.")
+        group = nk.centrality.ApproxGroupBetweenness(
+            graph, groupSize=group_size, epsilon=_option_float(options, "epsilon", 0.1)
+        ).run().groupMaxBetweenness()
+        selected = set(int(node) for node in group)
+        values = [int(node in selected) for node in range(graph.numberOfNodes())]
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [

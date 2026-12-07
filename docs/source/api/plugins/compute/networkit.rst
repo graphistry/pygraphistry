@@ -100,6 +100,9 @@ BFS ignores edge weights and requires a source.
    * - ``permanence_centrality``
      - ``params={"partition": labels}``, ``directed=False``
      - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
+   * - ``approx_group_betweenness``
+     - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
+     - Return a node membership column for NetworKit's approximate maximum group-betweenness set.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -215,6 +218,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    permanence = g.compute_networkit(
        "permanence_centrality", directed=False, params={"partition": [0, 0, 1]}
+   )
+   group = g.compute_networkit(
+       "approx_group_betweenness", directed=False, params={"groupSize": 2}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")

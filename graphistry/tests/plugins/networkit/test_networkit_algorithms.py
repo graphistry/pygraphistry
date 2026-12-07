@@ -118,6 +118,18 @@ def _fake_networkit():
         def getPermanence(self, node):
             return float(node) / max(self.graph.n, 1)
 
+    class ApproxGroupBetweenness:
+        def __init__(self, graph, groupSize, epsilon):
+            self.graph = graph
+            self.group_size = groupSize
+            self.epsilon = epsilon
+
+        def run(self):
+            return self
+
+        def groupMaxBetweenness(self):
+            return list(range(min(self.group_size, self.graph.n)))
+
     class ParallelConnectedComponents:
         def __init__(self, graph):
             self.graph = graph
@@ -169,6 +181,7 @@ def _fake_networkit():
             KadabraBetweenness=Scores,
             LocalPartitionCoverage=LocalPartitionCoverage,
             PermanenceCentrality=PermanenceCentrality,
+            ApproxGroupBetweenness=ApproxGroupBetweenness,
             KPathCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
@@ -930,6 +943,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("kadabra_betweenness", "float64"),
         ("local_partition_coverage", "float64"),
         ("permanence_centrality", "float64"),
+        ("approx_group_betweenness", "int64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
         ("reachable_nodes_lower_bound", "int64"),
@@ -1040,6 +1054,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert permanence._nodes is not None
     assert "permanence_centrality" in permanence._nodes.columns
+    group_betweenness = graph.gfql(
+        "CALL graphistry.networkit.approx_group_betweenness({params: "
+        "{groupSize: 2, epsilon: 0.1}}) YIELD nodeId, approx_group_betweenness "
+        "RETURN nodeId, approx_group_betweenness"
+    )
+    assert group_betweenness._nodes is not None
+    assert "approx_group_betweenness" in group_betweenness._nodes.columns
     reverse_distances = graph.gfql(
         "CALL graphistry.networkit.reverse_bfs({params: {source: 'a'}}) "
         "YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs"
@@ -1322,7 +1343,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1568,6 +1589,38 @@ def test_networkit_permanence_centrality_rejects_invalid_partition(partition):
     with pytest.raises(ValueError, match="permanence_centrality"):
         _graph().compute_networkit(
             "permanence_centrality", params={"partition": partition}
+        )
+
+
+def test_networkit_approx_group_betweenness_matches_upstream_with_fixed_seed():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    options = {"groupSize": 2, "epsilon": 0.1}
+    nk.engineering.setSeed(83, False)
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    expected = nk.centrality.ApproxGroupBetweenness(
+        native, groupSize=options["groupSize"], epsilon=options["epsilon"]
+    ).run().groupMaxBetweenness()
+    nk.engineering.setSeed(83, False)
+    actual = graph.compute_networkit(
+        "approx_group_betweenness", directed=False, params=options
+    )._nodes.sort_values("id")["approx_group_betweenness"].to_numpy()
+    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+
+
+@pytest.mark.parametrize(
+    "options", [{"groupSize": 0}, {"groupSize": 4}, {"epsilon": True}]
+)
+def test_networkit_approx_group_betweenness_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="approx_group_betweenness"):
+        _graph().compute_networkit(
+            "approx_group_betweenness", directed=False, params=options
         )
 
 
