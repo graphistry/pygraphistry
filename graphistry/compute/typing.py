@@ -1,7 +1,7 @@
 import datetime
 import numpy as np
 import pandas as pd
-from typing import Any, Dict, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union
+from typing import Any, Dict, Iterator, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union
 
 NodeId = Union[int, float, str, bool, bytes, datetime.date, np.generic]
 
@@ -72,6 +72,9 @@ class ArrayLike(Protocol):
     shape: Tuple[int, ...]
     dtype: Any
     nbytes: int
+
+    def __iter__(self) -> Iterator[SupportsInt]:
+        ...
 
     def __getitem__(self, key: Any) -> "ArrayLike":
         ...

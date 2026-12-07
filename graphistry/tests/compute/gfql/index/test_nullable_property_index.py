@@ -76,6 +76,32 @@ def test_nullable_membership_null_and_absent_match_canonical_scan(engine, predic
             pd.testing.assert_frame_equal(actual_pd, expected_pd)
 
 
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize("dtype", ["boolean", "arrow-bool"])
+def test_nullable_boolean_property_index_uses_native_keys(engine, dtype):
+    if engine == "cudf":
+        pytest.importorskip("cudf")
+    values = [True, False, None, True, False]
+    if dtype == "arrow-bool":
+        arrow = pytest.importorskip("pyarrow")
+        dtype = pd.ArrowDtype(arrow.bool_())
+    else:
+        dtype = pd.BooleanDtype()
+    nodes = pd.DataFrame({
+        "id": np.arange(len(values)),
+        "flag": pd.Series(values, dtype=dtype),
+    })
+    base = graphistry.nodes(df_to_engine(nodes, Engine(engine)), "id")
+    indexed = base.create_index("node_prop", column="flag", engine=engine)
+    with index_trace() as steps:
+        result = with_index_policy(indexed, "force").filter_nodes_by_dict(
+            {"flag": True}, engine=engine,
+        )
+    assert [row["id"] for row in frame_records(result._nodes)] == [0, 3]
+    assert any(step.get("path") == "index" for step in steps)
+    assert indexed.show_indexes(engine=engine)["valid"].all()
+
+
 @pytest.mark.parametrize("check_engagement", [
     False,
     pytest.param(True, marks=pytest.mark.route_engaged("native-fast", "polars-single-node", "cypher-fast")),
