@@ -978,6 +978,9 @@ def run_graphblas_algorithm(
         return _synthetic_edge_result(data, edges)
     if alg in SCALAR_FLOAT_OUTPUTS or alg in SCALAR_INT_OUTPUTS or alg in SCALAR_BOOL_OUTPUTS:
         result = precomputed_result if precomputed_result is not None else _run_algorithm(algorithm, graph, **options)
+        if alg in {"inter_community_edges", "intra_community_edges"} and not directed:
+            # GraphBLAS Algorithms counts both symmetric entries in an undirected adjacency matrix.
+            result = int(result) // 2
         if alg in SCALAR_FLOAT_OUTPUTS:
             result = float(result)
         default_column = SCALAR_FLOAT_OUTPUTS.get(alg, SCALAR_INT_OUTPUTS.get(alg, SCALAR_BOOL_OUTPUTS.get(alg)))
