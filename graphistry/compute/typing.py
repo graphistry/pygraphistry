@@ -1,7 +1,10 @@
 import datetime
 import numpy as np
 import pandas as pd
-from typing import Any, Dict, Iterator, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union
+from typing import Any, Dict, Iterator, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union, runtime_checkable
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 NodeId = Union[int, float, str, bool, bytes, datetime.date, np.generic]
 
@@ -44,6 +47,13 @@ if TYPE_CHECKING:
 
     #: A polars Series -- the polars counterpart of ``SeriesT``.
     PolarsSeriesT = pl.Series
+
+
+@runtime_checkable
+class ArrowConvertibleSeries(Protocol):
+    """Engine series that can expose Arrow data, whether or not it converts to NumPy."""
+
+    def to_arrow(self) -> Union["pa.Array", "pa.ChunkedArray"]: ...
 
 # Engine-polymorphic column dtype: numpy dtype / pandas ExtensionDtype / polars DataType.
 # Honestly Any -- the concrete type is engine-dependent and only ever passed to dtype-inspection
