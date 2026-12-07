@@ -1410,6 +1410,7 @@ def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
     _require_networkit()
     import graphistry
     import networkit as nk
+    from graphistry.plugins import networkit as plugin
 
     graph = _graph()
     result = graph.compute_networkit(
@@ -1418,7 +1419,7 @@ def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
         params={"epsilon": 0.01, "kappa": 0.3},
     )
     actual = result._nodes.sort_values("id")["approx_electrical_closeness"].to_numpy()
-    native, _data = graphistry.plugins.networkit._networkit_graph(
+    native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
     exact = np.asarray(
