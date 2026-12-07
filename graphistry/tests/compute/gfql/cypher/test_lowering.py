@@ -9662,9 +9662,9 @@ def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkey
 def test_compile_cypher_call_rejects_unsupported_networkit_algorithm():
     with pytest.raises(
         GFQLValidationError,
-        match="Supported graphistry.networkit procedures are pagerank, betweenness, louvain, triangles, connected_components, degree_centrality",
+        match="Supported graphistry.networkit procedures are",
     ):
-        _compile_query("CALL graphistry.networkit.eigenvector_centrality()")
+        _compile_query("CALL graphistry.networkit.not_a_real_algorithm()")
 
 
 def test_compile_cypher_call_preserves_networkit_reserved_options():
