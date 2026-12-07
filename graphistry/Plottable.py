@@ -22,7 +22,9 @@ from graphistry.models.types import SchemaValidationParam, ValidationParam
 from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsDict
 
 if TYPE_CHECKING:
-    from graphistry.compute.typing import DataFrameT
+    from graphistry.compute.typing import DataFrameT, SeriesT
+    from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
+    GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
     import numpy as np
     from numpy.typing import NDArray
     from scipy.sparse import csr_matrix
@@ -763,11 +765,11 @@ class Plottable(Protocol):
 
     def compute_networkit(
         self, alg: str, out_col: Optional[str] = None, directed: Optional[bool] = None,
-        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', pd.Series]] = None,
+        weights: Optional[Union[str, Sequence[float], 'NDArray[np.float64]', 'GraphSeries']] = None,
         damping: float = 0.85, tol: float = 1e-9,
         max_iter: Optional[int] = None, k: Optional[int] = None,
         normalized: bool = False,
-        params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], 'NDArray[np.float64]', pd.Series]]] = None
+        params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], 'NDArray[np.float64]', 'GraphSeries']]] = None
     ) -> 'Plottable':
         ...
 

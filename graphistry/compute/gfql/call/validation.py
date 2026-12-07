@@ -63,6 +63,7 @@ from graphistry.compute.gfql.row.order_expr import (
 )
 from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
 from graphistry.plugins.graphblas._registry import algorithm_schema_columns as _graphblas_schema_columns
+from graphistry.plugins.networkit import NETWORKIT_REGISTRY as _NETWORKIT_REGISTRY
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.expr_parser import ExprNode
@@ -852,7 +853,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         {'alg', 'out_col', 'directed', 'weights', 'params'},
         required_params={'alg'},
         param_validators={
-            'alg': lambda v: is_string(v) and v in {'pagerank', 'betweenness', 'louvain', 'triangles'},
+            'alg': lambda v: is_string(v) and v in _NETWORKIT_REGISTRY,
             'out_col': is_string_or_none,
             'directed': is_bool,
             'weights': lambda v: v is None or is_string(v) or is_list(v),

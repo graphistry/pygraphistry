@@ -1,0 +1,28 @@
+"""NetworKit procedure metadata shared by the adapter and generic GFQL calls."""
+
+from __future__ import annotations
+
+from typing import Dict, Literal, NamedTuple, Optional
+
+
+class NetworkitAlgorithm(NamedTuple):
+    """GFQL result and edge-weight contract for one NetworKit algorithm."""
+
+    row_kind: Literal["node", "edge", "graph_only", "node_or_graph"]
+    value_type: Literal["int64", "float64"]
+    weight_meaning: Optional[str]
+
+
+NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
+    "pagerank": NetworkitAlgorithm("node", "float64", "strength"),
+    "betweenness": NetworkitAlgorithm("node", "float64", "distance"),
+    "louvain": NetworkitAlgorithm("node", "int64", "strength"),
+    "triangles": NetworkitAlgorithm("node", "int64", None),
+    "connected_components": NetworkitAlgorithm("node", "int64", None),
+    "degree_centrality": NetworkitAlgorithm("node", "float64", None),
+}
+compute_algs = tuple(NETWORKIT_REGISTRY)
+ALGORITHM_WEIGHT_MEANINGS = {
+    algorithm: definition.weight_meaning
+    for algorithm, definition in NETWORKIT_REGISTRY.items()
+}

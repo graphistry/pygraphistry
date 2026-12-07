@@ -45,6 +45,7 @@ from graphistry.plugins.scipy._registry import SCIPY_RESERVED_KEYS as _SCIPY_RES
 from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
 from graphistry.plugins.graphblas._registry import algorithm_output_columns as _graphblas_output_columns
 from graphistry.plugins.graphblas._registry import algorithm_result_kind as _graphblas_result_kind
+from graphistry.plugins.networkit import NETWORKIT_REGISTRY as _NETWORKIT_REGISTRY
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -207,9 +208,10 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
         )
 
     if backend_name == "networkit":
-        if algorithm not in {"pagerank", "betweenness", "louvain", "triangles"}:
+        if algorithm not in _NETWORKIT_REGISTRY:
             raise _unsupported_call(
-                "Supported graphistry.networkit procedures are pagerank, betweenness, louvain, and triangles",
+                "Supported graphistry.networkit procedures are "
+                + ", ".join(_NETWORKIT_REGISTRY),
                 call=call,
                 value=call.procedure,
             )
@@ -219,7 +221,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             algorithm=algorithm,
             call_function="compute_networkit",
             result_kind="graph" if is_write else "rows",
-            row_kind="node",
+            row_kind=_NETWORKIT_REGISTRY[algorithm].row_kind,
         )
 
     if backend_name == "igraph":

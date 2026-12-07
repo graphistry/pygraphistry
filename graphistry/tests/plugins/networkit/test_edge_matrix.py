@@ -1,12 +1,25 @@
 """Held correctness cases for NetworKit ID mapping and self-loop parity."""
 
+from importlib.metadata import PackageNotFoundError, version as package_version
+
 import pandas as pd
 import pytest
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+def _require_networkit() -> None:
+    """Skip native cases when the optional distribution is not installed."""
+    try:
+        package_version("networkit")
+    except PackageNotFoundError:
+        pytest.skip("optional dependency 'networkit' is not installed")
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    ["pagerank", "betweenness", "louvain", "triangles", "connected_components", "degree_centrality"],
+)
 def test_networkit_noncontiguous_integer_ids_are_preserved(algorithm):
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     nodes = pd.DataFrame({"id": [10, 30, 90, 150]})
@@ -19,7 +32,7 @@ def test_networkit_noncontiguous_integer_ids_are_preserved(algorithm):
 
 @pytest.mark.parametrize("directed", [False, True])
 def test_networkit_betweenness_self_loop_matches_igraph(directed):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -31,8 +44,60 @@ def test_networkit_betweenness_self_loop_matches_igraph(directed):
     pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index(), check_names=False, atol=1e-8, rtol=1e-6)
 
 
+def test_networkit_connected_components_preserves_isolates():
+    _require_networkit()
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [10, 30, 90, 150]})
+    edges = pd.DataFrame({"src": [10, 30], "dst": [30, 90]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = graph.compute_networkit("connected_components")
+    groups = result._nodes.groupby("connected_components")["id"].agg(set)
+    assert {frozenset(group) for group in groups} == {
+        frozenset({10, 30, 90}),
+        frozenset({150}),
+    }
+
+
+def test_networkit_degree_centrality_matches_normalized_degrees():
+    _require_networkit()
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [10, 30, 90, 150]})
+    edges = pd.DataFrame({"src": [10, 30], "dst": [30, 90]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = graph.compute_networkit(
+        "degree_centrality", directed=False, params={"normalized": True}
+    )
+    scores = result._nodes.set_index("id")["degree_centrality"]
+    assert scores.to_dict() == pytest.approx({10: 0.5, 30: 1.0, 90: 0.5, 150: 0.0})
+
+
+def test_networkit_connected_components_rejects_directed_graph():
+    _require_networkit()
+    import graphistry
+
+    graph = graphistry.edges(pd.DataFrame({"src": [1], "dst": [2]}), "src", "dst")
+    with pytest.raises(ValueError, match="directed=False"):
+        graph.compute_networkit("connected_components", directed=True)
+
+
+def test_networkit_degree_centrality_uses_unique_neighbors_and_ignores_self_loops():
+    _require_networkit()
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [10, 30, 90]})
+    edges = pd.DataFrame({"src": [10, 10, 10], "dst": [30, 30, 10]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = graph.compute_networkit(
+        "degree_centrality", directed=False, params={"normalized": True}
+    )
+    scores = result._nodes.set_index("id")["degree_centrality"]
+    assert scores.to_dict() == pytest.approx({10: 1.0, 30: 1.0, 90: 0.0})
+
+
 def test_networkit_pagerank_rejects_nan_weight_on_algorithm_route():
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [float("nan")]})
@@ -44,7 +109,7 @@ def test_networkit_pagerank_rejects_nan_weight_on_algorithm_route():
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain"])
 @pytest.mark.parametrize("bad_weight", [float("nan"), float("inf")])
 def test_networkit_algorithms_reject_nonfinite_weight(algorithm, bad_weight):
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [bad_weight]})
@@ -55,7 +120,7 @@ def test_networkit_algorithms_reject_nonfinite_weight(algorithm, bad_weight):
 
 @pytest.mark.parametrize("shape", ["self-loop", "duplicate-edge"])
 def test_networkit_louvain_edge_shapes_return_partition(shape):
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     ids = [10, 30, 90]

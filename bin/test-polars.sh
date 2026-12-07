@@ -301,7 +301,7 @@ POLARS_TEST_FILES=(
     # Plugin-SciPy adds Polars-specific PageRank coverage.
     graphistry/tests/plugins/test_scipy_polars_amplification.py
     # Plugin-NetworKit adds native Polars PageRank coverage.
-    graphistry/tests/plugins/test_networkit.py
+    graphistry/tests/plugins/networkit/test_networkit.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

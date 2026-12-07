@@ -14,6 +14,7 @@ from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Sequence, 
 from typing_extensions import Literal
 
 from graphistry.utils._output_column import resolve_output_column
+from graphistry.plugins.networkit import NETWORKIT_REGISTRY as _NETWORKIT_REGISTRY
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.ir.types import LogicalType, ScalarType
 from graphistry.plugins.scipy._registry import scipy_output_column_types, scipy_result_kind
@@ -282,14 +283,18 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         )
     if function == "compute_networkit":
         algorithm = params.get("alg")
-        if not isinstance(algorithm, str):
+        if not isinstance(algorithm, str) or algorithm not in _NETWORKIT_REGISTRY:
             return None
         out_col_param = params.get("out_col")
         if out_col_param is not None and not isinstance(out_col_param, str):
             return None
         out_col = resolve_output_column(out_col_param, algorithm)
         return SchemaEffect(
-            adds_node_properties={out_col: _property_type_for_algorithm(algorithm, table="nodes")},
+            adds_node_properties={
+                out_col: _INT64
+                if _NETWORKIT_REGISTRY[algorithm].value_type == "int64"
+                else _FLOAT64
+            },
             confidence="declared",
         )
     return None

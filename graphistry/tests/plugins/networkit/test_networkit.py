@@ -7,11 +7,20 @@ import os
 import random
 import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version as package_version
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+
+
+def _require_networkit() -> None:
+    """Skip native cases when the optional distribution is not installed."""
+    try:
+        package_version("networkit")
+    except PackageNotFoundError:
+        pytest.skip("optional dependency 'networkit' is not installed")
 
 
 class FakeGraph:
@@ -97,7 +106,7 @@ def _graph():
 def test_networkit_pagerank_rejects_node_id_output_column(
     input_family, node_binding, out_col
 ):
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     edges = {"src": ["a", "b"], "dst": ["b", "a"]}
@@ -136,7 +145,7 @@ def test_networkit_pagerank_rejects_node_id_output_column(
     ],
 )
 def test_networkit_pagerank_narrow_weight_aggregation_matches_igraph(weight_dtype, weight_values):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -159,7 +168,7 @@ def test_networkit_pagerank_narrow_weight_aggregation_matches_igraph(weight_dtyp
 @pytest.mark.parametrize("directed", [False, True])
 @pytest.mark.parametrize("normalized", [False, True])
 def test_networkit_betweenness_matches_igraph_on_simple_graphs(fixture_name, directed, normalized):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -206,7 +215,7 @@ def test_networkit_betweenness_matches_igraph_on_simple_graphs(fixture_name, dir
     ],
 )
 def test_networkit_undirected_raw_betweenness_matches_igraph(fixture_name, pairs, expected):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -221,7 +230,7 @@ def test_networkit_undirected_raw_betweenness_matches_igraph(fixture_name, pairs
 
 
 def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -262,7 +271,7 @@ def _unweighted_multigraph_fixtures():
 def test_networkit_unweighted_betweenness_matches_igraph_on_seeded_multigraphs(
     seed, pairs, directed, normalized
 ):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -314,7 +323,7 @@ def _weighted_betweenness_fixtures():
 def test_networkit_weighted_betweenness_matches_igraph_with_parallel_edges(
     fixture_name, pairs, weights, directed, normalized
 ):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -338,7 +347,7 @@ def test_networkit_weighted_betweenness_matches_igraph_with_parallel_edges(
 
 @pytest.mark.parametrize("directed", [False, True])
 def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplicates(directed):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -358,13 +367,20 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
 
 @pytest.mark.parametrize(
     ("algorithm", "declared_type"),
-    [("pagerank", "float64"), ("betweenness", "float64"), ("louvain", "int64"), ("triangles", "int64")],
+    [
+        ("pagerank", "float64"),
+        ("betweenness", "float64"),
+        ("louvain", "int64"),
+        ("triangles", "int64"),
+        ("connected_components", "int64"),
+        ("degree_centrality", "float64"),
+    ],
 )
 @pytest.mark.parametrize("shape", ["empty", "no-edges", "single-node"])
 @pytest.mark.parametrize("input_family", ["pandas", "polars"])
 def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_type, shape, input_family):
     if shape != "empty":
-        pytest.importorskip("networkit")
+        _require_networkit()
     import graphistry
     import numpy as np
 
@@ -440,7 +456,7 @@ def test_to_networkit_uses_dense_numpy_edge_arrays(monkeypatch):
 
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain"])
 def test_compute_networkit_algorithms_attach_node_values(algorithm):
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     graph = _graph()
     result = graph.compute_networkit(algorithm, directed=False)
@@ -458,7 +474,7 @@ def test_compute_networkit_algorithms_attach_node_values(algorithm):
 
 
 def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges():
-    pytest.importorskip("networkit")
+    _require_networkit()
     result = _graph().compute_networkit("triangles", directed=False)
     assert result._nodes is not None
     counts = result._nodes.set_index("id")["triangles"].sort_index()
@@ -474,10 +490,11 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
         ("betweenness", "float64"),
         ("louvain", "int64"),
         ("triangles", "int64"),
+        ("degree_centrality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
-    pytest.importorskip("networkit")
+    _require_networkit()
     from graphistry.compute.gfql.ir.types import ScalarType
     from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
@@ -531,7 +548,7 @@ def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypat
     ],
 )
 def test_networkit_triangles_reject_directed_or_weighted_inputs(options, error):
-    pytest.importorskip("networkit")
+    _require_networkit()
 
     with pytest.raises(ValueError, match=error):
         _graph().compute_networkit("triangles", **options)
@@ -568,7 +585,7 @@ def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypat
 
 
 def test_networkit_weighted_numpy_addedges_matches_upstream_11():
-    pytest.importorskip("networkit")
+    _require_networkit()
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     import graphistry
 
@@ -579,7 +596,7 @@ def test_networkit_weighted_numpy_addedges_matches_upstream_11():
 
 
 def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     graph = _graph()
     ranked = graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
@@ -607,7 +624,7 @@ def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
 
 
 def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_reciprocal_edges():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -646,7 +663,7 @@ def test_networkit_undirected_pagerank_matches_igraph_with_duplicate_and_recipro
 
 
 def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -669,7 +686,7 @@ def test_networkit_pagerank_matches_igraph_with_isolate_and_dangling_node():
 
 
 def test_networkit_pagerank_defaults_to_directed_edges():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -684,7 +701,7 @@ def test_networkit_pagerank_defaults_to_directed_edges():
 
 
 def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     pl = pytest.importorskip("polars")
     import graphistry
@@ -707,7 +724,7 @@ def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
 def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
     cudf = pytest.importorskip("cudf")
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     edges = cudf.DataFrame(
@@ -739,7 +756,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
-    pytest.importorskip("networkit")
+    _require_networkit()
     import graphistry
 
     edges = pl.DataFrame(
@@ -770,7 +787,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
 
 
 def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
-    pytest.importorskip("networkit")
+    _require_networkit()
     pytest.importorskip("igraph")
     import graphistry
 
@@ -808,6 +825,14 @@ def test_networkit_gfql_schema_declares_output_column_and_integer_types():
     )
     assert written_triangles is not None
     assert written_triangles.adds_node_properties == {"triangles": ScalarType("int64")}
+
+    components = schema_effect_for_call("compute_networkit", {"alg": "connected_components"})
+    assert components is not None
+    assert components.adds_node_properties == {"connected_components": ScalarType("int64")}
+
+    degree = schema_effect_for_call("compute_networkit", {"alg": "degree_centrality"})
+    assert degree is not None
+    assert degree.adds_node_properties == {"degree_centrality": ScalarType("float64")}
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

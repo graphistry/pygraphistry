@@ -3,10 +3,11 @@
 NetworKit graph algorithms
 ==========================
 
-NetworKit provides CPU PageRank, betweenness, Louvain communities, and per-node
-triangle counts. Weighted betweenness treats parallel edges as separate paths;
-PageRank and Louvain combine parallel weights. ``to_networkit()`` maps bound
-node IDs to dense row IDs for conversion.
+NetworKit provides CPU PageRank, betweenness, Louvain communities, per-node
+triangle counts, connected components, and degree centrality. Weighted
+betweenness treats parallel edges as separate paths; PageRank and Louvain
+combine parallel weights. ``to_networkit()`` maps bound node IDs to dense row
+IDs for conversion.
 
 Install the optional dependency with pip:
 
@@ -26,9 +27,10 @@ Algorithms and parameters
 
 ``compute_networkit`` adds algorithm results to the bound node table.
 
-``directed`` defaults to ``True`` for PageRank and betweenness. Louvain and
-triangle counts default to ``False`` because NetworKit requires undirected
-input for these algorithms. Triangle counts also reject edge weights.
+``directed`` defaults to ``True`` for PageRank, betweenness, and degree
+centrality. Louvain, connected components, and triangle counts default to
+``False`` because NetworKit requires undirected input for these algorithms.
+Connected components and degree centrality reject edge weights.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -49,6 +51,12 @@ input for these algorithms. Triangle counts also reject edge weights.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
+   * - ``connected_components``
+     - ``directed=False``
+     - Assign each node its undirected connected-component label. Isolates receive their own label.
+   * - ``degree_centrality``
+     - ``normalized=False``, ``outDeg=True``
+     - Return node out-degree centrality for directed graphs or degree centrality for undirected graphs. Set ``outDeg=False`` to use in-degree centrality.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -68,16 +76,23 @@ Output and graph semantics
 --------------------------
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
-PageRank and betweenness columns use float64 values. Louvain community labels
-and triangle counts use int64 values. PageRank rejects an output name that
-matches the node ID or an edge endpoint column.
+PageRank, betweenness, and degree centrality columns use float64 values.
+Louvain labels, component labels, and triangle counts use int64 values.
+Algorithms reject an output name that matches the node ID or an edge endpoint
+column.
 
 PageRank and betweenness follow edge direction by default. Louvain and
-triangles require ``directed=False``. PageRank and Louvain weights represent
+triangles and connected components require ``directed=False``. Degree
+centrality follows edge direction by default and uses out-degree unless
+``outDeg=False``. PageRank and Louvain weights represent
 edge strength, so parallel weights are summed. Betweenness weights represent
 distance; parallel weighted edges remain separate paths. Triangle counts
 reject weights and ignore self-loops and parallel edges. Invalid PageRank
 weights raise ``ValueError``.
+
+Degree centrality uses distinct neighbors: duplicate edge rows count once, and
+self-loops are ignored. Connected components likewise ignores duplicate edges
+and self-loops.
 
 Python
 ------
@@ -96,6 +111,8 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    ranked = g.compute_networkit("pagerank", directed=False, damping=0.85)
    sampled = g.compute_networkit("betweenness", directed=False, params={"k": 64})
    triangles = g.compute_networkit("triangles", directed=False)
+   components = g.compute_networkit("connected_components")
+   degree = g.compute_networkit("degree_centrality", directed=False, params={"normalized": True})
 
 For Polars input, results keep Polars frames:
 

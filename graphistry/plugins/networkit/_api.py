@@ -10,25 +10,29 @@ import pandas as pd
 
 from graphistry._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
+from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
     edge_multiplicity,
-    guard_pagerank_output_column,
+    guard_output_columns,
     prepare_dense_graph_input,
     simple_undirected_pairs,
+    validate_nonnegative_finite_weights,
+    _zip_equal,
 )
 
 if TYPE_CHECKING:
     from networkit import Graph  # type: ignore[import-not-found]
 
-compute_algs = ("pagerank", "betweenness", "louvain", "triangles")
-ALGORITHM_WEIGHT_MEANINGS = {
-    "pagerank": "strength",
-    "betweenness": "distance",
-    "louvain": "strength",
-    "triangles": None,
-}
+from graphistry.plugins.networkit._registry import (
+    ALGORITHM_WEIGHT_MEANINGS,
+    compute_algs,
+)
+
+if TYPE_CHECKING:
+    from graphistry.compute.typing import SeriesT
+    GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
 
 def _networkit() -> types.ModuleType:
@@ -42,7 +46,7 @@ def _networkit() -> types.ModuleType:
 def _networkit_graph(
     self: Plottable,
     directed: bool,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
+    weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]],
     *,
     simple: bool = False,
     pagerank: bool = False,
@@ -56,7 +60,7 @@ def _networkit_graph(
     pairs = data.pairs
     edge_weights = data.weight_values
     if simple:
-        pairs = simple_undirected_pairs(pairs)
+        pairs = np.unique(pairs, axis=0) if directed else simple_undirected_pairs(pairs)
         pairs = pairs[pairs[:, 0] != pairs[:, 1]]
         edge_weights = None
     elif not directed:
@@ -70,8 +74,9 @@ def _networkit_graph(
                 edge_weights = multiplicity.astype(np.float64)
     else:
         values = np.asarray(edge_weights, dtype=np.float64)
-        if values.shape != (len(pairs),) or not np.isfinite(values).all() or (values < 0).any():
+        if values.shape != (len(pairs),):
             raise ValueError("NetworKit edge weights must be finite, non-negative, and match the edge rows; correct them or pass weights=None for unweighted computation.")
+        validate_nonnegative_finite_weights(values, context="NetworKit edge")
         if not aggregate_parallel_edges:
             edge_weights = values
         else:
@@ -104,7 +109,7 @@ def _networkit_graph(
 def to_networkit(
     self: Plottable,
     directed: bool = True,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]] = None,
 ) -> Graph:
     """Build a NetworKit graph with dense IDs; weighted betweenness keeps parallel edges."""
     if not isinstance(directed, bool):
@@ -118,13 +123,13 @@ def compute_networkit(
     alg: str,
     out_col: Optional[str] = None,
     directed: Optional[bool] = None,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]] = None,
     damping: float = 0.85,
     tol: float = 1e-9,
     max_iter: Optional[int] = None,
     k: Optional[int] = None,
     normalized: bool = False,
-    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series]]] = None,
+    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, _ArrowConvertibleSeries]]] = None,
 ) -> Plottable:
     """Compute NetworKit algorithms.
 
@@ -132,21 +137,28 @@ def compute_networkit(
     NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
     """
     if alg not in compute_algs:
-        raise ValueError("NetworKit supports pagerank, betweenness, louvain, and triangles; choose one of those algorithms or use another backend.")
+        raise ValueError(
+            f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
+        )
     if directed is None:
-        directed = alg not in {"louvain", "triangles"}
+        directed = alg not in {"louvain", "triangles", "connected_components"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
             "betweenness": {"weights", "k", "nSamples", "normalized"},
             "louvain": {"weights"},
             "triangles": set(),
+            "connected_components": set(),
+            "degree_centrality": {"normalized", "outDeg"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
             raise ValueError(f"unsupported NetworKit parameters for {alg}: {sorted(unsupported)}; use only the parameters documented for that algorithm.")
         param_weights = params.get("weights", weights)
-        if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
+        if param_weights is not None and not isinstance(
+            param_weights,
+            (str, list, tuple, np.ndarray, pd.Series, ArrowConvertibleSeries),
+        ):
             raise ValueError("NetworKit weights must be an edge-column name or one value per edge; pass weights=None for unweighted computation.")
         weights = param_weights
         if alg == "pagerank":
@@ -172,6 +184,12 @@ def compute_networkit(
             if not isinstance(param_normalized, bool):
                 raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
             k, normalized = param_k, param_normalized
+        if alg == "degree_centrality":
+            param_normalized = params.get("normalized", normalized)
+            out_degree = params.get("outDeg", True)
+            if not isinstance(param_normalized, bool) or not isinstance(out_degree, bool):
+                raise ValueError("NetworKit degree centrality normalized and outDeg options must be bool values.")
+            normalized = param_normalized
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -188,26 +206,35 @@ def compute_networkit(
             raise ValueError("NetworKit betweenness k must be a positive integer; increase it or omit it for exact betweenness.")
         if not isinstance(normalized, bool):
             raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
+    if alg == "degree_centrality" and not isinstance(normalized, bool):
+        raise ValueError("NetworKit degree_centrality normalized must be a bool; pass True or False.")
     if alg == "triangles" and (directed or weights is not None):
         raise ValueError("NetworKit triangles require directed=False and weights=None; use undirected unweighted input or choose a different algorithm.")
     if alg == "louvain" and directed:
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
+    if alg == "connected_components" and directed:
+        raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
+    if alg in {"connected_components", "degree_centrality"} and weights is not None:
+        raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg == "triangles" else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
-    if alg == "pagerank":
-        guard_pagerank_output_column(prepared.graph, output)
+    guard_output_columns(
+        prepared.graph,
+        output,
+        context="PageRank" if alg == "pagerank" else f"NetworKit {alg}",
+    )
     if prepared.row_vids.size == 0:
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -219,7 +246,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg == "triangles",
+        simple=alg in {"triangles", "connected_components", "degree_centrality"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -242,12 +269,25 @@ def compute_networkit(
             values = [value * 0.5 for value in values]
     elif alg == "louvain":
         values = nk.community.PLM(graph).run().getPartition().getVector()
+    elif alg == "connected_components":
+        values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
+    elif alg == "degree_centrality":
+        out_degree = True if params is None else params.get("outDeg", True)
+        values = nk.centrality.DegreeCentrality(
+            graph,
+            normalized=normalized,
+            outDeg=bool(out_degree),
+        ).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [
             int(round(float(clustering[vid]) * graph.degree(vid) * (graph.degree(vid) - 1) / 2.0))
             for vid in range(graph.numberOfNodes())
         ]
+
+    if alg == "degree_centrality":
+        values = [float(value) for value in values]
+    values = [score for _vid, score in _zip_equal(data.row_vids, values, context="NetworKit node scores")]
 
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
