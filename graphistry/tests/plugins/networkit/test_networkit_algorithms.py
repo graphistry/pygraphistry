@@ -150,6 +150,13 @@ def _fake_networkit():
         def groupMaxCloseness(self):
             return list(range(min(self.group_size, self.graph.n)))
 
+    class GroupClosenessGrowShrink(GroupCloseness):
+        def __init__(self, graph, group, extended=False, insertions=0):
+            super().__init__(graph, k=len(group))
+            self.initial_group = group
+            self.extended = extended
+            self.insertions = insertions
+
     class TopCloseness:
         def __init__(self, graph, k=1, first_heu=True, sec_heu=True):
             self.graph = graph
@@ -220,6 +227,7 @@ def _fake_networkit():
             GroupDegree=GroupDegree,
             GroupHarmonicCloseness=GroupHarmonicCloseness,
             GroupCloseness=GroupCloseness,
+            GroupClosenessGrowShrink=GroupClosenessGrowShrink,
             TopCloseness=TopCloseness,
             TopHarmonicCloseness=TopHarmonicCloseness,
             KPathCentrality=Scores,
@@ -987,6 +995,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("group_degree", "int64"),
         ("group_harmonic_closeness", "int64"),
         ("group_closeness", "int64"),
+        ("group_closeness_grow_shrink", "int64"),
         ("top_closeness", "int64"),
         ("top_harmonic_closeness", "int64"),
         ("reverse_bfs", "float64"),
@@ -1124,6 +1133,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, group_closeness RETURN nodeId, group_closeness"
     )
     assert group_close._nodes is not None and "group_closeness" in group_close._nodes.columns
+    group_grow = graph.gfql(
+        "CALL graphistry.networkit.group_closeness_grow_shrink({directed: false, "
+        "params: {group: [0, 1], extended: true, insertions: 2}}) "
+        "YIELD nodeId, group_closeness_grow_shrink RETURN nodeId, group_closeness_grow_shrink"
+    )
+    assert group_grow._nodes is not None
+    assert "group_closeness_grow_shrink" in group_grow._nodes.columns
     top_close = graph.gfql(
         "CALL graphistry.networkit.top_closeness({params: {k: 2}}) "
         "YIELD nodeId, top_closeness RETURN nodeId, top_closeness"
@@ -1417,7 +1433,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1812,6 +1828,34 @@ def test_networkit_group_closeness_rejects_invalid_options(options):
     _require_networkit()
     with pytest.raises(ValueError, match="group_closeness"):
         _graph().compute_networkit("group_closeness", params=options)
+
+
+def test_networkit_group_closeness_grow_shrink_matches_upstream():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    options = {"group": [0, 1], "extended": True, "insertions": 1}
+    graph = _graph()
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    expected = nk.centrality.GroupClosenessGrowShrink(
+        native, options["group"], extended=options["extended"], insertions=options["insertions"]
+    ).run().groupMaxCloseness()
+    actual = graph.compute_networkit(
+        "group_closeness_grow_shrink", directed=False, params=options
+    )._nodes.sort_values("id")["group_closeness_grow_shrink"].to_numpy()
+    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+
+
+@pytest.mark.parametrize("options", [{}, {"group": []}, {"group": [0, 0]}, {"group": [-1]}, {"group": [8]}])
+def test_networkit_group_closeness_grow_shrink_rejects_invalid_group(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="group_closeness_grow_shrink"):
+        _graph().compute_networkit(
+            "group_closeness_grow_shrink", directed=False, params=options
+        )
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():
