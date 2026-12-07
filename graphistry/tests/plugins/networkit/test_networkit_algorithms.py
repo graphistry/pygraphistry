@@ -112,6 +112,7 @@ def _fake_networkit():
             LocalClusteringCoefficient=LocalClusteringCoefficient,
             Sfigality=Scores,
             LaplacianCentrality=Scores,
+            LocalSquareClusteringCoefficient=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances),
@@ -765,6 +766,34 @@ def test_networkit_laplacian_centrality_matches_networkx(normalized):
         graph.compute_networkit("laplacian_centrality", directed=False, weights=[1.0] * len(edges))
 
 
+def test_networkit_local_square_clustering_matches_networkx():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {
+            "src": ["a", "b", "c", "d", "a", "e", "f"],
+            "dst": ["b", "c", "d", "a", "c", "f", "g"],
+        }
+    )
+    node_ids = ["a", "b", "c", "d", "e", "f", "g", "isolate"]
+    graph = graphistry.edges(edges, "src", "dst").nodes(pd.DataFrame({"id": node_ids}), "id")
+    reference = nx.Graph(edges.itertuples(index=False, name=None))
+    reference.add_nodes_from(node_ids)
+    expected = nx.square_clustering(reference)
+    actual = graph.compute_networkit(
+        "local_square_clustering_coefficient", directed=False
+    )._nodes.set_index("id")["local_square_clustering_coefficient"]
+    assert actual.to_dict() == pytest.approx(expected)
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("local_square_clustering_coefficient", directed=True)
+    with pytest.raises(ValueError, match="does not support edge weights"):
+        graph.compute_networkit(
+            "local_square_clustering_coefficient", directed=False, weights=[1.0] * len(edges)
+        )
+
+
 def test_networkit_eigenvector_centrality_matches_networkx_after_normalization():
     _require_networkit()
     nx = pytest.importorskip("networkx")
@@ -830,6 +859,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("topological_sort", "int64"),
         ("sfigality", "float64"),
         ("laplacian_centrality", "float64"),
+        ("local_square_clustering_coefficient", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -883,6 +913,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, laplacian_centrality RETURN nodeId, laplacian_centrality"
     )
     assert laplacian._nodes is not None and "laplacian_centrality" in laplacian._nodes.columns
+    square_clustering = graph.gfql(
+        "CALL graphistry.networkit.local_square_clustering_coefficient({directed: false}) "
+        "YIELD nodeId, local_square_clustering_coefficient "
+        "RETURN nodeId, local_square_clustering_coefficient"
+    )
+    assert square_clustering._nodes is not None
+    assert "local_square_clustering_coefficient" in square_clustering._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
