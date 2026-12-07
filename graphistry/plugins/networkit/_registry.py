@@ -23,6 +23,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "core_number": NetworkitAlgorithm("node", "int64", None),
     "closeness": NetworkitAlgorithm("node", "float64", None),
     "harmonic_closeness": NetworkitAlgorithm("node", "float64", None),
+    "bfs": NetworkitAlgorithm("node", "float64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

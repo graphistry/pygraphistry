@@ -513,6 +513,22 @@ def test_networkit_harmonic_closeness_includes_disconnected_nodes():
     assert scores.to_dict() == {"a": 1.0, "b": 1.0, "isolated": 0.0}
 
 
+def test_networkit_bfs_matches_networkx_and_rejects_unknown_sources():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graph = _graph()
+    actual = graph.compute_networkit("bfs", params={"source": "a"})._nodes.set_index("id")["bfs"]
+    expected = nx.single_source_shortest_path_length(
+        nx.DiGraph([("a", "b"), ("b", "c"), ("c", "a"), ("a", "b")]), "a"
+    )
+    assert actual.to_dict() == {"a": 0.0, "b": 1.0, "c": 2.0}
+    assert actual.to_dict() == {node: float(distance) for node, distance in expected.items()}
+    with pytest.raises(ValueError, match="source 'missing' is not in the graph"):
+        graph.compute_networkit("bfs", params={"source": "missing"})
+    with pytest.raises(ValueError, match="requires params.source"):
+        graph.compute_networkit("bfs")
+
+
 @pytest.mark.parametrize(
     ("algorithm", "expected_type"),
     [
@@ -524,6 +540,7 @@ def test_networkit_harmonic_closeness_includes_disconnected_nodes():
         ("core_number", "int64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
+        ("bfs", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -531,7 +548,8 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
     from graphistry.compute.gfql.ir.types import ScalarType
     from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
-    result = _graph().compute_networkit(algorithm)
+    options = {"params": {"source": "a"}} if algorithm == "bfs" else {}
+    result = _graph().compute_networkit(algorithm, **options)
     assert result._nodes is not None
     effect = schema_effect_for_call("compute_networkit", {"alg": algorithm})
     assert effect is not None

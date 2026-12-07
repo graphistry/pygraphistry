@@ -153,6 +153,7 @@ def compute_networkit(
             "core_number": set(),
             "closeness": {"normalized", "variant"},
             "harmonic_closeness": {"normalized"},
+            "bfs": {"source"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -228,12 +229,16 @@ def compute_networkit(
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "core_number" and directed:
         raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
+    if alg == "bfs" and (params is None or "source" not in params):
+        raise ValueError("NetworKit bfs requires params.source to name a node in the graph.")
+    if alg == "bfs" and weights is not None:
+        raise ValueError("NetworKit bfs is unweighted; pass weights=None.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -246,7 +251,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -302,6 +307,13 @@ def compute_networkit(
         values = nk.centrality.Closeness(graph, normalized=normalized, variant=variant).run().scores()
     elif alg == "harmonic_closeness":
         values = nk.centrality.HarmonicCloseness(graph, normalized=normalized).run().scores()
+    elif alg == "bfs":
+        assert params is not None
+        source_id = params["source"]
+        source_matches = np.flatnonzero(data.node_ids == source_id)
+        if source_matches.size != 1:
+            raise ValueError(f"NetworKit bfs source {source_id!r} is not in the graph.")
+        values = nk.distance.BFS(graph, int(source_matches[0])).run().getDistances()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [

@@ -28,12 +28,11 @@ Algorithms and parameters
 
 ``compute_networkit`` adds algorithm results to the bound node table.
 
-``directed`` defaults to ``True`` for PageRank, betweenness, and degree
-centrality and closeness scores. Louvain, connected components, core numbers,
-and triangle counts default to
-``False`` because NetworKit requires undirected input for these algorithms.
-Connected components, degree centrality, core numbers, and closeness algorithms
-reject edge weights.
+``directed`` defaults to ``True`` for PageRank, betweenness, degree centrality,
+closeness scores, harmonic closeness, and BFS. Louvain, connected components,
+core numbers, and triangle counts default to ``False`` because they require
+undirected input. Components, degree centrality, core numbers, and closeness
+algorithms reject edge weights. BFS ignores edge weights and requires a source.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -69,6 +68,9 @@ reject edge weights.
    * - ``harmonic_closeness``
      - ``normalized=False``
      - Return harmonic node closeness, which remains defined for disconnected graphs.
+   * - ``bfs``
+     - ``params={"source": node_id}``
+     - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -88,8 +90,8 @@ Output and graph semantics
 --------------------------
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
-PageRank, betweenness, degree centrality, closeness, and harmonic closeness
-columns use float64 values. Louvain labels, component labels, core numbers, and
+PageRank, betweenness, degree centrality, closeness, harmonic closeness, and BFS
+distance columns use float64 values. Louvain labels, component labels, core numbers, and
 triangle counts use int64 values.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
