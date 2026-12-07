@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import types
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -33,6 +33,36 @@ from graphistry.plugins.networkit._registry import (
 if TYPE_CHECKING:
     from graphistry.compute.typing import SeriesT
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
+
+OptionValue = Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]
+
+
+def _option_bool(options: Mapping[str, OptionValue], name: str, default: bool) -> bool:
+    value = options.get(name, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"NetworKit {name} must be a bool; pass True or False.")
+    return value
+
+
+def _option_int(options: Mapping[str, OptionValue], name: str, default: int) -> int:
+    value = options.get(name, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"NetworKit {name} must be an integer.")
+    return value
+
+
+def _option_float(options: Mapping[str, OptionValue], name: str, default: float) -> float:
+    value = options.get(name, default)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(f"NetworKit {name} must be a non-bool number.")
+    return float(value)
+
+
+def _option_optional_int(options: Mapping[str, OptionValue], name: str) -> Optional[int]:
+    value = options.get(name)
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+        raise ValueError(f"NetworKit {name} must be an integer or None.")
+    return value
 
 
 def _networkit() -> types.ModuleType:
@@ -445,16 +475,16 @@ def compute_networkit(
         options = params or {}
         values = nk.community.ParallelLeiden(
             graph,
-            randomize=cast(bool, options.get("randomize", False)),
-            iterations=cast(int, options.get("iterations", 3)),
-            gamma=cast(float, options.get("gamma", 1.0)),
+            randomize=_option_bool(options, "randomize", False),
+            iterations=_option_int(options, "iterations", 3),
+            gamma=_option_float(options, "gamma", 1.0),
         ).run().getPartition().getVector()
     elif alg == "label_propagation":
         options = params or {}
         values = nk.community.PLP(
             graph,
-            updateThreshold=cast(Optional[int], options.get("updateThreshold")),
-            maxIterations=cast(Optional[int], options.get("maxIterations")),
+            updateThreshold=_option_optional_int(options, "updateThreshold"),
+            maxIterations=_option_optional_int(options, "maxIterations"),
         ).run().getPartition().getVector()
     elif alg == "connected_components":
         values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
@@ -517,15 +547,15 @@ def compute_networkit(
         options = params or {}
         values = nk.centrality.KPathCentrality(
             graph,
-            alpha=cast(float, options.get("alpha", 0.2)),
-            k=cast(int, options.get("k", 0)),
+            alpha=_option_float(options, "alpha", 0.2),
+            k=_option_int(options, "k", 0),
         ).run().scores()
     elif alg == "spectral_partitioner":
         options = params or {}
         values = nk.community.SpectralPartitioner(
             graph,
-            cast(int, options.get("count", 2)),
-            balances=cast(bool, options.get("balances", True)),
+            _option_int(options, "count", 2),
+            balances=_option_bool(options, "balances", True),
         ).run().getPartition().getVector()
     elif alg == "dijkstra":
         assert params is not None
@@ -549,9 +579,9 @@ def compute_networkit(
         katz_options = params or {}
         values = nk.centrality.KatzCentrality(
             graph,
-            alpha=float(cast(Union[int, float], katz_options.get("alpha", 0.0))),
-            beta=float(cast(Union[int, float], katz_options.get("beta", 0.1))),
-            tol=float(cast(Union[int, float], katz_options.get("tol", 1e-8))),
+            alpha=_option_float(katz_options, "alpha", 0.0),
+            beta=_option_float(katz_options, "beta", 0.1),
+            tol=_option_float(katz_options, "tol", 1e-8),
         ).run().scores()
         norm = float(np.linalg.norm(np.asarray(values, dtype=np.float64)))
         if norm > 0.0:
@@ -568,17 +598,17 @@ def compute_networkit(
         options = params or {}
         values = nk.centrality.ApproxCloseness(
             graph,
-            nSamples=cast(int, options.get("nSamples", 64)),
-            epsilon=cast(float, options.get("epsilon", 0.1)),
-            normalized=cast(bool, options.get("normalized", normalized)),
+            nSamples=_option_int(options, "nSamples", 64),
+            epsilon=_option_float(options, "epsilon", 0.1),
+            normalized=_option_bool(options, "normalized", normalized),
         ).run().scores()
     elif alg == "approx_betweenness":
         options = params or {}
         values = nk.centrality.ApproxBetweenness(
             graph,
-            epsilon=cast(float, options.get("epsilon", 0.01)),
-            delta=cast(float, options.get("delta", 0.1)),
-            universalConstant=cast(float, options.get("universalConstant", 1.0)),
+            epsilon=_option_float(options, "epsilon", 0.01),
+            delta=_option_float(options, "delta", 0.1),
+            universalConstant=_option_float(options, "universalConstant", 1.0),
         ).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
