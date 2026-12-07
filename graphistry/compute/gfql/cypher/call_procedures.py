@@ -42,6 +42,12 @@ from graphistry.plugins.cugraph import (
 from graphistry.plugins.igraph import compute_algs as _IGRAPH_COMPUTE_ALGS
 from graphistry.plugins.scipy import compute_algs as _SCIPY_COMPUTE_ALGS
 from graphistry.plugins.scipy._registry import SCIPY_RESERVED_KEYS as _SCIPY_RESERVED_KEYS
+from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
+from graphistry.plugins.graphblas._registry import GRAPH_ALGORITHMS as _GRAPHBLAS_GRAPH_ALGORITHMS
+from graphistry.plugins.graphblas._registry import NODE_MULTI_OUTPUTS as _GRAPHBLAS_NODE_MULTI_OUTPUTS
+from graphistry.plugins.graphblas._registry import PAIR_FLOAT_OUTPUTS as _GRAPHBLAS_PAIR_FLOAT_OUTPUTS
+from graphistry.plugins.graphblas._registry import PAIR_INT_OUTPUTS as _GRAPHBLAS_PAIR_INT_OUTPUTS
+from graphistry.plugins.graphblas._registry import PAIR_MULTI_OUTPUTS as _GRAPHBLAS_PAIR_MULTI_OUTPUTS
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -54,7 +60,7 @@ _BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "graphbla
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
 _IGRAPH_RESERVED_KEYS = frozenset({"out_col", "directed", "use_vids", "params"})
-_GRAPHBLAS_RESERVED_KEYS = frozenset({"out_col", "directed", "params"})
+_GRAPHBLAS_RESERVED_KEYS = frozenset({"out_col", "directed", "params", "weights"})
 
 
 @dataclass(frozen=True)
@@ -186,19 +192,28 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
         )
 
     if backend_name == "graphblas":
-        if algorithm not in {"pagerank", "triangles"}:
+        if algorithm not in _GRAPHBLAS_COMPUTE_ALGS:
             raise _unsupported_call(
-                "Supported graphistry.graphblas procedures are pagerank and triangles",
+                "Unsupported graphistry.graphblas.* procedure in the local compiler",
                 call=call,
                 value=call.procedure,
             )
+        row_kind: _ROW_KIND = (
+            "graph_only"
+            if algorithm in _GRAPHBLAS_GRAPH_ALGORITHMS
+            else "edge"
+            if algorithm in _GRAPHBLAS_PAIR_INT_OUTPUTS
+            or algorithm in _GRAPHBLAS_PAIR_FLOAT_OUTPUTS
+            or algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS
+            else "node"
+        )
         return _ProcedureDefinition(
             procedure=call.procedure,
             backend="graphblas",
             algorithm=algorithm,
             call_function="compute_graphblas",
-            result_kind="graph" if is_write else "rows",
-            row_kind="node",
+            result_kind="graph" if is_write or row_kind == "graph_only" else "rows",
+            row_kind=row_kind,
         )
 
     if backend_name == "igraph":
@@ -448,8 +463,16 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
             return ("distance",)
         return (definition.algorithm,)
 
+    if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
+        return _GRAPHBLAS_NODE_MULTI_OUTPUTS[definition.algorithm]
+    if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
+        return _GRAPHBLAS_PAIR_MULTI_OUTPUTS[definition.algorithm]
     if definition.backend in {"igraph", "graphblas"}:
         assert definition.algorithm is not None
+        if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
+            return _GRAPHBLAS_NODE_MULTI_OUTPUTS[definition.algorithm]
+        if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
+            return _GRAPHBLAS_PAIR_MULTI_OUTPUTS[definition.algorithm]
         return (definition.algorithm,)
 
     if definition.backend == "networkx":
@@ -611,6 +634,8 @@ def _normalize_call_params(
 
     extra_params = {k: v for k, v in raw_options.items() if k not in reserved_keys}
     duplicate_keys = set(algorithm_params).intersection(extra_params)
+    if "weights" in reserved_keys and "weights" in top_level_params and "weights" in algorithm_params:
+        duplicate_keys.add("weights")
     if duplicate_keys:
         raise _invalid_call_argument(
             "Graphistry Cypher CALL options cannot repeat the same algorithm parameter in params and at top level",

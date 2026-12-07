@@ -493,17 +493,21 @@ For security and stability, Call operations are restricted to a predefined safel
 **Graph Analysis**
 - `get_degrees`, `get_indegrees`, `get_outdegrees`: Calculate node degrees
 - `compute_cugraph`: Run GPU algorithms (pagerank, louvain, etc.)
-- `compute_graphblas`: Run sparse CPU PageRank and triangle counts
+- `compute_graphblas`: Run sparse CPU graph algorithms, including PageRank, triangles, centralities, clustering, connectivity/regularity predicates, path checks, reachability, reciprocity, mutual weight, pairwise efficiency, s_metric, cut metrics, sparse matrix pair outputs, ego subgraphs, common-neighbor queries, and k-truss. `ego_graph` takes an original node ID in `params.n` and preserves nodes and edge rows within the selected radius. `common_neighbors` takes original node IDs in `params.u` and `params.v` and marks shared neighbors in an unweighted undirected graph. Cut metrics take original node IDs in `params.S`; partition metrics also accept `params.T`; only `cut_size` and `volume` use weights. Matrix outputs include adjacency, Laplacian, normalized Laplacian, modularity, directed modularity, and Bethe Hessian; they return at most 1,000,000 float64 pair rows. `ancestors` and `descendants` take `params.source` and add boolean node columns excluding the source; `node_connected_component` takes `params.n` and adds a boolean node column; `connected_components` adds contiguous deterministic int64 labels whose equality identifies component membership; `single_source_shortest_path_length` takes `params.source` and optional non-negative `params.cutoff`, adding int64 directed, unweighted distances with `-1` for unreachable or beyond-cutoff nodes; `single_target_shortest_path_length` takes `params.target` and optional non-negative `params.cutoff`, adding int64 directed distances to the target with `-1` for unreachable or beyond-cutoff nodes; `all_pairs_shortest_path_length` returns a directed edge row for each ordered node pair, with int64 `-1` for unreachable or beyond-cutoff pairs and a 1,000,000-pair limit; `floyd_warshall` returns directed pair edges with float64 distances, positive infinity for unreachable pairs, and a 1,000,000-pair limit; `floyd_warshall_predecessor_and_distance` returns pair edges with int64 zero-based predecessor indices and float64 distances; `single_source_bellman_ford_path_length` takes `params.source` and optional finite numeric cutoff, adding float64 directed weighted distances with positive infinity for unreachable nodes; `bellman_ford_path` adds int64 zero-based path positions from `params.source` to `params.target`; `bellman_ford_path_length` returns a weighted float64 distance; `negative_edge_cycle` returns a boolean graph metric; `isolates` adds a boolean node column; `is_isolate` tests a node ID in `params.n`; `is_dominating_set` tests the node collection in `params.nbunch`; `number_of_isolates` returns an int64 count; `square_clustering` requires an unweighted undirected graph; `total_triangles` returns an unweighted undirected count.
+- GraphBLAS `lowest_common_ancestor` takes `params.node1` and `params.node2` in a directed acyclic graph and adds a boolean node column marking the selected ancestor; optional original-node-ID `params.default` is marked if none exists. It rejects weights.
+- GraphBLAS `jaccard` takes up to 1,000,000 distinct-node pairs in `params.ebunch` and returns one float64 edge row per candidate in an unweighted undirected graph.
+- GraphBLAS `core_number` adds int64 core numbers for every node in an unweighted undirected graph.
+- GraphBLAS `complement` and `reverse` return graph transforms and preserve the bound node table; both reject weights and `out_col`.
 - `compute_igraph`: Run CPU algorithms
-- `compute_scipy`: Run sparse CPU PageRank
+- `compute_scipy`: Run sparse CPU graph algorithms from `scipy.sparse.csgraph` and sparse iterative centralities
 - `get_topological_levels`: Analyze DAG structure
 
 #### Local Cypher algorithm procedures
 
 - `CALL graphistry.scipy.pagerank()` returns node rows; `.write()` preserves the enriched graph.
 - Pass `out_col` and `directed` in the procedure map. Put PageRank options such as `damping` under `params`.
-- `CALL graphistry.graphblas.pagerank()` and `CALL graphistry.graphblas.triangles()` return node rows.
-- Add `.write()` to preserve the enriched graph. PageRank options are nested under `params`.
+- `CALL graphistry.graphblas.<alg>()` returns the algorithm's row result. Node-score and metric outputs use the node result family; graph transforms require `.write()`.
+- Add `.write()` to preserve graph-shaped outputs. PageRank options and algorithm-specific options are nested under `params`.
 
 **Filtering & Transformation**
 - `filter_nodes_by_dict`, `filter_edges_by_dict`: Filter by attributes

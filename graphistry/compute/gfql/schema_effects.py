@@ -18,6 +18,19 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.ir.types import LogicalType, ScalarType
 from graphistry.plugins.scipy._registry import scipy_output_column_types, scipy_result_kind
 from graphistry.schema import EdgeType, GraphSchema, NodeType
+from graphistry.plugins.graphblas._registry import (
+    GRAPH_ALGORITHMS as _GRAPHBLAS_GRAPH_ALGORITHMS,
+    NODE_BOOL_OUTPUTS as _GRAPHBLAS_NODE_BOOL_OUTPUTS,
+    NODE_FLOAT_OUTPUTS as _GRAPHBLAS_NODE_FLOAT_OUTPUTS,
+    NODE_INT_OUTPUTS as _GRAPHBLAS_NODE_INT_OUTPUTS,
+    NODE_MULTI_OUTPUTS as _GRAPHBLAS_NODE_MULTI_OUTPUTS,
+    PAIR_INT_OUTPUTS as _GRAPHBLAS_PAIR_INT_OUTPUTS,
+    PAIR_FLOAT_OUTPUTS as _GRAPHBLAS_PAIR_FLOAT_OUTPUTS,
+    PAIR_MULTI_OUTPUTS as _GRAPHBLAS_PAIR_MULTI_OUTPUTS,
+    SCALAR_BOOL_OUTPUTS as _GRAPHBLAS_SCALAR_BOOL_OUTPUTS,
+    SCALAR_FLOAT_OUTPUTS as _GRAPHBLAS_SCALAR_FLOAT_OUTPUTS,
+    SCALAR_INT_OUTPUTS as _GRAPHBLAS_SCALAR_INT_OUTPUTS,
+)
 
 
 SchemaEffectConfidence = Literal["declared", "inferred", "observed", "user_refined"]
@@ -224,14 +237,57 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
         algorithm = params.get("alg")
         if not isinstance(algorithm, str):
             return None
+        if algorithm in _GRAPHBLAS_GRAPH_ALGORITHMS:
+            return SchemaEffect(confidence="declared")
         out_col_param = params.get("out_col")
         if out_col_param is not None and not isinstance(out_col_param, str):
             return None
-        out_col = resolve_output_column(out_col_param, algorithm)
+        if algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
+            if out_col_param is not None:
+                return None
+            return SchemaEffect(
+                adds_node_properties={column: _FLOAT64 for column in _GRAPHBLAS_NODE_MULTI_OUTPUTS[algorithm]},
+                confidence="declared",
+            )
+        default_column = (
+            _GRAPHBLAS_NODE_FLOAT_OUTPUTS.get(algorithm)
+            or _GRAPHBLAS_NODE_BOOL_OUTPUTS.get(algorithm)
+            or _GRAPHBLAS_NODE_INT_OUTPUTS.get(algorithm)
+            or _GRAPHBLAS_SCALAR_FLOAT_OUTPUTS.get(algorithm)
+            or _GRAPHBLAS_SCALAR_INT_OUTPUTS.get(algorithm)
+            or _GRAPHBLAS_SCALAR_BOOL_OUTPUTS.get(algorithm)
+            or algorithm
+        )
+        out_col = resolve_output_column(out_col_param, default_column)
+        if algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
+            if out_col_param is not None:
+                return None
+            return SchemaEffect(
+                adds_edge_properties={
+                    "predecessor_index": _INT64,
+                    "distance": _FLOAT64,
+                },
+                confidence="declared",
+            )
+        if algorithm in _GRAPHBLAS_PAIR_INT_OUTPUTS:
+            return SchemaEffect(
+                adds_edge_properties={out_col: _INT64},
+                confidence="declared",
+            )
+        if algorithm in _GRAPHBLAS_PAIR_FLOAT_OUTPUTS:
+            return SchemaEffect(
+                adds_edge_properties={out_col: _FLOAT64},
+                confidence="declared",
+            )
+        result_type = _property_type_for_algorithm(algorithm, table="nodes")
+        if algorithm in _GRAPHBLAS_SCALAR_BOOL_OUTPUTS or algorithm in _GRAPHBLAS_NODE_BOOL_OUTPUTS:
+            result_type = ScalarType("bool")
+        elif algorithm in _GRAPHBLAS_NODE_INT_OUTPUTS or algorithm in _GRAPHBLAS_SCALAR_INT_OUTPUTS:
+            result_type = _INT64
+        elif algorithm in _GRAPHBLAS_NODE_FLOAT_OUTPUTS or algorithm in _GRAPHBLAS_SCALAR_FLOAT_OUTPUTS:
+            result_type = _FLOAT64
         return SchemaEffect(
-            adds_node_properties={
-                out_col: _INT64 if algorithm == "triangles" else _FLOAT64
-            },
+            adds_node_properties={out_col: result_type},
             confidence="declared",
         )
     return None
@@ -284,6 +340,24 @@ def schema_effect_for_procedure_output(
     if not value_columns:
         return None
     if row_kind == "edge":
+        if backend == "graphblas" and algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
+            return SchemaEffect(
+                adds_edge_properties={
+                    column: _INT64 if column == "predecessor_index" else _FLOAT64
+                    for column in value_columns
+                },
+                confidence="declared",
+            )
+        if backend == "graphblas" and algorithm in _GRAPHBLAS_PAIR_INT_OUTPUTS:
+            return SchemaEffect(
+                adds_edge_properties=_typed_properties(value_columns, _INT64),
+                confidence="declared",
+            )
+        if backend == "graphblas" and algorithm in _GRAPHBLAS_PAIR_FLOAT_OUTPUTS:
+            return SchemaEffect(
+                adds_edge_properties=_typed_properties(value_columns, _FLOAT64),
+                confidence="declared",
+            )
         return SchemaEffect(
             adds_edge_properties=_typed_properties(
                 value_columns,
@@ -292,11 +366,21 @@ def schema_effect_for_procedure_output(
             confidence="declared",
         )
     if row_kind in {"node", "node_or_graph"}:
+        if backend == "graphblas" and algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
+            return SchemaEffect(
+                adds_node_properties=_typed_properties(value_columns, _FLOAT64),
+                confidence="declared",
+            )
+        output_type = _property_type_for_algorithm(algorithm, table="nodes")
+        if backend == "graphblas":
+            if algorithm in _GRAPHBLAS_SCALAR_BOOL_OUTPUTS or algorithm in _GRAPHBLAS_NODE_BOOL_OUTPUTS:
+                output_type = ScalarType("bool")
+            elif algorithm in _GRAPHBLAS_NODE_INT_OUTPUTS or algorithm in _GRAPHBLAS_SCALAR_INT_OUTPUTS:
+                output_type = _INT64
+            elif algorithm in _GRAPHBLAS_NODE_FLOAT_OUTPUTS or algorithm in _GRAPHBLAS_SCALAR_FLOAT_OUTPUTS:
+                output_type = _FLOAT64
         return SchemaEffect(
-            adds_node_properties=_typed_properties(
-                value_columns,
-                _property_type_for_algorithm(algorithm, table="nodes"),
-            ),
+            adds_node_properties=_typed_properties(value_columns, output_type),
             confidence="declared",
         )
     return None

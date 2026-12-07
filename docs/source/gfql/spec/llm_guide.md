@@ -289,6 +289,40 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 ```
 
 **GraphBLAS triangles:** `call('compute_graphblas', {'alg': 'triangles', 'directed': false})`
+
+**GraphBLAS centrality:** `call('compute_graphblas', {'alg': 'degree_centrality'})`
+
+**GraphBLAS graph metrics:**
+- `complement` and `reverse` return graph transforms, preserving bound nodes; they reject edge weights.
+- `lowest_common_ancestor` takes two node IDs in a directed acyclic graph and adds a boolean node column marking the selected ancestor; optional `params.default` supplies the node to mark when none exists.
+- Path checks use `has_path` with `source` and `target`, or `is_simple_path` with a `nodes` list.
+- `descendants_at_distance` takes a source node and a non-negative distance.
+- `node_connected_component` takes an original node ID in `params.n` and marks membership in its unweighted undirected connected component.
+- `connected_components` adds contiguous deterministic int64 labels; compare label equality to determine whether nodes share an undirected component.
+- `single_source_shortest_path_length` takes a source node ID and optional non-negative cutoff; it returns int64 directed, unweighted distances, using `-1` for unreachable or beyond-cutoff nodes.
+- `single_target_shortest_path_length` takes a target node ID and optional non-negative cutoff; it returns int64 directed distances to the target, using `-1` for unreachable or beyond-cutoff nodes.
+- `all_pairs_shortest_path_length` returns a directed edge row for each ordered node pair, with int64 `-1` for unreachable or beyond-cutoff pairs; output is limited to 1,000,000 pairs.
+- `floyd_warshall` returns directed pair edges with float64 distances, positive infinity for unreachable pairs, and a 1,000,000-pair output limit; weights must be non-negative.
+- `floyd_warshall_predecessor_and_distance` returns directed pair edges with int64 zero-based predecessor indices (or `-1`) and float64 distances; it rejects `out_col` and shares the 1,000,000-pair limit.
+- `single_source_bellman_ford_path_length` takes a source node ID and optional finite numeric cutoff; it returns float64 weighted directed distances, using positive infinity for unreachable nodes, and supports negative weights when they do not create a reachable negative cycle.
+- `bellman_ford_path` takes source and target node IDs and adds int64 zero-based path positions, using `-1` outside the path; `bellman_ford_path_length` returns their weighted float64 distance; `negative_edge_cycle` returns a boolean weighted-graph metric.
+- `number_of_isolates` returns an int64 count of nodes with no incident edges.
+- `is_isolate` takes an original node ID in `params.n` and returns a boolean graph metric.
+- `isolates` adds a boolean node column marking nodes with no incident edges.
+- `ancestors` and `descendants` take a source node ID and mark reachable nodes upstream or downstream; the source is excluded.
+- `is_dominating_set` takes a node collection in `params.nbunch` and checks domination in an unweighted undirected graph.
+- Pair metrics use `efficiency` with `u` and `v`, or `mutual_weight` with `u`, `v`, and optional `weights`.
+- Graph metrics include `s_metric` and `overall_reciprocity`.
+- `square_clustering` returns per-node scores and requires `directed: false` with no weights.
+- `total_triangles` returns the unweighted triangle count for an undirected graph.
+- GraphBLAS cut metrics (`cut_size`, `volume`, `normalized_cut_size`, `conductance`, `edge_expansion`, `mixing_expansion`, `node_expansion`, and `boundary_expansion`) take original node IDs in `params.S`; partition metrics also accept `params.T`. They return float64 graph metrics on undirected graphs by default. Only `cut_size` and `volume` accept the `weights` argument.
+- Sparse matrix procedures return dense-position pair rows with a one-million-pair bound: adjacency, Laplacian, normalized Laplacian, modularity, directed modularity, and Bethe Hessian matrices.
+- `ego_graph` takes an original node ID in `params.n` and returns the radius-limited induced graph, preserving selected node and edge rows.
+- `common_neighbors` takes original node IDs in `params.u` and `params.v` and marks shared neighbors in an unweighted undirected graph.
+- `jaccard` scores up to 1,000,000 explicit distinct-node pairs from `params.ebunch` and returns one edge row per candidate.
+- `core_number` adds int64 core numbers for nodes in an unweighted undirected graph.
+
+**GraphBLAS k-truss:** `call('compute_graphblas', {'alg': 'k_truss', 'directed': false, 'params': {'k': 3}})`
 ```json
 {"type": "Call", "function": "compute_graphblas", "params": {"alg": "triangles", "directed": false}}
 ```
@@ -554,7 +588,7 @@ See [Quick Example](#quick-example-fraud-detection) for full JSON example.
 
 ## Call Functions
 
-**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_graphblas` (pagerank, triangles), `compute_igraph`, `compute_scipy` (pagerank), `get_degrees`, `get_indegrees`, `get_outdegrees`
+**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_graphblas` (pagerank, triangles, centrality, clustering including square clustering, connectivity and regularity predicates including node_connected_component and connected_components, core_number, isolate results including isolates, is_isolate and number_of_isolates, is_dominating_set, ancestors, descendants, common_neighbors, jaccard, path checks, reciprocity and mutual weight, pairwise efficiency, s_metric, cut metrics, sparse matrix pair outputs, total_triangles, k-truss), `compute_igraph`, `compute_scipy` (the sparse `csgraph` and iterative-centrality catalog), `get_degrees`, `get_indegrees`, `get_outdegrees`
 
 **Transforms:** `hypergraph`, `umap`, `collapse`, `materialize_nodes`
 

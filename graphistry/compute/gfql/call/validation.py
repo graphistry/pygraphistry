@@ -61,6 +61,7 @@ from graphistry.compute.gfql.row.order_expr import (
     is_order_aggregate_alias_ast,
     order_expr_ast_static_supported,
 )
+from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.expr_parser import ExprNode
@@ -817,7 +818,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         {'alg', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
         required_params={'alg'},
         param_validators={
-            'alg': lambda v: is_string(v) and v in {'pagerank', 'triangles'},
+            'alg': lambda v: is_string(v) and v in _GRAPHBLAS_COMPUTE_ALGS,
             'out_col': is_string_or_none,
             'directed': is_bool,
             'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
@@ -828,7 +829,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run GraphBLAS sparse graph algorithms',
         schema_effects=_schema_effects(
-            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+            adds_node_cols=lambda p: [] if p['alg'] == 'k_truss' else [resolve_output_column(p.get('out_col'), p['alg'])]
         ),
     ),
 

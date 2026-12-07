@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from types import ModuleType
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -18,56 +17,24 @@ from graphistry.plugins._cpu_graph_substrate import (
     simple_undirected_pairs,
     validate_pagerank_weights,
 )
+from graphistry.plugins.graphblas._algorithms import (
+    run_graphblas_algorithm,
+)
+from graphistry.plugins.graphblas._conversion import (
+    _graphblas,
+    _to_graphblas_with_data,
+    to_graphblas,
+)
+from graphistry.plugins.graphblas._registry import (
+    ALGORITHM_COLUMNS,
+    COMPUTE_ALGS,
+    UNDIRECTED_DEFAULT_ALGORITHMS,
+)
 
 if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
 
-compute_algs = ("pagerank", "triangles")
-
-
-def _graphblas() -> ModuleType:
-    try:
-        import graphblas as gb
-    except ImportError as exc:
-        raise ImportError("GraphBLAS operations require python-graphblas; install python-graphblas or choose SciPy, NetworKit, or igraph.") from exc
-    return gb
-
-
-def to_graphblas(
-    self: Plottable,
-    directed: bool = True,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-) -> gb.Matrix:
-    """Build a GraphBLAS adjacency matrix from the bound node and edge tables."""
-    matrix, _data = _to_graphblas_with_data(self, directed, weights)
-    return matrix
-
-
-def _to_graphblas_with_data(
-    self: Plottable,
-    directed: bool,
-    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
-    *,
-    validate_pagerank: bool = False,
-) -> Tuple[gb.Matrix, DenseGraphInput]:
-    if not isinstance(directed, bool):
-        raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
-    gb = _graphblas()
-    data = prepare_dense_graph_input(self, False, {"weights": weights}, plugin_name="GraphBLAS")
-    if validate_pagerank:
-        validate_pagerank_weights(data.weight_values)
-    pairs = data.pairs
-    values = np.ones(len(pairs), dtype=np.float64) if data.weight_values is None else np.asarray(data.weight_values)
-    sources, targets = pairs[:, 0], pairs[:, 1]
-    if not directed:
-        sources, targets = np.concatenate((sources, targets)), np.concatenate((targets, sources))
-        values = np.concatenate((values, values))
-    matrix = gb.Matrix.from_coo(
-        sources, targets, values,
-        nrows=len(data.row_vids), ncols=len(data.row_vids),
-        dtype=gb.dtypes.FP64, dup_op=gb.binary.plus,
-    )
-    return matrix, data
+compute_algs = COMPUTE_ALGS
 
 
 def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, directed: bool = True) -> np.ndarray:
@@ -77,7 +44,9 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
         return np.asarray([], dtype=np.float64)
     rows, _cols, values = adjacency.to_coo(values=True)
     if not np.isfinite(values).all() or (values < 0).any():
-        raise ValueError("GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank.")
+        raise ValueError(
+            "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."
+        )
     out_degree = np.bincount(rows, weights=values, minlength=n)
     active = np.flatnonzero(out_degree)
     dangling = np.flatnonzero(out_degree == 0)
@@ -129,22 +98,45 @@ def compute_graphblas(
     max_iter: int = 100,
     tol: float = 1e-6,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-    params: Optional[Mapping[str, Union[str, int, float, Sequence[float], np.ndarray, pd.Series]]] = None,
+    params: Optional[Mapping[str, Any]] = None,
 ) -> Plottable:
-    """Compute GraphBLAS PageRank or per-node triangle counts.
+    """Compute a GraphBLAS algorithm and adapt its result to a Graphistry graph.
 
-    ``directed=None`` uses directed edges for PageRank and an undirected graph
-    for triangle counts. Triangle counts reject ``directed=True``.
+    ``directed=None`` selects a default for the selected algorithm. Triangle
+    counts and k-truss reject ``directed=True``.
     """
     if alg not in compute_algs:
-        raise ValueError("GraphBLAS supports alg='pagerank' or alg='triangles'; use NetworKit for betweenness or Louvain.")
+        raise ValueError(f"Unsupported GraphBLAS algorithm {alg!r}.")
+    if weights is not None and params is not None and "weights" in params:
+        raise ValueError("GraphBLAS weights cannot be specified both at top level and in params.")
     if directed is None:
-        directed = alg != "triangles"
+        directed = alg not in UNDIRECTED_DEFAULT_ALGORITHMS
+    if alg in ALGORITHM_COLUMNS and alg not in {"pagerank", "triangles"}:
+        if not isinstance(directed, bool):
+            raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
+        if not isinstance(out_col, (str, type(None))) or out_col == "":
+            raise ValueError("GraphBLAS out_col must be a non-empty string or None.")
+        algorithm_params = dict(params or {})
+        if "weights" in algorithm_params:
+            weights = algorithm_params.pop("weights")
+        result = run_graphblas_algorithm(
+            self,
+            alg,
+            out_col=out_col,
+            directed=directed,
+            weights=weights,
+            params=algorithm_params,
+        )
+        from graphistry.compute.engine_coercion import restore_engine
+
+        return restore_engine(result, self._nodes, self._edges)
     if params is not None:
         supported_params = {"damping", "max_iter", "tol", "weights"}
         unsupported = set(params) - supported_params
         if unsupported:
-            raise ValueError(f"unsupported GraphBLAS parameters: {sorted(unsupported)}; remove them or use damping, max_iter, tol, and weights for PageRank.")
+            raise ValueError(
+                f"unsupported GraphBLAS parameters: {sorted(unsupported)}; remove them or use damping, max_iter, tol, and weights for PageRank."
+            )
         param_damping = params.get("damping", damping)
         if not isinstance(param_damping, (int, float)) or isinstance(param_damping, bool):
             raise ValueError("GraphBLAS PageRank damping must be a non-bool number; pass a value from 0 through 1.")
@@ -159,10 +151,14 @@ def compute_graphblas(
         tol = float(param_tol)
         param_weights = params.get("weights", weights)
         if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
-            raise ValueError("GraphBLAS PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank.")
+            raise ValueError(
+                "GraphBLAS PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank."
+            )
         weights = param_weights
     if alg == "triangles" and (weights is not None or params):
-        raise ValueError("GraphBLAS triangles do not accept PageRank parameters or weights; remove those arguments, or call pagerank for weighted/damped computation.")
+        raise ValueError(
+            "GraphBLAS triangles do not accept PageRank parameters or weights; remove those arguments, or call pagerank for weighted/damped computation."
+        )
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError("GraphBLAS out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -185,21 +181,28 @@ def compute_graphblas(
         pairs = pairs[pairs[:, 0] != pairs[:, 1]]
         pairs = np.concatenate((pairs, pairs[:, ::-1]), axis=0)
         adjacency = gb.Matrix.from_coo(
-            pairs[:, 0], pairs[:, 1], np.ones(len(pairs)),
-            nrows=len(data.row_vids), ncols=len(data.row_vids),
-            dtype=gb.dtypes.FP64, dup_op=gb.binary.plus,
+            pairs[:, 0],
+            pairs[:, 1],
+            np.ones(len(pairs)),
+            nrows=len(data.row_vids),
+            ncols=len(data.row_vids),
+            dtype=gb.dtypes.FP64,
+            dup_op=gb.binary.plus,
         )
     else:
-        adjacency, data = _to_graphblas_with_data(
-            self, directed, weights, validate_pagerank=alg == "pagerank"
-        )
+        adjacency, data = _to_graphblas_with_data(self, directed, weights, validate_pagerank=alg == "pagerank")
     output = resolve_output_column(out_col, alg)
     if alg == "pagerank":
         guard_pagerank_output_column(data.graph, output)
-    values = _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed) if alg == "pagerank" else _triangle_counts(adjacency)
+    values = (
+        _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed)
+        if alg == "pagerank"
+        else _triangle_counts(adjacency)
+    )
     nodes = data.graph._nodes
     if nodes is None or data.graph._node is None:
         raise ValueError("GraphBLAS algorithms require a bound node table; call materialize_nodes() before computing.")
     result = data.graph.nodes(assign_columns(nodes, {output: values}), data.graph._node)
     from graphistry.compute.engine_coercion import restore_engine
+
     return restore_engine(result, original_nodes, original_edges)

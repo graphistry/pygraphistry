@@ -473,8 +473,6 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.degree()``
   - ``CALL graphistry.degree YIELD nodeId RETURN nodeId``
   - ``CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId``
-  - ``CALL graphistry.graphblas.pagerank()`` / ``.write()``
-  - ``CALL graphistry.graphblas.triangles()`` / ``.write()``
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
   - ``CALL graphistry.scipy.pagerank()``
@@ -487,8 +485,6 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.cugraph.edge_betweenness_centrality.write()``
   - ``CALL graphistry.cugraph.k_core.write()``
   - ``CALL graphistry.igraph.spanning_tree.write()``
-  - ``CALL graphistry.graphblas.pagerank.write()``
-  - ``CALL graphistry.graphblas.triangles.write()``
   - ``CALL graphistry.nx.edge_betweenness_centrality.write()``
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``
@@ -500,6 +496,10 @@ Procedure And Multi-Branch Forms
   ``_edges`` frame (for example, ``assert result._edges.empty``); use
   ``.write()`` when you want enrich-then-``MATCH`` graph workflows with
   traversable edges (for example, ``assert not result._edges.empty``).
+
+- GraphBLAS procedures follow the same ``graphistry.graphblas.<alg>`` naming
+  convention; see :ref:`graphblas` for the available
+  algorithms and result shapes. Append ``.write()`` for graph-shaped outputs.
 
 - For ``graphistry.igraph.<alg>()`` and node-oriented ``graphistry.cugraph.<alg>()``,
   row mode uses ``nodeId`` plus the algorithm output columns (for example,

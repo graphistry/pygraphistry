@@ -9554,6 +9554,23 @@ def test_compile_cypher_call_returns_procedure_program(query: str, procedure: st
     assert compiled.logical_plan_defer_reason is None
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "row_kind"),
+    [
+        ("all_pairs_shortest_path_length", "edge"),
+        ("floyd_warshall", "edge"),
+        ("floyd_warshall_predecessor_and_distance", "edge"),
+        ("all_pairs_bellman_ford_path_length", "edge"),
+        ("complement", "graph_only"),
+        ("k_truss", "graph_only"),
+    ],
+)
+def test_compile_graphblas_call_uses_registered_result_family(algorithm: str, row_kind: str) -> None:
+    compiled = _compile_query(f"CALL graphistry.graphblas.{algorithm}()")
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == row_kind
+
+
 def test_cypher_to_gfql_rejects_call_programs() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         cypher_to_gfql("CALL graphistry.degree()")
@@ -9595,25 +9612,31 @@ def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatc
     assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
 
 
-def test_compile_cypher_call_rejects_unsupported_graphblas_algorithm():
+def test_compile_cypher_call_rejects_unknown_graphblas_algorithm():
     with pytest.raises(
         GFQLValidationError,
-        match="Supported graphistry.graphblas procedures are pagerank and triangles",
+        match="Unsupported graphistry.graphblas",
     ):
-        _compile_query("CALL graphistry.graphblas.betweenness_centrality()")
+        _compile_query("CALL graphistry.graphblas.no_such_algorithm()")
 
 
 def test_compile_cypher_call_preserves_graphblas_reserved_options():
     compiled = _compile_query(
-        "CALL graphistry.graphblas.pagerank({directed: false, params: {max_iter: 25}})"
+        "CALL graphistry.graphblas.pagerank({directed: false, weights: 'strength', params: {max_iter: 25}})"
     )
 
     assert compiled.procedure_call is not None
     assert compiled.procedure_call.call_params == {
         "alg": "pagerank",
         "directed": False,
+        "weights": "strength",
         "params": {"max_iter": 25},
     }
+
+
+def test_compile_cypher_graphblas_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot specify weights both at top level and in params"):
+        _compile_query("CALL graphistry.graphblas.pagerank({weights: 'outer', params: {weights: 'inner'}})")
 
 
 def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkeypatch):
