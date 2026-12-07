@@ -79,8 +79,8 @@ def test_scipy_breadth_first_order_cypher_call_and_write():
     pytest.importorskip("scipy")
     graph = _graph()
     rows = graph.gfql(
-        "CALL graphistry.scipy.breadth_first_order({params: {start: 'a'}}) "
-        "YIELD nodeId, order RETURN nodeId, `order`"
+        "CALL graphistry.scipy.breadth_first_order({params: {start: 'a'}, out_col: 'visit_order'}) "
+        "YIELD nodeId, visit_order RETURN nodeId, visit_order"
     )
     assert rows._nodes is not None
     assert {"nodeId", "order"}.issubset(rows._nodes.columns)
@@ -116,7 +116,8 @@ def test_scipy_reverse_cuthill_mckee_returns_a_node_permutation():
     order = result._nodes.set_index("id")["order"]
     assert sorted(order.tolist()) == list(range(len(order)))
     assert result.gfql(
-        "CALL graphistry.scipy.reverse_cuthill_mckee() YIELD nodeId, order RETURN nodeId, `order`"
+        "CALL graphistry.scipy.reverse_cuthill_mckee({out_col: 'visit_order'}) "
+        "YIELD nodeId, visit_order RETURN nodeId, visit_order"
     )._nodes is not None
 
 

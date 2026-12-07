@@ -300,6 +300,7 @@ def run_structure_algorithm(
             edge_columns.append("weight")
         edge_frame = pd.DataFrame(pairs, columns=edge_columns)
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
+        result._edge = None
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
