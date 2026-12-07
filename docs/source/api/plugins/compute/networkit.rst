@@ -84,6 +84,9 @@ BFS ignores edge weights and requires a source.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``
      - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
+   * - ``approx_electrical_closeness``
+     - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
+     - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling.
    * - ``approx_betweenness``
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
      - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
@@ -187,6 +190,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    degree = g.compute_networkit("degree_centrality", directed=False, params={"normalized": True})
    approx = g.compute_networkit(
        "approx_closeness", directed=False, params={"nSamples": 64, "epsilon": 0.1}
+   )
+   electrical = g.compute_networkit(
+       "approx_electrical_closeness", directed=False, params={"epsilon": 0.01}
    )
    approx_between = g.compute_networkit(
        "approx_betweenness", directed=False, params={"epsilon": 0.2, "delta": 0.1}

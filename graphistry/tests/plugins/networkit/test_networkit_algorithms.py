@@ -101,6 +101,10 @@ def _fake_networkit():
         def scores(self):
             return [1.0] * self.graph.n
 
+    class ApproxElectricalCloseness(Scores):
+        def getDiagonal(self):
+            return [0.5] * self.graph.n
+
     class ParallelConnectedComponents:
         def __init__(self, graph):
             self.graph = graph
@@ -147,6 +151,7 @@ def _fake_networkit():
             LaplacianCentrality=Scores,
             LocalSquareClusteringCoefficient=Scores,
             ApproxCloseness=Scores,
+            ApproxElectricalCloseness=ApproxElectricalCloseness,
             ApproxBetweenness=Scores,
             KPathCentrality=Scores,
         ),
@@ -904,6 +909,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("laplacian_centrality", "float64"),
         ("local_square_clustering_coefficient", "float64"),
         ("approx_closeness", "float64"),
+        ("approx_electrical_closeness", "float64"),
         ("approx_betweenness", "float64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
@@ -979,6 +985,14 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert approx_closeness._nodes is not None
     assert "approx_closeness" in approx_closeness._nodes.columns
+    electrical = graph.gfql(
+        "CALL graphistry.networkit.approx_electrical_closeness({directed: false, "
+        "params: {epsilon: 0.01, kappa: 0.3}}) "
+        "YIELD nodeId, approx_electrical_closeness "
+        "RETURN nodeId, approx_electrical_closeness"
+    )
+    assert electrical._nodes is not None
+    assert "approx_electrical_closeness" in electrical._nodes.columns
     approx_betweenness = graph.gfql(
         "CALL graphistry.networkit.approx_betweenness({directed: false, "
         "params: {epsilon: 0.2, delta: 0.1}}) "
@@ -1268,7 +1282,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1284,7 +1298,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness", "reverse_bfs", "k_path_centrality"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "reverse_bfs", "k_path_centrality"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1390,6 +1404,41 @@ def test_networkit_approx_closeness_rejects_invalid_options(options):
     ).materialize_nodes()
     with pytest.raises(ValueError, match="approx_closeness"):
         graph.compute_networkit("approx_closeness", params=options)
+
+
+def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
+    _require_networkit()
+    import graphistry
+    import networkit as nk
+
+    graph = _graph()
+    result = graph.compute_networkit(
+        "approx_electrical_closeness",
+        directed=False,
+        params={"epsilon": 0.01, "kappa": 0.3},
+    )
+    actual = result._nodes.sort_values("id")["approx_electrical_closeness"].to_numpy()
+    native, _data = graphistry.plugins.networkit._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    exact = np.asarray(
+        nk.centrality.ApproxElectricalCloseness(native, epsilon=0.01, kappa=0.3)
+        .computeExactDiagonal(),
+        dtype=np.float64,
+    )
+    assert actual.shape == exact.shape
+    assert np.isfinite(actual).all()
+    np.testing.assert_allclose(actual, exact, rtol=0.0, atol=0.01)
+
+
+@pytest.mark.parametrize("options", [{"epsilon": 0}, {"epsilon": True}, {"kappa": float("inf")}])
+def test_networkit_approx_electrical_closeness_rejects_invalid_options(options):
+    _require_networkit()
+    graph = _graph()
+    with pytest.raises(ValueError, match="approx_electrical_closeness"):
+        graph.compute_networkit(
+            "approx_electrical_closeness", directed=False, params=options
+        )
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():
