@@ -79,11 +79,16 @@ def run_networkit_centrality(
         ).run().scores()
         return values
     elif alg == "normalized_core_number":
-        values = [float(value) for value in nk.centrality.CoreDecomposition(graph, normalized=True).run().scores()]
+        values = [
+            float(value)
+            if np.isfinite(value)
+            else 0.0
+            for value in nk.centrality.CoreDecomposition(graph, normalized=True).run().scores()
+        ]
         return values
     elif alg == "forest_centrality":
         options = params or {}
-        augmented, root = nk.graphtools.GraphTools.createAugmentedGraph(graph)
+        augmented, root = nk.graphtools.createAugmentedGraph(graph)
         diagonal = nk.centrality.ForestCentrality(
             augmented,
             root,
@@ -101,14 +106,20 @@ def run_networkit_centrality(
         ).run().scores()
         return values
     elif alg == "eigenvector_centrality":
-        values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
+        # NetworKit's power iteration can fail to converge on directed cycles.
+        # The spectral solver handles those inputs without an unbounded iteration.
+        if directed:
+            values = nk.centrality.SciPyEVZ(graph, normalized=True).run().scores()
+            values = _canonicalize_eigenvector(values)
+        else:
+            values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
         return values
     elif alg == "scipy_eigenvector_centrality":
         options = params or {}
         values = nk.centrality.SciPyEVZ(
             graph, normalized=_option_bool(options, "normalized", False)
         ).run().scores()
-        return values
+        return _canonicalize_eigenvector(values)
     elif alg == "katz_centrality":
         katz_options = params or {}
         values = nk.centrality.KatzCentrality(
@@ -125,10 +136,20 @@ def run_networkit_centrality(
         values = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         return values
     elif alg == "sfigality":
-        values = nk.centrality.Sfigality(graph).run().scores()
+        values = [
+            float(value) if np.isfinite(value) else 0.0
+            for value in nk.centrality.Sfigality(graph).run().scores()
+        ]
         return values
     elif alg == "laplacian_centrality":
         values = nk.centrality.LaplacianCentrality(graph, normalized=normalized).run().scores()
+        if normalized:
+            total_degree = sum(graph.degree(node) for node in range(graph.numberOfNodes()))
+            total_energy = sum(
+                graph.degree(node) ** 2 for node in range(graph.numberOfNodes())
+            ) + total_degree
+            if total_energy > 0:
+                values = [float(value) / total_energy for value in values]
         return values
     elif alg == "local_square_clustering_coefficient":
         values = nk.centrality.LocalSquareClusteringCoefficient(graph).run().scores()
@@ -146,8 +167,8 @@ def run_networkit_centrality(
         options = params or {}
         values = nk.centrality.ApproxElectricalCloseness(
             graph,
-            epsilon=_option_float(options, "epsilon", 0.1),
-            kappa=_option_float(options, "kappa", 0.3),
+            _option_float(options, "epsilon", 0.1),
+            _option_float(options, "kappa", 0.3),
         ).run().getDiagonal()
         return values
     elif alg == "approx_betweenness":
@@ -180,3 +201,10 @@ def run_networkit_centrality(
         values = nk.centrality.LocalPartitionCoverage(graph, partition).run().scores()
         return values
     return None
+
+
+def _canonicalize_eigenvector(values: Sequence[object]) -> Sequence[object]:
+    array = np.asarray(values, dtype=np.float64)
+    if array.size and array[int(np.argmax(np.abs(array)))] < 0:
+        array = -array
+    return array.tolist()

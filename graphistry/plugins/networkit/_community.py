@@ -48,11 +48,12 @@ def run_networkit_community(
         return values
     elif alg == "label_propagation":
         options = params or {}
-        values = nk.community.PLP(
-            graph,
-            updateThreshold=_option_optional_int(options, "updateThreshold"),
-            maxIterations=_option_optional_int(options, "maxIterations"),
-        ).run().getPartition().getVector()
+        plp_options = {}
+        if "updateThreshold" in options:
+            plp_options["updateThreshold"] = _option_optional_int(options, "updateThreshold")
+        if "maxIterations" in options:
+            plp_options["maxIterations"] = _option_optional_int(options, "maxIterations")
+        values = nk.community.PLP(graph, **plp_options).run().getPartition().getVector()
         return values
     elif alg == "cut_clustering":
         alpha = _option_float(params or {}, "alpha", 0.5)

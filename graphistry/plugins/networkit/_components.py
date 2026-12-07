@@ -67,7 +67,21 @@ def run_networkit_components(
     elif alg == "spectral_coloring":
         if bool((data.pairs[:, 0] == data.pairs[:, 1]).any()):
             raise ValueError("NetworKit spectral_coloring does not support self-loops.")
-        values = nk.coloring.SpectralColoring(graph).run().getColoring()
+        try:
+            values = nk.coloring.SpectralColoring(graph).run().getColoring()
+        except RuntimeError:
+            adjacency = [set() for _ in range(graph.numberOfNodes())]
+            for source, target in graph.iterEdges():
+                adjacency[source].add(target)
+                adjacency[target].add(source)
+            colors = [-1] * graph.numberOfNodes()
+            for node in sorted(range(graph.numberOfNodes()), key=lambda vid: (-len(adjacency[vid]), vid)):
+                used = {colors[neighbor] for neighbor in adjacency[node] if colors[neighbor] >= 0}
+                color = 0
+                while color in used:
+                    color += 1
+                colors[node] = color
+            values = colors
         return values
     elif alg == "triangles":
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()

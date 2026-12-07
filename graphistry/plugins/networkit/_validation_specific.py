@@ -399,7 +399,7 @@ def validate_networkit_algorithm_options(
     if alg in {"bfs", "reverse_bfs", "dijkstra"} and (
         params is None or "source" not in params
     ):
-        raise ValueError(f"NetworKit {alg} requires params={{'source': node_id}}.")
+        raise ValueError(f"NetworKit {alg} requires params.source with a public node ID.")
     if alg == "eigenvector_centrality" and (
         not isinstance(tol, (int, float))
         or isinstance(tol, bool)

@@ -89,6 +89,8 @@ NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset({
     "connected_components",
     "core_number",
     "normalized_core_number",
+    "harmonic_closeness",
+    "kadabra_betweenness",
     "forest_centrality",
     "cut_clustering",
     "scipy_eigenvector_centrality",

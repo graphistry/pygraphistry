@@ -260,6 +260,13 @@ def _fake_networkit():
     )
 
 
+def _patch_networkit_fake(monkeypatch, fake):
+    from graphistry.plugins.networkit import _centrality, _community, _components, _conversion, _distance
+
+    for module in (_centrality, _community, _components, _conversion, _distance):
+        monkeypatch.setattr(module, "_networkit", lambda fake=fake: fake)
+
+
 def _graph():
     import graphistry
 
@@ -613,6 +620,8 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
     if algorithm == "pagerank":
         expected = [] if node_count == 0 else [1.0 / node_count] * node_count
         np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
+    elif node_count == 1 and algorithm in {"scipy_pagerank", "scipy_eigenvector_centrality"}:
+        assert values == [1]
     elif algorithm in {"betweenness", "triangles"}:
         assert values == [0] * node_count
     elif node_count == 1:
@@ -620,9 +629,7 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
 
 
 def test_to_networkit_uses_dense_numpy_edge_arrays(monkeypatch):
-    from graphistry.plugins import networkit as plugin
-
-    monkeypatch.setattr(plugin, "_networkit", _fake_networkit)
+    _patch_networkit_fake(monkeypatch, _fake_networkit())
     graph = _graph().to_networkit(directed=False)
     assert isinstance(graph, FakeGraph)
     assert graph.edge_input is not None
@@ -668,7 +675,7 @@ def test_networkit_parallel_leiden_partition_and_parameters(monkeypatch):
     from graphistry.plugins import networkit as plugin
 
     fake = _fake_networkit()
-    monkeypatch.setattr(plugin, "_networkit", lambda: fake)
+    _patch_networkit_fake(monkeypatch, fake)
     result = plugin.compute_networkit(
         graph, "parallel_leiden", params={"randomize": False, "iterations": 2, "gamma": 0.8}
     )
@@ -697,10 +704,8 @@ def test_networkit_parallel_leiden_labels_form_a_partition():
 
 
 def test_networkit_label_propagation_partition_and_parameter_validation(monkeypatch):
-    from graphistry.plugins import networkit as plugin
-
     fake = _fake_networkit()
-    monkeypatch.setattr(plugin, "_networkit", lambda: fake)
+    _patch_networkit_fake(monkeypatch, fake)
     graph = _graph()
     result = graph.compute_networkit(
         "label_propagation", params={"maxIterations": 10, "updateThreshold": 0}
@@ -1362,7 +1367,18 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
     from graphistry.compute.gfql.ir.types import ScalarType
     from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
-    options = {"params": {"source": "a"}} if algorithm in {"bfs", "dijkstra"} else {}
+    params = {}
+    if algorithm in {"bfs", "dijkstra", "reverse_bfs"}:
+        params["source"] = "a"
+    if algorithm in {"local_partition_coverage", "permanence_centrality"}:
+        params["partition"] = [0, 0, 1]
+    if algorithm in {
+        "group_closeness_grow_shrink",
+        "group_closeness_local_swaps",
+        "group_closeness_local_search",
+    }:
+        params["group"] = ["a"]
+    options = {"params": params} if params else {}
     graph = _graph()
     if algorithm == "topological_sort":
         graph = __import__("graphistry").edges(
@@ -1378,9 +1394,7 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
 
 
 def test_networkit_cypher_call_and_write(monkeypatch):
-    from graphistry.plugins import networkit as plugin
-
-    monkeypatch.setattr(plugin, "_networkit", _fake_networkit)
+    _patch_networkit_fake(monkeypatch, _fake_networkit())
     graph = _graph()
     rows = graph.gfql(
         "CALL graphistry.networkit.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank"
@@ -1572,8 +1586,6 @@ def test_networkit_cypher_call_and_write(monkeypatch):
 
 
 def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):
-    from graphistry.plugins import networkit as plugin
-
     nk = _fake_networkit()
     graphs = []
 
@@ -1583,7 +1595,7 @@ def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypat
             graphs.append(self)
 
     nk.Graph = RecordingGraph
-    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    _patch_networkit_fake(monkeypatch, nk)
     graph = _graph()
     graph.compute_networkit("louvain")
     assert graphs[-1].directed is False
@@ -1621,10 +1633,8 @@ def test_networkit_reports_missing_optional_dependency(monkeypatch):
 
 
 def test_networkit_exposes_pagerank_and_sampled_betweenness_parameters(monkeypatch):
-    from graphistry.plugins import networkit as plugin
-
     nk = _fake_networkit()
-    monkeypatch.setattr(plugin, "_networkit", lambda: nk)
+    _patch_networkit_fake(monkeypatch, nk)
     graph = _graph()
     graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
     pagerank = nk._test_instances[-1]

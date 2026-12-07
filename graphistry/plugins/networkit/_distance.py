@@ -52,7 +52,7 @@ def run_networkit_distance(
         source_id = params["source"]
         source_vid = resolve_networkit_node_ids(data, [source_id], context=alg)[0]
         values = nk.distance.BFS(graph, source_vid).run().getDistances()
-        return values
+        return _normalize_distance_sentinels(values)
     elif alg == "reverse_bfs":
         assert params is not None
         source_id = params["source"]
@@ -60,7 +60,7 @@ def run_networkit_distance(
         values = nk.distance.ReverseBFS(
             graph, source_vid
         ).run().getDistances()
-        return values
+        return _normalize_distance_sentinels(values)
     elif alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"}:
         exact = alg == "reachable_nodes"
         reachable = nk.reachability.ReachableNodes(graph, exact=exact).run()
@@ -76,7 +76,7 @@ def run_networkit_distance(
         values = nk.community.SpectralPartitioner(
             graph,
             _option_int(options, "count", 2),
-            balances=_option_bool(options, "balances", True),
+            _option_bool(options, "balances", True),
         ).run().getPartition().getVector()
         return values
     elif alg == "dijkstra":
@@ -84,9 +84,12 @@ def run_networkit_distance(
         source_id = params["source"]
         source_vid = resolve_networkit_node_ids(data, [source_id], context=alg)[0]
         values = nk.distance.Dijkstra(graph, source_vid).run().getDistances()
-        return values
+        return _normalize_distance_sentinels(values)
     elif alg == "topological_sort":
-        order = nk.graphtools.topologicalSort(graph)
+        try:
+            order = nk.graphtools.topologicalSort(graph)
+        except RuntimeError as exc:
+            raise ValueError("NetworKit topological_sort requires an acyclic directed graph.") from exc
         if len(order) != graph.numberOfNodes() or len(set(order)) != graph.numberOfNodes():
             raise ValueError("NetworKit topological_sort requires an acyclic directed graph.")
         values = np.empty(graph.numberOfNodes(), dtype=np.int64)
@@ -96,3 +99,8 @@ def run_networkit_distance(
             raise ValueError("NetworKit topological_sort requires an acyclic directed graph.")
         return values.tolist()
     return None
+
+
+def _normalize_distance_sentinels(values: Sequence[object]) -> Sequence[object]:
+    limit = np.finfo(np.float64).max
+    return [float("inf") if float(value) >= limit else value for value in values]
