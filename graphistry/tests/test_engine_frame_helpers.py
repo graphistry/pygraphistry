@@ -318,6 +318,28 @@ def test_series_dtypes_equal_only_converts_zero_row_samples() -> None:
     assert series_dtypes_equal(ArrowSeries("left"), ArrowSeries("right"))
 
 
+@polars_only
+def test_series_dtypes_equal_polars_string_and_pandas_object() -> None:
+    from graphistry.Engine import series_dtypes_equal
+
+    assert series_dtypes_equal(pl.Series(["a", "b"]), pd.Series(["a", "b"]))
+
+
+@polars_only
+def test_from_igraph_polars_string_node_id_roundtrip() -> None:
+    pytest.importorskip("igraph")
+    import graphistry
+
+    graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst"
+    )
+    roundtrip = graph.from_igraph(graph.to_igraph())
+
+    assert isinstance(roundtrip._nodes, pl.DataFrame)
+    assert isinstance(roundtrip._edges, pl.DataFrame)
+    assert roundtrip._nodes["id"].to_list() == ["a", "b", "c"]
+
+
 def test_resolve_engine_skips_pyspark_import_for_non_spark_frames(monkeypatch) -> None:
     import builtins
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
