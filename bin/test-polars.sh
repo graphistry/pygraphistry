@@ -26,8 +26,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
     graphistry/tests/compute/gfql/index/test_sorted_csr_build_ownership.py
     graphistry/tests/plugins/test_cpu_graph_substrate.py
-    graphistry/tests/plugins/test_scipy.py
-    graphistry/tests/plugins/test_graphblas.py
+    graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
     graphistry/tests/plugins/test_igraph.py
     # The cross-engine signed-zero regression includes Polars and Polars-GPU cases.

@@ -9635,7 +9635,7 @@ def test_compile_cypher_call_preserves_graphblas_reserved_options():
 
 
 def test_compile_cypher_graphblas_call_rejects_repeated_weights_option():
-    with pytest.raises(GFQLValidationError, match="cannot specify weights both at top level and in params"):
+    with pytest.raises(GFQLValidationError, match="cannot repeat the same algorithm parameter in params and at top level"):
         _compile_query("CALL graphistry.graphblas.pagerank({weights: 'outer', params: {weights: 'inner'}})")
 
 

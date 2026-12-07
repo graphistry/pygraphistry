@@ -339,7 +339,7 @@ def test_graphblas_personalized_pagerank_maps_original_node_ids_and_matches_netw
         "RETURN nodeId, personalized_pagerank"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["personalized_pagerank"].to_dict() == pytest.approx(expected)
+    assert rows._nodes.set_index("nodeId")["personalized_pagerank"].to_dict() == pytest.approx(expected)
     written = graph.gfql("CALL graphistry.graphblas.personalized_pagerank.write({params: {personalization: {a: 1.0}}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["personalized_pagerank"].to_dict() == pytest.approx(expected)
@@ -564,7 +564,7 @@ def test_graphblas_node_connected_component_matches_networkx_and_cypher_schema()
         "YIELD nodeId, node_connected_component RETURN nodeId, node_connected_component"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["node_connected_component"].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")["node_connected_component"].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.node_connected_component.write({params: {n: 'b'}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["node_connected_component"].to_dict() == expected
@@ -678,7 +678,7 @@ def test_graphblas_single_source_shortest_path_length_matches_networkx_and_cyphe
         "RETURN nodeId, single_source_shortest_path_length"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["single_source_shortest_path_length"].to_dict() == expected()
+    assert rows._nodes.set_index("nodeId")["single_source_shortest_path_length"].to_dict() == expected()
     written = graph.gfql("CALL graphistry.graphblas.single_source_shortest_path_length.write({params: {source: 'a'}})")
     assert written._nodes is not None
     assert written._nodes["single_source_shortest_path_length"].dtype == "int64"
@@ -735,7 +735,7 @@ def test_graphblas_single_target_shortest_path_length_matches_networkx_and_cyphe
         "RETURN nodeId, single_target_shortest_path_length"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")[algorithm].to_dict() == expected()
+    assert rows._nodes.set_index("nodeId")[algorithm].to_dict() == expected()
     written = graph.gfql("CALL graphistry.graphblas.single_target_shortest_path_length.write({params: {target: 'c'}})")
     assert written._nodes is not None
     assert written._nodes[algorithm].dtype == "int64"
@@ -790,7 +790,7 @@ def test_graphblas_single_source_bellman_ford_path_length_matches_networkx_and_c
         "RETURN nodeId, single_source_bellman_ford_path_length"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")[algorithm].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")[algorithm].to_dict() == expected
     written = graph.gfql(
         "CALL graphistry.graphblas.single_source_bellman_ford_path_length.write({weights: 'weight', params: {source: 'a'}})"
     )
@@ -845,7 +845,7 @@ def test_graphblas_bellman_ford_path_and_length_and_negative_edge_cycle_match_ne
         "RETURN nodeId, bellman_ford_path"
     )
     assert path_rows._nodes is not None
-    assert path_rows._nodes.set_index("id")["bellman_ford_path"].to_dict() == positions.to_dict()
+    assert path_rows._nodes.set_index("nodeId")["bellman_ford_path"].to_dict() == positions.to_dict()
     path_written = graph.gfql(
         "CALL graphistry.graphblas.bellman_ford_path.write({weights: 'weight', params: {source: 'a', target: 'c'}})"
     )
@@ -948,7 +948,7 @@ def test_graphblas_all_pairs_shortest_path_length_matches_networkx_and_returns_p
         "RETURN source, destination, all_pairs_shortest_path_length"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index(["src", "dst"])[algorithm].to_dict() == expected
+    assert rows._nodes.set_index(["source", "destination"])[algorithm].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.all_pairs_shortest_path_length.write()")
     assert written._edges is not None
     assert written._edges.set_index(["src", "dst"])[algorithm].to_dict() == expected
@@ -1063,7 +1063,7 @@ def test_graphblas_floyd_warshall_matches_networkx_and_returns_weighted_pair_edg
         "YIELD source, destination, floyd_warshall RETURN source, destination, floyd_warshall"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index(["src", "dst"])[algorithm].to_dict() == expected
+    assert rows._nodes.set_index(["source", "destination"])[algorithm].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.floyd_warshall.write({weights: 'weight'})")
     assert written._edges is not None
     assert written._edges.set_index(["src", "dst"])[algorithm].to_dict() == expected
@@ -1103,7 +1103,7 @@ def test_graphblas_floyd_warshall_predecessors_and_distances_match_networkx():
     for source in nodes["id"]:
         for destination in nodes["id"]:
             row = actual.loc[(source, destination)]
-            expected_predecessor = predecessors[source].get(destination)
+            expected_predecessor = predecessors.get(source, {}).get(destination)
             assert int(row["predecessor_index"]) == (-1 if expected_predecessor is None else dense_index[expected_predecessor])
             assert float(row["distance"]) == distances[source][destination]
 
@@ -1175,7 +1175,7 @@ def test_graphblas_lowest_common_ancestor_marks_node_and_matches_networkx():
         "YIELD nodeId, lowest_common_ancestor RETURN nodeId, lowest_common_ancestor"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")[algorithm].to_dict() == actual.to_dict()
+    assert rows._nodes.set_index("nodeId")[algorithm].to_dict() == actual.to_dict()
     written = graph.gfql("CALL graphistry.graphblas.lowest_common_ancestor.write({params: {node1: 'b', node2: 'c'}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")[algorithm].to_dict() == actual.to_dict()
@@ -1376,7 +1376,7 @@ def test_graphblas_isolates_marks_original_nodes_and_cypher_schema():
     assert effect.adds_node_properties["isolates"] == ScalarType("bool")
     rows = graph.gfql("CALL graphistry.graphblas.isolates() YIELD nodeId, isolates RETURN nodeId, isolates")
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["isolates"].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")["isolates"].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.isolates.write()")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["isolates"].to_dict() == expected
@@ -1412,7 +1412,7 @@ def test_graphblas_ancestors_descendants_match_networkx_and_cypher(algorithm, so
         f"YIELD nodeId, {algorithm} RETURN nodeId, {algorithm}"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")[algorithm].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")[algorithm].to_dict() == expected
     written = graph.gfql(f"CALL graphistry.graphblas.{algorithm}.write({{params: {{source: '{source}'}}}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")[algorithm].to_dict() == expected
@@ -1555,8 +1555,10 @@ def test_graphblas_k_truss_defaults_to_undirected_graph_result():
     graph = graphistry.edges(edges, "src", "dst", "edge_id").materialize_nodes()
     result = graph.compute_graphblas("k_truss", params={"k": 3})
     assert result._edges is not None
-    assert set(zip(result._edges["src"], result._edges["dst"])) == {("a", "b"), ("b", "c"), ("c", "a")}
-    assert set(result._edges["edge_id"]) == {"ab", "bc", "ca"}
+    assert set(zip(result._edges["src"], result._edges["dst"])) == {
+        ("a", "b"), ("b", "c"), ("c", "a"), ("c", "d"), ("d", "a")
+    }
+    assert set(result._edges["edge_id"]) == {"ab", "bc", "ca", "cd", "da"}
 
 
 def test_graphblas_triangle_counts_preserve_polars_node_output():
@@ -1603,7 +1605,10 @@ def test_compute_graphblas_prepares_graph_once(monkeypatch):
         calls.append(None)
         return prepare(*args, **kwargs)
 
+    from graphistry.plugins.graphblas import _conversion
+
     monkeypatch.setattr(plugin, "prepare_dense_graph_input", count_prepare)
+    monkeypatch.setattr(_conversion, "prepare_dense_graph_input", count_prepare)
     _graph().compute_graphblas("pagerank", directed=False)
     assert len(calls) == 1
 
@@ -1733,7 +1738,7 @@ def test_graphblas_reciprocity_and_mutual_weight_match_networkx_and_cypher():
     reference.add_weighted_edges_from(edges.itertuples(index=False, name=None))
 
     actual = graph.compute_graphblas("reciprocity", directed=True)._nodes.set_index("id")["reciprocity"]
-    expected = nx.reciprocity(reference, nodes=list(reference.nodes()))
+    expected = {node: nx.reciprocity(reference, nodes=[node])[node] for node in reference}
     assert actual.to_dict() == pytest.approx(expected)
     with pytest.raises(ValueError, match="unsupported GraphBLAS reciprocity parameters"):
         graph.compute_graphblas("reciprocity", directed=True, params={"mask": object()})
@@ -1756,7 +1761,7 @@ def test_graphblas_reciprocity_and_mutual_weight_match_networkx_and_cypher():
 
     rows = graph.gfql("CALL graphistry.graphblas.reciprocity() YIELD nodeId, reciprocity RETURN nodeId, reciprocity")
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["reciprocity"].to_dict() == pytest.approx(expected)
+    assert rows._nodes.set_index("nodeId")["reciprocity"].to_dict() == pytest.approx(expected)
     written = graph.gfql("CALL graphistry.graphblas.reciprocity.write()")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["reciprocity"].to_dict() == pytest.approx(expected)
@@ -1867,7 +1872,7 @@ def test_graphblas_descendants_at_distance_marks_original_nodes_and_matches_netw
         "YIELD nodeId, descendants_at_distance RETURN nodeId, descendants_at_distance"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["descendants_at_distance"].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")["descendants_at_distance"].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.descendants_at_distance.write({params: {source: 'a', distance: 2}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["descendants_at_distance"].to_dict() == expected
@@ -1911,7 +1916,7 @@ def test_graphblas_bfs_layers_matches_networkx_and_cypher_schema():
         "YIELD nodeId, bfs_layers RETURN nodeId, bfs_layers"
     )
     assert rows._nodes is not None
-    assert rows._nodes.set_index("id")["bfs_layers"].to_dict() == expected
+    assert rows._nodes.set_index("nodeId")["bfs_layers"].to_dict() == expected
     written = graph.gfql("CALL graphistry.graphblas.bfs_layers.write({params: {sources: ['a', 'd']}})")
     assert written._nodes is not None
     assert written._nodes.set_index("id")["bfs_layers"].to_dict() == expected
@@ -2119,16 +2124,17 @@ def test_graphblas_tournament_matrix_matches_networkx_and_cypher():
     adjacency = nx.to_numpy_array(reference, nodelist=nodes["id"])
     expected_matrix = adjacency - adjacency.T
 
-    def assert_matches(result):
+    def assert_matches(edges, source_col="src", destination_col="dst"):
         actual = (
-            result._edges.pivot(index="src", columns="dst", values="tournament_matrix")
+            edges.pivot(index=source_col, columns=destination_col, values="tournament_matrix")
             .loc[nodes["id"], nodes["id"]]
             .to_numpy(dtype=np.float64)
         )
         np.testing.assert_array_equal(actual, expected_matrix)
 
     result = graph.compute_graphblas("tournament_matrix")
-    assert_matches(result)
+    assert result._edges is not None
+    assert_matches(result._edges)
     effect = schema_effect_for_call("compute_graphblas", {"alg": "tournament_matrix"})
     assert effect is not None
     assert effect.adds_edge_properties["tournament_matrix"] == ScalarType("float64")
@@ -2145,9 +2151,11 @@ def test_graphblas_tournament_matrix_matches_networkx_and_cypher():
         "YIELD source, destination, tournament_matrix "
         "RETURN source, destination, tournament_matrix"
     )
-    assert_matches(rows)
+    assert rows._nodes is not None
+    assert_matches(rows._nodes, "source", "destination")
     written = graph.gfql("CALL graphistry.graphblas.tournament_matrix.write()")
-    assert_matches(written)
+    assert written._edges is not None
+    assert_matches(written._edges)
 
     with pytest.raises(ValueError, match="requires directed=True"):
         graph.compute_graphblas("tournament_matrix", directed=False)
@@ -2206,7 +2214,7 @@ def test_graphblas_node_and_edge_boundaries_map_original_node_ids():
         "CALL graphistry.graphblas.node_boundary({directed: false, params: {nbunch1: ['a']}}) "
         "YIELD nodeId, node_boundary RETURN nodeId, node_boundary"
     )
-    assert node_rows._nodes.set_index("id")["node_boundary"].to_dict() == actual
+    assert node_rows._nodes.set_index("nodeId")["node_boundary"].to_dict() == actual
     node_written = graph.gfql("CALL graphistry.graphblas.node_boundary.write({directed: false, params: {nbunch1: ['a']}})")
     assert node_written._nodes.set_index("id")["node_boundary"].to_dict() == actual
 
