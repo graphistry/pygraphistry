@@ -1,5 +1,7 @@
 """Behavior coverage for the SciPy GFQL procedure call and result alignment."""
 
+from importlib import metadata
+
 import pandas as pd
 import pytest
 
@@ -7,7 +9,10 @@ import graphistry
 
 
 def test_cypher_scipy_pagerank_executes_and_aligns_result_columns():
-    pytest.importorskip("scipy")
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("SciPy procedure execution requires SciPy")
     graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
         pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst"
     )

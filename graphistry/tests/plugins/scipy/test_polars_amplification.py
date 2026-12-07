@@ -1,9 +1,19 @@
 """Host-only pandas/Polars × ID-type × direction matrix for SciPy PageRank."""
 
+from importlib import metadata
+
 import pandas as pd
 import pytest
 
 import graphistry
+
+
+@pytest.fixture(autouse=True)
+def _skip_tests_when_scipy_distribution_is_absent():
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("SciPy amplification tests require SciPy")
 
 IDS = ([0, 1, 2, 3, 4], ["a", "b", "c", "d", "e"])
 EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 2), (2, 4)]

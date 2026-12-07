@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import fields as dataclass_fields
 from collections import Counter
 import builtins
+from importlib import metadata
 from pathlib import Path
 import os
 
@@ -10021,6 +10022,10 @@ def test_string_cypher_executes_networkx_strongly_connected_components_row_call(
 
 def test_string_cypher_executes_networkx_hits_row_and_write_calls() -> None:
     pytest.importorskip("networkx")
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("NetworkX HITS requires the optional SciPy dependency")
 
     rows = _mk_simple_path_graph().gfql(
         "CALL graphistry.nx.hits() "
