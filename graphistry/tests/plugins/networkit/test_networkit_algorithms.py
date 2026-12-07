@@ -657,6 +657,7 @@ def test_networkit_katz_centrality_matches_networkx():
     )
     expected = np.asarray([expected_map[node] for node in sorted(expected_map)], dtype=np.float64)
     np.testing.assert_allclose(actual.to_numpy(), expected, rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(np.linalg.norm(actual.to_numpy()), 1.0, rtol=1e-7, atol=1e-9)
 
 
 @pytest.mark.parametrize(

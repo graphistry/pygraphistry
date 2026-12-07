@@ -403,6 +403,9 @@ def compute_networkit(
             beta=float(cast(Union[int, float], katz_options.get("beta", 0.1))),
             tol=float(cast(Union[int, float], katz_options.get("tol", 1e-8))),
         ).run().scores()
+        norm = float(np.linalg.norm(np.asarray(values, dtype=np.float64)))
+        if norm > 0.0:
+            values = [float(value) / norm for value in values]
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [
