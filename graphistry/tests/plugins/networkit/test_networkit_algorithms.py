@@ -33,6 +33,15 @@ class FakeGraph:
     def addEdges(self, data):
         self.edge_input = data
 
+    def iterEdges(self):
+        if self.edge_input is None:
+            return iter(())
+        if isinstance(self.edge_input[0], tuple):
+            sources, targets = self.edge_input[0]
+        else:
+            sources, targets = self.edge_input
+        return iter(zip(sources, targets))
+
     def numberOfNodes(self):
         return self.n
 
