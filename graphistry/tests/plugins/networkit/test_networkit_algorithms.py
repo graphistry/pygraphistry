@@ -99,6 +99,10 @@ def _fake_networkit():
         def getPartition(self):
             return Partition(self.graph)
 
+    class Distances(Scores):
+        def getDistances(self):
+            return [float(node) for node in range(self.graph.n)]
+
     return SimpleNamespace(
         Graph=FakeGraph,
         centrality=SimpleNamespace(
@@ -108,6 +112,7 @@ def _fake_networkit():
             LocalClusteringCoefficient=LocalClusteringCoefficient,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
+        distance=SimpleNamespace(Dijkstra=Distances),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
     )
@@ -605,6 +610,31 @@ def test_networkit_bfs_matches_networkx_and_rejects_unknown_sources():
         graph.compute_networkit("bfs")
 
 
+def test_networkit_dijkstra_matches_networkx_and_rejects_unknown_sources():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame(
+        {"src": ["a", "a", "b"], "dst": ["b", "c", "c"], "weight": [2.0, 10.0, 3.0]}
+    )
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c", "d"]}), "id").edges(
+        edges, "src", "dst"
+    )
+    actual = graph.compute_networkit(
+        "dijkstra", weights="weight", params={"source": "a"}
+    )._nodes.set_index("id")["dijkstra"]
+    reference = nx.DiGraph()
+    reference.add_nodes_from(["a", "b", "c", "d"])
+    reference.add_weighted_edges_from(edges.itertuples(index=False, name=None))
+    expected = nx.single_source_dijkstra_path_length(reference, "a", weight="weight")
+    assert actual.to_dict() == {"a": 0.0, "b": 2.0, "c": 5.0, "d": float("inf")}
+    assert {node: actual[node] for node in expected} == pytest.approx(expected)
+    with pytest.raises(ValueError, match="source 'missing' is not in the graph"):
+        graph.compute_networkit("dijkstra", params={"source": "missing"})
+    with pytest.raises(ValueError, match="requires params.source"):
+        graph.compute_networkit("dijkstra")
+
+
 @pytest.mark.parametrize(
     ("algorithm", "expected_groups"),
     [
@@ -725,6 +755,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("label_propagation", "int64"),
         ("parallel_connected_components", "int64"),
         ("local_clustering_coefficient", "float64"),
+        ("dijkstra", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -763,6 +794,11 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert clustering._nodes is not None
     assert "local_clustering_coefficient" in clustering._nodes.columns
+    distances = graph.gfql(
+        "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
+        "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
+    )
+    assert distances._nodes is not None and "dijkstra" in distances._nodes.columns
 
 
 def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):

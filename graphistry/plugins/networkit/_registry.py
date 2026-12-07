@@ -32,6 +32,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "label_propagation": NetworkitAlgorithm("node", "int64", None),
     "parallel_connected_components": NetworkitAlgorithm("node", "int64", None),
     "local_clustering_coefficient": NetworkitAlgorithm("node", "float64", None),
+    "dijkstra": NetworkitAlgorithm("node", "float64", "distance"),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

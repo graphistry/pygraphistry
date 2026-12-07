@@ -691,8 +691,8 @@ compute_networkit
 
 Run CPU PageRank, betweenness, Louvain, Parallel Leiden, label-propagation, or
 parallel connected-components detection; compute per-node triangles or local
-clustering coefficients with upstream NetworKit. Node results keep the input
-dataframe family, including Polars frames.
+clustering coefficients, or single-source Dijkstra distances with upstream
+NetworKit. Node results keep the input dataframe family, including Polars frames.
 
 .. list-table:: NetworKit parameters
    :header-rows: 1
@@ -703,7 +703,7 @@ dataframe family, including Polars frames.
      - Description
    * - ``alg``
      - string
-     - ``pagerank``, ``betweenness``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
+     - ``pagerank``, ``betweenness``, ``dijkstra``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
    * - ``out_col``
      - string, algorithm name
      - Name for the output node column.
@@ -728,6 +728,9 @@ dataframe family, including Polars frames.
    * - ``weights``
      - column name or sequence
      - Optional non-negative edge weights for supported algorithms.
+   * - ``params.source``
+     - node identifier
+     - Required source node for ``bfs`` and ``dijkstra``; Dijkstra uses optional ``weights`` as non-negative distances.
 
 Triangle counts use a simple undirected graph and ignore self-loops and
 parallel edges. Parallel connected components returns one label per component;
@@ -758,6 +761,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, parallel_connected_components RETURN nodeId, parallel_connected_components
    CALL graphistry.networkit.local_clustering_coefficient({directed: false})
    YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient
+   CALL graphistry.networkit.dijkstra({params: {source: 'node-1'}, weights: 'distance'})
+   YIELD nodeId, dijkstra RETURN nodeId, dijkstra
 
 get_degrees
 ~~~~~~~~~~~

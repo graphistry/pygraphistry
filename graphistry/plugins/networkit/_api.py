@@ -162,6 +162,7 @@ def compute_networkit(
             "label_propagation": {"maxIterations", "updateThreshold"},
             "parallel_connected_components": set(),
             "local_clustering_coefficient": set(),
+            "dijkstra": {"source"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -297,6 +298,8 @@ def compute_networkit(
         raise ValueError("NetworKit bfs requires params.source to name a node in the graph.")
     if alg == "bfs" and weights is not None:
         raise ValueError("NetworKit bfs is unweighted; pass weights=None.")
+    if alg == "dijkstra" and (params is None or "source" not in params):
+        raise ValueError("NetworKit dijkstra requires params.source to name a node in the graph.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
@@ -315,7 +318,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -399,6 +402,13 @@ def compute_networkit(
         if source_matches.size != 1:
             raise ValueError(f"NetworKit bfs source {source_id!r} is not in the graph.")
         values = nk.distance.BFS(graph, int(source_matches[0])).run().getDistances()
+    elif alg == "dijkstra":
+        assert params is not None
+        source_id = params["source"]
+        source_matches = np.flatnonzero(data.node_ids == source_id)
+        if source_matches.size != 1:
+            raise ValueError(f"NetworKit dijkstra source {source_id!r} is not in the graph.")
+        values = nk.distance.Dijkstra(graph, int(source_matches[0])).run().getDistances()
     elif alg == "eigenvector_centrality":
         values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
     elif alg == "katz_centrality":
