@@ -94,6 +94,9 @@ BFS ignores edge weights and requires a source.
    * - ``spanning_edge_centrality``
      - ``directed=False``, ``params={"tol": value}``
      - Return approximate spanning-tree centrality scores on edges; duplicate input edges share a score and self-loops receive zero.
+   * - ``articulation_points``
+     - ``directed=False``
+     - Return an int64 node indicator for articulation points, derived from biconnected components.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

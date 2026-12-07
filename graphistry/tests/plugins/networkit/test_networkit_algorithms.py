@@ -940,6 +940,35 @@ def test_networkit_spanning_edge_centrality_preserves_polars_edge_output():
     )
 
 
+def test_networkit_articulation_points_matches_networkx_with_public_string_ids():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["a", "b", "c", "c", "d"], "dst": ["b", "c", "a", "d", "e"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_networkit("articulation_points", directed=False)
+    actual = result._nodes.set_index("id")["articulation_points"]
+    reference = nx.Graph()
+    reference.add_edges_from(edges.itertuples(index=False, name=None))
+    expected = set(nx.articulation_points(reference))
+    assert {node for node, value in actual.items() if value} == expected
+    assert actual.dtype == np.dtype("int64")
+
+
+@pytest.mark.parametrize(
+    ("directed", "weights"), [(True, None), (False, [1.0])]
+)
+def test_networkit_articulation_points_rejects_unsupported_graphs(directed, weights):
+    _require_networkit()
+    with pytest.raises(ValueError, match="articulation_points"):
+        _graph().compute_networkit(
+            "articulation_points", directed=directed, weights=weights
+        )
+
+
 @pytest.mark.parametrize(
     ("algorithm", "directed", "params"),
     [
@@ -1228,6 +1257,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("independent_set", "int64"),
         ("k_path_centrality", "float64"),
         ("spectral_partitioner", "int64"),
+        ("articulation_points", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -1677,7 +1707,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
