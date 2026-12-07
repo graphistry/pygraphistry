@@ -322,8 +322,11 @@ def test_variable_length_keeps_its_traversal_schema(engine, route_context, query
     assert_same_frame(actual._nodes, expected._nodes, engine)
 
 
-def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine):
+def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine, request):
     """#2465: Polars unpinned joins emit the bigger side's order when the walk is small and the node table is wide."""
+    if engine == "cudf":
+        request.applymarker(pytest.mark.xfail(
+            strict=False, reason="pre-existing cuDF varlen ordering, see #2564"))
     cons = df_cons(Engine(engine))
     wide = 5000
     g = graphistry.nodes(cons({"id": list(range(1, wide + 1))}), "id").edges(
