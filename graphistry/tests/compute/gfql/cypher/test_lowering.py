@@ -9746,6 +9746,18 @@ def test_compile_cypher_call_accepts_networkit_approximate_pagerank():
     assert compiled.procedure_call.call_params["alg"] == "approximate_pagerank"
 
 
+@pytest.mark.parametrize(
+    "algorithm",
+    ["clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l"],
+)
+def test_compile_cypher_call_accepts_networkit_selective_community_algorithms(algorithm):
+    compiled = _compile_query(
+        f"CALL graphistry.networkit.{algorithm}({{directed: false, params: {{seed: 'a'}}}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == algorithm
+
+
 def test_compile_cypher_call_accepts_networkit_articulation_points():
     compiled = _compile_query(
         "CALL graphistry.networkit.articulation_points({directed: false})"

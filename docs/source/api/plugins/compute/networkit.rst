@@ -112,6 +112,30 @@ BFS ignores edge weights and requires a source.
    * - ``approximate_pagerank``
      - ``params={"seed": public_node_id_or_ids, "alpha": 0.98, "epsilon": 0.0001}``
      - Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted.
+   * - ``clique_detect``
+     - ``directed=False``, ``params={"seed": public_node_id}``
+     - Return node membership for the largest clique in the seed neighborhood. NetworKit supports weighted graphs; the adapter requires one seed.
+   * - ``gce``
+     - ``directed=False``, ``params={"seed": public_node_id, "Q": "M"}``
+     - Return node membership for a seed-centered GCE community; this algorithm requires unweighted input and ``Q`` equal to ``M`` or ``L``.
+   * - ``lfm_local``
+     - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
+     - Return node membership for one local LFM community on unweighted input.
+   * - ``local_t``
+     - ``directed=False``, ``params={"seed": public_node_id}``
+     - Return node membership for one community expanded by NetworKit's T measure.
+   * - ``local_tightness_expansion``
+     - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
+     - Return node membership for one LTE community. NetworKit supports weighted graphs; the adapter requires one seed.
+   * - ``page_rank_nibble``
+     - ``directed=False``, ``params={"seed": public_node_id, "alpha": 0.15, "epsilon": 0.0001}``
+     - Return node membership for one unweighted PageRank-Nibble community.
+   * - ``tce``
+     - ``directed=False``, ``params={"seed": public_node_id, "refine": true, "useJaccard": false}``
+     - Return node membership for one unweighted triangle-based community expansion.
+   * - ``two_phase_l``
+     - ``directed=False``, ``params={"seed": public_node_id}``
+     - Return node membership for one unweighted two-phase L community.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.

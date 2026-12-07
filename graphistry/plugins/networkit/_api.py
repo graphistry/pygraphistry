@@ -69,6 +69,21 @@ def _option_group_node_ids(
     return resolve_networkit_node_ids(data, value, context=context)
 
 
+def _option_seed_node_ids(
+    options: Mapping[str, OptionValue], data: DenseGraphInput, *, context: str
+) -> list[int]:
+    value = options.get("seed")
+    if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
+        seeds: list[object] = [value]
+    elif isinstance(value, (list, tuple, np.ndarray)):
+        seeds = list(value)
+    else:
+        raise ValueError(f"NetworKit {context} requires params.seed as a public node ID or non-empty sequence of public node IDs.")
+    if not seeds:
+        raise ValueError(f"NetworKit {context} requires at least one public seed node ID.")
+    return resolve_networkit_node_ids(data, seeds, context=context)
+
+
 def _option_optional_int(options: Mapping[str, OptionValue], name: str) -> Optional[int]:
     value = options.get(name)
     if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
@@ -374,6 +389,40 @@ def compute_networkit(
             raise ValueError("NetworKit approximate_pagerank epsilon must be positive and finite.")
         if weights is not None:
             raise ValueError("NetworKit approximate_pagerank is unweighted; pass weights=None.")
+    selective_community_algorithms = {
+        "clique_detect", "gce", "lfm_local", "local_t",
+        "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l",
+    }
+    if alg in selective_community_algorithms:
+        options = params or {}
+        seed = options.get("seed")
+        if not (
+            (isinstance(seed, (int, np.integer)) and not isinstance(seed, (bool, np.bool_)))
+            or (isinstance(seed, (list, tuple, np.ndarray)) and len(seed) > 0)
+        ):
+            raise ValueError(f"NetworKit {alg} requires params.seed as a public node ID or non-empty sequence of public node IDs.")
+        if directed:
+            raise ValueError(f"NetworKit {alg} requires directed=False.")
+        if alg in {"gce", "lfm_local", "local_t", "page_rank_nibble", "tce", "two_phase_l"} and weights is not None:
+            raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
+        if alg == "gce":
+            quality = options.get("Q", "M")
+            if not isinstance(quality, str) or quality not in {"M", "L"}:
+                raise ValueError("NetworKit gce Q must be 'M' or 'L'.")
+        if alg in {"lfm_local", "local_tightness_expansion"}:
+            alpha = _option_float(options, "alpha", 1.0)
+            if not np.isfinite(alpha) or alpha <= 0:
+                raise ValueError(f"NetworKit {alg} alpha must be positive and finite.")
+        if alg == "page_rank_nibble":
+            alpha = _option_float(options, "alpha", 0.15)
+            epsilon = _option_float(options, "epsilon", 1e-4)
+            if not np.isfinite(alpha) or not 0 < alpha < 1:
+                raise ValueError("NetworKit page_rank_nibble alpha must be finite and between 0 and 1.")
+            if not np.isfinite(epsilon) or epsilon <= 0:
+                raise ValueError("NetworKit page_rank_nibble epsilon must be positive and finite.")
+        if alg == "tce":
+            _option_bool(options, "refine", True)
+            _option_bool(options, "useJaccard", False)
     if alg == "group_degree":
         options = params or {}
         group_size = options.get("k", 1)
@@ -587,7 +636,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -624,7 +673,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -966,6 +1015,41 @@ def compute_networkit(
         ).run(seeds)
         score_by_node = {int(node): float(score) for node, score in sparse_scores}
         values = [score_by_node.get(node, 0.0) for node in range(graph.numberOfNodes())]
+    elif alg in {"clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l"}:
+        options = params or {}
+        seeds = _option_seed_node_ids(options, data, context=alg)
+        if len(seeds) != 1:
+            raise ValueError(f"NetworKit {alg} currently accepts exactly one public seed node ID.")
+        if alg == "clique_detect":
+            detector = nk.scd.CliqueDetect(graph)
+        elif alg == "gce":
+            quality = options.get("Q", "M")
+            if not isinstance(quality, str):
+                raise ValueError("NetworKit gce Q must be 'M' or 'L'.")
+            detector = nk.scd.GCE(graph, quality)
+        elif alg == "lfm_local":
+            detector = nk.scd.LFMLocal(graph, _option_float(options, "alpha", 1.0))
+        elif alg == "local_t":
+            detector = nk.scd.LocalT(graph)
+        elif alg == "local_tightness_expansion":
+            detector = nk.scd.LocalTightnessExpansion(graph, alpha=_option_float(options, "alpha", 1.0))
+        elif alg == "page_rank_nibble":
+            detector = nk.scd.PageRankNibble(
+                graph,
+                alpha=_option_float(options, "alpha", 0.15),
+                epsilon=_option_float(options, "epsilon", 1e-4),
+            )
+        elif alg == "tce":
+            detector = nk.scd.TCE(
+                graph,
+                refine=_option_bool(options, "refine", True),
+                useJaccard=_option_bool(options, "useJaccard", False),
+            )
+        else:
+            detector = nk.scd.TwoPhaseL(graph)
+        members = detector.expandOneCommunity(seeds[0])
+        selected = set(int(node) for node in members)
+        values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_degree":
         options = params or {}
         group_size = _option_int(options, "k", 1)

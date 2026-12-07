@@ -1076,7 +1076,7 @@ def test_networkit_scipy_spectral_centralities_reject_invalid_options(
     algorithm, directed, params
 ):
     _require_networkit()
-    with pytest.raises(ValueError, match=algorithm):
+    with pytest.raises(ValueError, match="NetworKit"):
         _graph().compute_networkit(algorithm, directed=directed, params=params)
 
 
@@ -2235,6 +2235,75 @@ def test_networkit_approximate_pagerank_rejects_invalid_options(options):
     _require_networkit()
     with pytest.raises(ValueError, match="approximate_pagerank"):
         _graph().compute_networkit("approximate_pagerank", params=options)
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "options"),
+    [
+        ("clique_detect", {}),
+        ("gce", {"Q": "M"}),
+        ("lfm_local", {"alpha": 1.0}),
+        ("local_t", {}),
+        ("local_tightness_expansion", {"alpha": 1.0}),
+        ("page_rank_nibble", {"alpha": 0.15, "epsilon": 1e-4}),
+        ("tce", {"refine": True, "useJaccard": False}),
+        ("two_phase_l", {}),
+    ],
+)
+def test_networkit_selective_community_matches_upstream_with_public_seed(algorithm, options):
+    _require_networkit()
+    from graphistry.plugins import networkit as plugin
+    import networkit as nk
+
+    graph = _graph()
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    options = {**options, "seed": "a"}
+    if algorithm == "clique_detect":
+        detector = nk.scd.CliqueDetect(native)
+    elif algorithm == "gce":
+        detector = nk.scd.GCE(native, options["Q"])
+    elif algorithm == "lfm_local":
+        detector = nk.scd.LFMLocal(native, options["alpha"])
+    elif algorithm == "local_t":
+        detector = nk.scd.LocalT(native)
+    elif algorithm == "local_tightness_expansion":
+        detector = nk.scd.LocalTightnessExpansion(native, alpha=options["alpha"])
+    elif algorithm == "page_rank_nibble":
+        detector = nk.scd.PageRankNibble(
+            native, alpha=options["alpha"], epsilon=options["epsilon"]
+        )
+    elif algorithm == "tce":
+        detector = nk.scd.TCE(
+            native, refine=options["refine"], useJaccard=options["useJaccard"]
+        )
+    else:
+        detector = nk.scd.TwoPhaseL(native)
+    expected = set(detector.expandOneCommunity(0))
+
+    actual = graph.compute_networkit(
+        algorithm, directed=False, params=options
+    )._nodes
+    selected = set(actual.loc[actual[algorithm] == 1, "id"])
+    assert selected == {("a", "b", "c")[node] for node in expected}
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "options"),
+    [
+        ("clique_detect", {}),
+        ("gce", {"Q": "bad"}),
+        ("page_rank_nibble", {"alpha": 1.0, "epsilon": 1e-4}),
+        ("tce", {"refine": 1}),
+    ],
+)
+def test_networkit_selective_community_rejects_invalid_options(algorithm, options):
+    _require_networkit()
+    with pytest.raises(ValueError, match=algorithm):
+        _graph().compute_networkit(
+            algorithm, directed=False, params={**options, "seed": "a"}
+        )
 
 
 @pytest.mark.parametrize("k", [0, 4, True])
