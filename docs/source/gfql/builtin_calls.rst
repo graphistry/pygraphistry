@@ -689,8 +689,8 @@ The same options work through local Cypher. Bare procedures return node rows;
 compute_networkit
 ~~~~~~~~~~~~~~~~~
 
-Run CPU PageRank, betweenness, Louvain community detection, or per-node
-triangle counts with upstream NetworKit. Node results keep the input dataframe
+Run CPU PageRank, betweenness, Louvain or Parallel Leiden community detection,
+or per-node triangle counts with upstream NetworKit. Node results keep the input dataframe
 family, including Polars frames.
 
 .. list-table:: NetworKit parameters
@@ -702,7 +702,7 @@ family, including Polars frames.
      - Description
    * - ``alg``
      - string
-     - ``pagerank``, ``betweenness``, ``louvain``, or ``triangles``.
+     - ``pagerank``, ``betweenness``, ``louvain``, ``parallel_leiden``, or ``triangles``.
    * - ``out_col``
      - string, algorithm name
      - Name for the output node column.
@@ -748,6 +748,8 @@ Local Cypher supports the same parameter map:
    CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
    CALL graphistry.networkit.triangles.write({directed: false})
+   CALL graphistry.networkit.parallel_leiden({params: {randomize: false, iterations: 3, gamma: 1.0}})
+   YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
 
 get_degrees
 ~~~~~~~~~~~

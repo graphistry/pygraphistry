@@ -141,7 +141,7 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number"}
+        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden"}
     if params is not None:
         supported = {
             "pagerank": {"weights", "damping", "tol", "max_iter"},
@@ -158,6 +158,7 @@ def compute_networkit(
             "strongly_connected_components": set(),
             "eigenvector_centrality": {"tol"},
             "katz_centrality": {"alpha", "beta", "tol"},
+            "parallel_leiden": {"randomize", "iterations", "gamma", "weights"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -232,6 +233,17 @@ def compute_networkit(
             raise ValueError("NetworKit Katz beta must be finite.")
         if not isinstance(katz_tol, (int, float)) or isinstance(katz_tol, bool) or not np.isfinite(katz_tol) or katz_tol <= 0:
             raise ValueError("NetworKit Katz tol must be positive and finite.")
+    if alg == "parallel_leiden":
+        options = params or {}
+        randomize = options.get("randomize", False)
+        iterations = options.get("iterations", 3)
+        gamma = options.get("gamma", 1.0)
+        if not isinstance(randomize, bool):
+            raise ValueError("NetworKit parallel_leiden randomize must be a bool.")
+        if not isinstance(iterations, int) or isinstance(iterations, bool) or iterations <= 0:
+            raise ValueError("NetworKit parallel_leiden iterations must be a positive integer.")
+        if not isinstance(gamma, (int, float)) or isinstance(gamma, bool) or not np.isfinite(gamma) or gamma < 0:
+            raise ValueError("NetworKit parallel_leiden gamma must be finite and non-negative.")
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -254,6 +266,8 @@ def compute_networkit(
         raise ValueError("NetworKit triangles require directed=False and weights=None; use undirected unweighted input or choose a different algorithm.")
     if alg == "louvain" and directed:
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
+    if alg == "parallel_leiden" and directed:
+        raise ValueError("NetworKit parallel_leiden requires directed=False; pass an undirected graph.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
     if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality"} and weights is not None:
@@ -317,6 +331,14 @@ def compute_networkit(
             values = [value * 0.5 for value in values]
     elif alg == "louvain":
         values = nk.community.PLM(graph).run().getPartition().getVector()
+    elif alg == "parallel_leiden":
+        options = params or {}
+        values = nk.community.ParallelLeiden(
+            graph,
+            randomize=cast(bool, options.get("randomize", False)),
+            iterations=cast(int, options.get("iterations", 3)),
+            gamma=cast(float, options.get("gamma", 1.0)),
+        ).run().getPartition().getVector()
     elif alg == "connected_components":
         values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
     elif alg == "weakly_connected_components":

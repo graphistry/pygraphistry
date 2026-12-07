@@ -73,6 +73,12 @@ def _fake_networkit():
         def getPartition(self):
             return Partition(self.graph)
 
+    class ParallelLeiden(PLM):
+        def __init__(self, graph, **kwargs):
+            super().__init__(graph)
+            self.kwargs = kwargs
+            instances.append(self)
+
     class LocalClusteringCoefficient(Scores):
         def scores(self):
             return [1.0] * self.graph.n
@@ -85,7 +91,7 @@ def _fake_networkit():
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
         ),
-        community=SimpleNamespace(PLM=PLM),
+        community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden),
         _test_instances=instances,
     )
 
@@ -486,6 +492,41 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
     assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
 
 
+def test_networkit_parallel_leiden_partition_and_parameters(monkeypatch):
+    _require_networkit()
+    graph = _graph()
+    graph.compute_networkit("parallel_leiden", params={"randomize": False, "iterations": 2, "gamma": 0.8})
+    from graphistry.plugins import networkit as plugin
+
+    fake = _fake_networkit()
+    monkeypatch.setattr(plugin, "_networkit", lambda: fake)
+    result = plugin.compute_networkit(
+        graph, "parallel_leiden", params={"randomize": False, "iterations": 2, "gamma": 0.8}
+    )
+    assert result._nodes is not None
+    assert result._nodes["parallel_leiden"].dtype == "int64"
+    algorithm = fake._test_instances[-1]
+    assert algorithm.kwargs == {"randomize": False, "iterations": 2, "gamma": 0.8}
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("parallel_leiden", directed=True)
+    with pytest.raises(ValueError, match="iterations must be a positive integer"):
+        graph.compute_networkit("parallel_leiden", params={"iterations": 0})
+
+
+def test_networkit_parallel_leiden_labels_form_a_partition():
+    _require_networkit()
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame(
+        {"src": [0, 1, 2, 3, 4, 5, 0, 1, 3, 4], "dst": [1, 2, 0, 4, 5, 3, 2, 0, 5, 3]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_networkit("parallel_leiden", params={"randomize": False})
+    labels = result._nodes.set_index("id")["parallel_leiden"]
+    assert len(labels) == 6
+    assert labels.nunique() >= 1
+    assert labels.dtype == "int64"
+
+
 def test_networkit_core_number_and_closeness_match_igraph_on_path():
     _require_networkit()
     pytest.importorskip("igraph")
@@ -610,6 +651,7 @@ def test_networkit_katz_centrality_matches_networkx():
         ("strongly_connected_components", "int64"),
         ("eigenvector_centrality", "float64"),
         ("katz_centrality", "float64"),
+        ("parallel_leiden", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):

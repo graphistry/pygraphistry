@@ -3,9 +3,9 @@
 NetworKit graph algorithms
 ==========================
 
-NetworKit provides CPU PageRank, betweenness, Louvain communities, per-node
-triangle counts, connected components, degree centrality, core numbers, and
-closeness scores. Weighted
+NetworKit provides CPU PageRank, betweenness, Louvain and Parallel Leiden
+communities, per-node triangle counts, connected components, degree centrality,
+core numbers, and closeness scores. Weighted
 betweenness treats parallel edges as separate paths; PageRank and Louvain
 combine parallel weights. ``to_networkit()`` maps bound node IDs to dense row
 IDs for conversion.
@@ -30,7 +30,7 @@ Algorithms and parameters
 
 ``directed`` defaults to ``True`` for PageRank, betweenness, degree centrality,
 closeness scores, harmonic closeness, and BFS. Louvain, connected components,
-core numbers, and triangle counts default to ``False`` because they require
+core numbers, Parallel Leiden, and triangle counts default to ``False`` because they require
 undirected input. Components, degree centrality, core numbers, and closeness
 algorithms, eigenvector centrality, and Katz centrality reject edge weights.
 BFS ignores edge weights and requires a source.
@@ -51,6 +51,9 @@ BFS ignores edge weights and requires a source.
    * - ``louvain``
      - ``directed=False``
      - Detect communities with NetworKit PLM on an undirected graph.
+   * - ``parallel_leiden``
+     - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``directed=False``
+     - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
@@ -94,6 +97,9 @@ BFS ignores edge weights and requires a source.
 You can nest the same options under ``params`` in GFQL and local Cypher calls.
 Betweenness accepts either ``k`` or ``nSamples`` for source sampling. Specify
 one at a time.
+
+Parallel Leiden defaults to ``randomize=False`` for repeatable node ordering;
+community IDs are arbitrary and should be compared by group membership.
 
 The graph argument can use pandas, Polars, or cuDF frames. Results keep the
 input frame family. Polars calls use the native Polars graph path. Triangle
@@ -182,6 +188,8 @@ To store triangle counts on the graph, run another query:
 .. code-block:: cypher
 
    CALL graphistry.networkit.triangles.write({directed: false})
+   CALL graphistry.networkit.parallel_leiden({params: {randomize: false}})
+   YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
 
 Python can run these procedures through ``g.gfql("CALL ...")``.
 
