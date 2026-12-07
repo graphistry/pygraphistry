@@ -97,6 +97,9 @@ BFS ignores edge weights and requires a source.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
      - Count same-community neighbors for each node. ``labels`` must contain one non-negative integer per dense node ID, in the deterministic node order used by the adapter.
+   * - ``permanence_centrality``
+     - ``params={"partition": labels}``, ``directed=False``
+     - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -209,6 +212,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    partition_coverage = g.compute_networkit(
        "local_partition_coverage", params={"partition": [0, 0, 1]}
+   )
+   permanence = g.compute_networkit(
+       "permanence_centrality", directed=False, params={"partition": [0, 0, 1]}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")
