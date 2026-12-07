@@ -130,6 +130,14 @@ def _fake_networkit():
         def groupMaxBetweenness(self):
             return list(range(min(self.group_size, self.graph.n)))
 
+    class GroupDegree(ApproxGroupBetweenness):
+        def __init__(self, graph, k, countGroupNodes=True):
+            super().__init__(graph, k, 0.1)
+            self.count_group_nodes = countGroupNodes
+
+        def groupMaxDegree(self):
+            return list(range(min(self.group_size, self.graph.n)))
+
     class ParallelConnectedComponents:
         def __init__(self, graph):
             self.graph = graph
@@ -182,6 +190,7 @@ def _fake_networkit():
             LocalPartitionCoverage=LocalPartitionCoverage,
             PermanenceCentrality=PermanenceCentrality,
             ApproxGroupBetweenness=ApproxGroupBetweenness,
+            GroupDegree=GroupDegree,
             KPathCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
@@ -944,6 +953,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("local_partition_coverage", "float64"),
         ("permanence_centrality", "float64"),
         ("approx_group_betweenness", "int64"),
+        ("group_degree", "int64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
         ("reachable_nodes_lower_bound", "int64"),
@@ -1061,6 +1071,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert group_betweenness._nodes is not None
     assert "approx_group_betweenness" in group_betweenness._nodes.columns
+    group_degree = graph.gfql(
+        "CALL graphistry.networkit.group_degree({directed: false, params: "
+        "{k: 2, countGroupNodes: true}}) YIELD nodeId, group_degree "
+        "RETURN nodeId, group_degree"
+    )
+    assert group_degree._nodes is not None
+    assert "group_degree" in group_degree._nodes.columns
     reverse_distances = graph.gfql(
         "CALL graphistry.networkit.reverse_bfs({params: {source: 'a'}}) "
         "YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs"
@@ -1343,7 +1360,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1622,6 +1639,30 @@ def test_networkit_approx_group_betweenness_rejects_invalid_options(options):
         _graph().compute_networkit(
             "approx_group_betweenness", directed=False, params=options
         )
+
+
+def test_networkit_group_degree_matches_upstream():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    options = {"k": 2, "countGroupNodes": True}
+    native, _data = plugin._networkit_graph(
+        graph, directed=False, weights=None, simple=True
+    )
+    expected = nk.centrality.GroupDegree(native, **options).run().groupMaxDegree()
+    actual = graph.compute_networkit(
+        "group_degree", directed=False, params=options
+    )._nodes.sort_values("id")["group_degree"].to_numpy()
+    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+
+
+@pytest.mark.parametrize("options", [{"k": 0}, {"k": 4}, {"countGroupNodes": 1}])
+def test_networkit_group_degree_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="group_degree"):
+        _graph().compute_networkit("group_degree", directed=False, params=options)
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():

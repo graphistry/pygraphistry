@@ -103,6 +103,9 @@ BFS ignores edge weights and requires a source.
    * - ``approx_group_betweenness``
      - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
      - Return a node membership column for NetworKit's approximate maximum group-betweenness set.
+   * - ``group_degree``
+     - ``k=1``, ``countGroupNodes=True``, ``directed=False``
+     - Return node membership for the maximum group-degree set. ``countGroupNodes`` controls whether members count in the score.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -221,6 +224,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    group = g.compute_networkit(
        "approx_group_betweenness", directed=False, params={"groupSize": 2}
+   )
+   degree_group = g.compute_networkit(
+       "group_degree", directed=False, params={"k": 3, "countGroupNodes": True}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")

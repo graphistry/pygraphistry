@@ -44,6 +44,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "local_partition_coverage": NetworkitAlgorithm("node", "float64", None),
     "permanence_centrality": NetworkitAlgorithm("node", "float64", None),
     "approx_group_betweenness": NetworkitAlgorithm("node", "int64", None),
+    "group_degree": NetworkitAlgorithm("node", "int64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
     "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_lower_bound": NetworkitAlgorithm("node", "int64", None),
