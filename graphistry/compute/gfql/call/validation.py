@@ -62,6 +62,7 @@ from graphistry.compute.gfql.row.order_expr import (
     order_expr_ast_static_supported,
 )
 from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
+from graphistry.plugins.graphblas._registry import algorithm_schema_columns as _graphblas_schema_columns
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.expr_parser import ExprNode
@@ -109,6 +110,20 @@ def _where_rows_expr_parse(expr: str) -> Optional[WhereRowsParsedExpr]:
         return parser(expr), capability_checker, collect_identifiers
     except Exception:
         return None
+
+
+def _graphblas_added_schema_columns(params: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    algorithm = params.get("alg")
+    if not isinstance(algorithm, str):
+        return [], []
+    out_col = params.get("out_col")
+    if out_col is not None and not isinstance(out_col, str):
+        return [], []
+    try:
+        nodes, edges = _graphblas_schema_columns(algorithm, out_col)
+    except (KeyError, ValueError):
+        return [], []
+    return list(nodes), list(edges)
 
 
 def _where_rows_expr_parser_parse_ok(expr: str) -> bool:
@@ -829,7 +844,8 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run GraphBLAS sparse graph algorithms',
         schema_effects=_schema_effects(
-            adds_node_cols=lambda p: [] if p['alg'] == 'k_truss' else [resolve_output_column(p.get('out_col'), p['alg'])]
+            adds_node_cols=lambda p: _graphblas_added_schema_columns(p)[0],
+            adds_edge_cols=lambda p: _graphblas_added_schema_columns(p)[1],
         ),
     ),
 

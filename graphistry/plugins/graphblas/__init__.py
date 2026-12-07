@@ -12,7 +12,7 @@ from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
     DenseGraphInput,
-    guard_pagerank_output_column,
+    guard_output_columns,
     prepare_dense_graph_input,
     simple_undirected_pairs,
     validate_pagerank_weights,
@@ -42,7 +42,11 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
     n = adjacency.nrows
     if n == 0:
         return np.asarray([], dtype=np.float64)
-    rows, _cols, values = adjacency.to_coo(values=True)
+    rows, columns, values = adjacency.to_coo(values=True)
+    if (rows.size and int(rows.max()) >= n) or (columns.size and int(columns.max()) >= n):
+        raise ValueError("GraphBLAS PageRank COO indices exceed the adjacency shape.")
+    rows = np.asarray(rows, dtype=np.intp)
+    _columns = np.asarray(columns, dtype=np.intp)
     if not np.isfinite(values).all() or (values < 0).any():
         raise ValueError(
             "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."
@@ -77,7 +81,12 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
         rank.update(candidate)
         if float(delta.value or 0.0) <= tol:
             break
-    return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
+    if hasattr(rank, "to_dense"):
+        return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
+    indices, entries = rank.to_coo()
+    result = np.zeros(n, dtype=np.float64)
+    result[np.asarray(indices, dtype=np.intp)] = np.asarray(entries, dtype=np.float64)
+    return result
 
 
 def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
@@ -86,7 +95,13 @@ def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
     masked_two_hops(mask=adjacency.S).update(adjacency.mxm(adjacency, op=gb.semiring.plus_times))
     edge_counts = adjacency.ewise_mult(masked_two_hops, op=gb.binary.times)
     per_node = edge_counts.reduce_rowwise(gb.monoid.plus)
-    return np.rint(np.asarray(per_node.to_dense(fill_value=0.0), dtype=np.float64) / 2.0).astype(np.int64)
+    if hasattr(per_node, "to_dense"):
+        values = np.asarray(per_node.to_dense(fill_value=0.0), dtype=np.float64)
+    else:
+        indices, entries = per_node.to_coo()
+        values = np.zeros(adjacency.nrows, dtype=np.float64)
+        values[np.asarray(indices, dtype=np.intp)] = np.asarray(entries, dtype=np.float64)
+    return np.rint(values / 2.0).astype(np.int64)
 
 
 def compute_graphblas(
@@ -192,8 +207,7 @@ def compute_graphblas(
     else:
         adjacency, data = _to_graphblas_with_data(self, directed, weights, validate_pagerank=alg == "pagerank")
     output = resolve_output_column(out_col, alg)
-    if alg == "pagerank":
-        guard_pagerank_output_column(data.graph, output)
+    guard_output_columns(data.graph, output, context=f"GraphBLAS {alg}")
     values = (
         _pagerank(adjacency, float(damping), max_iter, float(tol), directed=directed)
         if alg == "pagerank"

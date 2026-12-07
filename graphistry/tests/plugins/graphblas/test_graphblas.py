@@ -77,7 +77,7 @@ def test_graphblas_jaccard_scores_explicit_original_id_pairs_and_cypher():
         "CALL graphistry.graphblas.jaccard({params: {ebunch: [['a', 'c'], ['a', 'e'], ['b', 'e']]}}) "
         "YIELD source, destination, jaccard RETURN source, destination, jaccard"
     )
-    cypher_values = cypher._edges.set_index(["source", "destination"])["jaccard"].to_dict()
+    cypher_values = cypher._nodes.set_index(["source", "destination"])["jaccard"].to_dict()
     assert cypher_values == pytest.approx(expected)
     written = graph.gfql("CALL graphistry.graphblas.jaccard({params: {ebunch: [['a', 'c'], ['a', 'e'], ['b', 'e']]}}).write()")
     assert written._edges.set_index(["src", "dst"])["jaccard"].to_dict() == pytest.approx(expected)
@@ -245,7 +245,7 @@ def test_graphblas_pagerank_rejects_node_id_output_column(input_family, node_bin
     try:
         result = graph.compute_graphblas("pagerank", out_col=out_col)
     except ValueError as exc:
-        assert f"PageRank output column '{out_col}' cannot overwrite the node ID column" in str(exc)
+        assert f"output column '{out_col}' cannot overwrite the node ID column" in str(exc)
     else:
         overwritten = result._nodes[out_col]
         after = overwritten.to_list() if hasattr(overwritten, "to_list") else overwritten.tolist()
@@ -2163,7 +2163,7 @@ def test_graphblas_node_and_edge_boundaries_map_original_node_ids():
         "CALL graphistry.graphblas.edge_boundary({params: {nbunch1: ['a'], nbunch2: ['b', 'c']}}) "
         "YIELD source, destination RETURN source, destination"
     )
-    assert set(map(tuple, edge_rows._edges[["src", "dst"]].to_numpy())) == expected_edges
+    assert set(map(tuple, edge_rows._nodes[["source", "destination"]].to_numpy())) == expected_edges
     edge_written = graph.gfql("CALL graphistry.graphblas.edge_boundary.write({params: {nbunch1: ['a'], nbunch2: ['b', 'c']}})")
     assert set(map(tuple, edge_written._edges[["src", "dst"]].to_numpy())) == expected_edges
 

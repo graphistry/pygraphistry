@@ -43,11 +43,8 @@ from graphistry.plugins.igraph import compute_algs as _IGRAPH_COMPUTE_ALGS
 from graphistry.plugins.scipy import compute_algs as _SCIPY_COMPUTE_ALGS
 from graphistry.plugins.scipy._registry import SCIPY_RESERVED_KEYS as _SCIPY_RESERVED_KEYS
 from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
-from graphistry.plugins.graphblas._registry import GRAPH_ALGORITHMS as _GRAPHBLAS_GRAPH_ALGORITHMS
-from graphistry.plugins.graphblas._registry import NODE_MULTI_OUTPUTS as _GRAPHBLAS_NODE_MULTI_OUTPUTS
-from graphistry.plugins.graphblas._registry import PAIR_FLOAT_OUTPUTS as _GRAPHBLAS_PAIR_FLOAT_OUTPUTS
-from graphistry.plugins.graphblas._registry import PAIR_INT_OUTPUTS as _GRAPHBLAS_PAIR_INT_OUTPUTS
-from graphistry.plugins.graphblas._registry import PAIR_MULTI_OUTPUTS as _GRAPHBLAS_PAIR_MULTI_OUTPUTS
+from graphistry.plugins.graphblas._registry import algorithm_output_columns as _graphblas_output_columns
+from graphistry.plugins.graphblas._registry import algorithm_result_kind as _graphblas_result_kind
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -198,15 +195,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
                 call=call,
                 value=call.procedure,
             )
-        row_kind: _ROW_KIND = (
-            "graph_only"
-            if algorithm in _GRAPHBLAS_GRAPH_ALGORITHMS
-            else "edge"
-            if algorithm in _GRAPHBLAS_PAIR_INT_OUTPUTS
-            or algorithm in _GRAPHBLAS_PAIR_FLOAT_OUTPUTS
-            or algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS
-            else "node"
-        )
+        row_kind: _ROW_KIND = _graphblas_result_kind(algorithm)
         return _ProcedureDefinition(
             procedure=call.procedure,
             backend="graphblas",
@@ -469,10 +458,8 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
         return _GRAPHBLAS_PAIR_MULTI_OUTPUTS[definition.algorithm]
     if definition.backend in {"igraph", "graphblas"}:
         assert definition.algorithm is not None
-        if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_NODE_MULTI_OUTPUTS:
-            return _GRAPHBLAS_NODE_MULTI_OUTPUTS[definition.algorithm]
-        if definition.backend == "graphblas" and definition.algorithm in _GRAPHBLAS_PAIR_MULTI_OUTPUTS:
-            return _GRAPHBLAS_PAIR_MULTI_OUTPUTS[definition.algorithm]
+        if definition.backend == "graphblas":
+            return _graphblas_output_columns(definition.algorithm)
         return (definition.algorithm,)
 
     if definition.backend == "networkx":

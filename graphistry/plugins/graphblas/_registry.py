@@ -28,8 +28,8 @@ NODE_INT_OUTPUTS = {
     "bfs_layers": "bfs_layers",
     "single_source_shortest_path_length": "single_source_shortest_path_length",
     "single_target_shortest_path_length": "single_target_shortest_path_length",
-    "core_number": "core_number",
     "bellman_ford_path": "bellman_ford_path",
+    "core_number": "core_number",
 }
 NODE_MULTI_OUTPUTS = {"hits": ("hubs", "authorities")}
 PAIR_INT_OUTPUTS = {"all_pairs_shortest_path_length": "all_pairs_shortest_path_length"}
@@ -129,7 +129,83 @@ ALGORITHM_COLUMNS = {
     **SCALAR_BOOL_OUTPUTS,
     "ego_graph": "",
     "k_truss": "",
+    "edge_boundary": "",
     "complement": "",
     "reverse": "",
 }
 COMPUTE_ALGS = tuple(ALGORITHM_COLUMNS)
+
+EDGE_ALGORITHMS = set(PAIR_INT_OUTPUTS) | set(PAIR_FLOAT_OUTPUTS) | set(PAIR_MULTI_OUTPUTS)
+NODE_ALGORITHMS = set(ALGORITHM_COLUMNS) - GRAPH_ALGORITHMS - EDGE_ALGORITHMS
+
+ALGORITHM_OUTPUT_TYPES = {
+    **{algorithm: "float64" for algorithm in NODE_FLOAT_OUTPUTS},
+    **{algorithm: "bool" for algorithm in NODE_BOOL_OUTPUTS},
+    **{algorithm: "int64" for algorithm in NODE_INT_OUTPUTS},
+    **{algorithm: "float64" for algorithm in NODE_MULTI_OUTPUTS},
+    **{algorithm: "int64" for algorithm in PAIR_INT_OUTPUTS},
+    **{algorithm: "float64" for algorithm in PAIR_FLOAT_OUTPUTS},
+    "floyd_warshall_predecessor_and_distance": "multi",
+    **{algorithm: "float64" for algorithm in SCALAR_FLOAT_OUTPUTS},
+    **{algorithm: "int64" for algorithm in SCALAR_INT_OUTPUTS},
+    **{algorithm: "bool" for algorithm in SCALAR_BOOL_OUTPUTS},
+    "pagerank": "float64",
+    "triangles": "int64",
+}
+
+
+def algorithm_result_kind(algorithm):
+    if algorithm not in ALGORITHM_COLUMNS:
+        raise KeyError(f"Unknown GraphBLAS algorithm: {algorithm}")
+    if algorithm == "edge_boundary":
+        return "edge"
+    if algorithm in GRAPH_ALGORITHMS:
+        return "graph_only"
+    if algorithm in EDGE_ALGORITHMS:
+        return "edge"
+    return "node"
+
+
+def algorithm_output_columns(algorithm, out_col=None):
+    """Return result value columns, honoring the single-column output override."""
+    if algorithm_result_kind(algorithm) == "graph_only" or algorithm == "edge_boundary":
+        return ()
+    if algorithm in NODE_MULTI_OUTPUTS:
+        if out_col is not None:
+            raise ValueError(f"{algorithm} produces multiple columns and rejects out_col")
+        return NODE_MULTI_OUTPUTS[algorithm]
+    if algorithm in PAIR_MULTI_OUTPUTS:
+        if out_col is not None:
+            raise ValueError(f"{algorithm} produces multiple columns and rejects out_col")
+        return PAIR_MULTI_OUTPUTS[algorithm]
+    default = ALGORITHM_COLUMNS[algorithm]
+    return (out_col or default or algorithm,)
+
+
+def algorithm_schema_columns(algorithm, out_col=None):
+    """Return node and edge property columns introduced by a GraphBLAS call."""
+    kind = algorithm_result_kind(algorithm)
+    if kind == "graph_only":
+        return (), ()
+    columns = algorithm_output_columns(algorithm, out_col)
+    if kind == "edge":
+        return (), columns
+    if algorithm in SCALAR_FLOAT_OUTPUTS or algorithm in SCALAR_INT_OUTPUTS or algorithm in SCALAR_BOOL_OUTPUTS:
+        return ("__graph_metric__", *columns), ()
+    return columns, ()
+
+
+def algorithm_column_types(algorithm, out_col=None):
+    """Return result property types keyed by the concrete output column names."""
+    columns = algorithm_output_columns(algorithm, out_col)
+    if not columns:
+        return {}
+    if algorithm in NODE_MULTI_OUTPUTS:
+        return {column: "float64" for column in columns}
+    if algorithm in PAIR_MULTI_OUTPUTS:
+        return {columns[0]: "int64", columns[1]: "float64"}
+    output_type = ALGORITHM_OUTPUT_TYPES[algorithm]
+    types = {column: output_type for column in columns}
+    if algorithm in SCALAR_FLOAT_OUTPUTS or algorithm in SCALAR_INT_OUTPUTS or algorithm in SCALAR_BOOL_OUTPUTS:
+        types["__graph_metric__"] = "string"
+    return types
