@@ -500,7 +500,7 @@ For security and stability, Call operations are restricted to a predefined safel
 - GraphBLAS `complement` and `reverse` return graph transforms and preserve the bound node table; both reject weights and `out_col`.
 - `compute_igraph`: Run CPU algorithms
 - `compute_scipy`: Run sparse CPU graph algorithms from `scipy.sparse.csgraph` and sparse iterative centralities
-- `compute_networkit`: Run CPU PageRank, betweenness, Louvain, and triangle algorithms
+- `compute_networkit`: Run CPU PageRank, centrality, community, component, distance, and triangle algorithms
 - `get_topological_levels`: Analyze DAG structure
 
 #### Local Cypher algorithm procedures

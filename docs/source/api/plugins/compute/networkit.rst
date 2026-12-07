@@ -81,6 +81,9 @@ BFS ignores edge weights and requires a source.
    * - ``harmonic_closeness``
      - ``normalized=False``
      - Return harmonic node closeness, which remains defined for disconnected graphs.
+   * - ``approx_closeness``
+     - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``
+     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -115,7 +118,7 @@ Output and graph semantics
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
 PageRank, betweenness, degree centrality, closeness, harmonic closeness,
-eigenvector centrality, and BFS distance columns use float64 values. Louvain
+approximate closeness, eigenvector centrality, and BFS distance columns use float64 values. Louvain
 labels, component labels, core numbers, and
 triangle counts use int64 values.
 Algorithms reject an output name that matches the node ID or an edge endpoint
@@ -156,6 +159,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    triangles = g.compute_networkit("triangles", directed=False)
    components = g.compute_networkit("connected_components")
    degree = g.compute_networkit("degree_centrality", directed=False, params={"normalized": True})
+   approx = g.compute_networkit(
+       "approx_closeness", directed=False, params={"nSamples": 64, "epsilon": 0.1}
+   )
 
 For Polars input, results keep Polars frames:
 

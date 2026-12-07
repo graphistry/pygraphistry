@@ -860,6 +860,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("sfigality", "float64"),
         ("laplacian_centrality", "float64"),
         ("local_square_clustering_coefficient", "float64"),
+        ("approx_closeness", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -920,6 +921,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert square_clustering._nodes is not None
     assert "local_square_clustering_coefficient" in square_clustering._nodes.columns
+    approx_closeness = graph.gfql(
+        "CALL graphistry.networkit.approx_closeness({directed: false, "
+        "params: {nSamples: 20, epsilon: 0.1}}) "
+        "YIELD nodeId, approx_closeness RETURN nodeId, approx_closeness"
+    )
+    assert approx_closeness._nodes is not None
+    assert "approx_closeness" in approx_closeness._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1168,7 +1176,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1184,7 +1192,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1248,6 +1256,48 @@ def test_networkit_gfql_schema_declares_output_column_and_integer_types():
     degree = schema_effect_for_call("compute_networkit", {"alg": "degree_centrality"})
     assert degree is not None
     assert degree.adds_node_properties == {"degree_centrality": ScalarType("float64")}
+
+
+def test_networkit_approx_closeness_matches_upstream_with_fixed_seed():
+    _require_networkit()
+    import networkit as nk
+    import graphistry
+
+    edges = pd.DataFrame({"src": [0, 1, 2, 3], "dst": [1, 2, 3, 4]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4]}), "id"
+    )
+    options = {"nSamples": 20, "epsilon": 0.1, "normalized": False}
+    nk.engineering.setSeed(41, False)
+    expected = nk.centrality.ApproxCloseness(
+        graph.to_networkit(directed=False), **options
+    ).run().scores()
+    nk.engineering.setSeed(41, False)
+    actual = graph.compute_networkit(
+        "approx_closeness", directed=False, params=options
+    )._nodes.sort_values("id")["approx_closeness"].to_numpy()
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
+    assert np.isfinite(actual).all()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"nSamples": 0},
+        {"nSamples": True},
+        {"epsilon": 1.0},
+        {"epsilon": float("nan")},
+        {"normalized": 1},
+    ],
+)
+def test_networkit_approx_closeness_rejects_invalid_options(options):
+    import graphistry
+
+    graph = graphistry.edges(
+        pd.DataFrame({"src": [0], "dst": [1]}), "src", "dst"
+    ).materialize_nodes()
+    with pytest.raises(ValueError, match="approx_closeness"):
+        graph.compute_networkit("approx_closeness", params=options)
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():
