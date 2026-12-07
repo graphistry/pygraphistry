@@ -20,11 +20,14 @@ from graphistry.plugins._cpu_graph_substrate import (
 
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
+    NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS,
+    NETWORKIT_PARAM_ALLOWLISTS,
     compute_algs,
 )
 from graphistry.plugins.networkit._conversion import (
     _networkit,
     _networkit_graph,
+    resolve_networkit_node_ids,
     to_networkit,
 )
 
@@ -32,7 +35,7 @@ if TYPE_CHECKING:
     from graphistry.compute.typing import SeriesT
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
-OptionValue = Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]
+OptionValue = Union[str, int, float, bool, Sequence[object], np.ndarray, pd.Series, ArrowConvertibleSeries]
 
 
 def _option_bool(options: Mapping[str, OptionValue], name: str, default: bool) -> bool:
@@ -74,7 +77,7 @@ def compute_networkit(
     max_iter: Optional[int] = None,
     k: Optional[int] = None,
     normalized: bool = False,
-    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]]] = None,
+    params: Optional[Mapping[str, Union[str, int, float, bool, Sequence[object], np.ndarray, pd.Series, ArrowConvertibleSeries]]] = None,
 ) -> Plottable:
     """Compute NetworKit algorithms.
 
@@ -86,56 +89,9 @@ def compute_networkit(
             f"NetworKit supports {', '.join(compute_algs)}; choose one of those algorithms or another backend."
         )
     if directed is None:
-        directed = alg not in {"louvain", "triangles", "connected_components", "core_number", "parallel_leiden", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "independent_set", "spectral_partitioner", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search"}
+        directed = alg not in NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS
     if params is not None:
-        supported = {
-            "pagerank": {"weights", "damping", "tol", "max_iter"},
-            "betweenness": {"weights", "k", "nSamples", "normalized"},
-            "louvain": {"weights"},
-            "triangles": set(),
-            "connected_components": set(),
-            "degree_centrality": {"normalized", "outDeg"},
-            "core_number": set(),
-            "closeness": {"normalized", "variant"},
-            "harmonic_closeness": {"normalized"},
-            "bfs": {"source"},
-            "reverse_bfs": {"source"},
-            "reachable_nodes": set(),
-            "reachable_nodes_lower_bound": set(),
-            "reachable_nodes_upper_bound": set(),
-            "independent_set": set(),
-            "k_path_centrality": {"alpha", "k"},
-            "spectral_partitioner": {"count", "balances"},
-            "weakly_connected_components": set(),
-            "strongly_connected_components": set(),
-            "eigenvector_centrality": {"tol"},
-            "katz_centrality": {"alpha", "beta", "tol"},
-            "parallel_leiden": {"randomize", "iterations", "gamma", "weights"},
-            "label_propagation": {"maxIterations", "updateThreshold"},
-            "parallel_connected_components": set(),
-            "local_clustering_coefficient": set(),
-            "dijkstra": {"source"},
-            "topological_sort": set(),
-            "sfigality": set(),
-            "laplacian_centrality": {"normalized"},
-            "local_square_clustering_coefficient": set(),
-            "approx_closeness": {"nSamples", "epsilon", "normalized"},
-            "approx_electrical_closeness": {"epsilon", "kappa"},
-            "approx_betweenness": {"epsilon", "delta", "universalConstant"},
-            "kadabra_betweenness": {"err", "delta", "deterministic", "k", "unionSample", "startFactor"},
-            "local_partition_coverage": {"partition"},
-            "permanence_centrality": {"partition"},
-            "approx_group_betweenness": {"groupSize", "epsilon"},
-            "group_degree": {"k", "countGroupNodes"},
-            "group_harmonic_closeness": {"k"},
-            "group_closeness": {"k", "H"},
-            "group_closeness_grow_shrink": {"group", "extended", "insertions"},
-            "group_closeness_local_swaps": {"group", "maxSwaps"},
-            "group_closeness_local_search": {"group", "runGrowShrink", "maxIterations"},
-            "estimate_betweenness": {"nSamples", "normalized", "parallel"},
-            "top_closeness": {"k", "first_heu", "sec_heu"},
-            "top_harmonic_closeness": {"k", "useNBbound"},
-        }[alg]
+        supported = NETWORKIT_PARAM_ALLOWLISTS[alg]
         unsupported = set(params) - supported
         if unsupported:
             raise ValueError(f"unsupported NetworKit parameters for {alg}: {sorted(unsupported)}; use only the parameters documented for that algorithm.")
@@ -335,11 +291,7 @@ def compute_networkit(
         options = params or {}
         initial_group = options.get("group")
         if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_grow_shrink requires a non-empty params.group of dense node IDs.")
-        if any(not isinstance(node, (int, np.integer)) or isinstance(node, (bool, np.bool_)) for node in initial_group):
-            raise ValueError("NetworKit group_closeness_grow_shrink group must contain integer dense node IDs.")
-        if len(set(int(node) for node in initial_group)) != len(initial_group):
-            raise ValueError("NetworKit group_closeness_grow_shrink group must not contain duplicates.")
+            raise ValueError("NetworKit group_closeness_grow_shrink requires a non-empty params.group of public node IDs.")
         if not isinstance(options.get("extended", False), bool):
             raise ValueError("NetworKit group_closeness_grow_shrink extended must be a bool.")
         insertions = _option_int(options, "insertions", 0)
@@ -353,13 +305,7 @@ def compute_networkit(
         options = params or {}
         initial_group = options.get("group")
         if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_local_swaps requires a non-empty params.group of dense node IDs.")
-        if any(not isinstance(node, (int, np.integer)) or isinstance(node, (bool, np.bool_)) for node in initial_group):
-            raise ValueError("NetworKit group_closeness_local_swaps group must contain integer dense node IDs.")
-        if len(set(int(node) for node in initial_group)) != len(initial_group):
-            raise ValueError("NetworKit group_closeness_local_swaps group must not contain duplicates.")
-        if min(int(node) for node in initial_group) < 0:
-            raise ValueError("NetworKit group_closeness_local_swaps group IDs must be non-negative.")
+            raise ValueError("NetworKit group_closeness_local_swaps requires a non-empty params.group of public node IDs.")
         if _option_int(options, "maxSwaps", 0) < 0:
             raise ValueError("NetworKit group_closeness_local_swaps maxSwaps must be non-negative.")
         if directed:
@@ -370,13 +316,7 @@ def compute_networkit(
         options = params or {}
         initial_group = options.get("group")
         if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_local_search requires a non-empty params.group of dense node IDs.")
-        if any(not isinstance(node, (int, np.integer)) or isinstance(node, (bool, np.bool_)) for node in initial_group):
-            raise ValueError("NetworKit group_closeness_local_search group must contain integer dense node IDs.")
-        if len(set(int(node) for node in initial_group)) != len(initial_group):
-            raise ValueError("NetworKit group_closeness_local_search group must not contain duplicates.")
-        if min(int(node) for node in initial_group) < 0:
-            raise ValueError("NetworKit group_closeness_local_search group IDs must be non-negative.")
+            raise ValueError("NetworKit group_closeness_local_search requires a non-empty params.group of public node IDs.")
         if _option_int(options, "maxIterations", 0) <= 0:
             raise ValueError("NetworKit group_closeness_local_search maxIterations must be positive.")
         if not isinstance(options.get("runGrowShrink", False), bool):
@@ -636,18 +576,14 @@ def compute_networkit(
     elif alg == "bfs":
         assert params is not None
         source_id = params["source"]
-        source_matches = np.flatnonzero(data.node_ids == source_id)
-        if source_matches.size != 1:
-            raise ValueError(f"NetworKit bfs source {source_id!r} is not in the graph.")
-        values = nk.distance.BFS(graph, int(source_matches[0])).run().getDistances()
+        source_vid = resolve_networkit_node_ids(data, [source_id], context=alg)[0]
+        values = nk.distance.BFS(graph, source_vid).run().getDistances()
     elif alg == "reverse_bfs":
         assert params is not None
         source_id = params["source"]
-        source_matches = np.flatnonzero(data.node_ids == source_id)
-        if source_matches.size != 1:
-            raise ValueError(f"NetworKit reverse_bfs source {source_id!r} is not in the graph.")
+        source_vid = resolve_networkit_node_ids(data, [source_id], context=alg)[0]
         values = nk.distance.ReverseBFS(
-            graph, int(source_matches[0])
+            graph, source_vid
         ).run().getDistances()
     elif alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"}:
         exact = alg == "reachable_nodes"
@@ -680,10 +616,8 @@ def compute_networkit(
     elif alg == "dijkstra":
         assert params is not None
         source_id = params["source"]
-        source_matches = np.flatnonzero(data.node_ids == source_id)
-        if source_matches.size != 1:
-            raise ValueError(f"NetworKit dijkstra source {source_id!r} is not in the graph.")
-        values = nk.distance.Dijkstra(graph, int(source_matches[0])).run().getDistances()
+        source_vid = resolve_networkit_node_ids(data, [source_id], context=alg)[0]
+        values = nk.distance.Dijkstra(graph, source_vid).run().getDistances()
     elif alg == "topological_sort":
         order = nk.graphtools.topologicalSort(graph)
         if len(order) != graph.numberOfNodes() or len(set(order)) != graph.numberOfNodes():
@@ -806,9 +740,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_grow_shrink":
         options = params or {}
-        initial_group = [int(node) for node in options["group"]]
-        if min(initial_group) < 0 or max(initial_group) >= graph.numberOfNodes():
-            raise ValueError("NetworKit group_closeness_grow_shrink group IDs must be within the node range.")
+        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
         group = nk.centrality.GroupClosenessGrowShrink(
             graph,
             initial_group,
@@ -819,9 +751,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_local_swaps":
         options = params or {}
-        initial_group = [int(node) for node in options["group"]]
-        if max(initial_group) >= graph.numberOfNodes():
-            raise ValueError("NetworKit group_closeness_local_swaps group IDs must be below the node count.")
+        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
         group = nk.centrality.GroupClosenessLocalSwaps(
             graph, initial_group, maxSwaps=_option_int(options, "maxSwaps", 0)
         ).run().groupMaxCloseness()
@@ -829,9 +759,7 @@ def compute_networkit(
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
     elif alg == "group_closeness_local_search":
         options = params or {}
-        initial_group = [int(node) for node in options["group"]]
-        if min(initial_group) < 0 or max(initial_group) >= graph.numberOfNodes():
-            raise ValueError("NetworKit group_closeness_local_search group IDs must be within the node range.")
+        initial_group = resolve_networkit_node_ids(data, options["group"], context=alg)
         group = nk.centrality.GroupClosenessLocalSearch(
             graph,
             initial_group,

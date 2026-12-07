@@ -94,6 +94,31 @@ def _networkit_graph(
     return graph, data
 
 
+def resolve_networkit_node_ids(
+    data: DenseGraphInput,
+    public_node_ids: Union[Sequence[object], np.ndarray],
+    *,
+    context: str,
+) -> list[int]:
+    """Map public Graphistry IDs to dense NetworKit IDs for node parameters."""
+    dense_ids: list[int] = []
+    for public_id in public_node_ids:
+        try:
+            matches = np.flatnonzero(data.node_ids == public_id)
+        except (TypeError, ValueError):
+            matches = np.empty(0, dtype=np.int64)
+        if matches.size != 1:
+            parameter = "source" if context in {"bfs", "reverse_bfs", "dijkstra"} else "node ID"
+            raise ValueError(
+                f"NetworKit {context} {parameter} {public_id!r} is not in the graph; "
+                "pass a bound public node ID."
+            )
+        dense_ids.append(int(matches[0]))
+    if len(set(dense_ids)) != len(dense_ids):
+        raise ValueError(f"NetworKit {context} node IDs must not contain duplicates.")
+    return dense_ids
+
+
 def to_networkit(
     self: Plottable,
     directed: bool = True,

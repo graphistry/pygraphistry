@@ -117,13 +117,13 @@ BFS ignores edge weights and requires a source.
      - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
    * - ``group_closeness_grow_shrink``
      - ``group`` (required), ``extended=False``, ``insertions=0``
-     - Refine an initial node group on an unweighted, undirected graph. ``group`` contains dense node IDs in Graphistry's row order.
+     - Refine an initial node group on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``
-     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains dense node IDs in Graphistry's row order.
+     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
    * - ``group_closeness_local_search``
      - ``group`` (required), ``runGrowShrink=False``, ``maxIterations`` (required)
-     - Refine a group on a connected unweighted, undirected graph. ``maxIterations`` bounds swaps; ``group`` contains dense node IDs in Graphistry's row order.
+     - Refine a group on a connected unweighted, undirected graph. ``maxIterations`` bounds swaps; ``group`` contains original public Graphistry node IDs.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
      - Return node membership for the exact top-k closeness set on an unweighted graph.
@@ -263,15 +263,15 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    group_refined = g.compute_networkit(
        "group_closeness_grow_shrink", directed=False,
-       params={"group": [0, 1], "extended": True, "insertions": 2}
+       params={"group": ["a", "b"], "extended": True, "insertions": 2}
    )
    group_swapped = g.compute_networkit(
        "group_closeness_local_swaps", directed=False,
-       params={"group": [0, 1], "maxSwaps": 2}
+       params={"group": ["a", "b"], "maxSwaps": 2}
    )
    group_searched = g.compute_networkit(
        "group_closeness_local_search", directed=False,
-       params={"group": [0, 1], "runGrowShrink": False, "maxIterations": 3}
+       params={"group": ["a", "b"], "runGrowShrink": False, "maxIterations": 3}
    )
    top_close = g.compute_networkit(
        "top_closeness", params={"k": 3, "first_heu": True, "sec_heu": True}

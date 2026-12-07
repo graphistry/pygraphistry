@@ -1485,9 +1485,9 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         "estimate_betweenness": {"nSamples": 8, "normalized": True},
         "local_partition_coverage": {"partition": [0, 0, 1]},
         "permanence_centrality": {"partition": [0, 0, 1]},
-        "group_closeness_grow_shrink": {"group": [0, 1]},
-        "group_closeness_local_swaps": {"group": [0, 1]},
-        "group_closeness_local_search": {"group": [0, 1], "maxIterations": 3},
+        "group_closeness_grow_shrink": {"group": ["a", "b"]},
+        "group_closeness_local_swaps": {"group": ["a", "b"]},
+        "group_closeness_local_search": {"group": ["a", "b"], "maxIterations": 3},
         "reverse_bfs": {"source": "a"},
     }.get(algorithm)
     if algorithm in {
@@ -1888,14 +1888,16 @@ def test_networkit_group_closeness_grow_shrink_matches_upstream():
     _require_networkit()
     import networkit as nk
     from graphistry.plugins import networkit as plugin
+    from graphistry.plugins.networkit._conversion import resolve_networkit_node_ids
 
-    options = {"group": [0, 1], "extended": True, "insertions": 1}
+    options = {"group": ["a", "b"], "extended": True, "insertions": 1}
     graph = _graph()
     native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
+    dense_group = resolve_networkit_node_ids(_data, options["group"], context="test")
     expected = nk.centrality.GroupClosenessGrowShrink(
-        native, options["group"], extended=options["extended"], insertions=options["insertions"]
+        native, dense_group, extended=options["extended"], insertions=options["insertions"]
     ).run().groupMaxCloseness()
     actual = graph.compute_networkit(
         "group_closeness_grow_shrink", directed=False, params=options
@@ -1903,7 +1905,7 @@ def test_networkit_group_closeness_grow_shrink_matches_upstream():
     assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
 
 
-@pytest.mark.parametrize("options", [{}, {"group": []}, {"group": [0, 0]}, {"group": [-1]}, {"group": [8]}])
+@pytest.mark.parametrize("options", [{}, {"group": []}, {"group": ["a", "a"]}, {"group": ["missing"]}])
 def test_networkit_group_closeness_grow_shrink_rejects_invalid_group(options):
     _require_networkit()
     with pytest.raises(ValueError, match="group_closeness_grow_shrink"):
@@ -1916,14 +1918,16 @@ def test_networkit_group_closeness_local_swaps_matches_upstream():
     _require_networkit()
     import networkit as nk
     from graphistry.plugins import networkit as plugin
+    from graphistry.plugins.networkit._conversion import resolve_networkit_node_ids
 
-    options = {"group": [0, 1], "maxSwaps": 2}
+    options = {"group": ["a", "b"], "maxSwaps": 2}
     graph = _graph()
     native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
+    dense_group = resolve_networkit_node_ids(_data, options["group"], context="test")
     expected = nk.centrality.GroupClosenessLocalSwaps(
-        native, options["group"], maxSwaps=options["maxSwaps"]
+        native, dense_group, maxSwaps=options["maxSwaps"]
     ).run().groupMaxCloseness()
     actual = graph.compute_networkit(
         "group_closeness_local_swaps", directed=False, params=options
@@ -1935,15 +1939,17 @@ def test_networkit_group_closeness_local_search_matches_upstream():
     _require_networkit()
     import networkit as nk
     from graphistry.plugins import networkit as plugin
+    from graphistry.plugins.networkit._conversion import resolve_networkit_node_ids
 
-    options = {"group": [0, 1], "runGrowShrink": False, "maxIterations": 3}
+    options = {"group": ["a", "b"], "runGrowShrink": False, "maxIterations": 3}
     graph = _graph()
     native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
+    dense_group = resolve_networkit_node_ids(_data, options["group"], context="test")
     expected = nk.centrality.GroupClosenessLocalSearch(
         native,
-        options["group"],
+        dense_group,
         runGrowShrink=options["runGrowShrink"],
         maxIterations=options["maxIterations"],
     ).run().groupMaxCloseness()
@@ -1954,8 +1960,8 @@ def test_networkit_group_closeness_local_search_matches_upstream():
 
 
 @pytest.mark.parametrize(
-    "options", [{}, {"group": [0]}, {"group": [0, 1], "maxIterations": 0},
-                {"group": [0, 1], "maxIterations": 2, "runGrowShrink": 1}]
+    "options", [{}, {"group": ["a"]}, {"group": ["a", "b"], "maxIterations": 0},
+                {"group": ["a", "b"], "maxIterations": 2, "runGrowShrink": 1}]
 )
 def test_networkit_group_closeness_local_search_rejects_invalid_options(options):
     _require_networkit()
