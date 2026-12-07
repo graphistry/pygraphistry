@@ -40,6 +40,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "approx_closeness": NetworkitAlgorithm("node", "float64", None),
     "approx_betweenness": NetworkitAlgorithm("node", "float64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
+    "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

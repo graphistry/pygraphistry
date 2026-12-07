@@ -774,6 +774,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, approx_betweenness RETURN nodeId, approx_betweenness
    CALL graphistry.networkit.reverse_bfs({params: {source: 'node-1'}})
    YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs
+   CALL graphistry.networkit.reachable_nodes()
+   YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes
 
 get_degrees
 ~~~~~~~~~~~

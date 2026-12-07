@@ -483,6 +483,7 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.networkit.approx_closeness()`` / ``.write()``
   - ``CALL graphistry.networkit.approx_betweenness()`` / ``.write()``
   - ``CALL graphistry.networkit.reverse_bfs()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:

@@ -99,6 +99,17 @@ def _fake_networkit():
         def getPartition(self):
             return Partition(self.graph)
 
+    class ReachableNodes:
+        def __init__(self, graph, exact):
+            self.graph = graph
+            self.exact = exact
+
+        def run(self):
+            return self
+
+        def numberOfReachableNodes(self, node):
+            return self.graph.n
+
     class Distances(Scores):
         def getDistances(self):
             return [float(node) for node in range(self.graph.n)]
@@ -118,6 +129,7 @@ def _fake_networkit():
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances, ReverseBFS=Distances),
+        reachability=SimpleNamespace(ReachableNodes=ReachableNodes),
         graphtools=SimpleNamespace(topologicalSort=lambda graph: list(range(graph.n))),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
@@ -865,6 +877,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("approx_closeness", "float64"),
         ("approx_betweenness", "float64"),
         ("reverse_bfs", "float64"),
+        ("reachable_nodes", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -945,6 +958,11 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert reverse_distances._nodes is not None
     assert "reverse_bfs" in reverse_distances._nodes.columns
+    reachable = graph.gfql(
+        "CALL graphistry.networkit.reachable_nodes() "
+        "YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes"
+    )
+    assert reachable._nodes is not None and "reachable_nodes" in reachable._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1193,7 +1211,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1375,6 +1393,24 @@ def test_networkit_reverse_bfs_matches_networkx_on_directed_graph():
     expected = nx.single_source_shortest_path_length(reference.reverse(copy=False), 1)
     for node in [0, 1, 2, 3]:
         assert actual.loc[node] == expected.get(node, np.inf)
+
+
+def test_networkit_reachable_nodes_matches_networkx_on_directed_graph():
+    _require_networkit()
+    import graphistry
+    import networkx as nx
+
+    edges = pd.DataFrame({"src": [0, 2, 2], "dst": [1, 1, 3]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3, 4]}), "id"
+    )
+    actual = graph.compute_networkit("reachable_nodes")._nodes.set_index("id")[
+        "reachable_nodes"
+    ]
+    reference = nx.DiGraph(edges.itertuples(index=False, name=None))
+    reference.add_nodes_from([0, 1, 2, 3, 4])
+    for node in reference.nodes:
+        assert actual.loc[node] == len(nx.descendants(reference, node)) + 1
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

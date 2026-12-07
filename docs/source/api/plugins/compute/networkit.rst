@@ -99,6 +99,9 @@ BFS ignores edge weights and requires a source.
    * - ``reverse_bfs``
      - ``params={"source": node_id}``
      - Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
+   * - ``reachable_nodes``
+     - none
+     - Return the exact count of nodes reachable from each node, including the source node itself.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -127,6 +130,7 @@ PageRank, betweenness, degree centrality, closeness, harmonic closeness,
 approximate closeness, approximate betweenness, eigenvector centrality, and BFS distance columns use float64 values. Louvain
 labels, component labels, core numbers, and
 triangle counts use int64 values.
+Reachable-node counts also use int64 values and include each node itself.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.
 
@@ -172,6 +176,7 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
        "approx_betweenness", directed=False, params={"epsilon": 0.2, "delta": 0.1}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
+   reach_counts = g.compute_networkit("reachable_nodes")
 
 For Polars input, results keep Polars frames:
 

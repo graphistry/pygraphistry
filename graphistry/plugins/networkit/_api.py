@@ -155,6 +155,7 @@ def compute_networkit(
             "harmonic_closeness": {"normalized"},
             "bfs": {"source"},
             "reverse_bfs": {"source"},
+            "reachable_nodes": set(),
             "weakly_connected_components": set(),
             "strongly_connected_components": set(),
             "eigenvector_centrality": {"tol"},
@@ -259,6 +260,8 @@ def compute_networkit(
             raise ValueError("NetworKit approx_betweenness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_betweenness is unweighted; pass weights=None.")
+    if alg == "reachable_nodes" and weights is not None:
+        raise ValueError("NetworKit reachable_nodes is unweighted; pass weights=None.")
     if alg in {"bfs", "reverse_bfs", "dijkstra"} and (
         params is None or "source" not in params
     ):
@@ -358,7 +361,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -383,7 +386,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -464,6 +467,12 @@ def compute_networkit(
         values = nk.distance.ReverseBFS(
             graph, int(source_matches[0])
         ).run().getDistances()
+    elif alg == "reachable_nodes":
+        reachable = nk.reachability.ReachableNodes(graph, exact=True).run()
+        values = [
+            int(reachable.numberOfReachableNodes(node))
+            for node in range(graph.numberOfNodes())
+        ]
     elif alg == "dijkstra":
         assert params is not None
         source_id = params["source"]
