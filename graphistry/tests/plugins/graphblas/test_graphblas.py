@@ -862,7 +862,7 @@ def test_graphblas_bellman_ford_path_and_length_and_negative_edge_cycle_match_ne
         backend="graphblas", algorithm=algorithm, row_kind="node", value_columns=[algorithm]
     )
     assert procedure_effect is not None
-    assert procedure_effect.adds_graph_properties[algorithm] == ScalarType("float64")
+    assert procedure_effect.adds_node_properties[algorithm] == ScalarType("float64")
     rows = graph.gfql(
         "CALL graphistry.graphblas.bellman_ford_path_length({weights: 'weight', "
         "params: {source: 'a', target: 'c'}}) YIELD bellman_ford_path_length "
@@ -894,7 +894,7 @@ def test_graphblas_bellman_ford_path_and_length_and_negative_edge_cycle_match_ne
         backend="graphblas", algorithm=algorithm, row_kind="node", value_columns=[algorithm]
     )
     assert cycle_procedure_effect is not None
-    assert cycle_procedure_effect.adds_graph_properties[algorithm] == ScalarType("bool")
+    assert cycle_procedure_effect.adds_node_properties[algorithm] == ScalarType("bool")
     cycle_rows = cycle_graph.gfql(
         "CALL graphistry.graphblas.negative_edge_cycle({weights: 'weight'}) "
         "YIELD negative_edge_cycle RETURN negative_edge_cycle"
@@ -2065,7 +2065,9 @@ def test_graphblas_google_matrix_matches_networkx_and_returns_bounded_pair_edges
             for column, destination in enumerate(nodes["id"])
         }
         assert actual.dtype == "float64"
-        np.testing.assert_allclose(actual.to_dict().values(), expected.values(), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(
+            [actual[key] for key in expected], list(expected.values()), rtol=1e-12, atol=1e-12
+        )
 
     personalization = {"b": 2.0, "isolated": 1.0}
     params = {"alpha": 0.9, "personalization": personalization}
