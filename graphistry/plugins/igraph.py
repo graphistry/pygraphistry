@@ -1,7 +1,7 @@
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from graphistry.constants import NODE
-from graphistry.compute._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import (
     assign_columns,
     ensure_eager_df,

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
-from graphistry.compute._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.gfql.call.support import (

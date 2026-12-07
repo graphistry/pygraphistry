@@ -86,7 +86,7 @@ def test_igraph_call_schema_survives_temporary_edge_id_cleanup() -> None:
 
 
 def test_output_column_resolver_keeps_empty_string_contracts() -> None:
-    from graphistry.compute._output_column import resolve_output_column
+    from graphistry.utils._output_column import resolve_output_column
 
     assert resolve_output_column(None, "pagerank") == "pagerank"
     assert resolve_output_column("", "pagerank") == ""
