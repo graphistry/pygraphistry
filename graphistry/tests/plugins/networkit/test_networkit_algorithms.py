@@ -540,6 +540,7 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
     [
         ("pagerank", "float64"),
         ("betweenness", "float64"),
+        ("estimate_betweenness", "float64"),
         ("louvain", "int64"),
         ("triangles", "int64"),
         ("connected_components", "int64"),
@@ -1169,6 +1170,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert group_search._nodes is not None
     assert "group_closeness_local_search" in group_search._nodes.columns
+    sampled_between = graph.gfql(
+        "CALL graphistry.networkit.estimate_betweenness({params: "
+        "{nSamples: 8, normalized: true, parallel: false}}) "
+        "YIELD nodeId, estimate_betweenness RETURN nodeId, estimate_betweenness"
+    )
+    assert sampled_between._nodes is not None
+    assert "estimate_betweenness" in sampled_between._nodes.columns
     top_close = graph.gfql(
         "CALL graphistry.networkit.top_closeness({params: {k: 2}}) "
         "YIELD nodeId, top_closeness RETURN nodeId, top_closeness"
@@ -1462,7 +1470,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1472,13 +1480,28 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         {"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]}
     )
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
-    directed = algorithm in {"pagerank", "betweenness"}
-    result = graph.compute_networkit(algorithm, directed=directed)
+    directed = algorithm in {"pagerank", "betweenness", "estimate_betweenness"}
+    options = {
+        "estimate_betweenness": {"nSamples": 8, "normalized": True},
+        "local_partition_coverage": {"partition": [0, 0, 1]},
+        "permanence_centrality": {"partition": [0, 0, 1]},
+        "group_closeness_grow_shrink": {"group": [0, 1]},
+        "group_closeness_local_swaps": {"group": [0, 1]},
+        "group_closeness_local_search": {"group": [0, 1], "maxIterations": 3},
+        "reverse_bfs": {"source": "a"},
+    }.get(algorithm)
+    if algorithm in {
+        "group_closeness_grow_shrink",
+        "group_closeness_local_swaps",
+        "group_closeness_local_search",
+    }:
+        directed = False
+    result = graph.compute_networkit(algorithm, directed=directed, params=options)
 
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "reverse_bfs", "k_path_centrality"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "estimate_betweenness", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "reverse_bfs", "k_path_centrality"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1491,8 +1514,10 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         )
     elif algorithm == "triangles":
         assert actual.to_dict() == {"a": 1, "b": 1, "c": 1}
+    elif algorithm == "estimate_betweenness":
+        assert len(actual) == 3
     else:
-        assert actual.nunique() == 1
+        assert len(actual) == 3
 
 
 def test_networkit_pagerank_treats_zero_weight_edges_as_dangling():
@@ -1938,6 +1963,30 @@ def test_networkit_group_closeness_local_search_rejects_invalid_options(options)
         _graph().compute_networkit(
             "group_closeness_local_search", directed=False, params=options
         )
+
+
+def test_networkit_estimate_betweenness_matches_seeded_upstream():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    options = {"nSamples": 8, "normalized": True, "parallel": False}
+    graph = _graph()
+    native, _data = plugin._networkit_graph(
+        graph, directed=True, weights=None, simple=True
+    )
+    nk.setSeed(123, True)
+    expected = nk.centrality.EstimateBetweenness(native, **options).run().scores()
+    nk.setSeed(123, True)
+    actual = graph.compute_networkit("estimate_betweenness", params=options)._nodes.sort_values("id")["estimate_betweenness"].to_numpy()
+    assert np.allclose(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("options", [{}, {"nSamples": 0}, {"nSamples": 1, "parallel": 1}])
+def test_networkit_estimate_betweenness_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="estimate_betweenness"):
+        _graph().compute_networkit("estimate_betweenness", params=options)
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():

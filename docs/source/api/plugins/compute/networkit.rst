@@ -94,6 +94,9 @@ BFS ignores edge weights and requires a source.
    * - ``kadabra_betweenness``
      - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=True``
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
+   * - ``estimate_betweenness``
+     - ``nSamples`` (required), ``normalized=False``, ``parallel=False``
+     - Return sampled node betweenness from NetworKit's estimator; it has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
      - Count same-community neighbors for each node. ``labels`` must contain one non-negative integer per dense node ID, in the deterministic node order used by the adapter.
@@ -236,6 +239,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    kadabra = g.compute_networkit(
        "kadabra_betweenness", params={"err": 0.05, "delta": 0.1, "deterministic": True}
+   )
+   estimated_betweenness = g.compute_networkit(
+       "estimate_betweenness", params={"nSamples": 64, "normalized": True}
    )
    partition_coverage = g.compute_networkit(
        "local_partition_coverage", params={"partition": [0, 0, 1]}

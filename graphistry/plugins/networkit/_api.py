@@ -132,6 +132,7 @@ def compute_networkit(
             "group_closeness_grow_shrink": {"group", "extended", "insertions"},
             "group_closeness_local_swaps": {"group", "maxSwaps"},
             "group_closeness_local_search": {"group", "runGrowShrink", "maxIterations"},
+            "estimate_betweenness": {"nSamples", "normalized", "parallel"},
             "top_closeness": {"k", "first_heu", "sec_heu"},
             "top_harmonic_closeness": {"k", "useNBbound"},
         }[alg]
@@ -196,6 +197,14 @@ def compute_networkit(
             ):
                 raise ValueError("NetworKit eigenvector centrality tol must be positive and finite.")
             tol = float(param_tol)
+    if alg == "estimate_betweenness":
+        options = params or {}
+        if _option_int(options, "nSamples", 0) <= 0:
+            raise ValueError("NetworKit estimate_betweenness nSamples must be a positive integer.")
+        if not isinstance(options.get("normalized", False), bool):
+            raise ValueError("NetworKit estimate_betweenness normalized must be a bool.")
+        if not isinstance(options.get("parallel", False), bool):
+            raise ValueError("NetworKit estimate_betweenness parallel must be a bool.")
     if alg == "approx_closeness":
         options = params or {}
         n_samples = options.get("nSamples", 64)
@@ -209,6 +218,8 @@ def compute_networkit(
             raise ValueError("NetworKit approx_closeness normalized must be a bool.")
         if weights is not None:
             raise ValueError("NetworKit approx_closeness is unweighted; pass weights=None.")
+    if alg == "estimate_betweenness" and weights is not None:
+        raise ValueError("NetworKit estimate_betweenness is unweighted; pass weights=None.")
     if alg == "approx_electrical_closeness":
         options = params or {}
         epsilon = options.get("epsilon", 0.1)
@@ -534,7 +545,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "k_path_centrality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "estimate_betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "k_path_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -546,7 +557,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -566,6 +577,17 @@ def compute_networkit(
             algorithm = nk.centrality.EstimateBetweenness(graph, nSamples=k, normalized=normalized)
         values = algorithm.run().scores()
         if not directed and not normalized:
+            values = [value * 0.5 for value in values]
+    elif alg == "estimate_betweenness":
+        options = params or {}
+        normalized_estimate = _option_bool(options, "normalized", False)
+        values = nk.centrality.EstimateBetweenness(
+            graph,
+            nSamples=_option_int(options, "nSamples", 0),
+            normalized=normalized_estimate,
+            parallel=_option_bool(options, "parallel", False),
+        ).run().scores()
+        if not directed and not normalized_estimate:
             values = [value * 0.5 for value in values]
     elif alg == "louvain":
         values = nk.community.PLM(graph).run().getPartition().getVector()

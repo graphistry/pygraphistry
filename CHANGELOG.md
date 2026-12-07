@@ -54,6 +54,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **SciPy graph plugin**: added CSR conversion, sparse PageRank, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **GraphBLAS graph plugin**: added sparse PageRank and triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **NetworKit graph plugin**: added PageRank, betweenness, Louvain, triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
+- **NetworKit estimated betweenness**: expose the separate sampled estimator with explicit sample count, normalization, and parallel options.
 - **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness**: expose greedy group-closeness node membership with bounded-horizon options, Python, GFQL, Cypher, docs, and calibration coverage.
 - **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied dense node group on undirected unweighted input.

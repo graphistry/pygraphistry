@@ -16,6 +16,7 @@ class NetworkitAlgorithm(NamedTuple):
 NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "pagerank": NetworkitAlgorithm("node", "float64", "strength"),
     "betweenness": NetworkitAlgorithm("node", "float64", "distance"),
+    "estimate_betweenness": NetworkitAlgorithm("node", "float64", None),
     "louvain": NetworkitAlgorithm("node", "int64", "strength"),
     "triangles": NetworkitAlgorithm("node", "int64", None),
     "connected_components": NetworkitAlgorithm("node", "int64", None),
