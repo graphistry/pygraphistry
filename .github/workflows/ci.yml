@@ -1278,6 +1278,16 @@ jobs:
             done
           fi
         done
+        graphblas_suite_changed=false
+        if printf '%s\n' "${changed_files[@]}" | grep -Eq '^graphistry/plugins/graphblas(/|\.py$)|^graphistry/tests/plugins/(test_graphblas\.py|graphblas/)'; then
+          graphblas_suite_changed=true
+        fi
+        if [[ "$graphblas_suite_changed" == true ]]; then
+          [[ -f graphistry/tests/plugins/test_graphblas.py ]] && selected+=(graphistry/tests/plugins/test_graphblas.py)
+          for nested_test in graphistry/tests/plugins/graphblas/*.py; do
+            [[ -f "$nested_test" ]] && selected+=("$nested_test")
+          done
+        fi
         for path in graphistry/tests/plugins/test_igraph*.py graphistry/tests/compute/test_igraph*.py graphistry/tests/layout/test_igraph*.py; do
           [[ -f "$path" ]] || continue
           if contains_changed "$path" || contains_changed graphistry/plugins/igraph.py; then

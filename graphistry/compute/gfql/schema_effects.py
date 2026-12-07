@@ -54,6 +54,8 @@ class SchemaEffect:
     drops: Tuple[str, ...] = ()
     replace_node_properties: Optional[Mapping[str, LogicalType]] = None
     replace_edge_properties: Optional[Mapping[str, LogicalType]] = None
+    clear_node_labels: bool = False
+    replace_edge_types: bool = False
     node_id_column: Optional[str] = None
     confidence: SchemaEffectConfidence = "declared"
 
@@ -266,12 +268,16 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
                 },
                 replace_node_properties=node_properties,
                 replace_edge_properties={},
+                clear_node_labels=True,
+                replace_edge_types=True,
                 node_id_column="__graph_metric__",
                 confidence="declared",
             )
         return SchemaEffect(
             adds_node_properties=node_properties,
             adds_edge_properties=edge_properties,
+            replace_edge_properties=edge_properties if edge_columns else None,
+            replace_edge_types=bool(edge_columns),
             confidence="declared",
         )
     return None
@@ -330,7 +336,13 @@ def schema_effect_for_procedure_output(
         except (KeyError, ValueError):
             return None
         if kind == "graph_only":
-            return SchemaEffect(confidence="declared")
+            return SchemaEffect(
+                replace_node_properties={},
+                replace_edge_properties={},
+                clear_node_labels=True,
+                replace_edge_types=True,
+                confidence="declared",
+            )
         result_columns = _graphblas_output_columns(algorithm)
         if len(result_columns) != len(value_columns):
             return None
@@ -347,11 +359,15 @@ def schema_effect_for_procedure_output(
                 adds_node_properties=output_types,
                 replace_node_properties={"__graph_metric__": _STRING, **output_types},
                 replace_edge_properties={},
+                clear_node_labels=True,
+                replace_edge_types=True,
                 node_id_column="__graph_metric__",
                 confidence="declared",
             )
         return SchemaEffect(
             adds_edge_properties=output_types if row_kind == "edge" else {},
+            replace_edge_properties=output_types if row_kind == "edge" else None,
+            replace_edge_types=row_kind == "edge",
             adds_node_properties=output_types if row_kind in {"node", "node_or_graph"} else {},
             confidence="declared",
         )
@@ -381,6 +397,7 @@ def apply_schema_effect(schema: GraphSchema, effect: SchemaEffect) -> GraphSchem
             node_type,
             effect.adds_node_properties,
             replacement=effect.replace_node_properties,
+            clear_labels=effect.clear_node_labels,
         )
         for node_type in schema.node_types
     )
@@ -391,7 +408,7 @@ def apply_schema_effect(schema: GraphSchema, effect: SchemaEffect) -> GraphSchem
             replacement=effect.replace_edge_properties,
         )
         for edge_type in schema.edge_types
-    )
+    ) if not effect.replace_edge_types else ()
     return GraphSchema(
         node_types=node_types,
         edge_types=edge_types,
@@ -432,6 +449,8 @@ def apply_graph_schema_effect(
         and not filtered_effect.adds_edge_properties
         and filtered_effect.replace_node_properties is None
         and filtered_effect.replace_edge_properties is None
+        and not filtered_effect.clear_node_labels
+        and not filtered_effect.replace_edge_types
     ):
         return result_graph
 
@@ -443,13 +462,14 @@ def _apply_node_properties(
     additions: Mapping[str, LogicalType],
     *,
     replacement: Optional[Mapping[str, LogicalType]] = None,
+    clear_labels: bool = False,
 ) -> NodeType:
-    if not additions and replacement is None:
+    if not additions and replacement is None and not clear_labels:
         return node_type
     properties = dict(node_type.properties) if replacement is None else dict(replacement)
     for name, logical_type in additions.items():
         properties.setdefault(str(name), logical_type)
-    return NodeType(node_type.name, properties=properties, labels=node_type.labels)
+    return NodeType(node_type.name, properties=properties, labels=() if clear_labels else node_type.labels)
 
 
 def _apply_edge_properties(
@@ -501,6 +521,8 @@ def _filter_effect_to_result_columns(result_graph: Plottable, effect: SchemaEffe
             if effect.replace_edge_properties is not None
             else None
         ),
+        clear_node_labels=effect.clear_node_labels,
+        replace_edge_types=effect.replace_edge_types,
         node_id_column=(
             effect.node_id_column if effect.node_id_column in node_columns else None
         ),

@@ -428,7 +428,7 @@ def run_graphblas_algorithm(
             node_key = "S"
             if node_key not in options:
                 raise ValueError(f"GraphBLAS {alg} requires params.S as a node collection.")
-            if alg in {"normalized_cut_size", "conductance"} and options.get("T") is None:
+            if alg in {"cut_size", "normalized_cut_size", "conductance", "edge_expansion", "mixing_expansion"} and options.get("T") is None:
                 selected_nodes = options[node_key]
                 if not isinstance(selected_nodes, (list, tuple, set)):
                     raise ValueError(f"GraphBLAS {alg} params.S must be a node collection.")
@@ -456,8 +456,10 @@ def run_graphblas_algorithm(
                 ):
                     raise ValueError("GraphBLAS cut_size weighted mode is determined by the weights argument.")
                 options["is_weighted"] = weights is not None
-            else:
-                options.pop("is_weighted", None)
+            elif "is_weighted" in options:
+                requested_weighted = options.pop("is_weighted")
+                if requested_weighted:
+                    raise ValueError(f"GraphBLAS {alg} does not support is_weighted=True.")
         else:
             node_set_names = ["nbunch1"]
         if alg == "edge_boundary":
@@ -765,11 +767,19 @@ def run_graphblas_algorithm(
                 raise ValueError(f"GraphBLAS {alg} returns a graph and does not accept out_col.")
             if weights is not None:
                 raise ValueError(f"GraphBLAS {alg} does not accept weights.")
-            result = algorithm(graph, **options)
             if alg == "complement":
-                pair_count = result.matrix.nvals if directed else result.matrix.nvals // 2
+                node_count = len(data.row_vids)
+                possible_pairs = node_count * (node_count - 1)
+                rows, columns, _values = adjacency.to_coo(values=True)
+                if directed:
+                    existing_pairs = int(np.count_nonzero(rows != columns))
+                else:
+                    possible_pairs //= 2
+                    existing_pairs = int(np.count_nonzero(rows < columns))
+                pair_count = possible_pairs - existing_pairs
                 if pair_count > 1_000_000:
                     raise ValueError("GraphBLAS complement is limited to at most 1,000,000 output pairs.")
+            result = algorithm(graph, **options)
             return _graph_from_matrix(data, result.matrix, directed=bool(directed))
         if out_col is not None:
             raise ValueError(f"GraphBLAS {alg} returns a graph and does not accept out_col.")
@@ -909,7 +919,15 @@ def run_graphblas_algorithm(
         else:
             if alg == "tournament_matrix" and not ga.is_tournament(graph):
                 raise ValueError("GraphBLAS tournament_matrix requires a directed tournament graph.")
-            result = algorithm(graph, **options)
+            if alg in {
+                "laplacian_matrix",
+                "normalized_laplacian_matrix",
+                "modularity_matrix",
+                "directed_modularity_matrix",
+            }:
+                result = algorithm(graph, is_weighted=weights is not None, **options)
+            else:
+                result = algorithm(graph, **options)
             missing = np.inf if alg == "all_pairs_bellman_ford_path_length" else 0.0
             distances = _pair_float_values(result, len(data.row_vids), missing=missing)
         sources = np.repeat(node_ids, len(node_ids))
