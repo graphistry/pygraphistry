@@ -3,9 +3,15 @@
 import builtins
 import inspect
 import os
+from importlib import metadata
 
 import pandas as pd
 import pytest
+
+try:
+    metadata.version("scipy")
+except metadata.PackageNotFoundError:
+    pytest.skip("SciPy plugin tests require SciPy", allow_module_level=True)
 
 
 def _graph():

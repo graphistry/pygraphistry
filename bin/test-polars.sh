@@ -35,6 +35,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_datetime.py
     graphistry/tests/compute/gfql/test_temporal_membership_1949.py
     graphistry/tests/test_plotterbase_optional_deps.py
+    # These modules contain Polars-specific coverage and are otherwise skipped
+    # outside this lane, where Polars is optional.
+    graphistry/tests/plugins/scipy/test_polars_amplification.py
+    graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
     # polars single-alias lowering memo can only execute where polars is installed

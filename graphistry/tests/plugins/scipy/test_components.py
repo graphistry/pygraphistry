@@ -1,8 +1,15 @@
 """Component algorithms exposed by the optional SciPy plugin."""
 
+from importlib import metadata
+
 import pandas as pd
 import numpy as np
 import pytest
+
+try:
+    metadata.version("scipy")
+except metadata.PackageNotFoundError:
+    pytest.skip("SciPy plugin tests require SciPy", allow_module_level=True)
 
 
 def _graph():
