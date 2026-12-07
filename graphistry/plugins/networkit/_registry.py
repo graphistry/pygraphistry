@@ -27,6 +27,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "weakly_connected_components": NetworkitAlgorithm("node", "int64", None),
     "strongly_connected_components": NetworkitAlgorithm("node", "int64", None),
     "eigenvector_centrality": NetworkitAlgorithm("node", "float64", None),
+    "katz_centrality": NetworkitAlgorithm("node", "float64", None),
 }
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {

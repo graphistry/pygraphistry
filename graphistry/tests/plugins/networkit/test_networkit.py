@@ -568,13 +568,6 @@ def test_networkit_eigenvector_centrality_matches_networkx_after_normalization()
         "src",
         "dst",
     ).materialize_nodes()
-    graph = graph.edges(
-        pd.DataFrame(
-            {"src": ["a", "b", "c", "b", "c", "a"], "dst": ["b", "c", "a", "a", "b", "c"]}
-        ),
-        "src",
-        "dst",
-    )
     actual = graph.compute_networkit("eigenvector_centrality", directed=False)._nodes
     assert actual is not None
     values = actual.set_index("id")["eigenvector_centrality"].sort_index().to_numpy()
@@ -582,6 +575,23 @@ def test_networkit_eigenvector_centrality_matches_networkx_after_normalization()
     expected = np.asarray([expected_map[node] for node in sorted(expected_map)], dtype=np.float64)
     expected /= np.linalg.norm(expected)
     np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
+
+
+def test_networkit_katz_centrality_matches_networkx():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    options = {"alpha": 0.01, "beta": 0.1, "tol": 1e-9}
+    actual = graph.compute_networkit(
+        "katz_centrality", directed=False, params=options
+    )._nodes.set_index("id")["katz_centrality"].sort_index()
+    expected_map = nx.katz_centrality(
+        nx.Graph(edges.itertuples(index=False, name=None)), **options, max_iter=1000
+    )
+    expected = np.asarray([expected_map[node] for node in sorted(expected_map)], dtype=np.float64)
+    np.testing.assert_allclose(actual.to_numpy(), expected, rtol=1e-6, atol=1e-8)
 
 
 @pytest.mark.parametrize(
@@ -599,6 +609,7 @@ def test_networkit_eigenvector_centrality_matches_networkx_after_normalization()
         ("weakly_connected_components", "int64"),
         ("strongly_connected_components", "int64"),
         ("eigenvector_centrality", "float64"),
+        ("katz_centrality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):

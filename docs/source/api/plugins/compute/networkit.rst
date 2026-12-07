@@ -32,8 +32,8 @@ Algorithms and parameters
 closeness scores, harmonic closeness, and BFS. Louvain, connected components,
 core numbers, and triangle counts default to ``False`` because they require
 undirected input. Components, degree centrality, core numbers, and closeness
-algorithms and eigenvector centrality reject edge weights. BFS ignores edge
-weights and requires a source.
+algorithms, eigenvector centrality, and Katz centrality reject edge weights.
+BFS ignores edge weights and requires a source.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -78,6 +78,9 @@ weights and requires a source.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
+   * - ``katz_centrality``
+     - ``params={"alpha": 0, "beta": 0.1, "tol": 1e-8}``
+     - Return Katz scores. NetworKit chooses alpha from maximum degree when alpha is zero.
    * - ``bfs``
      - ``params={"source": node_id}``
      - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.

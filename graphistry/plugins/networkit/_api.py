@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import types
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -157,6 +157,7 @@ def compute_networkit(
             "weakly_connected_components": set(),
             "strongly_connected_components": set(),
             "eigenvector_centrality": {"tol"},
+            "katz_centrality": {"alpha", "beta", "tol"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -221,6 +222,16 @@ def compute_networkit(
         or tol <= 0
     ):
         raise ValueError("NetworKit eigenvector centrality tol must be positive and finite.")
+    if alg == "katz_centrality" and params is not None:
+        alpha = params.get("alpha", 0.0)
+        beta = params.get("beta", 0.1)
+        katz_tol = params.get("tol", 1e-8)
+        if not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or alpha < 0:
+            raise ValueError("NetworKit Katz alpha must be finite and non-negative.")
+        if not isinstance(beta, (int, float)) or isinstance(beta, bool) or not np.isfinite(beta):
+            raise ValueError("NetworKit Katz beta must be finite.")
+        if not isinstance(katz_tol, (int, float)) or isinstance(katz_tol, bool) or not np.isfinite(katz_tol) or katz_tol <= 0:
+            raise ValueError("NetworKit Katz tol must be positive and finite.")
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -245,7 +256,7 @@ def compute_networkit(
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "core_number" and directed:
         raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
@@ -258,7 +269,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -271,7 +282,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "eigenvector_centrality", "katz_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -340,6 +351,14 @@ def compute_networkit(
         values = nk.distance.BFS(graph, int(source_matches[0])).run().getDistances()
     elif alg == "eigenvector_centrality":
         values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
+    elif alg == "katz_centrality":
+        katz_options = params or {}
+        values = nk.centrality.KatzCentrality(
+            graph,
+            alpha=float(cast(Union[int, float], katz_options.get("alpha", 0.0))),
+            beta=float(cast(Union[int, float], katz_options.get("beta", 0.1))),
+            tol=float(cast(Union[int, float], katz_options.get("tol", 1e-8))),
+        ).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
         values = [
