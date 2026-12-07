@@ -51,6 +51,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
+
 - **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).
 
 - **Free Colab GPU path, checked on a T4** (#2489): `docs/contributing/gfql-gpu-colab.md` now links NVIDIA's maintained RAPIDS-on-Colab page for the runtime setup instead of pinning `cudf-cu12==25.*`, which no longer matches the RAPIDS release Colab preinstalls. The page keeps our part: install a branch or pull request by number with `--no-deps` (`git fetch origin pull/<n>/head`), confirm Python imports the clone, and run the `TEST_CUDF=1 TEST_POLARS_GPU=1` tests detached with a log to poll.

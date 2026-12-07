@@ -6,15 +6,13 @@ This extended guide provides detailed instructions for installing PyGraphistry, 
 GPU Mode System Requirements (Optional)
 ---------------------------------------
 
-* **Nvidia RAPIDS**: PyGraphistry primarily aligns with Nvidia RAPIDS, so check their requirements for your system:
+* **NVIDIA RAPIDS**: Supported NVIDIA GPU architectures, CUDA toolkits, and driver floors depend on your RAPIDS release — check the `RAPIDS System Requirements <https://docs.rapids.ai/install/#system-req>`_. In practice, PyGraphistry runs well on consumer GPUs (e.g., **RTX 3080**) and accessible cloud GPUs (e.g., **NVIDIA T4**), as well as datacenter GPUs.
 
-  * **Volta generation GPUs or newer** are the current Nvidia RAPIDS minimum requirement.
+  * **cuDF**: Required for ``engine='cudf'``.
+  * **cudf-polars**: Required for ``engine='polars-gpu'`` (ships in calendar lockstep with RAPIDS, e.g., ``cudf-polars-cu12`` / ``cudf-polars-cu13``; see the `Polars GPU Support Guide <https://docs.pola.rs/user-guide/gpu-support/>`_).
+  * **cuML**, **cuGraph**: Recommended for GPU ML and graph algorithms.
 
-  * **cuDF**: Required.
-
-  * **cuML**, **cuGraph**: Recommended.
-
-* **PyTorch**: PyGraphistry[AI] further aligns with PyTorch for some of its more advanced methods.
+* **PyTorch**: ``PyGraphistry[AI]`` further aligns with PyTorch for some of its more advanced methods.
 
 Core Dependencies (Installed by Default)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -26,17 +24,57 @@ Optional Dependencies
 
 PyGraphistry supports a variety of optional dependencies to extend its functionality.
 
+.. _cpu-acceleration:
+
+CPU Acceleration (Polars & Graph Libraries)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No GPU is required for fast GFQL queries or CPU graph analytics:
+
+- **Polars (``engine='polars'``)**: Install ``pip install polars`` for columnar Rust-backed GFQL execution on CPU. **Polars 1.32+ and 2.x** are supported; **latest stable Polars (2.x)** is recommended for CPU-only environments (when using ``engine='polars-gpu'``, Polars is bounded by the installed ``cudf-polars`` release).
+- **CPU Graph Libraries**: For fast, broad CPU graph algorithm coverage, **igraph** is the strongest general-purpose default, paired with **NetworKit** when multi-core speed on large graphs matters; **SciPy** provides a clean, low-friction baseline, and **NetworkX** is supported for ecosystem interoperability (see :ref:`gfql-engines` for engine selection).
+
+.. _rapids-version-support:
+
 GPU Acceleration with RAPIDS
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To enable GPU acceleration for DataFrames and graph analytics, install **cuDF**, **cuML**, and **cuGraph** from the NVIDIA RAPIDS suite.
+To enable GPU acceleration for DataFrames and graph analytics, install **cuDF**, **cuML**, and **cuGraph** from the NVIDIA RAPIDS suite (and ``cudf-polars`` for ``engine='polars-gpu'``).
 
-Follow the instructions at the `NVIDIA RAPIDS Installation Guide <https://rapids.ai/start.html>`_.
+Follow the instructions at the `NVIDIA RAPIDS Installation Guide <https://rapids.ai/start.html>`_ and check `RAPIDS System Requirements <https://docs.rapids.ai/install/#system-req>`_ for your GPU and CUDA toolkit. For ``polars-gpu`` version pairing between ``polars`` and ``cudf-polars``, see the `Polars GPU Support Guide <https://docs.pola.rs/user-guide/gpu-support/>`_.
 
-GFQL on cuDF is tested on RAPIDS 25.02 and 26.02. **RAPIDS 25.04 or newer is recommended.** RAPIDS 25.02 is supported with these known issues:
+GFQL GPU Engine Floors
+^^^^^^^^^^^^^^^^^^^^^^
 
-- cuDF 25.02 can abort the whole Python process when a Cypher query builds a map or list value holding ``null`` or ``NaN`` (for example ``RETURN {k: null}``) after earlier cuDF work in the same process. The error is a C++ ``Invalid type_id`` that Python cannot catch. `rapidsai/cudf#18117 <https://github.com/rapidsai/cudf/pull/18117>`_ made it a catchable exception in cuDF 25.04. On 25.02, avoid such values in queries run on cuDF, or run those queries with ``engine='pandas'``.
-- The GFQL ``polars-gpu`` engine is not available on RAPIDS 25.02, which pins a Polars version older than GFQL's minimum (`#2167 <https://github.com/graphistry/pygraphistry/issues/2167>`_). The ``cudf`` engine is unaffected.
+**Latest stable RAPIDS (26.02+) is recommended.** Minimum supported floors and verified upper range:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 24 36
+
+   * - GFQL Engine
+     - Minimum Floor
+     - Recommended
+     - Notes
+   * - ``cudf``
+     - RAPIDS 25.02+
+     - RAPIDS 26.02+ (tested through 26.10)
+     - Legacy 25.02 limits below; compatibility selectors live in ``graphistry.compute.gfql.cudf_compat``.
+   * - ``polars-gpu``
+     - RAPIDS 25.10+ (Polars 1.32+)
+     - RAPIDS 26.02+ (tested through 26.10)
+     - Operator coverage grows with ``cudf-polars``; unsupported ops raise ``GFQLUnsupportedError`` under strict mode.
+
+Platform Notes
+^^^^^^^^^^^^^^
+
+Each version-specific caveat links its tracking issue/PR so docs, compatibility gates, and tests can be retired together when a floor advances:
+
+- **RAPIDS 25.02 — cuDF map/list null abort** (`rapidsai/cudf#18117 <https://github.com/rapidsai/cudf/pull/18117>`_): cuDF 25.02 can abort the Python process (uncatchable C++ ``Invalid type_id``) when a Cypher query builds a map or list holding ``null`` or ``NaN`` (e.g. ``RETURN {k: null}``) after earlier cuDF work. Fixed to a catchable error in cuDF 25.04; on 25.02, use ``engine='pandas'`` for such queries.
+- **RAPIDS 25.02 — ``polars-gpu`` unavailable** (`#2167 <https://github.com/graphistry/pygraphistry/issues/2167>`_): RAPIDS 25.02 pins Polars 1.21, below GFQL's ``polars-gpu`` floor. The ``cudf`` engine is unaffected.
+- **All RAPIDS — multi-frame ``polars-gpu`` collection** (`#2523 <https://github.com/graphistry/pygraphistry/issues/2523>`_, `NVIDIA/cudf#22840 <https://github.com/NVIDIA/cudf/issues/22840>`_): upstream ``cudf-polars`` does not yet support ``polars.collect_all(..., engine='gpu')``, so ``graphistry.compute.gfql.lazy.collect_all`` collects multi-frame GPU plans per frame.
+- **RAPIDS < 26.10 — ``polars-gpu`` ``coalesce``** (`#2549 <https://github.com/graphistry/pygraphistry/issues/2549>`_): ``cudf-polars`` below 26.10 declines ``coalesce`` on GPU (raising ``GFQLUnsupportedError`` under strict ``engine='polars-gpu'``); 26.10+ executes it natively on GPU.
+- **RAPIDS 26.10 — cuDF Arrow ``string_view``** (`#2547 <https://github.com/graphistry/pygraphistry/issues/2547>`_): cuDF 26.10 rejects Arrow ``string_view`` conversion (``array_filter`` has no kernel); ``object``, ``StringDtype``, and Arrow ``string`` / ``large_string`` index natively.
 
 Additional Optional Dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
