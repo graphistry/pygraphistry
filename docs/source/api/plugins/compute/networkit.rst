@@ -109,6 +109,9 @@ BFS ignores edge weights and requires a source.
    * - ``group_harmonic_closeness``
      - ``k=1``
      - Return node membership for NetworKit's group-harmonic-closeness selection.
+   * - ``group_closeness``
+     - ``k=1``, ``H=0``
+     - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
      - Return node membership for the exact top-k closeness set on an unweighted graph.
@@ -239,6 +242,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    harmonic_group = g.compute_networkit(
        "group_harmonic_closeness", params={"k": 3}
+   )
+   group_close = g.compute_networkit(
+       "group_closeness", params={"k": 3, "H": 0}
    )
    top_close = g.compute_networkit(
        "top_closeness", params={"k": 3, "first_heu": True, "sec_heu": True}
