@@ -8,10 +8,14 @@ from importlib import metadata
 import pandas as pd
 import pytest
 
-try:
-    metadata.version("scipy")
-except metadata.PackageNotFoundError:
-    pytest.skip("SciPy plugin tests require SciPy", allow_module_level=True)
+@pytest.fixture(autouse=True)
+def _skip_tests_when_scipy_distribution_is_absent(request):
+    if request.node.name.partition("[")[0] == "test_compute_scipy_reports_missing_optional_dependency":
+        return
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("SciPy plugin tests require SciPy")
 
 
 def _graph():
