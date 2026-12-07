@@ -40,6 +40,7 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "approx_closeness": NetworkitAlgorithm("node", "float64", None),
     "approx_electrical_closeness": NetworkitAlgorithm("node", "float64", None),
     "approx_betweenness": NetworkitAlgorithm("node", "float64", None),
+    "kadabra_betweenness": NetworkitAlgorithm("node", "float64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
     "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_lower_bound": NetworkitAlgorithm("node", "int64", None),

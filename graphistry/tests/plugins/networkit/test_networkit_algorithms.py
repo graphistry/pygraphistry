@@ -153,6 +153,7 @@ def _fake_networkit():
             ApproxCloseness=Scores,
             ApproxElectricalCloseness=ApproxElectricalCloseness,
             ApproxBetweenness=Scores,
+            KadabraBetweenness=Scores,
             KPathCentrality=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
@@ -911,6 +912,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("approx_closeness", "float64"),
         ("approx_electrical_closeness", "float64"),
         ("approx_betweenness", "float64"),
+        ("kadabra_betweenness", "float64"),
         ("reverse_bfs", "float64"),
         ("reachable_nodes", "int64"),
         ("reachable_nodes_lower_bound", "int64"),
@@ -1000,6 +1002,13 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert approx_betweenness._nodes is not None
     assert "approx_betweenness" in approx_betweenness._nodes.columns
+    kadabra = graph.gfql(
+        "CALL graphistry.networkit.kadabra_betweenness({params: "
+        "{err: 0.05, delta: 0.1, deterministic: true}}) "
+        "YIELD nodeId, kadabra_betweenness RETURN nodeId, kadabra_betweenness"
+    )
+    assert kadabra._nodes is not None
+    assert "kadabra_betweenness" in kadabra._nodes.columns
     reverse_distances = graph.gfql(
         "CALL graphistry.networkit.reverse_bfs({params: {source: 'a'}}) "
         "YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs"
@@ -1282,7 +1291,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1298,7 +1307,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "reverse_bfs", "k_path_centrality"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "reverse_bfs", "k_path_centrality"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1440,6 +1449,35 @@ def test_networkit_approx_electrical_closeness_rejects_invalid_options(options):
         graph.compute_networkit(
             "approx_electrical_closeness", directed=False, params=options
         )
+
+
+def test_networkit_kadabra_betweenness_matches_upstream_with_fixed_seed():
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    options = {"err": 0.05, "delta": 0.1, "deterministic": True}
+    nk.engineering.setSeed(73, True)
+    native, _data = plugin._networkit_graph(
+        graph, directed=True, weights=None, simple=True
+    )
+    expected = np.asarray(
+        nk.centrality.KadabraBetweenness(native, **options).run().scores(),
+        dtype=np.float64,
+    )
+    nk.engineering.setSeed(73, True)
+    actual = graph.compute_networkit("kadabra_betweenness", params=options)._nodes.sort_values(
+        "id"
+    )["kadabra_betweenness"].to_numpy()
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize("options", [{"err": 0}, {"delta": True}, {"k": 3}])
+def test_networkit_kadabra_betweenness_rejects_invalid_options(options):
+    _require_networkit()
+    with pytest.raises(ValueError, match="kadabra_betweenness"):
+        _graph().compute_networkit("kadabra_betweenness", params=options)
 
 
 def test_networkit_approx_betweenness_matches_upstream_with_fixed_seed():

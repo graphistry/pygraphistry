@@ -207,6 +207,7 @@ def compute_networkit(
             "approx_closeness": {"nSamples", "epsilon", "normalized"},
             "approx_electrical_closeness": {"epsilon", "kappa"},
             "approx_betweenness": {"epsilon", "delta", "universalConstant"},
+            "kadabra_betweenness": {"err", "delta", "deterministic", "k", "unionSample", "startFactor"},
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -307,6 +308,27 @@ def compute_networkit(
             raise ValueError("NetworKit approx_betweenness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_betweenness is unweighted; pass weights=None.")
+    if alg == "kadabra_betweenness":
+        options = params or {}
+        err = options.get("err", 0.01)
+        delta = options.get("delta", 0.1)
+        deterministic = options.get("deterministic", False)
+        path_count = options.get("k", 0)
+        union_sample = options.get("unionSample", 0)
+        start_factor = options.get("startFactor", 100)
+        for name, value in (("err", err), ("delta", delta)):
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or not 0 < value < 1:
+                raise ValueError(f"NetworKit kadabra_betweenness {name} must be finite and in (0, 1).")
+        if not isinstance(deterministic, bool):
+            raise ValueError("NetworKit kadabra_betweenness deterministic must be a bool.")
+        if not isinstance(path_count, int) or isinstance(path_count, bool) or path_count != 0:
+            raise ValueError("NetworKit kadabra_betweenness currently supports k=0 to return node scores.")
+        if not isinstance(union_sample, int) or isinstance(union_sample, bool) or union_sample < 0:
+            raise ValueError("NetworKit kadabra_betweenness unionSample must be a non-negative integer.")
+        if not isinstance(start_factor, int) or isinstance(start_factor, bool) or start_factor <= 0:
+            raise ValueError("NetworKit kadabra_betweenness startFactor must be a positive integer.")
+        if weights is not None:
+            raise ValueError("NetworKit kadabra_betweenness is unweighted; pass weights=None.")
     if alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"} and weights is not None:
         raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
     if alg == "independent_set":
@@ -435,7 +457,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -448,7 +470,7 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "k_path_centrality"} else np.int64
+        dtype = np.float64 if alg in {"pagerank", "betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "k_path_centrality"} else np.int64
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -460,7 +482,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -628,6 +650,17 @@ def compute_networkit(
             epsilon=_option_float(options, "epsilon", 0.01),
             delta=_option_float(options, "delta", 0.1),
             universalConstant=_option_float(options, "universalConstant", 1.0),
+        ).run().scores()
+    elif alg == "kadabra_betweenness":
+        options = params or {}
+        values = nk.centrality.KadabraBetweenness(
+            graph,
+            err=_option_float(options, "err", 0.01),
+            delta=_option_float(options, "delta", 0.1),
+            deterministic=_option_bool(options, "deterministic", False),
+            k=_option_int(options, "k", 0),
+            unionSample=_option_int(options, "unionSample", 0),
+            startFactor=_option_int(options, "startFactor", 100),
         ).run().scores()
     else:
         clustering = nk.centrality.LocalClusteringCoefficient(graph).run().scores()

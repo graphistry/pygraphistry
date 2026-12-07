@@ -32,7 +32,8 @@ Algorithms and parameters
 closeness scores, harmonic closeness, and BFS. Louvain, connected components,
 core numbers, community algorithms, and triangle counts default to ``False`` because they require
 undirected input. Components, degree centrality, core numbers, and closeness
-algorithms, eigenvector centrality, and Katz centrality reject edge weights.
+algorithms, eigenvector centrality, Katz centrality, and approximate betweenness
+algorithms reject edge weights.
 BFS ignores edge weights and requires a source.
 
 .. list-table:: Algorithm options
@@ -90,6 +91,9 @@ BFS ignores edge weights and requires a source.
    * - ``approx_betweenness``
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
      - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
+   * - ``kadabra_betweenness``
+     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=True``
+     - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -196,6 +200,9 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    approx_between = g.compute_networkit(
        "approx_betweenness", directed=False, params={"epsilon": 0.2, "delta": 0.1}
+   )
+   kadabra = g.compute_networkit(
+       "kadabra_betweenness", params={"err": 0.05, "delta": 0.1, "deterministic": True}
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
    reach_counts = g.compute_networkit("reachable_nodes")
