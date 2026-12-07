@@ -80,6 +80,7 @@ def run_networkit_community(
             raise ValueError("NetworKit permanence_centrality partition must have one label per dense graph node.")
         partition = nk.structures.Partition(len(labels), [int(label) for label in labels])
         algorithm = nk.centrality.PermanenceCentrality(graph, partition)
+        algorithm.run()
         values = [algorithm.getPermanence(node) for node in range(graph.numberOfNodes())]
         return values
     elif alg == "stable_partition_nodes":
@@ -93,6 +94,7 @@ def run_networkit_community(
             int_labels.append(int(label))
         partition = nk.structures.Partition(len(int_labels), int_labels)
         evaluation = nk.community.StablePartitionNodes(graph, partition)
+        evaluation.run()
         values = [int(evaluation.isStable(node)) for node in range(graph.numberOfNodes())]
         return values
     elif alg == "approx_group_betweenness":
@@ -243,14 +245,9 @@ def run_networkit_community(
     elif alg == "group_closeness_local_search":
         options = params or {}
         initial_group = _option_group_node_ids(options, data, context=alg)
-        algorithm = nk.centrality.GroupClosenessLocalSearch(
-            graph,
-            initial_group,
-            _option_bool(options, "runGrowShrink", False),
-            _option_int(options, "maxIterations", 0),
-        )
-        algorithm.run()
-        group = algorithm.groupMaxCloseness()
+        group = nk.centrality.GroupClosenessLocalSearch(
+            graph, initial_group
+        ).run().groupMaxCloseness()
         selected = set(int(node) for node in group)
         values = [int(node in selected) for node in range(graph.numberOfNodes())]
         return values

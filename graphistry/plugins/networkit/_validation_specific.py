@@ -329,10 +329,6 @@ def validate_networkit_algorithm_options(
         initial_group = options.get("group")
         if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
             raise ValueError("NetworKit group_closeness_local_search requires a non-empty params.group of public node IDs.")
-        if _option_int(options, "maxIterations", 0) <= 0:
-            raise ValueError("NetworKit group_closeness_local_search maxIterations must be positive.")
-        if not isinstance(options.get("runGrowShrink", False), bool):
-            raise ValueError("NetworKit group_closeness_local_search runGrowShrink must be a bool.")
         if directed:
             raise ValueError("NetworKit group_closeness_local_search requires directed=False.")
         if weights is not None:

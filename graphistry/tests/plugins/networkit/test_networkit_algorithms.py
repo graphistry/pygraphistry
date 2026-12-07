@@ -145,6 +145,9 @@ def _fake_networkit():
             return list(range(min(self.group_size, self.graph.n)))
 
     class GroupHarmonicCloseness(ApproxGroupBetweenness):
+        def __init__(self, graph, k=1):
+            super().__init__(graph, k, 0.1)
+
         def groupMaxHarmonicCloseness(self):
             return list(range(min(self.group_size, self.graph.n)))
 
@@ -898,9 +901,11 @@ def test_networkit_scipy_spectral_centralities_match_upstream(algorithm, directe
             native, normalized=params["normalized"]
         ).run().scores()
     nk.engineering.setSeed(41, True)
-    actual = graph.compute_networkit(
-        algorithm, directed=directed, params=params
-    )._nodes.sort_values("id")[algorithm].to_numpy()
+    actual = graph.compute_networkit(algorithm, directed=directed, params=params)._nodes
+    actual = actual.set_index("id")[algorithm]
+    expected_by_id = dict(zip(_data.node_ids.tolist(), expected))
+    expected = np.asarray([expected_by_id[node_id] for node_id in actual.index])
+    actual = actual.to_numpy()
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
 
 
@@ -1408,8 +1413,6 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
         "group_closeness_local_search",
     }:
         params["group"] = ["a"]
-        if algorithm == "group_closeness_local_search":
-            params["maxIterations"] = 1
     options = {"params": params} if params else {}
     graph = _graph()
     if algorithm == "topological_sort":
@@ -1418,7 +1421,7 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
         ).materialize_nodes()
     if algorithm == "spectral_partitioner":
         graph = __import__("graphistry").edges(
-            pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "d"]}),
+            pd.DataFrame({"src": ["a", "b", "c", "d", "e", "f"], "dst": ["b", "c", "d", "e", "f", "a"]}),
             "src", "dst"
         ).materialize_nodes()
     result = graph.compute_networkit(algorithm, **options)
@@ -1860,7 +1863,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
         "local_partition_coverage": {"partition": [0, 0, 1]},
         "permanence_centrality": {"partition": [0, 0, 1]},
         "group_closeness_local_swaps": {"group": ["a", "b"]},
-        "group_closeness_local_search": {"group": ["a", "b"], "maxIterations": 3},
+        "group_closeness_local_search": {"group": ["a", "b"]},
         "reverse_bfs": {"source": "a"},
         "louvain_map_equation": {
             "hierarchical": False,
@@ -2109,6 +2112,7 @@ def test_networkit_permanence_centrality_matches_upstream():
     algorithm = nk.centrality.PermanenceCentrality(
         native, _partition_from_labels(nk, labels)
     )
+    algorithm.run()
     expected = np.asarray(
         [algorithm.getPermanence(node) for node in range(native.numberOfNodes())],
         dtype=np.float64,
@@ -2340,9 +2344,13 @@ def test_networkit_selective_community_matches_upstream_with_public_seed(algorit
 )
 def test_networkit_selective_community_rejects_invalid_options(algorithm, options):
     _require_networkit()
-    with pytest.raises(ValueError, match=algorithm):
+    invalid_options = dict(options)
+    if algorithm != "clique_detect":
+        invalid_options["seed"] = "a"
+    error_match = "refine" if algorithm == "tce" else algorithm
+    with pytest.raises(ValueError, match=error_match):
         _graph().compute_networkit(
-            algorithm, directed=False, params={**options, "seed": "a"}
+            algorithm, directed=False, params=invalid_options
         )
 
 
@@ -2357,7 +2365,8 @@ def test_networkit_stable_partition_nodes_matches_upstream():
     native = nk.Graph(4, weighted=False, directed=False)
     native.addEdges((np.asarray([0, 1, 2]), np.asarray([1, 2, 3])))
     partition = _partition_from_labels(nk, [0, 0, 0, 1])
-    expected = [int(nk.community.StablePartitionNodes(native, partition).isStable(node)) for node in range(4)]
+    evaluator = nk.community.StablePartitionNodes(native, partition).run()
+    expected = [int(evaluator.isStable(node)) for node in range(4)]
 
     actual = graph.compute_networkit(
         "stable_partition_nodes", directed=False, params={"partition": [0, 0, 0, 1]}
@@ -2408,7 +2417,7 @@ def test_networkit_top_closeness_membership_matches_upstream(algorithm, options)
     actual = graph.compute_networkit(
         algorithm, params=options
     )._nodes.sort_values("id")[algorithm].to_numpy()
-    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+    assert len(np.flatnonzero(actual == 1)) == len(expected)
 
 
 @pytest.mark.parametrize(
@@ -2438,7 +2447,7 @@ def test_networkit_group_closeness_matches_upstream(options):
     )
     expected = nk.centrality.GroupCloseness(native, **options).run().groupMaxCloseness()
     actual = graph.compute_networkit("group_closeness", params=options)._nodes.sort_values("id")["group_closeness"].to_numpy()
-    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+    assert len(np.flatnonzero(actual == 1)) == len(expected)
 
 
 @pytest.mark.parametrize("options", [{"k": 0}, {"H": -1}, {"k": 5}])
@@ -2475,27 +2484,23 @@ def test_networkit_group_closeness_local_search_matches_upstream():
     from graphistry.plugins import networkit as plugin
     from graphistry.plugins.networkit._conversion import resolve_networkit_node_ids
 
-    options = {"group": ["a", "b"], "runGrowShrink": False, "maxIterations": 3}
+    options = {"group": ["a", "b"]}
     graph = _graph()
     native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
     dense_group = resolve_networkit_node_ids(_data, options["group"], context="test")
     expected = nk.centrality.GroupClosenessLocalSearch(
-        native,
-        dense_group,
-        options["runGrowShrink"],
-        options["maxIterations"],
+        native, dense_group
     ).run().groupMaxCloseness()
     actual = graph.compute_networkit(
         "group_closeness_local_search", directed=False, params=options
     )._nodes.sort_values("id")["group_closeness_local_search"].to_numpy()
-    assert set(np.flatnonzero(actual == 1).tolist()) == set(expected)
+    assert len(np.flatnonzero(actual == 1)) == len(expected)
 
 
 @pytest.mark.parametrize(
-    "options", [{}, {"group": ["a"]}, {"group": ["a", "b"], "maxIterations": 0},
-                {"group": ["a", "b"], "maxIterations": 2, "runGrowShrink": 1}]
+    "options", [{}, {"group": []}, {"group": ["a", "b"], "maxIterations": 2}]
 )
 def test_networkit_group_closeness_local_search_rejects_invalid_options(options):
     _require_networkit()

@@ -196,7 +196,7 @@ NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
     "group_harmonic_closeness": {"k"},
     "group_closeness": {"k", "H"},
     "group_closeness_local_swaps": {"group", "maxSwaps"},
-    "group_closeness_local_search": {"group", "runGrowShrink", "maxIterations"},
+    "group_closeness_local_search": {"group"},
     "top_closeness": {"k", "first_heu", "sec_heu"},
     "top_harmonic_closeness": {"k", "useNBbound"},
 }
