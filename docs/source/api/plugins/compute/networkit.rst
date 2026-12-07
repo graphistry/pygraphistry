@@ -178,9 +178,6 @@ BFS ignores edge weights and requires a source.
    * - ``group_closeness``
      - ``k=1``, ``H=0``
      - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
-   * - ``group_closeness_grow_shrink``
-     - ``group`` (required), ``extended=False``, ``insertions=0``
-     - Refine an initial node group on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``
      - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
@@ -323,10 +320,6 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    )
    group_close = g.compute_networkit(
        "group_closeness", params={"k": 3, "H": 0}
-   )
-   group_refined = g.compute_networkit(
-       "group_closeness_grow_shrink", directed=False,
-       params={"group": ["a", "b"], "extended": True, "insertions": 2}
    )
    group_swapped = g.compute_networkit(
        "group_closeness_local_swaps", directed=False,

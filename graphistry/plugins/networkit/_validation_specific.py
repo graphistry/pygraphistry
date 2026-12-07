@@ -310,20 +310,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit group_closeness H must be a non-negative integer.")
         if weights is not None:
             raise ValueError("NetworKit group_closeness is unweighted; pass weights=None.")
-    if alg == "group_closeness_grow_shrink":
-        options = params or {}
-        initial_group = options.get("group")
-        if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_grow_shrink requires a non-empty params.group of public node IDs.")
-        if not isinstance(options.get("extended", False), bool):
-            raise ValueError("NetworKit group_closeness_grow_shrink extended must be a bool.")
-        insertions = _option_int(options, "insertions", 0)
-        if insertions < 0:
-            raise ValueError("NetworKit group_closeness_grow_shrink insertions must be non-negative.")
-        if directed:
-            raise ValueError("NetworKit group_closeness_grow_shrink requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit group_closeness_grow_shrink is unweighted; pass weights=None.")
     if alg == "group_closeness_local_swaps":
         options = params or {}
         initial_group = options.get("group")
