@@ -885,6 +885,61 @@ def test_networkit_scipy_spectral_centralities_match_upstream(algorithm, directe
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
 
 
+def test_networkit_spanning_edge_centrality_attaches_scores_to_input_edges():
+    _require_networkit()
+    import graphistry
+
+    edges = pd.DataFrame(
+        {"src": ["a", "b", "b", "c"], "dst": ["b", "c", "c", "c"]}
+    )
+    result = graphistry.edges(edges, "src", "dst").materialize_nodes().compute_networkit(
+        "spanning_edge_centrality", directed=False
+    )
+    actual = result._edges["spanning_edge_centrality"].to_numpy(dtype=np.float64)
+    assert actual.shape == (4,)
+    assert np.isfinite(actual).all()
+    np.testing.assert_allclose(actual[:3], 1.0, rtol=0, atol=1e-12)
+    assert actual[0] == actual[1] == actual[2]
+    assert actual[3] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("directed", "weights", "params"),
+    [
+        (True, None, {}),
+        (False, [1.0], {}),
+        (False, None, {"tol": 0.0}),
+        (False, None, {"tol": float("nan")}),
+    ],
+)
+def test_networkit_spanning_edge_centrality_rejects_invalid_inputs(
+    directed, weights, params
+):
+    _require_networkit()
+    with pytest.raises(ValueError, match="spanning_edge_centrality"):
+        _graph().compute_networkit(
+            "spanning_edge_centrality",
+            directed=directed,
+            weights=weights,
+            params=params,
+        )
+
+
+def test_networkit_spanning_edge_centrality_preserves_polars_edge_output():
+    pl = pytest.importorskip("polars")
+    _require_networkit()
+    import graphistry
+
+    edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
+    result = graph.compute_networkit("spanning_edge_centrality", directed=False)
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._edges["spanning_edge_centrality"].dtype == pl.Float64
+    np.testing.assert_allclose(
+        result._edges["spanning_edge_centrality"].to_numpy(), 1.0, rtol=0, atol=1e-12
+    )
+
+
 @pytest.mark.parametrize(
     ("algorithm", "directed", "params"),
     [
@@ -1719,6 +1774,14 @@ def test_networkit_gfql_schema_declares_output_column_and_integer_types():
     degree = schema_effect_for_call("compute_networkit", {"alg": "degree_centrality"})
     assert degree is not None
     assert degree.adds_node_properties == {"degree_centrality": ScalarType("float64")}
+
+    spanning_edges = schema_effect_for_call(
+        "compute_networkit", {"alg": "spanning_edge_centrality"}
+    )
+    assert spanning_edges is not None
+    assert spanning_edges.adds_edge_properties == {
+        "spanning_edge_centrality": ScalarType("float64")
+    }
 
 
 def test_networkit_approx_closeness_matches_upstream_with_fixed_seed():

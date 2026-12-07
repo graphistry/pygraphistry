@@ -228,6 +228,14 @@ def compute_networkit(
         _option_bool(params or {}, "normalized", False)
         if directed:
             raise ValueError("NetworKit scipy_eigenvector_centrality requires directed=False.")
+    if alg == "spanning_edge_centrality":
+        if directed:
+            raise ValueError("NetworKit spanning_edge_centrality requires directed=False.")
+        if weights is not None:
+            raise ValueError("NetworKit spanning_edge_centrality is unweighted; pass weights=None.")
+        tolerance = _option_float(params or {}, "tol", 0.1)
+        if not np.isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("NetworKit spanning_edge_centrality tol must be positive and finite.")
     if alg == "approx_betweenness":
         options = params or {}
         epsilon = options.get("epsilon", 0.01)
@@ -513,7 +521,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -523,6 +531,18 @@ def compute_networkit(
         context="PageRank" if alg == "pagerank" else f"NetworKit {alg}",
     )
     if prepared.row_vids.size == 0:
+        if alg == "spanning_edge_centrality":
+            edges = prepared.graph._edges
+            if edges is None:
+                raise ValueError("NetworKit algorithms require a bound edge table.")
+            result = prepared.graph.edges(
+                assign_columns(edges, {output: np.empty(0, dtype=np.float64)}),
+                prepared.graph._source,
+                prepared.graph._destination,
+                edge=prepared.graph._edge,
+            )
+            from graphistry.compute.engine_coercion import restore_engine
+            return restore_engine(result, original_nodes, original_edges)
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
@@ -538,7 +558,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "scipy_pagerank", "scipy_eigenvector_centrality", "spanning_edge_centrality", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_grow_shrink", "group_closeness_local_swaps", "group_closeness_local_search", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -697,6 +717,33 @@ def compute_networkit(
         values = nk.centrality.SciPyEVZ(
             graph, normalized=_option_bool(options, "normalized", False)
         ).run().scores()
+    elif alg == "spanning_edge_centrality":
+        graph.indexEdges()
+        algorithm = nk.centrality.SpanningEdgeCentrality(
+            graph, tol=_option_float(params or {}, "tol", 0.1)
+        )
+        algorithm.runApproximation()
+        edge_scores = algorithm.scores()
+        edge_values = []
+        for source, target in data.pairs:
+            source_id, target_id = int(source), int(target)
+            if source_id == target_id:
+                edge_values.append(0.0)
+            else:
+                edge_values.append(float(edge_scores[graph.edgeId(source_id, target_id)]))
+        edges = data.graph._edges
+        if edges is None:
+            raise ValueError("NetworKit algorithms require a bound edge table.")
+        if len(edge_values) != len(edges):
+            raise ValueError("NetworKit spanning_edge_centrality returned mismatched edge scores.")
+        result = data.graph.edges(
+            assign_columns(edges, {output: edge_values}),
+            data.graph._source,
+            data.graph._destination,
+            edge=data.graph._edge,
+        )
+        from graphistry.compute.engine_coercion import restore_engine
+        return restore_engine(result, original_nodes, original_edges)
     elif alg == "katz_centrality":
         katz_options = params or {}
         values = nk.centrality.KatzCentrality(

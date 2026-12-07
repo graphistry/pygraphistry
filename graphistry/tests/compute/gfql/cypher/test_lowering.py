@@ -9710,6 +9710,16 @@ def test_compile_cypher_call_accepts_networkit_cut_clustering():
     assert compiled.procedure_call.call_params["params"] == {"alpha": 0.5}
 
 
+def test_compile_cypher_call_accepts_networkit_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spanning_edge_centrality({directed: false, params: {tol: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "spanning_edge_centrality"
+
+
 @pytest.mark.parametrize(
     ("procedure", "algorithm"),
     [

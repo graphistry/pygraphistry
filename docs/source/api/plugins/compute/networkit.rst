@@ -91,6 +91,9 @@ BFS ignores edge weights and requires a source.
    * - ``scipy_eigenvector_centrality``
      - ``directed=False``, ``normalized=False``
      - Return eigenvector scores from NetworKit's SciPy-backed spectral implementation.
+   * - ``spanning_edge_centrality``
+     - ``directed=False``, ``params={"tol": value}``
+     - Return approximate spanning-tree centrality scores on edges; duplicate input edges share a score and self-loops receive zero.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
