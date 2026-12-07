@@ -1075,12 +1075,27 @@ def series_dtypes_equal(left: "SeriesT", right: "SeriesT") -> bool:
 
     def zero_row_sample(series: "SeriesT") -> "SeriesT":
         try:
-            return series[:0]
+            sample = series[:0]
         except Exception:
-            return series
+            sample = series
+        try:
+            if pa.types.is_null(series_to_arrow(sample).type) and len(series) > 0:
+                return series[:1]
+        except Exception:
+            pass
+        return sample
+
+    def canonical_arrow_type(series: "SeriesT") -> "pa.DataType":
+        arrow_type = series_to_arrow(zero_row_sample(series)).type
+        type_name = str(arrow_type)
+        if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type) or type_name == "string_view":
+            return pa.string()
+        if pa.types.is_binary(arrow_type) or pa.types.is_large_binary(arrow_type) or type_name == "binary_view":
+            return pa.binary()
+        return arrow_type
 
     try:
-        return series_to_arrow(zero_row_sample(left)).type == series_to_arrow(zero_row_sample(right)).type
+        return canonical_arrow_type(left) == canonical_arrow_type(right)
     except Exception:
         return left_dtype == right_dtype
 

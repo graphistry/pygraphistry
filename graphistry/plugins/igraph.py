@@ -174,10 +174,7 @@ def from_igraph(self: Plottable,
             elif (
                 ('name' in nodes_df) and
                 (g._nodes is not None and g._node is not None) and
-                (
-                    series_dtypes_equal(g._nodes[g._node], nodes_df['name']) or
-                    ensure_pandas(g._nodes[[g._node]])[g._node].tolist() == nodes_df['name'].tolist()
-                )
+                series_dtypes_equal(g._nodes[g._node], nodes_df['name'])
             ):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
                 node_dtype = _pandas_dtype(g._nodes, g._node)
