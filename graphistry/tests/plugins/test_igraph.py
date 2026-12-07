@@ -1,9 +1,10 @@
 import pyarrow as pa
 
-import graphistry, logging, pandas as pd, pytest, warnings
+import graphistry, logging, os, pandas as pd, pytest, warnings
+from unittest.mock import patch
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
-from graphistry.plugins.igraph import SRC_IGRAPH, DST_IGRAPH, compute_algs, compute_igraph, layout_algs, layout_igraph
+from graphistry.plugins.igraph import SRC_IGRAPH, DST_IGRAPH, _dense_endpoint_ids, compute_algs, compute_igraph, layout_algs, layout_igraph
 
 try:
     import igraph
@@ -16,6 +17,106 @@ logger.setLevel(logging.DEBUG)
 
 
 ####################
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize(
+    ("algorithm", "directed", "expected_dtype"),
+    [
+        ("pagerank", True, "float64"),
+        ("betweenness", True, "float64"),
+        ("community_multilevel", False, "int64"),
+    ],
+)
+def test_igraph_cpu_score_outputs_match_documented_dtypes(algorithm, directed, expected_dtype):
+    graph = graphistry.edges(
+        pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}),
+        "src",
+        "dst",
+    ).materialize_nodes()
+
+    result = graph.compute_igraph(algorithm, directed=directed)
+    assert result._nodes is not None
+    assert str(result._nodes[algorithm].dtype) == expected_dtype
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_from_igraph_restores_polars_frame_family():
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(
+        pl.DataFrame({"id": ["a", "b", "c"]}), "id"
+    ).edges(pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst")
+
+    roundtrip = graph.from_igraph(graph.to_igraph())
+
+    assert isinstance(roundtrip._nodes, pl.DataFrame)
+    assert isinstance(roundtrip._edges, pl.DataFrame)
+    assert roundtrip._nodes.height == 3
+    assert roundtrip._edges.height == 2
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("use_vids", [False, True], ids=["dense-remap", "vertex-ids"])
+def test_dense_igraph_algorithm_graph_preserves_named_vertices_and_attribute_identity(use_vids):
+    from graphistry.plugins.igraph import _igraph_graph_for_algorithm
+
+    if use_vids:
+        nodes_df = pd.DataFrame(
+            {
+                "id": [1, 0],
+                "name": ["user-one", "user-zero"],
+                "layer": ["layer-one", "layer-zero"],
+                "kind": ["kind-one", "kind-zero"],
+            }
+        )
+        edges_df = pd.DataFrame({"src": [0], "dst": [1]})
+    else:
+        nodes_df = pd.DataFrame(
+            {
+                "id": ["b", "a"],
+                "layer": ["layer-b", "layer-a"],
+                "kind": ["kind-b", "kind-a"],
+            }
+        )
+        edges_df = pd.DataFrame({"src": ["a"], "dst": ["b"]})
+
+    graph = graphistry.nodes(nodes_df, "id").edges(edges_df, "src", "dst")
+    reference = graph.to_igraph(directed=True, use_vids=use_vids)
+    ig, _, _, _, _ = _igraph_graph_for_algorithm(
+        graph,
+        directed=True,
+        use_vids=use_vids,
+        params={"layers": "layer", "types": "kind"},
+    )
+
+    assert ig is not None
+    assert ("name" in ig.vs.attributes()) == ("name" in reference.vs.attributes())
+    if "name" in reference.vs.attributes():
+        assert ig.vs["name"] == reference.vs["name"]
+    assert ig.vs["layer"] == reference.vs["layer"]
+    assert ig.vs["kind"] == reference.vs["kind"]
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_layout_igraph_use_vids_layers_match_develop_dataframe_adapter():
+    nodes_df = pd.DataFrame(
+        {
+            "id": [1, 0],
+            "layer": [1, 0],
+            "kind": ["kind-one", "kind-zero"],
+        }
+    )
+    edges_df = pd.DataFrame({"src": [0], "dst": [1]})
+    graph = graphistry.nodes(nodes_df, "id").edges(edges_df, "src", "dst")
+
+    develop_igraph = graph.to_igraph(use_vids=True)
+    expected_coordinates = develop_igraph.layout("sugiyama", layers="layer").coords
+    expected_y_by_id = {0: expected_coordinates[0][1], 1: expected_coordinates[1][1]}
+    actual = graph.layout_igraph("sugiyama", use_vids=True, params={"layers": "layer"})
+
+    assert actual._nodes is not None
+    actual_y_by_id = actual._nodes.set_index("id")["y"].to_dict()
+    assert actual_y_by_id == pytest.approx(expected_y_by_id)
 
 
 edges = [(0, 1), (0, 2), (0, 3), (1, 2), (2, 4)]
@@ -65,6 +166,37 @@ edges4_df = pd.DataFrame({
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 class Test_from_igraph(NoAuthTestCase):
+
+    def test_dense_endpoint_ids_falls_back_for_exotic_objects(self):
+        class NodeId:
+            def __init__(self, value):
+                self.value = value
+
+            def __hash__(self):
+                return hash(self.value)
+
+            def __eq__(self, other):
+                return isinstance(other, NodeId) and self.value == other.value
+
+        nodes = pd.Series([NodeId("a"), NodeId("b")])
+        endpoints = pd.Series([NodeId("b"), NodeId("a")])
+        assert _dense_endpoint_ids(nodes, endpoints).tolist() == [1, 0]
+
+    def test_dense_endpoint_ids_does_not_hide_unexpected_arrow_errors(self):
+        import pyarrow.compute as pc
+
+        with patch.object(pc, "index_in", side_effect=RuntimeError("unexpected Arrow failure")):
+            with pytest.raises(RuntimeError, match="unexpected Arrow failure"):
+                _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
+
+    def test_dense_endpoint_ids_propagates_operational_arrow_errors(self):
+        import pyarrow.compute as pc
+
+        for error_type in (pa.ArrowMemoryError, pa.ArrowCancelled, pa.ArrowCapacityError):
+            with self.subTest(error_type=error_type.__name__):
+                with patch.object(pc, "index_in", side_effect=error_type("sentinel")):
+                    with pytest.raises(error_type, match="sentinel"):
+                        _dense_endpoint_ids(pd.Series(["a", "b"]), pd.Series(["b"]))
 
     def test_minimal_edges(self):
         ig = igraph.Graph(edges)
@@ -1129,3 +1261,110 @@ class Test_igraph_layouts(NoAuthTestCase):
             logger.debug('2._edges: %s', g2._edges)
             assert len(g2._nodes) == len(g._nodes)
             assert g2._edges.equals(g._edges)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_layout_igraph_retries_undirected_when_auto_directed_build_declines(monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    import graphistry.plugins.igraph as igraph_plugin
+
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b"]}), "id").edges(
+        pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d"
+    )
+    calls = []
+
+    class FakeIgraph:
+        def layout(self, layout, **params):
+            return SimpleNamespace(coords=[[10, 11], [20, 21]])
+
+    def graph_for_layout(g, directed, use_vids, params, **kwargs):
+        calls.append(directed)
+        if directed:
+            raise NotImplementedError("layout requires undirected input")
+        return FakeIgraph(), g, np.asarray([1, 0]), np.empty((0, 2), dtype=np.int64), None
+
+    monkeypatch.setattr(igraph_plugin, "_igraph_graph_for_algorithm", graph_for_layout)
+    out = igraph_plugin.layout_igraph(graph, "fake")
+    assert calls == [True, False]
+    assert out._nodes.set_index("id")["x"].to_dict() == {"a": 20, "b": 10}
+    assert out._nodes.set_index("id")["y"].to_dict() == {"a": 21, "b": 11}
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_igraph_compute_and_layout_accept_cudf_like_frames(monkeypatch):
+    """Exercise cuDF's pandas-like API without requiring a GPU runtime."""
+    import sys
+    import types
+
+    import pyarrow as pa
+    import graphistry.plugins.igraph as igraph_plugin
+
+    class FakeCudfSeries(pd.Series):
+        @property
+        def _constructor(self):
+            return FakeCudfSeries
+
+        def to_arrow(self):
+            return pa.array(pd.Series(self), from_pandas=True)
+
+    FakeCudfSeries.__module__ = "cudf.core.series"
+
+    class FakeCudfFrame(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return FakeCudfFrame
+
+        @property
+        def _constructor_sliced(self):
+            return FakeCudfSeries
+
+    FakeCudfFrame.__module__ = "cudf.core.dataframe"
+    fake_cudf = types.ModuleType("cudf")
+    fake_cudf.__dict__.update(
+        {"Series": FakeCudfSeries, "DataFrame": FakeCudfFrame}
+    )
+    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    monkeypatch.setattr(igraph_plugin, "restore_engine", lambda graph, *_: graph)
+
+    nodes = FakeCudfFrame({"id": ["a", "b", "c"]})
+    edges = FakeCudfFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    computed = igraph_plugin.compute_igraph(graph, "pagerank")
+    laid_out = igraph_plugin.layout_igraph(graph, "circle")
+    assert isinstance(computed._nodes, FakeCudfFrame)
+    assert isinstance(laid_out._nodes, FakeCudfFrame)
+    assert computed._nodes["pagerank"].notna().all()
+    assert laid_out._nodes[["x", "y"]].notna().all().all()
+
+
+@pytest.mark.parametrize("out_col", ["id", "dst"])
+def test_compute_igraph_node_algorithm_rejects_binding_output_collision(out_col):
+    pytest.importorskip("igraph")
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
+        pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst"
+    )
+
+    with pytest.raises(ValueError, match="igraph betweenness output column"):
+        graph.compute_igraph("betweenness", out_col=out_col)
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+def test_compute_igraph_and_layout_roundtrip_real_cudf_frames():
+    import cudf
+
+    graph = graphistry.nodes(
+        cudf.DataFrame({"id": ["a", "b", "c"]}), "id"
+    ).edges(
+        cudf.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}),
+        "s",
+        "d",
+    )
+    computed = graph.compute_igraph("pagerank")
+    laid_out = graph.layout_igraph("circle")
+
+    assert isinstance(computed._nodes, cudf.DataFrame)
+    assert isinstance(laid_out._nodes, cudf.DataFrame)
+    assert computed._nodes["pagerank"].notna().all()
+    assert laid_out._nodes[["x", "y"]].notna().all().all()

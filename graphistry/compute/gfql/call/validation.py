@@ -3,6 +3,7 @@
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.gfql.call.support import (
@@ -772,7 +773,9 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             'G': lambda x: x is None  # Allow None only
         },
         description='Run cuGraph algorithms (pagerank, louvain, etc)',
-        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
+        schema_effects=_schema_effects(
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+        ),
     ),
 
     'compute_igraph': _safelist_entry(
@@ -786,7 +789,9 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             'params': is_dict
         },
         description='Run igraph algorithms',
-        schema_effects=_schema_effects(adds_node_cols=lambda p: [p.get('out_col', p['alg'])]),
+        schema_effects=_schema_effects(
+            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+        ),
     ),
 
     # Layout operations
