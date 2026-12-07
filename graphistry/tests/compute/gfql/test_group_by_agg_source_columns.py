@@ -65,6 +65,13 @@ def _max_per_kind(g, query, engine):
     return sorted((r["kind"], r["m"]) for r in pdf.to_dict("records"))
 
 
+def _cudf_polars_supports_coalesce() -> bool:
+    from importlib.metadata import version
+
+    major, minor = (int(part) for part in version("cudf-polars").split(".")[:2])
+    return (major, minor) >= (26, 10)
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("column", COLUMNS)
 def test_existing_column_validates_and_executes_as_that_column(column, engine):
@@ -558,7 +565,7 @@ def test_literal_looking_numeric_columns_execute_without_type_rejection(engine, 
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("source,expected,gpu_supported", [
     ("x.y + 1", [31, 41], True),
-    # cudf-polars 26 declines coalesce; validation must still accept the expression.
+    # cudf-polars 26.02 declines coalesce; 26.10+ executes it on GPU.
     ("coalesce(x.y, 0) + a", [33, 44], False),
     ("CASE WHEN a > 2 THEN x.y ELSE 0 END", [30, 40], True),
 ])
@@ -573,6 +580,12 @@ def test_qualified_aggregate_expression_uses_visible_full_column(
     query = _max_by_kind(source)
     assert _validates_clean(g, query)
     if engine == "polars-gpu" and not gpu_supported:
+        if _cudf_polars_supports_coalesce():
+            assert _max_per_kind(g, query, engine) == (
+                [] if empty else list(zip(["a", "b"], expected))
+            )
+            return
+
         from graphistry.compute.exceptions import GFQLUnsupportedError
 
         with pytest.raises(GFQLUnsupportedError) as exc:
