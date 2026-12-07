@@ -89,6 +89,16 @@ def _fake_networkit():
         def scores(self):
             return [1.0] * self.graph.n
 
+    class ParallelConnectedComponents:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def run(self):
+            return self
+
+        def getPartition(self):
+            return Partition(self.graph)
+
     return SimpleNamespace(
         Graph=FakeGraph,
         centrality=SimpleNamespace(
@@ -97,6 +107,7 @@ def _fake_networkit():
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
         ),
+        components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
     )
@@ -625,6 +636,34 @@ def test_networkit_directed_component_algorithms_match_networkx(algorithm, expec
     assert actual == expected
 
 
+def test_networkit_parallel_connected_components_match_networkx():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame({"src": ["a", "b", "d"], "dst": ["b", "c", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    graph = graph.nodes(pd.DataFrame({"id": ["a", "b", "c", "d", "isolated"]}), "id")
+    expected = tuple(sorted(tuple(sorted(group)) for group in nx.connected_components(nx.Graph(edges.itertuples(index=False, name=None)))))
+    expected = tuple(sorted((*expected, ("isolated",))))
+    actual_values = graph.compute_networkit("parallel_connected_components")._nodes.set_index("id")["parallel_connected_components"]
+    groups = {}
+    for node, label in actual_values.items():
+        groups.setdefault(int(label), []).append(node)
+    actual = tuple(sorted(tuple(sorted(group)) for group in groups.values()))
+    assert actual == expected
+
+
+def test_networkit_local_clustering_coefficient_matches_networkx():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graph = _graph()
+    actual = graph.compute_networkit("local_clustering_coefficient", directed=False)._nodes.set_index("id")["local_clustering_coefficient"]
+    expected = nx.clustering(nx.Graph([("a", "b"), ("b", "c"), ("c", "a"), ("a", "b")]))
+    assert actual.to_dict() == pytest.approx(expected)
+    with pytest.raises(ValueError, match="requires directed=False"):
+        graph.compute_networkit("local_clustering_coefficient", directed=True)
+
+
 def test_networkit_eigenvector_centrality_matches_networkx_after_normalization():
     _require_networkit()
     nx = pytest.importorskip("networkx")
@@ -684,6 +723,8 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("katz_centrality", "float64"),
         ("parallel_leiden", "int64"),
         ("label_propagation", "int64"),
+        ("parallel_connected_components", "int64"),
+        ("local_clustering_coefficient", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -712,6 +753,16 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     assert rows._nodes is not None and {"nodeId", "pagerank"}.issubset(rows._nodes.columns)
     written = graph.gfql("CALL graphistry.networkit.louvain.write({out_col: 'cluster'})")
     assert written._nodes is not None and "cluster" in written._nodes.columns
+    components = graph.gfql(
+        "CALL graphistry.networkit.parallel_connected_components.write()"
+    )
+    assert components._nodes is not None and "parallel_connected_components" in components._nodes.columns
+    clustering = graph.gfql(
+        "CALL graphistry.networkit.local_clustering_coefficient({directed: false}) "
+        "YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient"
+    )
+    assert clustering._nodes is not None
+    assert "local_clustering_coefficient" in clustering._nodes.columns
 
 
 def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):

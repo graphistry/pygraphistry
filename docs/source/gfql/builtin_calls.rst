@@ -689,9 +689,10 @@ The same options work through local Cypher. Bare procedures return node rows;
 compute_networkit
 ~~~~~~~~~~~~~~~~~
 
-Run CPU PageRank, betweenness, Louvain, Parallel Leiden, or label-propagation
-community detection, or per-node triangle counts with upstream NetworKit. Node results keep the input dataframe
-family, including Polars frames.
+Run CPU PageRank, betweenness, Louvain, Parallel Leiden, label-propagation, or
+parallel connected-components detection; compute per-node triangles or local
+clustering coefficients with upstream NetworKit. Node results keep the input
+dataframe family, including Polars frames.
 
 .. list-table:: NetworKit parameters
    :header-rows: 1
@@ -702,13 +703,13 @@ family, including Polars frames.
      - Description
    * - ``alg``
      - string
-     - ``pagerank``, ``betweenness``, ``louvain``, ``parallel_leiden``, ``label_propagation``, or ``triangles``.
+     - ``pagerank``, ``betweenness``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
    * - ``out_col``
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
      - boolean, ``True``
-     - Triangle counts require ``False``.
+     - Triangle counts, parallel connected components, and local clustering require ``False``.
    * - ``damping``
      - float, ``0.85``
      - PageRank damping factor from 0 through 1.
@@ -729,8 +730,9 @@ family, including Polars frames.
      - Optional non-negative edge weights for supported algorithms.
 
 Triangle counts use a simple undirected graph and ignore self-loops and
-parallel edges. Conversion aggregates parallel edge weights for other
-algorithms.
+parallel edges. Parallel connected components returns one label per component;
+local clustering returns the fraction of possible neighbor-neighbor edges.
+Conversion aggregates parallel edge weights for other algorithms.
 
 .. doc-test: skip
 
@@ -752,6 +754,10 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
    CALL graphistry.networkit.label_propagation({params: {maxIterations: 20}})
    YIELD nodeId, label_propagation RETURN nodeId, label_propagation
+   CALL graphistry.networkit.parallel_connected_components()
+   YIELD nodeId, parallel_connected_components RETURN nodeId, parallel_connected_components
+   CALL graphistry.networkit.local_clustering_coefficient({directed: false})
+   YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient
 
 get_degrees
 ~~~~~~~~~~~
