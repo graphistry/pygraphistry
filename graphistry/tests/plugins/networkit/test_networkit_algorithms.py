@@ -117,7 +117,7 @@ def _fake_networkit():
             ApproxBetweenness=Scores,
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
-        distance=SimpleNamespace(Dijkstra=Distances),
+        distance=SimpleNamespace(Dijkstra=Distances, ReverseBFS=Distances),
         graphtools=SimpleNamespace(topologicalSort=lambda graph: list(range(graph.n))),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
@@ -864,6 +864,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("local_square_clustering_coefficient", "float64"),
         ("approx_closeness", "float64"),
         ("approx_betweenness", "float64"),
+        ("reverse_bfs", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -938,6 +939,12 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     )
     assert approx_betweenness._nodes is not None
     assert "approx_betweenness" in approx_betweenness._nodes.columns
+    reverse_distances = graph.gfql(
+        "CALL graphistry.networkit.reverse_bfs({params: {source: 'a'}}) "
+        "YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs"
+    )
+    assert reverse_distances._nodes is not None
+    assert "reverse_bfs" in reverse_distances._nodes.columns
     distances = graph.gfql(
         "CALL graphistry.networkit.dijkstra({params: {source: 'a'}}) "
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
@@ -1186,7 +1193,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness"])
+@pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles", "approx_closeness", "approx_betweenness", "reverse_bfs"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
     _require_networkit()
@@ -1202,7 +1209,7 @@ def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     assert isinstance(result._nodes, pl.DataFrame)
     assert isinstance(result._edges, pl.DataFrame)
     assert algorithm in result._nodes.columns
-    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness"} else pl.Int64
+    expected_dtype = pl.Float64 if algorithm in {"pagerank", "betweenness", "approx_closeness", "approx_betweenness", "reverse_bfs"} else pl.Int64
     assert result._nodes[algorithm].dtype == expected_dtype
     actual = result._nodes.to_pandas().set_index("id")[algorithm].sort_index()
 
@@ -1350,6 +1357,24 @@ def test_networkit_approx_betweenness_rejects_invalid_options(options, directed)
     ).materialize_nodes()
     with pytest.raises(ValueError, match="approx_betweenness"):
         graph.compute_networkit("approx_betweenness", directed=directed, params=options)
+
+
+def test_networkit_reverse_bfs_matches_networkx_on_directed_graph():
+    _require_networkit()
+    import graphistry
+    import networkx as nx
+
+    edges = pd.DataFrame({"src": [0, 2, 2], "dst": [1, 1, 3]})
+    graph = graphistry.edges(edges, "src", "dst").nodes(
+        pd.DataFrame({"id": [0, 1, 2, 3]}), "id"
+    )
+    actual = graph.compute_networkit(
+        "reverse_bfs", params={"source": 1}
+    )._nodes.set_index("id")["reverse_bfs"]
+    reference = nx.DiGraph(edges.itertuples(index=False, name=None))
+    expected = nx.single_source_shortest_path_length(reference.reverse(copy=False), 1)
+    for node in [0, 1, 2, 3]:
+        assert actual.loc[node] == expected.get(node, np.inf)
 
 
 def test_plottable_networkit_signature_exposes_algorithm_options():

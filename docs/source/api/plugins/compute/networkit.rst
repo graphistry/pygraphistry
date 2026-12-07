@@ -96,6 +96,9 @@ BFS ignores edge weights and requires a source.
    * - ``bfs``
      - ``params={"source": node_id}``
      - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
+   * - ``reverse_bfs``
+     - ``params={"source": node_id}``
+     - Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
    * - All algorithms
      - ``out_col=None``
      - Use the algorithm name as the output node column unless a name is supplied.
@@ -168,6 +171,7 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    approx_between = g.compute_networkit(
        "approx_betweenness", directed=False, params={"epsilon": 0.2, "delta": 0.1}
    )
+   distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
 
 For Polars input, results keep Polars frames:
 
