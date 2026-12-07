@@ -221,7 +221,7 @@ def run_pagerank(
         weight_context="PageRank",
     )
     output = resolve_output_column(out_col, output_columns[alg])
-    guard_output_columns(data.graph, output, context=f"SciPy {alg}")
+    guard_output_columns(data.graph, output, context="PageRank")
     personalization_values = None if personalization is None else np.asarray(personalization, dtype=np.float64)
     scores = _pagerank(
         matrix,

@@ -76,7 +76,7 @@ def run_traversal(
             if node_count == 0:
                 raise ValueError(f"SciPy {alg} requires a start node in a non-empty graph.")
             assert params is not None
-            start_values = pd.Index(data.row_vids).get_indexer([params["start"]])
+            start_values = pd.Index(data.node_ids).get_indexer([params["start"]])
             if start_values[0] < 0:
                 raise ValueError(f"SciPy {alg} start node {params['start']!r} is not in the graph.")
             if is_tree:

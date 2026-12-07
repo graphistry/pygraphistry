@@ -85,7 +85,7 @@ def run_path_graph_algorithm(
         original_nodes, original_edges = self._nodes, self._edges
         _adjacency, data = _to_scipy_with_data(self, True, weights)
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
-        node_index = pd.Index(data.row_vids)
+        node_index = pd.Index(data.node_ids)
         source = int(node_index.get_indexer([params["source"]])[0])
         sink = int(node_index.get_indexer([params["sink"]])[0])
         if source < 0:
@@ -120,8 +120,8 @@ def run_path_graph_algorithm(
             for step, (left, right) in enumerate(zip(path, path[1:])):
                 output_edges.append(
                     {
-                        data.graph._source: data.row_vids[left],
-                        data.graph._destination: data.row_vids[right],
+                        data.graph._source: data.node_ids[left],
+                        data.graph._destination: data.node_ids[right],
                         "path_index": path_index,
                         "step": step,
                         "distance": float(distance),
@@ -185,6 +185,10 @@ def run_path_graph_algorithm(
         predecessors = np.asarray(params["predecessors"])
         if predecessors.ndim != 2 or not np.issubdtype(predecessors.dtype, np.integer):
             raise ValueError("SciPy construct_dist_matrix predecessors must be a two-dimensional integer matrix.")
+        int32 = np.iinfo(np.int32)
+        if predecessors.size and ((predecessors < int32.min).any() or (predecessors > int32.max).any()):
+            raise ValueError("SciPy construct_dist_matrix predecessor indices must fit in int32.")
+        predecessors = predecessors.astype(np.int32, copy=False)
         null_value = params.get("null_value", np.inf)
         if not isinstance(null_value, (int, float)) or isinstance(null_value, bool):
             raise ValueError("SciPy construct_dist_matrix null_value must be numeric.")
@@ -208,8 +212,8 @@ def run_path_graph_algorithm(
         guard_output_columns(data.graph, ("distance",), context=f"SciPy {alg}")
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
         distances = construct_dist_matrix(matrix, predecessors, directed=directed, null_value=float(null_value))
-        row_ids = np.repeat(data.row_vids, node_count)
-        column_ids = np.tile(data.row_vids, node_count)
+        row_ids = np.repeat(data.node_ids, node_count)
+        column_ids = np.tile(data.node_ids, node_count)
         edge_frame = pd.DataFrame(
             {
                 data.graph._source: row_ids,
@@ -276,7 +280,7 @@ def run_shortest_path_algorithm(
         matrix = _shortest_path_adjacency(data, directed, csr_matrix)
         if len(data.row_vids) == 0:
             raise ValueError(f"SciPy {alg} requires a source node in a non-empty graph.")
-        source_values = pd.Index(data.row_vids).get_indexer([params["source"]])
+        source_values = pd.Index(data.node_ids).get_indexer([params["source"]])
         if source_values[0] < 0:
             raise ValueError(f"SciPy {alg} source node {params['source']!r} is not in the graph.")
         source_index = int(source_values[0])

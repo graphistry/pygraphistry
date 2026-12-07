@@ -26,6 +26,7 @@ class DenseGraphInput:
 
     graph: Plottable
     row_vids: np.ndarray
+    node_ids: np.ndarray
     pairs: np.ndarray
     weight_values: Optional[np.ndarray]
 
@@ -191,6 +192,9 @@ def prepare_dense_graph_input(
         raise ValueError("CPU graph plugins require node ID values")
     if node_count != len(nodes):
         raise ValueError("invalid node ID column")
+    if node_values is None:
+        node_values = series_to_numpy(node_series)
+    assert node_values is not None
 
     row_vids: np.ndarray
     pairs: np.ndarray
@@ -242,7 +246,7 @@ def prepare_dense_graph_input(
         weight_values = np.asarray(weight_name)
         if len(weight_values) != len(edges):
             raise ValueError("weights must have one value per edge")
-    return DenseGraphInput(working, row_vids, pairs, weight_values)
+    return DenseGraphInput(working, row_vids, node_values, pairs, weight_values)
 
 
 def edge_multiplicity(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

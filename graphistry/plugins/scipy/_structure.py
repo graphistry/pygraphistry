@@ -134,7 +134,10 @@ def run_structure_algorithm(
 
         original_nodes, original_edges = self._nodes, self._edges
         _adjacency, data = _to_scipy_with_data(self, True, weights)
-        node_index = pd.Index(data.row_vids)
+        if data.graph._source is None or data.graph._destination is None:
+            raise ValueError("SciPy maximum_flow requires bound edge endpoint columns.")
+        guard_output_columns(data.graph, ("flow", "flow_value"), context=f"SciPy {alg}")
+        node_index = pd.Index(data.node_ids)
         source = int(node_index.get_indexer([params["source"]])[0])
         sink = int(node_index.get_indexer([params["sink"]])[0])
         if source < 0 or sink < 0:
@@ -151,18 +154,16 @@ def run_structure_algorithm(
         flow_result = maximum_flow(capacity_matrix, source, sink, method=method)
         flow = flow_result.flow.tocoo()
         nonzero = np.asarray(flow.data) != 0
-        if data.graph._source is None or data.graph._destination is None:
-            raise ValueError("SciPy maximum_flow requires bound edge endpoint columns.")
-        guard_output_columns(data.graph, ("flow", "flow_value"), context=f"SciPy {alg}")
         edge_frame = pd.DataFrame(
             {
-                data.graph._source: np.asarray(data.row_vids)[flow.row[nonzero]],
-                data.graph._destination: np.asarray(data.row_vids)[flow.col[nonzero]],
+                data.graph._source: data.node_ids[flow.row[nonzero]],
+                data.graph._destination: data.node_ids[flow.col[nonzero]],
                 "flow": np.asarray(flow.data[nonzero], dtype=np.int64),
                 "flow_value": int(flow_result.flow_value),
             }
         )
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
+        result._edge = None
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
@@ -189,8 +190,8 @@ def run_structure_algorithm(
         if data.graph._source is None or data.graph._destination is None:
             raise ValueError("SciPy laplacian requires bound edge endpoint columns.")
         guard_output_columns(data.graph, ("laplacian",), context=f"SciPy {alg}")
-        row_ids = np.repeat(data.row_vids, len(data.row_vids))
-        column_ids = np.tile(data.row_vids, len(data.row_vids))
+        row_ids = np.repeat(data.node_ids, len(data.node_ids))
+        column_ids = np.tile(data.node_ids, len(data.node_ids))
         edge_frame = pd.DataFrame(
             {
                 data.graph._source: row_ids,
@@ -199,6 +200,7 @@ def run_structure_algorithm(
             }
         )
         result = data.graph.edges(edge_frame, data.graph._source, data.graph._destination, edge=None)
+        result._edge = None
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, original_nodes, original_edges)
@@ -223,7 +225,7 @@ def run_structure_algorithm(
 
         original_nodes, original_edges = self._nodes, self._edges
         _adjacency, data = _to_scipy_with_data(self, True, weights)
-        node_index = pd.Index(data.row_vids)
+        node_index = pd.Index(data.node_ids)
         left_ids = list(params["left_nodes"])
         left_indices = node_index.get_indexer(left_ids)
         if len(set(left_ids)) != len(left_ids) or (left_indices < 0).any():
@@ -256,7 +258,7 @@ def run_structure_algorithm(
             )
             matches = maximum_bipartite_matching(biadjacency, perm_type="column")
             pairs = [
-                (left_ids[row], data.row_vids[right_indices[int(column)]])
+                (left_ids[row], data.node_ids[right_indices[int(column)]])
                 for row, column in enumerate(matches)
                 if column >= 0
             ]
@@ -285,7 +287,7 @@ def run_structure_algorithm(
             pairs = [
                 (
                     left_ids[int(row)],
-                    data.row_vids[right_indices[int(column)]],
+                    data.node_ids[right_indices[int(column)]],
                     pair_weights[(int(row), int(column))],
                 )
                 for row, column in zip(matched_rows, matched_columns)
