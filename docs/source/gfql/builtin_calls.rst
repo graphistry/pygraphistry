@@ -692,7 +692,9 @@ compute_networkit
 Run CPU PageRank, betweenness, Louvain, Parallel Leiden, label-propagation, or
 parallel connected-components detection; compute per-node triangles or local
 clustering coefficients, or single-source Dijkstra distances with upstream
-NetworKit. Node results keep the input dataframe family, including Polars frames.
+NetworKit. For directed acyclic graphs, ``topological_sort`` adds each node's
+rank in a valid topological order. Node results keep the input dataframe family,
+including Polars frames.
 
 .. list-table:: NetworKit parameters
    :header-rows: 1
@@ -703,13 +705,13 @@ NetworKit. Node results keep the input dataframe family, including Polars frames
      - Description
    * - ``alg``
      - string
-     - ``pagerank``, ``betweenness``, ``dijkstra``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
+     - ``pagerank``, ``betweenness``, ``dijkstra``, ``topological_sort``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
    * - ``out_col``
      - string, algorithm name
      - Name for the output node column.
    * - ``directed``
      - boolean, ``True``
-     - Triangle counts, parallel connected components, and local clustering require ``False``.
+     - Triangle counts, parallel connected components, and local clustering require ``False``; ``topological_sort`` requires ``True``.
    * - ``damping``
      - float, ``0.85``
      - PageRank damping factor from 0 through 1.
@@ -763,6 +765,8 @@ Local Cypher supports the same parameter map:
    YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient
    CALL graphistry.networkit.dijkstra({params: {source: 'node-1'}, weights: 'distance'})
    YIELD nodeId, dijkstra RETURN nodeId, dijkstra
+   CALL graphistry.networkit.topological_sort()
+   YIELD nodeId, topological_sort RETURN nodeId, topological_sort
 
 get_degrees
 ~~~~~~~~~~~

@@ -163,6 +163,7 @@ def compute_networkit(
             "parallel_connected_components": set(),
             "local_clustering_coefficient": set(),
             "dijkstra": {"source"},
+            "topological_sort": set(),
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -300,6 +301,8 @@ def compute_networkit(
         raise ValueError("NetworKit bfs is unweighted; pass weights=None.")
     if alg == "dijkstra" and (params is None or "source" not in params):
         raise ValueError("NetworKit dijkstra requires params.source to name a node in the graph.")
+    if alg == "topological_sort" and weights is not None:
+        raise ValueError("NetworKit topological_sort does not use edge weights; pass weights=None.")
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
@@ -409,6 +412,15 @@ def compute_networkit(
         if source_matches.size != 1:
             raise ValueError(f"NetworKit dijkstra source {source_id!r} is not in the graph.")
         values = nk.distance.Dijkstra(graph, int(source_matches[0])).run().getDistances()
+    elif alg == "topological_sort":
+        order = nk.graphtools.topologicalSort(graph)
+        if len(order) != graph.numberOfNodes() or len(set(order)) != graph.numberOfNodes():
+            raise ValueError("NetworKit topological_sort requires an acyclic directed graph.")
+        values = np.empty(graph.numberOfNodes(), dtype=np.int64)
+        for rank, node in enumerate(order):
+            values[int(node)] = rank
+        if any(values[int(source)] >= values[int(target)] for source, target in graph.iterEdges()):
+            raise ValueError("NetworKit topological_sort requires an acyclic directed graph.")
     elif alg == "eigenvector_centrality":
         values = nk.centrality.EigenvectorCentrality(graph, tol=tol).run().scores()
     elif alg == "katz_centrality":

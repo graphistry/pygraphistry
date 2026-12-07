@@ -113,6 +113,7 @@ def _fake_networkit():
         ),
         components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances),
+        graphtools=SimpleNamespace(topologicalSort=lambda graph: list(range(graph.n))),
         community=SimpleNamespace(PLM=PLM, ParallelLeiden=ParallelLeiden, PLP=LabelPropagation),
         _test_instances=instances,
     )
@@ -635,6 +636,22 @@ def test_networkit_dijkstra_matches_networkx_and_rejects_unknown_sources():
         graph.compute_networkit("dijkstra")
 
 
+def test_networkit_topological_sort_respects_edges_and_rejects_cycles():
+    _require_networkit()
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "d", "d"]})
+    graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c", "d"]}), "id").edges(
+        edges, "src", "dst"
+    )
+    order = graph.compute_networkit("topological_sort")._nodes.set_index("id")["topological_sort"]
+    assert all(order[source] < order[target] for source, target in edges.itertuples(index=False, name=None))
+    cyclic = graphistry.edges(
+        pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}), "src", "dst"
+    )
+    with pytest.raises(ValueError, match="requires an acyclic directed graph"):
+        cyclic.compute_networkit("topological_sort")
+
+
 @pytest.mark.parametrize(
     ("algorithm", "expected_groups"),
     [
@@ -756,6 +773,7 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("parallel_connected_components", "int64"),
         ("local_clustering_coefficient", "float64"),
         ("dijkstra", "float64"),
+        ("topological_sort", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
@@ -763,8 +781,13 @@ def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_ty
     from graphistry.compute.gfql.ir.types import ScalarType
     from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
-    options = {"params": {"source": "a"}} if algorithm == "bfs" else {}
-    result = _graph().compute_networkit(algorithm, **options)
+    options = {"params": {"source": "a"}} if algorithm in {"bfs", "dijkstra"} else {}
+    graph = _graph()
+    if algorithm == "topological_sort":
+        graph = __import__("graphistry").edges(
+            pd.DataFrame({"src": ["a"], "dst": ["b"]}), "src", "dst"
+        ).materialize_nodes()
+    result = graph.compute_networkit(algorithm, **options)
     assert result._nodes is not None
     effect = schema_effect_for_call("compute_networkit", {"alg": algorithm})
     assert effect is not None
@@ -799,6 +822,14 @@ def test_networkit_cypher_call_and_write(monkeypatch):
         "YIELD nodeId, dijkstra RETURN nodeId, dijkstra"
     )
     assert distances._nodes is not None and "dijkstra" in distances._nodes.columns
+    dag = __import__("graphistry").edges(
+        pd.DataFrame({"src": ["a"], "dst": ["b"]}), "src", "dst"
+    ).materialize_nodes()
+    ordered = dag.gfql(
+        "CALL graphistry.networkit.topological_sort() YIELD nodeId, topological_sort "
+        "RETURN nodeId, topological_sort"
+    )
+    assert ordered._nodes is not None and "topological_sort" in ordered._nodes.columns
 
 
 def test_networkit_louvain_defaults_to_undirected_and_rejects_directed(monkeypatch):
