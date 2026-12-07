@@ -154,6 +154,8 @@ def compute_networkit(
             "closeness": {"normalized", "variant"},
             "harmonic_closeness": {"normalized"},
             "bfs": {"source"},
+            "weakly_connected_components": set(),
+            "strongly_connected_components": set(),
         }[alg]
         unsupported = set(params) - supported
         if unsupported:
@@ -225,7 +227,7 @@ def compute_networkit(
         raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
     if alg == "connected_components" and directed:
         raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness"} and weights is not None:
+    if alg in {"connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "core_number" and directed:
         raise ValueError("NetworKit core_number requires directed=False; pass an undirected graph.")
@@ -238,7 +240,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs"} else {"weights": weights},
+        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "closeness", "harmonic_closeness", "bfs", "weakly_connected_components", "strongly_connected_components"} else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -263,7 +265,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number"},
+        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "weakly_connected_components", "strongly_connected_components"},
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (
@@ -288,6 +290,10 @@ def compute_networkit(
         values = nk.community.PLM(graph).run().getPartition().getVector()
     elif alg == "connected_components":
         values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
+    elif alg == "weakly_connected_components":
+        values = nk.components.WeaklyConnectedComponents(graph).run().getPartition().getVector()
+    elif alg == "strongly_connected_components":
+        values = nk.components.StronglyConnectedComponents(graph).run().getPartition().getVector()
     elif alg == "degree_centrality":
         out_degree = True if params is None else params.get("outDeg", True)
         values = nk.centrality.DegreeCentrality(

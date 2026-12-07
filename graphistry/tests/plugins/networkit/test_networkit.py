@@ -530,6 +530,37 @@ def test_networkit_bfs_matches_networkx_and_rejects_unknown_sources():
 
 
 @pytest.mark.parametrize(
+    ("algorithm", "expected_groups"),
+    [
+        ("weakly_connected_components", (("a", "b", "c", "d"),)),
+        ("strongly_connected_components", (("a",), ("b",), ("c",), ("d",))),
+    ],
+)
+def test_networkit_directed_component_algorithms_match_networkx(algorithm, expected_groups):
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graphistry = __import__("graphistry")
+    edges = pd.DataFrame({"src": ["a", "b", "d"], "dst": ["b", "c", "c"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    graph = graph.nodes(pd.DataFrame({"id": ["a", "b", "c", "d"]}), "id")
+    native = nx.DiGraph(edges.itertuples(index=False, name=None))
+    components = (
+        nx.weakly_connected_components(native)
+        if algorithm == "weakly_connected_components"
+        else nx.strongly_connected_components(native)
+    )
+    expected = tuple(sorted(tuple(sorted(group)) for group in components))
+    assert expected == expected_groups
+    result = graph.compute_networkit(algorithm)
+    values = result._nodes.set_index("id")[algorithm]
+    actual_groups = {}
+    for node, label in values.items():
+        actual_groups.setdefault(int(label), []).append(node)
+    actual = tuple(sorted(tuple(sorted(group)) for group in actual_groups.values()))
+    assert actual == expected
+
+
+@pytest.mark.parametrize(
     ("algorithm", "expected_type"),
     [
         ("pagerank", "float64"),
@@ -541,6 +572,8 @@ def test_networkit_bfs_matches_networkx_and_rejects_unknown_sources():
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
         ("bfs", "float64"),
+        ("weakly_connected_components", "int64"),
+        ("strongly_connected_components", "int64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):

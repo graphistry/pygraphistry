@@ -56,6 +56,12 @@ algorithms reject edge weights. BFS ignores edge weights and requires a source.
    * - ``connected_components``
      - ``directed=False``
      - Assign each node its undirected connected-component label. Isolates receive their own label.
+   * - ``weakly_connected_components``
+     - ``directed=True``
+     - Group nodes that are connected after ignoring edge direction.
+   * - ``strongly_connected_components``
+     - ``directed=True``
+     - Group nodes when each node can reach every other node in the component.
    * - ``degree_centrality``
      - ``normalized=False``, ``outDeg=True``
      - Return node out-degree centrality for directed graphs or degree centrality for undirected graphs. Set ``outDeg=False`` to use in-degree centrality.
