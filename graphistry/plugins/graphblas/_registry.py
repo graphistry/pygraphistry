@@ -1,5 +1,7 @@
 """Static GraphBLAS algorithm catalog and result-column contract."""
 
+from typing import Dict, Literal, Optional, Tuple
+
 NODE_FLOAT_OUTPUTS = {
     "personalized_pagerank": "personalized_pagerank",
     "degree_centrality": "degree_centrality",
@@ -154,7 +156,7 @@ ALGORITHM_OUTPUT_TYPES = {
 }
 
 
-def algorithm_result_kind(algorithm):
+def algorithm_result_kind(algorithm: str) -> Literal["edge", "graph_only", "node"]:
     if algorithm not in ALGORITHM_COLUMNS:
         raise KeyError(f"Unknown GraphBLAS algorithm: {algorithm}")
     if algorithm == "edge_boundary":
@@ -166,7 +168,7 @@ def algorithm_result_kind(algorithm):
     return "node"
 
 
-def algorithm_output_columns(algorithm, out_col=None):
+def algorithm_output_columns(algorithm: str, out_col: Optional[str] = None) -> Tuple[str, ...]:
     """Return result value columns, honoring the single-column output override."""
     if algorithm_result_kind(algorithm) == "graph_only" or algorithm == "edge_boundary":
         return ()
@@ -182,7 +184,9 @@ def algorithm_output_columns(algorithm, out_col=None):
     return (out_col or default or algorithm,)
 
 
-def algorithm_schema_columns(algorithm, out_col=None):
+def algorithm_schema_columns(
+    algorithm: str, out_col: Optional[str] = None
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """Return node and edge property columns introduced by a GraphBLAS call."""
     kind = algorithm_result_kind(algorithm)
     if kind == "graph_only":
@@ -195,7 +199,7 @@ def algorithm_schema_columns(algorithm, out_col=None):
     return columns, ()
 
 
-def algorithm_column_types(algorithm, out_col=None):
+def algorithm_column_types(algorithm: str, out_col: Optional[str] = None) -> Dict[str, str]:
     """Return result property types keyed by the concrete output column names."""
     columns = algorithm_output_columns(algorithm, out_col)
     if not columns:

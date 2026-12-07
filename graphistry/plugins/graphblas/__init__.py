@@ -80,7 +80,7 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
         rank.update(candidate)
         if float(delta.value or 0.0) <= tol:
             break
-    if hasattr(rank, "to_dense"):
+    if hasattr(rank, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose dense conversion.
         return np.asarray(rank.to_dense(fill_value=0.0), dtype=np.float64)
     indices, entries = rank.to_coo()
     result = np.zeros(n, dtype=np.float64)
@@ -94,7 +94,7 @@ def _triangle_counts(adjacency: gb.Matrix) -> np.ndarray:
     masked_two_hops(mask=adjacency.S).update(adjacency.mxm(adjacency, op=gb.semiring.plus_times))
     edge_counts = adjacency.ewise_mult(masked_two_hops, op=gb.binary.times)
     per_node = edge_counts.reduce_rowwise(gb.monoid.plus)
-    if hasattr(per_node, "to_dense"):
+    if hasattr(per_node, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose dense conversion.
         values = np.asarray(per_node.to_dense(fill_value=0.0), dtype=np.float64)
     else:
         indices, entries = per_node.to_coo()
@@ -112,7 +112,7 @@ def compute_graphblas(
     max_iter: int = 100,
     tol: float = 1e-6,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[Mapping[str, object]] = None,
 ) -> Plottable:
     """Compute a GraphBLAS algorithm and adapt its result to a Graphistry graph.
 

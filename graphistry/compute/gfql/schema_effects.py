@@ -331,7 +331,7 @@ def schema_effect_for_procedure_output(
         if algorithm is None:
             return None
         try:
-            type_names = _graphblas_column_types(algorithm)
+            graphblas_column_types = _graphblas_column_types(algorithm)
             kind = _graphblas_result_kind(algorithm)
         except (KeyError, ValueError):
             return None
@@ -347,7 +347,7 @@ def schema_effect_for_procedure_output(
         if len(result_columns) != len(value_columns):
             return None
         output_types = {
-            value_columns[index]: ScalarType(type_names[result_columns[index]])
+            value_columns[index]: ScalarType(graphblas_column_types[result_columns[index]])
             for index in range(len(value_columns))
         }
         if (

@@ -112,7 +112,7 @@ def _where_rows_expr_parse(expr: str) -> Optional[WhereRowsParsedExpr]:
         return None
 
 
-def _graphblas_added_schema_columns(params: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+def _graphblas_added_schema_columns(params: Dict[str, object]) -> Tuple[List[str], List[str]]:
     algorithm = params.get("alg")
     if not isinstance(algorithm, str):
         return [], []

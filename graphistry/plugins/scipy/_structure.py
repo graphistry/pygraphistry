@@ -359,7 +359,7 @@ def run_connected_components(
             raise ImportError("compute_scipy requires SciPy; install scipy or choose another graph backend.") from exc
 
         original_nodes, original_edges = self._nodes, self._edges
-        # Unit values preserve zero-weight edges and keep duplicate sums bounded.
+        # Unit values preserve zero-weight edges and avoid duplicate-edge overflow.
         _matrix, data = _to_scipy_with_data(self, directed, None)
         if data.pairs.size:
             matrix = csr_matrix(

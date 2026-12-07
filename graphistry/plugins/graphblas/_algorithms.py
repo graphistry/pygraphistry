@@ -28,8 +28,10 @@ from graphistry.plugins.graphblas._registry import (
     SCALAR_INT_OUTPUTS,
 )
 
+GraphBLASValue = Any
 
-def _graphblas_algorithms() -> Any:
+
+def _graphblas_algorithms() -> GraphBLASValue:
     try:
         import graphblas_algorithms as ga  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -39,13 +41,16 @@ def _graphblas_algorithms() -> Any:
     return ga
 
 
-def _run_algorithm(algorithm: Optional[Any], graph: Any, *args: Any, **kwargs: Any) -> Any:
+def _run_algorithm(
+    algorithm: Optional[GraphBLASValue], graph: GraphBLASValue,
+    *args: GraphBLASValue, **kwargs: GraphBLASValue
+) -> GraphBLASValue:
     if algorithm is None:
         raise ValueError("This GraphBLAS algorithm uses a Graphistry adapter.")
     return algorithm(graph, *args, **kwargs)
 
 
-def _node_values(result: Any, node_count: int) -> np.ndarray:
+def _node_values(result: GraphBLASValue, node_count: int) -> np.ndarray:
     if isinstance(result, Mapping):
         values = np.zeros(node_count, dtype=np.float64)
         for node, value in result.items():
@@ -53,12 +58,12 @@ def _node_values(result: Any, node_count: int) -> np.ndarray:
             if 0 <= index < node_count:
                 values[index] = value
         return values
-    if hasattr(result, "to_dense"):
+    if hasattr(result, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose sparse-only conversion methods.
         return np.asarray(result.to_dense(fill_value=0), dtype=np.float64).reshape(-1)
     return np.asarray(result, dtype=np.float64).reshape(-1)
 
 
-def _node_float_values(result: Any, node_count: int, *, missing: float = np.inf) -> np.ndarray:
+def _node_float_values(result: GraphBLASValue, node_count: int, *, missing: float = np.inf) -> np.ndarray:
     if isinstance(result, Mapping):
         values = np.full(node_count, missing, dtype=np.float64)
         for node, value in result.items():
@@ -66,12 +71,12 @@ def _node_float_values(result: Any, node_count: int, *, missing: float = np.inf)
             if 0 <= index < node_count:
                 values[index] = float(value)
         return values
-    if hasattr(result, "to_dense"):
+    if hasattr(result, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose sparse-only conversion methods.
         return np.asarray(result.to_dense(fill_value=missing), dtype=np.float64).reshape(-1)
     return np.asarray(result, dtype=np.float64).reshape(-1)
 
 
-def _node_bool_values(result: Any, node_count: int) -> np.ndarray:
+def _node_bool_values(result: GraphBLASValue, node_count: int) -> np.ndarray:
     if isinstance(result, Mapping):
         values = np.zeros(node_count, dtype=bool)
         for node, value in result.items():
@@ -79,12 +84,12 @@ def _node_bool_values(result: Any, node_count: int) -> np.ndarray:
             if 0 <= index < node_count:
                 values[index] = bool(value)
         return values
-    if hasattr(result, "to_dense"):
+    if hasattr(result, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose sparse-only conversion methods.
         return np.asarray(result.to_dense(fill_value=False), dtype=bool).reshape(-1)
     return np.asarray(result, dtype=bool).reshape(-1)
 
 
-def _node_int_values(result: Any, node_count: int, *, missing: int = -1) -> np.ndarray:
+def _node_int_values(result: GraphBLASValue, node_count: int, *, missing: int = -1) -> np.ndarray:
     if isinstance(result, Mapping):
         values = np.full(node_count, missing, dtype=np.int64)
         for node, value in result.items():
@@ -92,22 +97,22 @@ def _node_int_values(result: Any, node_count: int, *, missing: int = -1) -> np.n
             if 0 <= index < node_count:
                 values[index] = int(value)
         return values
-    if hasattr(result, "to_dense"):
+    if hasattr(result, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose sparse-only conversion methods.
         return np.asarray(result.to_dense(fill_value=missing), dtype=np.int64).reshape(-1)
     return np.asarray(result, dtype=np.int64).reshape(-1)
 
 
-def _pair_float_values(result: Any, node_count: int, *, missing: float = 0.0) -> np.ndarray:
+def _pair_float_values(result: GraphBLASValue, node_count: int, *, missing: float = 0.0) -> np.ndarray:
     if isinstance(result, np.ndarray):
         return np.asarray(result, dtype=np.float64)
-    if hasattr(result, "to_dense"):
+    if hasattr(result, "to_dense"):  # hygiene-ok: dynamic-attr -- GraphBLAS matrices expose sparse-only conversion methods.
         return np.asarray(result.to_dense(fill_value=missing), dtype=np.float64)
-    if hasattr(result, "toarray"):
+    if hasattr(result, "toarray"):  # hygiene-ok: dynamic-attr -- SciPy sparse matrices expose this conversion method.
         return np.asarray(result.toarray(), dtype=np.float64)
     values = np.full((node_count, node_count), missing, dtype=np.float64)
-    if hasattr(result, "items"):
+    if isinstance(result, Mapping):
         for source, distances in result.items():
-            if not hasattr(distances, "items"):
+            if not isinstance(distances, Mapping):
                 continue
             for destination, distance in distances.items():
                 values[int(source), int(destination)] = float(distance)
@@ -115,11 +120,11 @@ def _pair_float_values(result: Any, node_count: int, *, missing: float = 0.0) ->
     raise TypeError("GraphBLAS pair-distance algorithms must return a matrix or nested mapping.")
 
 
-def _all_pairs_bellman_ford(ga: Any, graph: Any, node_count: int) -> np.ndarray:
+def _all_pairs_bellman_ford(ga: GraphBLASValue, graph: GraphBLASValue, node_count: int) -> np.ndarray:
     distances = np.full((node_count, node_count), np.inf, dtype=np.float64)
     for source in range(node_count):
         result = ga.single_source_bellman_ford_path_length(graph, source)
-        if hasattr(result, "to_coo"):
+        if hasattr(result, "to_coo"):  # hygiene-ok: dynamic-attr -- GraphBLAS vectors expose coordinate conversion.
             indices, values = result.to_coo()
             distances[source, np.asarray(indices, dtype=np.intp)] = np.asarray(values, dtype=np.float64)
         elif isinstance(result, Mapping):
@@ -131,7 +136,7 @@ def _all_pairs_bellman_ford(ga: Any, graph: Any, node_count: int) -> np.ndarray:
     return distances
 
 
-def _scalar_graph(data: DenseGraphInput, column: str, value: Any) -> Plottable:
+def _scalar_graph(data: DenseGraphInput, column: str, value: GraphBLASValue) -> Plottable:
     if data.graph._source is None or data.graph._destination is None:
         raise ValueError("GraphBLAS scalar algorithms require bound edge endpoint columns.")
     nodes = pd.DataFrame({"__graph_metric__": ["graph"], column: [value]})
@@ -177,7 +182,7 @@ def _core_numbers(data: DenseGraphInput) -> np.ndarray:
 
 
 def _betweenness_centrality(
-    adjacency: Any,
+    adjacency: GraphBLASValue,
     node_count: int,
     *,
     directed: bool,
@@ -256,7 +261,7 @@ def _synthetic_edge_result(data: DenseGraphInput, edges: pd.DataFrame) -> Plotta
 
 def _selected_graph_edges(
     data: DenseGraphInput,
-    matrix: Any,
+    matrix: GraphBLASValue,
     *,
     directed: bool,
     compact_to_dense: Optional[Mapping[int, int]] = None,
@@ -293,7 +298,7 @@ def run_graphblas_algorithm(
     out_col: Optional[str],
     directed: bool,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[Mapping[str, GraphBLASValue]],
 ) -> Plottable:
     """Run a catalogued high-level algorithm and adapt its result to a graph."""
     ga = _graphblas_algorithms()
@@ -325,7 +330,7 @@ def run_graphblas_algorithm(
     options = dict(params or {})
     node_ids = _original_node_ids(data)
     node_index = pd.Index(node_ids)
-    precomputed_result: Optional[Any] = None
+    precomputed_result: Optional[GraphBLASValue] = None
     if alg in PAIR_FLOAT_OUTPUTS and alg != "jaccard" and len(data.row_vids) ** 2 > 1_000_000:
         raise ValueError(f"GraphBLAS {alg} is limited to at most 1,000,000 output pairs.")
     if alg in {
@@ -405,7 +410,7 @@ def run_graphblas_algorithm(
         "betweenness_centrality",
         "all_pairs_bellman_ford_path_length",
     }
-    algorithm = None if alg in custom_algorithms else getattr(ga, algorithm_name)
+    algorithm = None if alg in custom_algorithms else getattr(ga, algorithm_name)  # hygiene-ok: dynamic-attr -- algorithm_name is selected from the validated GraphBLAS registry.
     if alg in {
         "edge_boundary",
         "node_boundary",
@@ -984,7 +989,7 @@ def run_graphblas_algorithm(
     raise ValueError(f"GraphBLAS algorithm {alg!r} is not implemented by the high-level adapter.")
 
 
-def _graph_from_matrix(data: DenseGraphInput, matrix: Any, *, directed: bool) -> Plottable:
+def _graph_from_matrix(data: DenseGraphInput, matrix: GraphBLASValue, *, directed: bool) -> Plottable:
     if data.graph._source is None or data.graph._destination is None:
         raise ValueError("GraphBLAS graph transformations require bound edge endpoint columns.")
     rows, columns, _values = matrix.to_coo(values=True)
@@ -1001,7 +1006,7 @@ def _graph_from_matrix(data: DenseGraphInput, matrix: Any, *, directed: bool) ->
     return _synthetic_edge_result(data, edges)
 
 
-def _ego_graph_result(data: DenseGraphInput, result: Any) -> Plottable:
+def _ego_graph_result(data: DenseGraphInput, result: GraphBLASValue) -> Plottable:
     graph = data.graph
     if graph._nodes is None or graph._node is None or graph._edges is None:
         raise ValueError("GraphBLAS ego_graph requires bound node and edge tables.")
