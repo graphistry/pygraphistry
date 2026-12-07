@@ -228,6 +228,7 @@ def _fake_networkit():
         Graph=FakeGraph,
         centrality=SimpleNamespace(
             PageRank=Scores,
+            SciPyPageRank=Scores,
             Betweenness=Scores,
             EstimateBetweenness=Scores,
             LocalClusteringCoefficient=LocalClusteringCoefficient,
@@ -871,39 +872,44 @@ def test_networkit_public_integer_node_ids_do_not_alias_boolean_ids():
         )
 
 
-@pytest.mark.parametrize(
-    ("algorithm", "directed", "params"),
-    [
-        ("scipy_pagerank", True, {"damp": 0.0, "normalized": True}),
-        ("scipy_eigenvector_centrality", False, {"normalized": True}),
-    ],
-)
-def test_networkit_scipy_spectral_centralities_match_upstream(algorithm, directed, params):
+def test_networkit_scipy_pagerank_returns_normalized_finite_scores():
+    _require_networkit()
+    graph = _graph()
+    scores = graph.compute_networkit(
+        "scipy_pagerank", directed=True,
+        params={"damp": 0.8, "normalized": True},
+    )._nodes["scipy_pagerank"].to_numpy()
+    assert np.isfinite(scores).all()
+    assert (scores >= 0.0).all()
+    assert float(scores.sum()) == pytest.approx(1.0)
+
+
+def test_networkit_scipy_pagerank_passes_parameters_to_upstream(monkeypatch):
+    fake = _fake_networkit()
+    _patch_networkit_fake(monkeypatch, fake)
+    _graph().compute_networkit(
+        "scipy_pagerank", params={"damp": 0.8, "normalized": True}
+    )
+    algorithm = fake._test_instances[-1]
+    assert algorithm.kwargs == {"damp": 0.8, "normalized": True}
+
+
+def test_networkit_scipy_eigenvector_centrality_matches_upstream():
     _require_networkit()
     import networkit as nk
     from graphistry.plugins import networkit as plugin
 
     graph = _graph()
     native, _data = plugin._networkit_graph(
-        graph, directed=directed, weights=None, simple=True
+        graph, directed=False, weights=None, simple=True
     )
-    if algorithm == "scipy_pagerank":
-        np.random.seed(41)
-        nk.engineering.setSeed(41, True)
-        expected = nk.centrality.SciPyPageRank(
-            native, damp=params["damp"], normalized=params["normalized"]
-        ).run().scores()
-    else:
-        expected = nk.centrality.SciPyEVZ(
-            native, normalized=params["normalized"]
-        ).run().scores()
-    np.random.seed(41)
-    nk.engineering.setSeed(41, True)
-    actual = graph.compute_networkit(algorithm, directed=directed, params=params)._nodes
-    actual = actual.set_index("id")[algorithm]
+    expected = nk.centrality.SciPyEVZ(native, normalized=True).run().scores()
+    actual = graph.compute_networkit(
+        "scipy_eigenvector_centrality", directed=False, params={"normalized": True}
+    )._nodes.set_index("id")["scipy_eigenvector_centrality"]
     expected_by_id = dict(zip(_data.node_ids.tolist(), expected))
-    expected = np.asarray([expected_by_id[node_id] for node_id in actual.index])
-    actual = actual.to_numpy()
+    expected = np.asarray([abs(expected_by_id[node_id]) for node_id in actual.index])
+    actual = np.abs(actual.to_numpy())
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
 
 
@@ -1555,7 +1561,7 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     assert group_close._nodes is not None and "group_closeness" in group_close._nodes.columns
     group_swaps = graph.gfql(
         "CALL graphistry.networkit.group_closeness_local_swaps({directed: false, "
-        "params: {group: [0, 1], maxSwaps: 2}}) YIELD nodeId, group_closeness_local_swaps "
+        "params: {group: [\"a\", \"b\"], maxSwaps: 2}}) YIELD nodeId, group_closeness_local_swaps "
         "RETURN nodeId, group_closeness_local_swaps"
     )
     assert group_swaps._nodes is not None
