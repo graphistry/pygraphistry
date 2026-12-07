@@ -1271,7 +1271,20 @@ def test_graphblas_community_edge_metrics_match_networkx_and_cypher(algorithm):
     reference = nx.Graph()
     reference.add_nodes_from(nodes["id"])
     reference.add_edges_from(edges.itertuples(index=False, name=None))
-    expected = getattr(nx, algorithm)(reference, partition)
+    community_by_node = {
+        node: community_index
+        for community_index, community in enumerate(partition)
+        for node in community
+    }
+    inter_edges = sum(
+        community_by_node[source] != community_by_node[target]
+        for source, target in reference.edges
+    )
+    expected = (
+        inter_edges
+        if algorithm == "inter_community_edges"
+        else reference.number_of_edges() - inter_edges
+    )
 
     result = graph.compute_graphblas(algorithm, directed=False, params={"partition": partition})
     assert int(result._nodes.loc[0, algorithm]) == expected
