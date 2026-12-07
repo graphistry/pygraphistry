@@ -9710,6 +9710,25 @@ def test_compile_cypher_call_accepts_networkit_cut_clustering():
     assert compiled.procedure_call.call_params["params"] == {"alpha": 0.5}
 
 
+@pytest.mark.parametrize(
+    ("procedure", "algorithm"),
+    [
+        ("scipy_pagerank({params: {damp: 0.8}})", "scipy_pagerank"),
+        (
+            "scipy_eigenvector_centrality({directed: false})",
+            "scipy_eigenvector_centrality",
+        ),
+    ],
+)
+def test_compile_cypher_call_accepts_networkit_scipy_spectral_centralities(
+    procedure, algorithm
+):
+    compiled = _compile_query(f"CALL graphistry.networkit.{procedure}")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == algorithm
+
+
 def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
     original_import = builtins.__import__
 

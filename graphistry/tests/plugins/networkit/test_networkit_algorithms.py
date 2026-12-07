@@ -548,6 +548,8 @@ def test_networkit_weighted_betweenness_matches_igraph_when_all_edges_are_duplic
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
         ("forest_centrality", "float64"),
+        ("scipy_pagerank", "float64"),
+        ("scipy_eigenvector_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
     ],
@@ -853,6 +855,52 @@ def test_networkit_public_integer_node_ids_do_not_alias_boolean_ids():
         )
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "directed", "params"),
+    [
+        ("scipy_pagerank", True, {"damp": 0.8, "normalized": True}),
+        ("scipy_eigenvector_centrality", False, {"normalized": True}),
+    ],
+)
+def test_networkit_scipy_spectral_centralities_match_upstream(algorithm, directed, params):
+    _require_networkit()
+    import networkit as nk
+    from graphistry.plugins import networkit as plugin
+
+    graph = _graph()
+    native, _data = plugin._networkit_graph(
+        graph, directed=directed, weights=None, simple=True
+    )
+    if algorithm == "scipy_pagerank":
+        expected = nk.centrality.SciPyPageRank(
+            native, damp=params["damp"], normalized=params["normalized"]
+        ).run().scores()
+    else:
+        expected = nk.centrality.SciPyEVZ(
+            native, normalized=params["normalized"]
+        ).run().scores()
+    actual = graph.compute_networkit(
+        algorithm, directed=directed, params=params
+    )._nodes.sort_values("id")[algorithm].to_numpy()
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "directed", "params"),
+    [
+        ("scipy_pagerank", True, {"damp": 1.0}),
+        ("scipy_pagerank", True, {"normalized": 1}),
+        ("scipy_eigenvector_centrality", True, {}),
+    ],
+)
+def test_networkit_scipy_spectral_centralities_reject_invalid_options(
+    algorithm, directed, params
+):
+    _require_networkit()
+    with pytest.raises(ValueError, match=algorithm):
+        _graph().compute_networkit(algorithm, directed=directed, params=params)
+
+
 def test_networkit_dijkstra_matches_networkx_and_rejects_unknown_sources():
     _require_networkit()
     nx = pytest.importorskip("networkx")
@@ -1085,6 +1133,8 @@ def test_networkit_katz_centrality_matches_11_3_reference_equation():
         ("core_number", "int64"),
         ("normalized_core_number", "float64"),
         ("forest_centrality", "float64"),
+        ("scipy_pagerank", "float64"),
+        ("scipy_eigenvector_centrality", "float64"),
         ("closeness", "float64"),
         ("harmonic_closeness", "float64"),
         ("bfs", "float64"),

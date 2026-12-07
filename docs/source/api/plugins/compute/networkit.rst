@@ -85,6 +85,12 @@ BFS ignores edge weights and requires a source.
    * - ``cut_clustering``
      - ``directed=False``, ``params={"alpha": value}``
      - Return node community labels from NetworKit's cut-clustering algorithm.
+   * - ``scipy_pagerank``
+     - ``damp=0.95``, ``normalized=False``
+     - Return PageRank scores from NetworKit's SciPy-backed spectral implementation.
+   * - ``scipy_eigenvector_centrality``
+     - ``directed=False``, ``normalized=False``
+     - Return eigenvector scores from NetworKit's SciPy-backed spectral implementation.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
