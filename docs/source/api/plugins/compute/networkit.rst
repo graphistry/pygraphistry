@@ -32,7 +32,8 @@ Algorithms and parameters
 closeness scores, harmonic closeness, and BFS. Louvain, connected components,
 core numbers, and triangle counts default to ``False`` because they require
 undirected input. Components, degree centrality, core numbers, and closeness
-algorithms reject edge weights. BFS ignores edge weights and requires a source.
+algorithms and eigenvector centrality reject edge weights. BFS ignores edge
+weights and requires a source.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -74,6 +75,9 @@ algorithms reject edge weights. BFS ignores edge weights and requires a source.
    * - ``harmonic_closeness``
      - ``normalized=False``
      - Return harmonic node closeness, which remains defined for disconnected graphs.
+   * - ``eigenvector_centrality``
+     - ``tol=1e-9``
+     - Return leading-eigenvector scores normalized to unit length.
    * - ``bfs``
      - ``params={"source": node_id}``
      - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
@@ -96,8 +100,9 @@ Output and graph semantics
 --------------------------
 
 Results use the algorithm name as the node column unless ``out_col`` is set.
-PageRank, betweenness, degree centrality, closeness, harmonic closeness, and BFS
-distance columns use float64 values. Louvain labels, component labels, core numbers, and
+PageRank, betweenness, degree centrality, closeness, harmonic closeness,
+eigenvector centrality, and BFS distance columns use float64 values. Louvain
+labels, component labels, core numbers, and
 triangle counts use int64 values.
 Algorithms reject an output name that matches the node ID or an edge endpoint
 column.

@@ -560,6 +560,30 @@ def test_networkit_directed_component_algorithms_match_networkx(algorithm, expec
     assert actual == expected
 
 
+def test_networkit_eigenvector_centrality_matches_networkx_after_normalization():
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    graph = __import__("graphistry").edges(
+        pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]}),
+        "src",
+        "dst",
+    ).materialize_nodes()
+    graph = graph.edges(
+        pd.DataFrame(
+            {"src": ["a", "b", "c", "b", "c", "a"], "dst": ["b", "c", "a", "a", "b", "c"]}
+        ),
+        "src",
+        "dst",
+    )
+    actual = graph.compute_networkit("eigenvector_centrality", directed=False)._nodes
+    assert actual is not None
+    values = actual.set_index("id")["eigenvector_centrality"].sort_index().to_numpy()
+    expected_map = nx.eigenvector_centrality(nx.Graph([("a", "b"), ("b", "c"), ("c", "a")]))
+    expected = np.asarray([expected_map[node] for node in sorted(expected_map)], dtype=np.float64)
+    expected /= np.linalg.norm(expected)
+    np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-8)
+
+
 @pytest.mark.parametrize(
     ("algorithm", "expected_type"),
     [
@@ -574,6 +598,7 @@ def test_networkit_directed_component_algorithms_match_networkx(algorithm, expec
         ("bfs", "float64"),
         ("weakly_connected_components", "int64"),
         ("strongly_connected_components", "int64"),
+        ("eigenvector_centrality", "float64"),
     ],
 )
 def test_networkit_algorithm_schema_matches_runtime_dtype(algorithm, expected_type):
