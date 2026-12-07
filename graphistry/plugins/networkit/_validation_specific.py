@@ -25,7 +25,8 @@ def validate_networkit_algorithm_options(
 ) -> None:
     if alg == "estimate_betweenness":
         options = params or {}
-        if _option_int(options, "nSamples", 0) <= 0:
+        default_samples = 100 if params is None else 0
+        if _option_int(options, "nSamples", default_samples) <= 0:
             raise ValueError("NetworKit estimate_betweenness nSamples must be a positive integer.")
         if not isinstance(options.get("normalized", False), bool):
             raise ValueError("NetworKit estimate_betweenness normalized must be a bool.")

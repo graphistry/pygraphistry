@@ -60,9 +60,10 @@ def run_networkit_centrality(
     elif alg == "estimate_betweenness":
         options = params or {}
         normalized_estimate = _option_bool(options, "normalized", False)
+        default_samples = 100 if params is None else 0
         values = nk.centrality.EstimateBetweenness(
             graph,
-            nSamples=_option_int(options, "nSamples", 0),
+            nSamples=_option_int(options, "nSamples", default_samples),
             normalized=normalized_estimate,
             parallel=_option_bool(options, "parallel", False),
         ).run().scores()
