@@ -512,18 +512,19 @@ For Polars input, results keep Polars frames:
 Local Cypher
 ------------
 
-All 76 algorithms above are available as Cypher procedures. Bare calls return
-rows for row-producing algorithms. Use ``.write()`` to attach results to the
-graph or run a graph-only transformation. Pass algorithm options
-inside ``params`` or as flat arguments. Top-level options such as ``directed``,
-``weights``, and ``out_col`` work with either form.
+All 76 algorithms above are available as ``CALL graphistry.graphblas.<alg>(...)``
+procedures. Row-producing calls return rows; use ``CALL
+graphistry.graphblas.<alg>.write(...)`` to attach results to the graph. Pass
+algorithm options inside ``params`` or as flat arguments. Top-level options
+such as ``directed``, ``weights``, and ``out_col`` work with either form.
 
-Node algorithms yield ``nodeId`` and the output columns listed in the table, or
-the column names supplied through ``out_col``. Pair and boundary algorithms
-yield ``source``, ``destination``, and the edge columns listed in their table.
-``edge_boundary`` preserves the selected original edge rows. Graph-only
-transformations such as ``k_truss``, ``complement``, ``reverse``, and
-``ego_graph`` use ``.write()``.
+Node procedures yield ``nodeId`` and the output columns listed in the table, or
+the column names supplied through ``out_col``. Edge procedures yield
+``source``, ``destination``, and their table's edge columns; ``edge_boundary``
+preserves the selected original edge rows. Graph metrics return one row with
+``nodeId`` equal to ``__graph_metric__`` and the metric column listed in the
+table. Graph-result procedures, including graph-only transformations such as
+``k_truss``, ``complement``, ``reverse``, and ``ego_graph``, use ``.write()``.
 
 .. code-block:: cypher
 
