@@ -820,6 +820,7 @@ def test_compute_pagerank_routes_to_explicit_networkit_without_importing_backend
     assert calls == [(("pagerank",), {
         "out_col": None,
         "directed": True,
+        "weights": None,
         "params": {"damping": 0.85, "tol": 1e-6, "max_iter": 100},
     })]
 
