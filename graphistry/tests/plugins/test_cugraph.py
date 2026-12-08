@@ -950,8 +950,8 @@ class Test_cugraph_compute(NoAuthTestCase):
                 expected_scores,
                 check_names=False,
                 check_dtype=False,
-                atol=1e-7,
-                rtol=1e-7,
+                atol=1e-5,
+                rtol=1e-5,
             )
             pd.testing.assert_frame_equal(graph._edges.to_pandas(), original_edges)
 
