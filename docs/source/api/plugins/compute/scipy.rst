@@ -262,8 +262,14 @@ For Polars input, Graphistry keeps Polars node and edge frames:
 Local Cypher
 ------------
 
-Use a bare call to return PageRank rows. Use ``.write()`` to store the scores on
-the graph for later GFQL operations.
+All 28 algorithms above support a bare call that returns node rows or a
+``.write()`` call that returns the graph with results attached. Node
+procedures yield ``nodeId`` and the output column listed in the algorithm
+table, or the name supplied through ``out_col``.
+
+Pass algorithm options inside ``params`` or as flat procedure arguments.
+Top-level options such as ``directed``, ``weights``, and ``out_col`` work with
+either form.
 
 .. code-block:: cypher
 
@@ -271,7 +277,15 @@ the graph for later GFQL operations.
    YIELD nodeId, pagerank
    RETURN nodeId, pagerank
 
-To store the scores on the graph, run a separate query:
+Flat options also work for algorithms with required inputs:
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.dijkstra({source: 'a', limit: 5.0})
+   YIELD nodeId, distance
+   RETURN nodeId, distance
+
+To attach results to the graph, use ``.write()``:
 
 .. code-block:: cypher
 
