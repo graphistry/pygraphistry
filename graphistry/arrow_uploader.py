@@ -1,4 +1,5 @@
-from typing import List, Optional, Dict, Any
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 
 import base64, io, json, pyarrow as pa, requests, sys
 
@@ -14,12 +15,21 @@ from .io.metadata import (
     serialize_edge_encodings
 )
 
-from .exceptions import TokenExpireException
+from .exceptions import GraphistryConnectionError, TokenExpireException
 from .validate.validate_encodings import validate_encodings
 from .utils.requests import log_requests_error
 from .util import setup_logger
 from graphistry.models.types import ValidationParam
 logger = setup_logger(__name__)
+
+
+@contextmanager
+def _explain_connection_error(url: str) -> Iterator[None]:
+    """Re-raise a failed connection to ``url`` as :class:`GraphistryConnectionError`."""
+    try:
+        yield
+    except requests.exceptions.ConnectionError as e:
+        raise GraphistryConnectionError(url, e) from e
 
 
 def _personal_org_from_jwt(token: str) -> Optional[str]:
@@ -296,11 +306,13 @@ class ArrowUploader:
         if org_name:
             json_data.update({"org_name": org_name})
 
-        out = requests.post(
-            f'{self.server_base_path}/api-token-auth/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json=json_data)
+        url = f'{self.server_base_path}/api-token-auth/'
+        with _explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json=json_data)
         log_requests_error(out)
 
         return self._finalize_login(out, org_name)
@@ -315,10 +327,11 @@ class ArrowUploader:
         
         url = f'{self.server_base_path}/api/v2/auth/pkey/jwt/'
 
-        out = requests.get(
-            url,
-            verify=self.certificate_validation,
-            json=json_data, headers=inject_trace_headers(headers))
+        with _explain_connection_error(url):
+            out = requests.get(
+                url,
+                verify=self.certificate_validation,
+                json=json_data, headers=inject_trace_headers(headers))
         log_requests_error(out)
         return self._finalize_login(out, org_name)
 
@@ -398,11 +411,12 @@ class ArrowUploader:
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
         
         # print("url : {}".format(url))
-        out = requests.post(
-            url, data={'client-type': 'pygraphistry'},
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({})
-        )
+        with _explain_connection_error(url):
+            out = requests.post(
+                url, data={'client-type': 'pygraphistry'},
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({})
+            )
         log_requests_error(out)
 
         json_response = None
@@ -525,11 +539,13 @@ class ArrowUploader:
             token = self.token
 
         base_path = self.server_base_path
-        out = requests.post(
-            f'{base_path}/api/v2/auth/token/refresh',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json={'token': token})
+        url = f'{base_path}/api/v2/auth/token/refresh'
+        with _explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json={'token': token})
         log_requests_error(out)
         json_response = None
         try:
@@ -552,11 +568,13 @@ class ArrowUploader:
             token = self.token
 
         base_path = self.server_base_path
-        out = requests.post(
-            f'{base_path}/api-token-verify/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json={'token': token})
+        url = f'{base_path}/api-token-verify/'
+        with _explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json={'token': token})
         log_requests_error(out)
         return 200 <= out.status_code < 300
 
