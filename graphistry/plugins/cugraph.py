@@ -782,7 +782,11 @@ def compute_cugraph_core(
     params = dict(params)
 
     if G is None:
-        if alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph':
+        if (
+            alg in _TRANSPOSED_ARC_ALGS
+            and kind != 'BiPartiteGraph'
+            and self._edge_weight is None
+        ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)

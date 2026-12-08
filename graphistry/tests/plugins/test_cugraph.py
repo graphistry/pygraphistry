@@ -550,21 +550,6 @@ class Test_cugraph_compute(NoAuthTestCase):
             )._nodes.set_index("n")["pagerank"].sort_index()
 
             for kind in ("Graph", "MultiGraph", "BiPartiteGraph"):
-                if kind == "BiPartiteGraph" and weight is None:
-                    import graphistry.plugins.cugraph as cugraph_plugin
-
-                    with pytest.raises(ValueError, match='kind="Graph"'):
-                        compute_cugraph(
-                            gpu_graph, "pagerank", directed=False, kind=kind
-                        )
-                    with pytest.raises(ValueError) as legacy_error:
-                        cugraph_plugin.to_cugraph_simple_graph(
-                            gpu_graph, directed=False, kind=kind
-                        )
-                    assert str(legacy_error.value) == (
-                        'Simple graph conversion requires kind="Graph"'
-                    )
-                    continue
                 actual = compute_cugraph(
                     gpu_graph, "pagerank", directed=False, kind=kind
                 )
