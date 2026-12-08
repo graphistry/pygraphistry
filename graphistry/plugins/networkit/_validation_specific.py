@@ -454,4 +454,3 @@ def validate_networkit_algorithm_options(
         raise ValueError("NetworKit laplacian_centrality normalized must be a bool; pass True or False.")
     if alg == "local_square_clustering_coefficient" and directed:
         raise ValueError("NetworKit local_square_clustering_coefficient requires directed=False; pass an undirected graph.")
-
