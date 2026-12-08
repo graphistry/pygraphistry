@@ -388,13 +388,13 @@ class ArrowUploader:
         base_path = self.server_base_path
 
         if org_name is None and idp_name is None:
-            print("Login to site wide SSO")
+            logger.info("Login to site wide SSO")
             url = f'{base_path}/api/v2/g/sso/oidc/login/'
         elif org_name is not None and idp_name is None:
-            print("Login to {} organization level SSO".format(org_name))
+            logger.info("Login to %s organization level SSO", org_name)
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/'
         elif org_name is not None and idp_name is not None:
-            print("Login to {} idp {} SSO".format(org_name, idp_name))
+            logger.info("Login to %s idp %s SSO", org_name, idp_name)
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
         
         # print("url : {}".format(url))
@@ -426,7 +426,7 @@ class ArrowUploader:
 
         except Exception:
             logger.error('Error: %s', out, exc_info=True)
-            print("\nThere is error with the SSO login, please check your SSO and IDP configuration")
+            logger.error("There is error with the SSO login, please check your SSO and IDP configuration")
             raise
             
         return self

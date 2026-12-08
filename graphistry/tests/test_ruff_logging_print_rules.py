@@ -56,7 +56,6 @@ def test_cli_entry_point_may_print() -> None:
 
 # The modules exempt from T201 in pyproject.toml, with their print() counts when the rule was added.
 PRINT_BASELINE: Dict[str, int] = {
-    "graphistry/arrow_uploader.py": 4,
     "graphistry/pygraphistry.py": 13,
 }
 
