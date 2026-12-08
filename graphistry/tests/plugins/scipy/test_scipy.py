@@ -1,6 +1,7 @@
 """Tests for the optional SciPy graph plugin."""
 
 import builtins
+import importlib.util
 import inspect
 import os
 from importlib import metadata
@@ -312,8 +313,25 @@ def test_compute_scipy_supports_cudf_frames():
     pytest.importorskip("scipy")
     cudf = pytest.importorskip("cudf")
     graphistry = pytest.importorskip("graphistry")
+    from graphistry.tests.plugins._gpu_engine_roundtrip import assert_scipy_pagerank_roundtrip
 
     edges = cudf.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
-    result = graph.compute_scipy()
-    assert isinstance(result._nodes, cudf.DataFrame)
+    assert_scipy_pagerank_roundtrip(graph, cudf.DataFrame)
+
+
+def test_compute_scipy_supports_polars_gpu_frames():
+    pytest.importorskip("scipy")
+    pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")
+    if importlib.util.find_spec("cudf_polars") is None:
+        pytest.skip("polars-gpu requires cudf_polars (RAPIDS 26.02+ image)")
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.tests.plugins._gpu_engine_roundtrip import assert_scipy_pagerank_roundtrip
+
+    # raise_on_fail makes this a real GPU collect: an unsupported plan cannot silently fall back.
+    edges = pl.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+    gpu_edges = edges.lazy().collect(engine=pl.GPUEngine(raise_on_fail=True))
+    assert isinstance(gpu_edges, pl.DataFrame)
+    graph = graphistry.edges(gpu_edges, "src", "dst").materialize_nodes(engine="polars")
+    assert_scipy_pagerank_roundtrip(graph, pl.DataFrame)

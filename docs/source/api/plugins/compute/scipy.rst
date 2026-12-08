@@ -19,198 +19,193 @@ Install the optional dependency:
 Supported algorithms
 --------------------
 
-``compute_scipy`` supports PageRank and several sparse graph algorithms. Pass
-PageRank options with ``params`` or as keyword arguments. Component calls accept
-``directed=True`` or ``directed=False`` and use edge presence.
+The tables below list the parameters, graph semantics, and output schema for
+all 28 supported algorithms.
 
-``personalized_pagerank`` accepts a ``params.personalization`` vector in node
-table row order. Values must be finite, non-negative, and have a positive sum.
+Algorithm and parameter reference
+---------------------------------
 
-``connected_components`` labels weak components. A weak component connects
-nodes when a path exists in either direction. Use
-``strongly_connected_components`` to require paths in both directions between
-every pair of nodes.
+The call signature is::
 
-``breadth_first_order`` and ``depth_first_order`` start from a node ID supplied
-as ``params.start``. Their ``order`` column gives each reached node's position.
-Unreached nodes receive ``-1``.
+   compute_scipy(
+       alg: str = "pagerank",
+       out_col: Optional[str] = None,
+       directed: bool = True,
+       damping: float = 0.85,
+       max_iter: int = 100,
+       tol: float = 1e-6,
+       weights: WeightInput = None,
+       params: Optional[Mapping[str, object]] = None,
+   )
 
-``breadth_first_tree`` and ``depth_first_tree`` accept the same start node and
-return a graph containing the original edges selected for the traversal tree.
+``WeightInput`` is ``str | Sequence[float] | np.ndarray | pandas.Series | ArrowConvertibleSeries | None``.
+A string names an edge column. Other values provide one weight per edge.
+``params`` carries algorithm-specific values. PageRank also accepts its first
+three iteration options as top-level arguments. A matching key in
+``params`` overrides the corresponding top-level value.
 
-``reverse_cuthill_mckee`` returns a node ordering that reduces sparse matrix
-bandwidth. Its ``order`` values form a permutation of the node rows.
+``directed`` defaults to ``True``. ``weights`` defaults to ``None``. ``out_col``
+defaults to ``None`` and selects a node-result column. Supply a non-empty string
+to rename it. Graph and edge results reject ``out_col``.
 
-``degree_centrality`` reports each node's total degree divided by the largest
-possible degree in a simple graph of the same size. Directed graphs count both
-incoming and outgoing edges.
+Node results
+~~~~~~~~~~~~
 
-``in_degree_centrality`` and ``out_degree_centrality`` report the respective
-directed degree divided by ``N - 1``. With ``directed=False`` both use the
-undirected degree.
+All node-result columns use the input node table and preserve its frame family.
 
-``eigenvector_centrality`` and ``katz_centrality`` use sparse power iteration
-on the incoming adjacency. They accept ``params.max_iter`` and ``params.tol``;
-Katz additionally accepts ``params.alpha``, ``params.beta``, and
-``params.normalized``. Edge weights must be finite and non-negative.
-
-Shortest-path procedures require ``params.source`` with a node ID and add a
-``distance`` column. ``dijkstra`` requires non-negative weights. Bellman-Ford,
-Johnson, Floyd-Warshall, and the automatic ``shortest_path`` method support
-negative edges when the graph has no negative cycle.
-
-``minimum_spanning_tree`` returns a graph containing a minimum spanning forest.
-It treats the input as undirected and keeps the selected original edge rows.
-
-``yen`` requires SciPy 1.14.0 or newer. It accepts node IDs in ``params.source``
-and ``params.sink`` and a positive
-integer ``params.K``. It returns the first K loopless paths found as edge rows,
-tagged with ``path_index``, ``step``, and the path ``distance``. Path ties may
-vary across SciPy versions.
-
-``reconstruct_path`` accepts a one-dimensional ``params.predecessors`` integer
-vector in node table row order and returns the corresponding tree using
-original input edge rows.
-
-``construct_dist_matrix`` accepts an ``N x N`` integer predecessor matrix in
-node table row order and returns a complete ordered-pair edge table with a
-``distance`` value, including ``null_value`` for disconnected pairs.
-
-``maximum_flow`` requires directed edges, distinct ``params.source`` and
-``params.sink`` node IDs, and finite non-negative integer capacities (unit
-capacities by default). It returns nonzero flow edges with ``flow`` and the
-overall ``flow_value``. Choose ``params.method='dinic'`` or
-``params.method='edmonds_karp'``.
-
-``laplacian`` returns the dense matrix as ordered-pair edge rows with a
-``laplacian`` value. Use ``params.normed`` for symmetric normalization and
-``params.use_out_degree`` for directed out-degree construction.
-
-``maximum_bipartite_matching`` takes ``params.left_nodes`` as the left side of
-the partition. All graph edges must cross between that side and the remaining
-nodes; the result contains matched pairs oriented left-to-right.
-
-``min_weight_full_bipartite_matching`` uses the same partition option and
-finite edge weights, returning a minimum-weight full matching of the smaller
-partition.
-
-``structural_rank`` returns a one-row graph result with the maximum matching
-size implied by the adjacency matrix's sparsity pattern.
-
-.. list-table:: Graph procedure results
+.. list-table:: Node algorithms
    :header-rows: 1
-   :widths: 30 35 35
+   :widths: 18 43 21 18
 
    * - Algorithm
-     - Result column
-     - Parameters
+     - Required and optional parameters
+     - Directed and weights
+     - Result column and dtype
    * - ``pagerank``
-     - ``pagerank``
-     - ``directed``, ``damping``, ``max_iter``, ``tol``, ``weights``
-   * - ``connected_components``
-     - ``labels``
-     - ``directed``
+     - ``damping: float = 0.85`` in [0, 1]; ``max_iter: int = 100`` and > 0; ``tol: float = 1e-6`` and finite > 0; ``out_col: str | None = None``.
+     - ``directed: bool = True``. Optional ``weights: WeightInput = None`` are finite, non-negative edge strengths; ``params.weights`` overrides the top-level value.
+     - ``pagerank: float64``.
    * - ``personalized_pagerank``
-     - ``personalized_pagerank``
-     - ``damping``, ``max_iter``, ``tol``, ``weights``, ``params.personalization``
-   * - ``strongly_connected_components``
-     - ``labels``
-     - ``directed``
-   * - ``breadth_first_order``
-     - ``order``
-     - ``directed``, ``params.start``
-   * - ``depth_first_order``
-     - ``order``
-     - ``directed``, ``params.start``
-   * - ``breadth_first_tree``
-     - Graph with selected edges
-     - ``directed``, ``params.start``
-   * - ``depth_first_tree``
-     - Graph with selected edges
-     - ``directed``, ``params.start``
-   * - ``reverse_cuthill_mckee``
-     - ``order``
-     - ``params.symmetric_mode``
-   * - ``degree_centrality``
-     - ``degree_centrality``
-     - ``directed``
-   * - ``in_degree_centrality``
-     - ``in_degree_centrality``
-     - ``directed``
-   * - ``out_degree_centrality``
-     - ``out_degree_centrality``
-     - ``directed``
-   * - ``eigenvector_centrality``
-     - ``eigenvector_centrality``
-     - ``directed``, ``weights``, ``params.max_iter``, ``params.tol``
-   * - ``katz_centrality``
-     - ``katz_centrality``
-     - ``directed``, ``weights``, ``params.alpha``, ``params.beta``, ``params.normalized``
+     - Same PageRank options. Required ``params.personalization: Sequence[float]`` has one finite, non-negative value per node and a positive sum.
+     - Same PageRank weight rules. ``directed`` selects directed or undirected edges.
+     - ``personalized_pagerank: float64``.
    * - ``shortest_path``
-     - ``distance``
-     - ``directed``, ``params.source``, ``params.method``
+     - Required ``params.source: Hashable`` node ID. Optional ``params.method: str = "auto"``; values: ``"auto"``, ``"FW"``, ``"D"``, ``"BF"``, ``"J"``; ``params.weights: WeightInput = None`` overrides top-level weights.
+     - ``directed: bool = True``. Optional finite weights are distances; parallel edges use the lightest distance. ``"D"`` requires non-negative distances; other methods allow negatives without a negative cycle.
+     - ``distance: float64`` for the source row.
    * - ``dijkstra``
-     - ``distance``
-     - ``directed``, ``params.source``, ``params.limit``
+     - Required ``params.source: Hashable`` node ID. Optional ``params.limit: float = inf``; must be non-negative and not NaN; ``params.weights: WeightInput = None`` overrides top-level weights.
+     - ``directed: bool = True``. Optional weights are finite, non-negative distances; parallel edges use the lightest distance.
+     - ``distance: float64`` for the source row.
    * - ``bellman_ford``
-     - ``distance``
-     - ``directed``, ``params.source``
+     - Required ``params.source: Hashable`` node ID. Optional ``params.weights: WeightInput = None`` overrides top-level weights.
+     - ``directed: bool = True``. Optional finite distances may be negative if no negative cycle exists; parallel edges use the lightest distance.
+     - ``distance: float64``.
    * - ``johnson``
-     - ``distance``
-     - ``directed``, ``params.source``
+     - Required ``params.source: Hashable`` node ID. Optional ``params.weights: WeightInput = None`` overrides top-level weights.
+     - ``directed: bool = True``. Optional finite distances may be negative if no negative cycle exists; parallel edges use the lightest distance.
+     - ``distance: float64``.
    * - ``floyd_warshall``
-     - ``distance``
-     - ``directed``, ``params.source``
-   * - ``minimum_spanning_tree``
-     - Graph with selected edges
-     - ``params.weights``
-   * - ``yen``
-     - Graph with ranked path edges
-     - ``params.source``, ``params.sink``, ``params.K``, ``params.unweighted``
-   * - ``reconstruct_path``
-     - Graph with predecessor-tree edges
-     - ``params.predecessors``
-   * - ``construct_dist_matrix``
-     - All ordered node pairs with ``distance``
-     - ``params.predecessors``, ``params.null_value``
-   * - ``maximum_flow``
-     - Graph with nonzero flow edges
-     - ``directed=True``, ``params.source``, ``params.sink``, ``params.method``, ``weights``
-   * - ``laplacian``
-     - All ordered node pairs with ``laplacian``
-     - ``directed``, ``weights``, ``params.normed``, ``params.use_out_degree``
-   * - ``maximum_bipartite_matching``
-     - Graph with matched pairs
-     - ``params.left_nodes``
-   * - ``min_weight_full_bipartite_matching``
-     - Graph with minimum-weight full matching
-     - ``params.left_nodes``, ``weights``
+     - Required ``params.source: Hashable`` node ID. Optional ``params.weights: WeightInput = None`` overrides top-level weights.
+     - ``directed: bool = True``. Optional finite distances may be negative if no negative cycle exists; parallel edges use the lightest distance.
+     - ``distance: float64`` for the source row.
+   * - ``connected_components``
+     - No algorithm parameters. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True`` uses weak connectivity. ``False`` treats edges as undirected. Weights are not accepted.
+     - ``labels: int64``.
+   * - ``strongly_connected_components``
+     - No algorithm parameters. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True`` uses directed strong connectivity. ``False`` treats edges as undirected. Weights are not accepted.
+     - ``labels: int64``.
+   * - ``breadth_first_order``
+     - Required ``params.start: Hashable`` node ID. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True``. Weights are not accepted. Unreached nodes receive -1.
+     - ``order: int64``; reached nodes receive zero-based positions.
+   * - ``depth_first_order``
+     - Required ``params.start: Hashable`` node ID. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True``. Weights are not accepted. Unreached nodes receive -1.
+     - ``order: int64``; reached nodes receive zero-based positions.
+   * - ``reverse_cuthill_mckee``
+     - Optional ``params.symmetric_mode: bool = False`` and ``out_col: str | None = None``.
+     - ``directed: bool = True`` controls adjacency construction. Weights are not accepted.
+     - ``order: int64``; values form a zero-based permutation.
+   * - ``degree_centrality``
+     - No algorithm parameters. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True`` counts incoming and outgoing edges; ``False`` uses undirected degree. Weights are not accepted.
+     - ``degree_centrality: float64``.
+   * - ``in_degree_centrality``
+     - No algorithm parameters. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True`` counts incoming edges; ``False`` uses undirected degree. Weights are not accepted.
+     - ``in_degree_centrality: float64``.
+   * - ``out_degree_centrality``
+     - No algorithm parameters. Optional ``out_col: str | None = None``.
+     - ``directed: bool = True`` counts outgoing edges; ``False`` uses undirected degree. Weights are not accepted.
+     - ``out_degree_centrality: float64``.
+   * - ``eigenvector_centrality``
+     - Optional ``params.max_iter: int = 100`` and > 0; ``params.tol: float = 1e-6`` and finite > 0; ``out_col: str | None = None``.
+     - ``directed: bool = True``. Optional weights are finite and non-negative.
+     - ``eigenvector_centrality: float64``.
+   * - ``katz_centrality``
+     - Optional ``params.max_iter: int = 100`` and > 0; ``params.tol: float = 1e-6`` and finite > 0; ``params.alpha: float = 0.1`` and finite >= 0; ``params.beta: float = 1.0`` finite; ``params.normalized: bool = True``; ``out_col: str | None = None``.
+     - ``directed: bool = True``. Optional weights are finite and non-negative.
+     - ``katz_centrality: float64``.
    * - ``structural_rank``
-     - One-row ``structural_rank`` scalar
-     - ``directed``
+     - No algorithm parameters. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Edge presence defines the matrix; weights are not accepted.
+     - One-row node result: ``structural_rank: int64``.
 
-.. list-table:: PageRank parameters
+Edge results
+~~~~~~~~~~~~
+
+These algorithms return edge rows. Their endpoint columns use the graph's
+bound source and destination names.
+
+.. list-table:: Edge algorithms
    :header-rows: 1
-   :widths: 18 18 64
+   :widths: 18 44 20 18
 
-   * - Parameter
-     - Type and default
-     - Description
-   * - ``damping``
-     - float, ``0.85``
-     - Probability of following an edge at each step. Values range from 0 to 1.
-   * - ``max_iter``
-     - integer, ``100``
-     - Maximum number of iterations.
-   * - ``tol``
-     - float, ``1e-6``
-     - Stop when the L1 score change falls below this positive value.
-   * - ``weights``
-     - column name or sequence
-     - Optional non-negative edge weights, one value per edge.
-   * - ``out_col``
-     - string or ``None``; default ``None``
-     - Node output column. ``None`` uses ``pagerank``.
+   * - Algorithm
+     - Required and optional parameters
+     - Directed and weights
+     - Result columns and dtypes
+   * - ``yen``
+     - Required ``params.source: Hashable``, ``params.sink: Hashable``, and ``params.K: int >= 1``. Optional ``params.unweighted: bool = False``. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Optional finite edge distances; ``unweighted=True`` ignores them.
+     - ``path_index: int64``, ``step: int64``, ``distance: float64``.
+   * - ``construct_dist_matrix``
+     - Required ``params.predecessors: Sequence[Sequence[int]]`` with shape ``(N, N)`` and values ``-9999`` or indices ``[0, N)``. Optional ``params.null_value: int | float = inf``. ``out_col`` is not accepted.
+     - ``directed: bool = True`` controls path reconstruction. Optional ``weights`` are finite edge distances; parallel edges use the lightest distance.
+     - One row per ordered node pair: ``distance: float64``.
+   * - ``maximum_flow``
+     - Required distinct ``params.source: Hashable`` and ``params.sink: Hashable`` node IDs. Optional ``params.method: str = "dinic"``; values: ``"dinic"`` or ``"edmonds_karp"``. ``out_col`` is not accepted.
+     - Requires ``directed=True``. Optional weights are finite, non-negative integer capacities; default capacity is one.
+     - ``flow: int64`` and repeated ``flow_value: int64`` on nonzero flow edges.
+   * - ``laplacian``
+     - Optional ``params.normed: bool = False`` and ``params.use_out_degree: bool = False``. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Optional weights provide adjacency values.
+     - All ordered pairs with ``laplacian: float64``.
+   * - ``min_weight_full_bipartite_matching``
+     - Required ``params.left_nodes: Sequence[Hashable]`` with unique graph node IDs. ``out_col`` is not accepted.
+     - Every edge must cross from ``left_nodes`` to the remaining nodes. Weights are required and finite. Edge direction is ignored.
+     - Matched endpoint rows with ``weight: float64``.
+
+Graph results
+~~~~~~~~~~~~~
+
+Graph results contain selected edge rows. They keep the original edge columns
+and dtypes unless listed otherwise.
+
+.. list-table:: Graph algorithms
+   :header-rows: 1
+   :widths: 20 45 18 17
+
+   * - Algorithm
+     - Required and optional parameters
+     - Directed and weights
+     - Result schema
+   * - ``breadth_first_tree``
+     - Required ``params.start: Hashable`` node ID. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Weights are not accepted.
+     - Graph with traversal-tree edge rows; original edge columns and dtypes.
+   * - ``depth_first_tree``
+     - Required ``params.start: Hashable`` node ID. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Weights are not accepted.
+     - Graph with traversal-tree edge rows; original edge columns and dtypes.
+   * - ``minimum_spanning_tree``
+     - Optional ``params.weights: WeightInput = None`` overrides top-level ``weights``. ``out_col`` is not accepted.
+     - ``directed: bool = True`` is validated; the algorithm treats the graph as undirected. Weights are optional finite edge distances; absent weights equal one.
+     - Graph with selected original edge rows and columns.
+   * - ``reconstruct_path``
+     - Required ``params.predecessors: Sequence[int]`` with length N and values ``-9999`` or indices ``[0, N)``. ``out_col`` is not accepted.
+     - ``directed: bool = True``. Optional weights construct the adjacency; predecessors use node-table row order.
+     - Graph with predecessor-tree edge rows and original edge columns.
+   * - ``maximum_bipartite_matching``
+     - Required ``params.left_nodes: Sequence[Hashable]`` with unique graph node IDs. ``out_col`` is not accepted.
+     - Every edge must cross from ``left_nodes`` to remaining nodes. Weights are not accepted. Edge direction is ignored.
+     - Graph with matched endpoint rows and no extra algorithm columns.
+
+``yen`` requires SciPy 1.14.0 or newer. Path ties can vary across SciPy
+versions. Node, edge, and graph results use the input frame family.
 
 Output and graph semantics
 --------------------------
