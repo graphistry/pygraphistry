@@ -11,7 +11,7 @@ import pandas as pd
 from graphistry.Engine import Engine, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
 from graphistry.utils._output_column import resolve_output_column
-from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
+from graphistry.plugins._cpu_graph_substrate import guard_output_columns
 from graphistry.plugins.backends import available_backends
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 
@@ -100,7 +100,7 @@ def compute_pagerank(
     if not isinstance(directed, bool):
         raise ValueError("PageRank directed must be a bool; pass True or False.")
     output_column = resolve_output_column(out_col, "pagerank")
-    guard_pagerank_output_column(self, output_column)
+    guard_output_columns(self, output_column, context="PageRank")
     for name in ("damping", "tol"):
         value = options[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
