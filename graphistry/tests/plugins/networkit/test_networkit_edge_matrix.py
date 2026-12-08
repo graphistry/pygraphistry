@@ -9,6 +9,12 @@ import pandas as pd
 import pytest
 
 
+def _emit_networkit_hang_guard(request: pytest.FixtureRequest) -> None:
+    stderr = sys.__stderr__ or sys.stderr
+    stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n")
+    stderr.flush()
+
+
 @pytest.fixture(autouse=True)
 def _single_thread_networkit(request: pytest.FixtureRequest):
     try:
@@ -21,13 +27,10 @@ def _single_thread_networkit(request: pytest.FixtureRequest):
         return
     previous_threads = nk.getMaxNumberOfThreads()
     nk.setNumberOfThreads(1)
-    hang_guard = threading.Timer(
-        55,
-        lambda: (sys.stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n"), sys.stderr.flush()),
-    )
+    hang_guard = threading.Timer(55, _emit_networkit_hang_guard, args=(request,))
     hang_guard.daemon = True
     hang_guard.start()
-    faulthandler.dump_traceback_later(60, exit=True)
+    faulthandler.dump_traceback_later(60, file=sys.__stderr__ or sys.stderr, exit=True)
     try:
         yield
     finally:
