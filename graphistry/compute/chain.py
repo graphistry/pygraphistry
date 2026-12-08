@@ -346,12 +346,10 @@ def combine_steps(
             kind == 'nodes'
             and idx > 0
             and isinstance(op, ASTNode)
-            and isinstance(label_steps[idx - 1][0], ASTEdge)
+            and isinstance(edge_op := label_steps[idx - 1][0], ASTEdge)
         ):
             prev_nodes = label_steps[idx - 2][1]._nodes
             prev_edges = label_steps[idx - 1][1]._edges
-            edge_op = label_steps[idx - 1][0]
-            assert isinstance(edge_op, ASTEdge)
             prev_carry_cols = (
                 [c for c in prev_nodes.columns if c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX)]
                 if prev_nodes is not None else []
@@ -884,7 +882,6 @@ def _handle_boundary_calls(
     handoff = _plan_indexed_middle(
         self, prefix, middle, suffix, engine, policy, start_nodes,
     )
-    served = handoff is not None and handoff.state is not None
 
     def finish(g_temp: Plottable, suffix: List[ASTObject]) -> Plottable:
         if suffix:
@@ -905,7 +902,8 @@ def _handle_boundary_calls(
                 # threw them away, so merely naming the middle silently attached every alias's
                 # properties. The excluded params above cannot be present here.
                 rows_call = suffix[0]
-                assert isinstance(rows_call, ASTCall)  # narrowed by the rewrite gate
+                if not isinstance(rows_call, ASTCall):  # pragma: no cover - the rewrite gate requires rows()
+                    raise TypeError(f'rows rewrite expects an ASTCall suffix, got {type(rows_call)}')
                 prev_params = rows_call.params
                 attach_prop_columns = prev_params.get("attach_prop_columns")
                 if attach_prop_columns is None and suffix_base_graph._nodes is not None:
@@ -936,10 +934,8 @@ def _handle_boundary_calls(
             clear_handoff(result)
         return result
 
-    if served:
-        assert handoff is not None  # narrowed by `served`
+    if handoff is not None and handoff.state is not None:
         g_temp = attach_handoff(self, handoff)
-        assert handoff.state is not None
         if handoff.state.edge_template is not None:
             g_temp = g_temp.edges(handoff.state.edge_template)
         return finish(g_temp, suffix)
@@ -1477,7 +1473,6 @@ def _chain_impl(
                         how='inner',
                         engine=engine_concrete
                     )
-                assert prev_loop_step._nodes is not None
 
                 use_fast_backward = (
                     isinstance(op, ASTEdge)
@@ -1490,10 +1485,12 @@ def _chain_impl(
                 )
 
                 if use_fast_backward:
-                    assert isinstance(op, ASTEdge)  # type narrowing for mypy
+                    if not isinstance(op, ASTEdge):  # pragma: no cover - use_fast_backward checks it
+                        raise TypeError(f'fast backward pass expects an ASTEdge, got {type(op)}')
                     edges_df = g_step._edges
                     node_id, src_col, dst_col = g._node, g._source, g._destination
-                    assert node_id is not None and src_col is not None and dst_col is not None
+                    if node_id is None or src_col is None or dst_col is None:  # pragma: no cover - checked above
+                        raise RuntimeError('fast backward pass requires node, source and destination bindings')
                     is_undirected = op.direction == 'undirected'
                     prev_ids = prev_wavefront_nodes[node_id] if prev_wavefront_nodes is not None else None
                     target_ids = target_wave_front_nodes[node_id] if target_wave_front_nodes is not None else None

@@ -368,14 +368,11 @@ def hop(self: Plottable,
 
     if g2._node is None:
         raise ValueError('Node binding cannot be None, please set g._node via bind() or nodes()')
-    assert g2._node is not None, "Node binding checked above"
     node_col = g2._node
 
     if g2._source is None or g2._destination is None:
         raise ValueError('Source and destination binding cannot be None, please set g._source and g._destination via bind() or edges()')
 
-    assert g2._source is not None, "Source binding checked above"
-    assert g2._destination is not None, "Destination binding checked above"
     source_col = g2._source
     destination_col = g2._destination
 
@@ -696,7 +693,8 @@ def hop(self: Plottable,
 
         current_hop += 1
 
-        assert len(wave_front.columns) == 1, "just indexes"
+        if len(wave_front.columns) != 1:  # pragma: no cover - built from node ids only
+            raise RuntimeError('hop wave front must hold only the node id column')
         wave_front_base = traversal_seeds[[node_col]] if first_iter else wave_front
         if allowed_source_series is None:
             wave_front_iter = wave_front_base
@@ -1027,7 +1025,8 @@ def hop(self: Plottable,
 
     # UNCONDITIONAL, matching polars: gating on `self._nodes` left edges-only graphs inconsistent.
     rich_nodes = self._nodes if self._nodes is not None else g2._nodes
-    assert rich_nodes is not None, "materialize_nodes guarantees a node frame"
+    if rich_nodes is None:  # pragma: no cover - materialize_nodes always sets nodes
+        raise RuntimeError('materialize_nodes must provide a node frame')
     if target_wave_front is not None:
         rich_nodes = concat([rich_nodes, target_wave_front], ignore_index=True, sort=False).drop_duplicates(subset=[node_col])
 
@@ -1216,7 +1215,8 @@ def hop(self: Plottable,
         and node_hop_col is not None
     ):
         def _ensure_node_hop_col() -> None:
-            assert node_hop_col is not None and g_out._nodes is not None
+            if node_hop_col is None or g_out._nodes is None:  # pragma: no cover - the caller checks both
+                raise RuntimeError('node hop labels require a hop column and a node frame')
             g_out._nodes = _nodes_with_hop_label_column(g_out._nodes, node_hop_col)
 
         seed_mask_all = endpoint_isin(
