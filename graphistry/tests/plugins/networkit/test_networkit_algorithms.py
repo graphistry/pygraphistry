@@ -1998,23 +1998,26 @@ def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
     from graphistry.plugins import networkit as plugin
 
     graph = _graph()
+    options = {"epsilon": 1e-3, "kappa": 0.3}
+    nk.engineering.setSeed(101, True)
     result = graph.compute_networkit(
-        "approx_electrical_closeness",
-        directed=False,
-        params={"epsilon": 0.01, "kappa": 0.3},
+        "approx_electrical_closeness", directed=False, params=options
     )
     actual = result._nodes.sort_values("id")["approx_electrical_closeness"].to_numpy()
     native, _data = plugin._networkit_graph(
         graph, directed=False, weights=None, simple=True
     )
     exact = np.asarray(
-        nk.centrality.ApproxElectricalCloseness(native, 0.01, 0.3)
+        nk.centrality.ApproxElectricalCloseness(
+            native, options["epsilon"], options["kappa"]
+        )
         .computeExactDiagonal(),
         dtype=np.float64,
     )
     assert actual.shape == exact.shape
     assert np.isfinite(actual).all()
-    np.testing.assert_allclose(actual, exact, rtol=0.0, atol=0.01)
+    # NetworKit's epsilon guarantee is absolute; allow only small solver slack.
+    np.testing.assert_allclose(actual, exact, rtol=0.0, atol=1.1e-3)
 
 
 @pytest.mark.parametrize("options", [{"epsilon": 0}, {"epsilon": True}, {"kappa": float("inf")}])
@@ -2657,11 +2660,7 @@ def test_networkit_spectral_partitioner_matches_upstream_partition():
         pd.DataFrame({"id": [0, 1, 2, 3, 4, 5]}), "id"
     )
     options = {"count": 2, "balances": True}
-    expected_algorithm = nk.community.SpectralPartitioner(
-        graph.to_networkit(directed=False), count=2, balanced=True
-    )
-    expected_algorithm.run()
-    expected = expected_algorithm.getPartition().getVector()
+    nk.setSeed(101, True)
     actual = graph.compute_networkit(
         "spectral_partitioner", directed=False, params=options
     )._nodes.sort_values("id")["spectral_partitioner"].to_numpy()
@@ -2672,7 +2671,9 @@ def test_networkit_spectral_partitioner_matches_upstream_partition():
             result.setdefault(int(label), []).append(node)
         return sorted(tuple(group) for group in result.values())
 
-    assert groups(actual) == groups(expected)
+    # The two disconnected triangles are the stable two-way partition; spectral
+    # label values and the upstream solver's chosen eigenvector sign are not.
+    assert groups(actual) == [(0, 1, 2), (3, 4, 5)]
 
 
 @pytest.mark.parametrize("options", [{"count": 0}, {"count": True}, {"balances": 1}])
