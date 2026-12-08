@@ -784,6 +784,17 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                 )
         else:
             _eq_dtype = _dtype_of(resolved_col)
+            if _eq_dtype == pl.Object:
+                # Polars has no equality for Object cells; it fails casting them to the literal's type.
+                from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+                raise GFQLSchemaError(
+                    ErrorCode.E302,
+                    f'Type mismatch: column "{resolved_col}" has Polars dtype Object, which cannot be compared to a scalar',
+                    field=col,
+                    value=resolved_val,
+                    column_type=str(_eq_dtype),
+                    suggestion="Cast the column to a concrete dtype such as pl.String, or use engine='pandas'",
+                )
             _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
             if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
                 assert _eq_dtype is not None

@@ -445,3 +445,23 @@ def test_temporal_text_traversal_preserves_malformed_error(engine, policy):
         assert caught.value.code == ErrorCode.E302
         assert caught.value.context["field"] == "time"
         assert caught.value.context["value"] == "invalid-temporal"
+
+
+@pytest.mark.parametrize("shape", ["node", "source", "destination"])
+def test_scalar_filter_on_object_column_raises_typed_error(shape):
+    from graphistry import e_forward, n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    query = {
+        "node": [n({"obj": "a"})],
+        "source": [n({"obj": "a"}), e_forward(), n()],
+        "destination": [n(), e_forward(), n({"obj": "a"})],
+    }[shape]
+    nodes = pl.DataFrame({"id": [1, 2], "obj": pl.Series([object(), "a"], dtype=pl.Object)})
+    g = graphistry.nodes(nodes, "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+    with pytest.raises(GFQLSchemaError) as caught:
+        g.gfql(query, engine="polars")
+    assert caught.value.code == ErrorCode.E302
+    assert caught.value.context["field"] == "obj"
+    assert "Object" in caught.value.context["column_type"]
