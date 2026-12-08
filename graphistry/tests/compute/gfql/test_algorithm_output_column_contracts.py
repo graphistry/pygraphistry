@@ -121,6 +121,10 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
 def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, include_out_col, out_col):
     if method == "compute_graphblas":
         pytest.importorskip("graphblas_algorithms")
+    elif dependency == "graphblas":
+        module = pytest.importorskip(dependency)
+        if not hasattr(module, "Matrix"):
+            pytest.skip("GraphBLAS runtime tests require the graphblas Matrix API")
     elif dependency == "networkit":
         module = pytest.importorskip(dependency)
         if not hasattr(module, "Graph"):
