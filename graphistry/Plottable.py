@@ -22,8 +22,7 @@ from graphistry.models.types import SchemaValidationParam, ValidationParam
 from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsDict
 
 if TYPE_CHECKING:
-    from graphistry.compute.typing import DataFrameT, SeriesT
-    from graphistry.compute.typing import ArrowConvertibleSeries, SeriesT
+    from graphistry.compute.typing import ArrowConvertibleSeries, DataFrameT, SeriesT
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
     import numpy as np
     from numpy.typing import NDArray

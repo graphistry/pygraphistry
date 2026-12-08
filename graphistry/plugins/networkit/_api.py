@@ -26,6 +26,9 @@ from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
     NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS,
     NETWORKIT_PARAM_ALLOWLISTS,
+    NETWORKIT_REGISTRY,
+    NETWORKIT_SIMPLE_ALGORITHMS,
+    NETWORKIT_UNWEIGHTED_ALGORITHMS,
     compute_algs,
 )
 from graphistry.plugins.networkit._conversion import (
@@ -89,7 +92,7 @@ def compute_networkit(
     prepared = prepare_dense_graph_input(
         self,
         False,
-        {} if alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "stable_partition_nodes", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_local_swaps", "top_closeness", "top_harmonic_closeness"} else {"weights": weights},
+        {} if alg in NETWORKIT_UNWEIGHTED_ALGORITHMS else {"weights": weights},
         plugin_name="NetworKit",
     )
     output = resolve_output_column(out_col, alg)
@@ -114,7 +117,11 @@ def compute_networkit(
         nodes = prepared.graph._nodes
         if nodes is None or prepared.graph._node is None:
             raise ValueError("NetworKit algorithms require a bound node table; call materialize_nodes() before computing.")
-        dtype = np.float64 if alg in {"pagerank", "betweenness", "estimate_betweenness", "degree_centrality", "closeness", "harmonic_closeness", "bfs", "reverse_bfs", "eigenvector_centrality", "katz_centrality", "local_clustering_coefficient", "dijkstra", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "k_path_centrality", "normalized_core_number", "forest_centrality"} else np.int64
+        dtype = (
+            np.float64
+            if NETWORKIT_REGISTRY[alg].value_type == "float64"
+            else np.int64
+        )
         result = prepared.graph.nodes(
             assign_columns(nodes, {output: np.empty(0, dtype=dtype)}), prepared.graph._node
         )
@@ -126,7 +133,7 @@ def compute_networkit(
         self,
         directed,
         weights,
-        simple=alg in {"triangles", "connected_components", "degree_centrality", "core_number", "normalized_core_number", "forest_centrality", "cut_clustering", "spanning_edge_centrality", "approx_spanning_edge_centrality", "gedwalk", "approximate_pagerank", "clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l", "articulation_points", "spectral_coloring", "weakly_connected_components", "strongly_connected_components", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "estimate_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_local_swaps", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner"},
+        simple=alg in NETWORKIT_SIMPLE_ALGORITHMS,
         pagerank=alg == "pagerank",
         unweighted_betweenness=alg == "betweenness" and weights is None,
         aggregate_parallel_edges=not (

@@ -644,6 +644,21 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
         assert values == expected_singleton
 
 
+def test_networkit_empty_approximate_pagerank_uses_registry_float64():
+    import graphistry
+
+    nodes = pd.DataFrame({"id": pd.Series([], dtype=object)})
+    edges = pd.DataFrame(
+        {"src": pd.Series([], dtype=object), "dst": pd.Series([], dtype=object)}
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+    result = graph.compute_networkit("approximate_pagerank")
+
+    assert result._nodes is not None
+    assert result._nodes["approximate_pagerank"].dtype == np.dtype("float64")
+
+
 def test_to_networkit_uses_dense_numpy_edge_arrays(monkeypatch):
     _patch_networkit_fake(monkeypatch, _fake_networkit())
     graph = _graph().to_networkit(directed=False)

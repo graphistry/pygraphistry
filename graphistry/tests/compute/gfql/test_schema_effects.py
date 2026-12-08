@@ -9,6 +9,7 @@ import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.call.executor import execute_call
+from graphistry.compute.gfql.call.validation import SAFELIST_V1
 from graphistry.compute.gfql.ir.types import ScalarType
 from graphistry.plugins.scipy._registry import (
     scipy_node_schema_columns,
@@ -182,6 +183,17 @@ def test_schema_effect_for_graphblas_triangles_declares_integer_output():
 
     assert effect is not None
     assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
+
+
+@pytest.mark.parametrize(
+    "algorithm", ["spanning_edge_centrality", "approx_spanning_edge_centrality"]
+)
+def test_networkit_safelist_declares_edge_algorithm_output_on_edges(algorithm):
+    schema_effects = SAFELIST_V1["compute_networkit"]["schema_effects"]
+    params = {"alg": algorithm, "out_col": "edge_score"}
+
+    assert schema_effects["adds_node_cols"](params) == []
+    assert schema_effects["adds_edge_cols"](params) == ["edge_score"]
 
 
 def test_schema_effect_for_graphblas_without_algorithm_is_unknown():

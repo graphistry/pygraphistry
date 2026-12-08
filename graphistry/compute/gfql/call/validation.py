@@ -127,6 +127,19 @@ def _graphblas_added_schema_columns(params: Dict[str, object]) -> Tuple[List[str
     return list(nodes), list(edges)
 
 
+def _networkit_added_schema_columns(params: Dict[str, object]) -> Tuple[List[str], List[str]]:
+    algorithm = params.get("alg")
+    if not isinstance(algorithm, str) or algorithm not in _NETWORKIT_REGISTRY:
+        return [], []
+    out_col = params.get("out_col")
+    if out_col is not None and not isinstance(out_col, str):
+        return [], []
+    output = resolve_output_column(out_col, algorithm)
+    if _NETWORKIT_REGISTRY[algorithm].row_kind == "edge":
+        return [], [output]
+    return [output], []
+
+
 def _where_rows_expr_parser_parse_ok(expr: str) -> bool:
     parsed = _where_rows_expr_parse(expr)
     if parsed is None:
@@ -861,7 +874,8 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         },
         description='Run upstream NetworKit graph algorithms',
         schema_effects=_schema_effects(
-            adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+            adds_node_cols=lambda p: _networkit_added_schema_columns(p)[0],
+            adds_edge_cols=lambda p: _networkit_added_schema_columns(p)[1],
         ),
     ),
 

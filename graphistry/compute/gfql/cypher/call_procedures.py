@@ -477,9 +477,6 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend in {"igraph", "networkit"}:
         assert definition.algorithm is not None
         return (definition.algorithm,)
-    if definition.backend == "graphblas":
-        assert definition.algorithm is not None
-        return _graphblas_output_columns(definition.algorithm)
 
     if definition.backend == "networkx":
         return networkx_source_value_columns(definition.algorithm)
