@@ -308,7 +308,7 @@
       "graphistry/embed_utils.py": 3,
       "graphistry/exceptions.py": 1,
       "graphistry/feature_utils.py": 19,
-      "graphistry/gremlin.py": 17,
+      "graphistry/gremlin.py": 2,
       "graphistry/hyper.py": 1,
       "graphistry/hyper_dask.py": 2,
       "graphistry/layout/gib/_squarify.py": 4,

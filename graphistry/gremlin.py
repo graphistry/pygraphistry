@@ -1,4 +1,4 @@
-from typing import Any, Callable, Iterable, List, Optional, Set, Union, TYPE_CHECKING, cast
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Union, TYPE_CHECKING, cast
 import os, pandas as pd
 from .Plottable import Plottable
 try:
@@ -131,7 +131,7 @@ def edges_to_queries(g, type_col: Optional[str] = None, untyped: bool = False) -
 
 
 #https://github.com/graphistry/graph-app-kit/blob/master/src/python/neptune_helper/gremlin_helper.py
-def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'label') -> dict:
+def flatten_vertex_dict(vertex: Dict[str, object], id_col: str = 'id', label_col: str = 'label') -> Dict[str, object]:
     """
     Convert gremlin vertex (in dict form) to flat dict appropriate for pandas
     - Metadata names take priority over property names
@@ -180,9 +180,9 @@ def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'labe
     return d
 
 def flatten_vertex_dict_adder(
-    nodes: List, nodes_hits: Set[str],
-    item: dict, id_col: str = 'id', label_col: str = 'label'
-) -> Optional[dict]:
+    nodes: List[Dict[str, object]], nodes_hits: Set[object],
+    item: Dict[str, object], id_col: str = 'id', label_col: str = 'label'
+) -> Optional[Dict[str, object]]:
     """
     Return item when added as fresh
     """
@@ -205,7 +205,7 @@ def flatten_edge_structure(
     edge: Edge,
     src_col: str = 'src', dst_col: str = 'dst',
     label_col: str = 'label', id_col: str = 'id'
-) -> dict:
+) -> Dict[str, object]:
     return {
         id_col: edge.id,
         label_col: edge.label,
@@ -214,11 +214,11 @@ def flatten_edge_structure(
     }
 
 def flatten_edge_structure_adder(
-    edges: List, edges_hits: Set[str],
+    edges: List[Dict[str, object]], edges_hits: Set[object],
     edge: Edge,
     src_col: str = 'src', dst_col: str = 'dst',
     label_col: str = 'label', id_col: str = 'id'
-) -> Optional[dict]:
+) -> Optional[Dict[str, object]]:
     """
     Return item when added as fresh
     """
@@ -231,17 +231,17 @@ def flatten_edge_structure_adder(
 
 
 #https://github.com/apache/tinkerpop/blob/master/gremlin-python/src/main/python/gremlin_python/structure/graph.py
-def flatten_vertex_structure(vertex: Vertex, id_col: str = 'id', label_col: str = 'label') -> dict:
+def flatten_vertex_structure(vertex: Vertex, id_col: str = 'id', label_col: str = 'label') -> Dict[str, object]:
     return {
         id_col: vertex.id,
         label_col: vertex.label
     }
 
 def flatten_vertex_structure_adder(
-    nodes: List,
-    nodes_hits: Set[str],
+    nodes: List[Dict[str, object]],
+    nodes_hits: Set[object],
     vertex: Vertex, id_col: str = 'id', label_col: str = 'label'
-) -> Optional[dict]:
+) -> Optional[Dict[str, object]]:
     """
     Return item when added as fresh
     """
@@ -311,8 +311,8 @@ def flatten_edge_dict(edge, src_col: str = 'src', dst_col: str = 'dst'):
     return d
 
 def flatten_edge_dict_adder(
-    edges: List, edges_hits: Set[str],
-    item: dict, src_col: str = 'src', dst_col: str = 'dst'
+    edges: List[Dict[str, object]], edges_hits: Set[object],
+    item: Dict[str, object], src_col: str = 'src', dst_col: str = 'dst'
 ):
     """
     Return item when added as fresh
@@ -338,8 +338,8 @@ def flatten_edge_dict_adder(
     return None
 
 def resultset_to_g_structured_item(
-    edges: List, edges_hits: Set[str],
-    nodes: List, nodes_hits: Set[str],
+    edges: List[Dict[str, object]], edges_hits: Set[object],
+    nodes: List[Dict[str, object]], nodes_hits: Set[object],
     item, ignore_errors
 ) -> bool:
     """
@@ -564,10 +564,10 @@ class GremlinMixin(Plottable):
         if isinstance(resultsets, ResultSet):
             resultsets = [resultsets]
         
-        nodes_hits: Set[str] = set()
-        nodes: List[dict] = []
-        edges_hits: Set[str] = set()
-        edges: List[dict] = []
+        nodes_hits: Set[object] = set()
+        nodes: List[Dict[str, object]] = []
+        edges_hits: Set[object] = set()
+        edges: List[Dict[str, object]] = []
         for resultset in resultsets:
             if verbose:
                 logger.debug('resultset: %s :: %s', resultset, type(resultset))
