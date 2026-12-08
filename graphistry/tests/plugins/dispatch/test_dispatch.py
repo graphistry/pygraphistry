@@ -1,7 +1,17 @@
+from importlib.metadata import PackageNotFoundError, version
 import pandas as pd
 import pytest
 from itertools import product
 from inspect import signature
+
+def require_dispatch_dependency(dependency: str) -> None:
+    if dependency == "graphblas":
+        try:
+            version("python-graphblas")
+        except PackageNotFoundError:
+            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
+    pytest.importorskip(dependency)
+
 
 from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
@@ -229,7 +239,7 @@ def test_compute_pagerank_uses_igraph_supported_parameters():
     [("graphblas", "graphblas"), ("scipy", "scipy"), ("networkit", "networkit")],
 )
 def test_compute_pagerank_uses_each_explicit_cpu_backend(backend, dependency):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     pytest.importorskip("igraph")
 
     import graphistry
@@ -356,7 +366,7 @@ def test_bare_cypher_pagerank_projects_native_polars_frames():
 def test_backend_cypher_pagerank_matches_igraph_on_native_polars(
     backend, procedure, dependency
 ):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     pytest.importorskip("igraph")
     pl = pytest.importorskip("polars")
     import graphistry
@@ -379,7 +389,7 @@ def test_backend_cypher_pagerank_matches_igraph_on_native_polars(
 
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas")])
 def test_dispatch_rejects_negative_weights_before_duplicate_aggregation(backend, dependency):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     import graphistry
 
     edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "c"]})
@@ -459,35 +469,29 @@ def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monk
     assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "igraph"
 
 
-def test_cypher_pagerank_forwards_polars_gpu_engine_to_dispatch(monkeypatch):
+def test_cypher_pagerank_rejects_polars_gpu_dispatch_without_native_capability(monkeypatch):
     pytest.importorskip("polars")
-    pytest.importorskip("scipy")
     import polars as pl
     import graphistry
     import graphistry.plugins.dispatch as dispatch
-    import graphistry.graph_bridge as graph_bridge
-
-    selected_engines = []
-
-    def select(engine, backend, available):
-        selected_engines.append(engine)
-        return "scipy"
-
-    monkeypatch.setattr(dispatch, "_available_backends", lambda: ("scipy",))
-    monkeypatch.setattr(dispatch, "_select_backend", select)
-    monkeypatch.setattr(graph_bridge, "graph_frames_to_engine", lambda graph, engine: graph)
-    edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
-    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
     from graphistry.compute.gfql.cypher.call_procedures import compile_cypher_call, execute_cypher_call
     from graphistry.compute.gfql.cypher.parser import parse_cypher
 
+    selected_engines = []
+    monkeypatch.setattr(
+        dispatch,
+        "_select_backend",
+        lambda engine, backend, available: selected_engines.append(engine),
+    )
+    edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes(engine="polars")
     call_clause = parse_cypher(
         "CALL graphistry.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank"
     ).call
     compiled = compile_cypher_call(call_clause)
-    result = execute_cypher_call(graph, compiled, engine=Engine.POLARS_GPU)
-    assert selected_engines == [Engine.CUDF]
-    assert isinstance(result._nodes, pl.DataFrame)
+    with pytest.raises(NotImplementedError, match="no native polars-gpu capability"):
+        execute_cypher_call(graph, compiled, engine=Engine.POLARS_GPU)
+    assert selected_engines == []
 
 
 def test_pagerank_gpu_engine_strict_mode_does_not_fall_back_to_cpu():
@@ -617,6 +621,12 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
 
     for cpu_backend in ("igraph", "scipy", "graphblas", "networkit"):
         plugin = importlib.import_module(f"graphistry.plugins.{cpu_backend}")
+        if cpu_backend == "scipy":
+            plugin = importlib.import_module("graphistry.plugins.scipy._conversion")
+        elif cpu_backend == "graphblas":
+            plugin = importlib.import_module("graphistry.plugins.graphblas._conversion")
+        elif cpu_backend == "networkit":
+            plugin = importlib.import_module("graphistry.plugins.networkit._api")
         original_prepare = plugin.prepare_dense_graph_input
 
         def record_dense_preparation(graph, *args, _backend=cpu_backend, _prepare=original_prepare, **kwargs):
@@ -914,7 +924,7 @@ def test_compute_pagerank_rejects_unhandled_backend_selection(monkeypatch):
 
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas")])
 def test_cypher_direct_cpu_pagerank_procedure_matches_igraph(backend, dependency):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     pytest.importorskip("igraph")
     import graphistry
     edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "a", "c"]})

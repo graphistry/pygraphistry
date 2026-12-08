@@ -134,8 +134,10 @@ def compute_pagerank(
                 "pagerank", out_col=out_col, directed=directed, params=options,
             )
         if selected == "networkit":
+            networkit_weights = options.pop("weights", None)
             return self.compute_networkit(
-                "pagerank", out_col=out_col, directed=directed, params=options,
+                "pagerank", out_col=out_col, directed=directed,
+                weights=networkit_weights, params=options,
             )
         if selected == "igraph":
             explicit_options = dict(params or {})

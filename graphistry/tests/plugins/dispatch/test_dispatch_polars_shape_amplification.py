@@ -1,7 +1,17 @@
 """Real igraph/SciPy dispatch across Polars shapes and generic CALL."""
 
+from importlib.metadata import PackageNotFoundError, version
 import pandas as pd
 import pytest
+
+def require_dispatch_dependency(dependency: str) -> None:
+    if dependency == "graphblas":
+        try:
+            version("python-graphblas")
+        except PackageNotFoundError:
+            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
+    pytest.importorskip(dependency)
+
 
 import graphistry
 

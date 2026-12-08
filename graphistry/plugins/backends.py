@@ -33,15 +33,24 @@ def available_backends(include_details: bool = False) -> List[Dict[str, object]]
             results.append(unavailable_result)
             continue
 
+        installed_version: Optional[str] = None
+        for distribution in distributions:
+            try:
+                installed_version = version(distribution)
+                break
+            except PackageNotFoundError:
+                continue
+        if installed_version is None:
+            unavailable_result = {"backend": backend, "status": "unavailable"}
+            if include_details:
+                unavailable_result["reason"] = (
+                    f"no installed distribution found for {', '.join(distributions)}"
+                )
+            results.append(unavailable_result)
+            continue
+
         available_result: Dict[str, object] = {"backend": backend, "status": "available"}
         if include_details:
-            installed_version: Optional[str] = None
-            for distribution in distributions:
-                try:
-                    installed_version = version(distribution)
-                    break
-                except PackageNotFoundError:
-                    continue
             available_result["version"] = installed_version
         results.append(available_result)
     return results

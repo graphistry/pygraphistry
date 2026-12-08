@@ -1,12 +1,22 @@
 """Held route-level edge cases for CPU PageRank dispatch."""
 
+from importlib.metadata import PackageNotFoundError, version
 import pandas as pd
 import pytest
+
+def require_dispatch_dependency(dependency: str) -> None:
+    if dependency == "graphblas":
+        try:
+            version("python-graphblas")
+        except PackageNotFoundError:
+            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
+    pytest.importorskip(dependency)
+
 
 
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas"), ("networkit", "networkit")])
 def test_dispatch_preserves_noncontiguous_ids_and_isolates(backend, dependency):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     pytest.importorskip("igraph")
     import graphistry
 
@@ -21,7 +31,7 @@ def test_dispatch_preserves_noncontiguous_ids_and_isolates(backend, dependency):
 
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas"), ("networkit", "networkit")])
 def test_dispatch_rejects_nan_weight(backend, dependency):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     import graphistry
 
     edges = pd.DataFrame({"src": [10], "dst": [30], "weight": [float("nan")]})
@@ -33,7 +43,7 @@ def test_dispatch_rejects_nan_weight(backend, dependency):
 @pytest.mark.parametrize("backend,dependency", [("scipy", "scipy"), ("graphblas", "graphblas"), ("networkit", "networkit")])
 @pytest.mark.parametrize("shape", ["empty", "single"])
 def test_dispatch_empty_and_single_node_graphs(backend, dependency, shape):
-    pytest.importorskip(dependency)
+    require_dispatch_dependency(dependency)
     import graphistry
 
     ids = [] if shape == "empty" else [10]
