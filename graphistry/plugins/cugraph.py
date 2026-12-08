@@ -579,7 +579,7 @@ def to_cugraph_arc_graph(
         raise ValueError('Arc graph construction requires source and destination columns')
     weight = self._edge_weight
     # Let PageRank construct the transpose for explicitly weighted graphs so
-    # cuGraph keeps the bound edge attribute on its weighted path.
+    # cuGraph preserves the bound edge attribute on its weighted path.
     store_transposed = weight is None
     edge_columns = [source, destination] + ([weight] if weight is not None else [])
     edge_rows = self._edges[edge_columns]
@@ -785,7 +785,6 @@ def compute_cugraph_core(
         if (
             alg in _TRANSPOSED_ARC_ALGS
             and kind != 'BiPartiteGraph'
-            and self._edge_weight is None
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
