@@ -409,7 +409,9 @@ class ArrowUploader:
         elif org_name is not None and idp_name is not None:
             logger.info("Login to %s idp %s SSO", org_name, idp_name)
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
-        
+        else:
+            raise ValueError("idp_name requires org_name for SSO login")
+
         # print("url : {}".format(url))
         with _explain_connection_error(url):
             out = requests.post(

@@ -66,3 +66,11 @@ def test_other_request_errors_are_not_rewrapped() -> None:
         with pytest.raises(requests.exceptions.ReadTimeout) as exc_info:
             au.login("u", "p")
     assert exc_info.value is original
+
+
+def test_sso_login_idp_without_org_raises_value_error() -> None:
+    au = ArrowUploader(server_base_path=SERVER)
+    with mock.patch("graphistry.arrow_uploader.requests.post") as post:
+        with pytest.raises(ValueError, match="idp_name requires org_name"):
+            au.sso_login(idp_name="mock-idp")
+    post.assert_not_called()
