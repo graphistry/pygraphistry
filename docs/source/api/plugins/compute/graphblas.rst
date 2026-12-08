@@ -24,82 +24,307 @@ Install the optional dependency:
 Algorithms and parameters
 -------------------------
 
-``compute_graphblas`` supports PageRank, personalized PageRank, and triangle
-counts. The optional package adds centrality, clustering, reciprocity, and graph
-predicates. It also provides ``has_path``, pairwise ``efficiency``, the
-degree-based ``s_metric``, node ``reciprocity``, graph
-``overall_reciprocity``, pairwise ``mutual_weight``, and ``k_truss``.
-The community-edge metrics ``inter_community_edges`` and
-``intra_community_edges`` accept an explicit node partition and return integer
-graph metrics.
-The cut metrics ``cut_size``, ``volume``, ``normalized_cut_size``,
-``conductance``, ``edge_expansion``, ``mixing_expansion``, ``node_expansion``,
-and ``boundary_expansion`` accept original node IDs in ``params.S``; partition
-metrics also accept optional ``params.T``. They return float64 graph metrics.
-``weights`` selects weighted mode for ``cut_size`` and ``volume``; the other
-cut metrics are unweighted.
-Sparse matrix outputs ``adjacency_matrix``, ``laplacian_matrix``,
-``normalized_laplacian_matrix``, ``modularity_matrix``,
-``directed_modularity_matrix``, and ``bethe_hessian_matrix`` return bounded
-float64 pair rows, with the graph's current node order and a one-million-pair
-limit. Matrix outputs default to undirected mode except
-``directed_modularity_matrix``. ``bethe_hessian_matrix`` accepts ``params.r``
-and requires an unweighted undirected graph.
-``ego_graph`` returns the radius-limited induced subgraph around the original
-node ID in ``params.n`` and preserves selected node/edge rows and attributes.
-``common_neighbors`` takes original node IDs in ``params.u`` and ``params.v``
-and adds a boolean node column for their shared neighbors; it is unweighted and
-undirected.
-``jaccard`` takes up to one million explicit candidate pairs in
-``params.ebunch`` and returns their unweighted Jaccard scores as edge rows.
-Candidate pairs use distinct original node IDs in an undirected graph.
-PageRank defaults to ``directed=True``; triangle counts, the cut metrics, and
-``k_truss`` use an undirected graph. Triangle counts reject weights and
-explicit ``directed=True``.
-The high-level routines require ``graphblas-algorithms`` (installed by the
-GraphBLAS extra on Python 3.9+).
+The public signature is::
 
+   compute_graphblas(
+       alg: str,
+       out_col: str | None = None,
+       directed: bool | None = None,
+       damping: float = 0.85,
+       max_iter: int = 100,
+       tol: float = 1e-6,
+       weights: WeightInput | None = None,
+       params: Mapping[str, object] | None = None,
+   )
+
+``WeightInput`` is ``str | Sequence[float] | np.ndarray | pandas.Series |
+ArrowConvertibleSeries | None``. A string selects a bound edge column; a sequence or
+series supplies one value per edge. ``params.weights`` is supported for
+PageRank and other algorithms that expose a weight option, but cannot be set
+alongside top-level ``weights``. Node IDs in ``params`` are original bound node
+IDs, not temporary matrix indices. The adapter accepts the per-algorithm keys
+listed below and rejects unknown keys.
+
+``directed`` defaults to ``True`` for directed algorithms and ``False`` for
+the algorithms marked undirected below. An explicit value overrides a default
+unless that algorithm requires one mode. PageRank's ``damping``, ``max_iter``,
+``tol`` and ``weights`` can be passed at top level or in ``params``; values in
+``params`` take precedence. Other per-algorithm options go in ``params``.
+``out_col`` defaults to the algorithm name (or the named default shown below)
+for single-column results. Multi-column results and graph transforms reject it.
+
+Undirected defaults apply to ``triangles``, ``total_triangles``,
+``node_connected_component``, ``connected_components``, ``common_neighbors``,
+``jaccard``, ``core_number``, ``clustering``, ``square_clustering``,
+``average_clustering``, ``transitivity``, all eight cut and expansion metrics,
+``adjacency_matrix``, ``laplacian_matrix``, ``normalized_laplacian_matrix``,
+``modularity_matrix``, ``bethe_hessian_matrix``, ``is_connected``,
+``is_dominating_set``, and ``k_truss``. Other algorithms default to directed.
+Triangles, total triangles, square clustering, node connected components,
+connected components, common neighbors, Jaccard, core numbers, and k-truss
+require ``directed=False``. ``modularity_matrix`` and
+``bethe_hessian_matrix`` require ``directed=False``;
+``directed_modularity_matrix`` and ``tournament_matrix`` require
+``directed=True``.
+
+Node results
+~~~~~~~~~~~~
+
+Node results retain the input node table and frame family. Unless noted, the
+column defaults to the algorithm name and can be renamed with ``out_col``.
+
+.. list-table:: Per-node result algorithms
+   :header-rows: 1
+   :widths: 30 42 28
+
+   * - Algorithm
+     - Required and optional parameters
+     - Output column and dtype
+   * - ``pagerank``
+     - Optional ``damping: float = 0.85`` in [0, 1], ``max_iter: int = 100`` > 0, ``tol: float = 1e-6`` finite and > 0, and ``weights: WeightInput = None``. ``params`` may override top-level values.
+     - ``pagerank: float64``
+   * - ``personalized_pagerank``
+     - Required ``params.personalization: Mapping[Hashable, float]``; non-empty, finite, non-negative values with positive sum. Same PageRank options.
+     - ``personalized_pagerank: float64``
+   * - ``triangles``
+     - No algorithm parameters or weights; requires ``directed=False``.
+     - ``triangles: int64``
+   * - ``degree_centrality``, ``in_degree_centrality``, ``out_degree_centrality``
+     - No algorithm parameters. Optional weights are ignored by these degree routines.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``eigenvector_centrality``
+     - Optional ``params.max_iter: int = 100`` > 0, ``params.tol: float = 1e-6`` finite and > 0, and ``params.nstart: Sequence[float] | None = None`` in node-table order.
+     - ``eigenvector_centrality: float64``
+   * - ``katz_centrality``
+     - Optional ``params.alpha: float = 0.1``, ``params.beta: float | Sequence[float] = 1.0``, ``params.max_iter: int = 1000`` > 0, ``params.tol: float = 1e-6`` finite and > 0, ``params.nstart: Sequence[float] | None = None`` in node-table order, and ``params.normalized: bool = True``. A supplied vector has one value per node.
+     - ``katz_centrality: float64``
+   * - ``betweenness_centrality``
+     - Optional ``params.normalized: bool = True`` and ``params.endpoints: bool = False``; ``True`` endpoints is unsupported. Optional finite, non-negative weights.
+     - ``betweenness_centrality: float64``
+   * - ``clustering``, ``square_clustering``
+     - Optional ``params.weighted: bool = False``; weights supply values used only when weighted is true. ``square_clustering`` is unweighted and requires ``directed=False``.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``reciprocity``
+     - No algorithm parameters; edge weights are not used.
+     - ``reciprocity: float64``
+   * - ``single_source_bellman_ford_path_length``
+     - Required ``params.source: Hashable``. Optional ``params.cutoff: int | float | None = None``; a supplied cutoff must be finite.
+     - ``single_source_bellman_ford_path_length: float64``
+   * - ``ancestors``, ``descendants``
+     - Required ``params.source: Hashable``.
+     - Corresponding algorithm-named column: ``bool``
+   * - ``descendants_at_distance``
+     - Required ``params.source: Hashable`` and ``params.distance: int >= 0``. Weights are not accepted.
+     - ``descendants_at_distance: bool``
+   * - ``node_connected_component``
+     - Required ``params.n: Hashable``; requires ``directed=False`` and rejects weights.
+     - ``node_connected_component: bool``
+   * - ``isolates``
+     - No algorithm parameters.
+     - ``isolates: bool``
+   * - ``lowest_common_ancestor``
+     - Required ``params.node1: Hashable`` and ``params.node2: Hashable`` in a DAG. Optional ``params.default: Hashable | None = None``. Requires ``directed=True``; rejects weights.
+     - ``lowest_common_ancestor: bool``
+   * - ``node_boundary``
+     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.mask: Collection[Hashable] | None = None``. Weights are not accepted.
+     - ``node_boundary: bool``
+   * - ``common_neighbors``
+     - Required ``params.u: Hashable`` and ``params.v: Hashable``; requires ``directed=False`` and rejects weights.
+     - ``common_neighbors: bool``
+   * - ``connected_components``
+     - No algorithm parameters; requires ``directed=False`` and rejects weights.
+     - ``connected_components: int64``
+   * - ``bfs_layers``
+     - Required ``params.sources: Hashable | Collection[Hashable]``; weights are not accepted.
+     - ``bfs_layers: int64``; unreachable nodes use -1
+   * - ``single_source_shortest_path_length``
+     - Required ``params.source: Hashable``. Optional ``params.cutoff: int | None = None`` with cutoff >= 0. Weights are not accepted.
+     - ``single_source_shortest_path_length: int64``; unreachable/beyond-cutoff nodes use -1
+   * - ``single_target_shortest_path_length``
+     - Required ``params.target: Hashable``. Optional ``params.cutoff: int | None = None`` with cutoff >= 0. Weights are not accepted.
+     - ``single_target_shortest_path_length: int64``; unreachable/beyond-cutoff nodes use -1
+   * - ``bellman_ford_path``
+     - Required ``params.source: Hashable`` and ``params.target: Hashable``. Finite weights may be negative if no reachable negative cycle exists.
+     - ``bellman_ford_path: int64``; path nodes receive zero-based positions, other nodes -1
+   * - ``core_number``
+     - No algorithm parameters; requires ``directed=False`` and rejects weights.
+     - ``core_number: int64``
+   * - ``hits``
+     - No algorithm parameters or weights; rejects ``out_col`` because it returns two columns.
+     - ``hubs: float64``, ``authorities: float64``
+
+Edge results
+~~~~~~~~~~~~
+
+Pair-result algorithms return synthetic edge rows in the graph's current node
+order. Dense pair outputs are limited to 1,000,000 rows. A single-column edge
+result can be renamed with ``out_col``.
+
+.. list-table:: Pair and boundary result algorithms
+   :header-rows: 1
+   :widths: 31 43 26
+
+   * - Algorithm
+     - Required and optional parameters; directed/weight rules
+     - Output edge columns and dtypes
+   * - ``all_pairs_shortest_path_length``
+     - Optional ``params.cutoff: int | None = None`` >= 0. Requires ``directed=True``; unweighted only.
+     - ``all_pairs_shortest_path_length: int64``; unreachable/beyond-cutoff pairs use -1
+   * - ``jaccard``
+     - Required ``params.ebunch: Sequence[tuple[Hashable, Hashable]]`` of distinct existing node IDs; up to 1,000,000 pairs. Requires ``directed=False``; unweighted.
+     - ``jaccard: float64``
+   * - ``floyd_warshall``
+     - No algorithm parameters. Optional finite, non-negative weights. Dense output limit applies.
+     - ``floyd_warshall: float64``; unreachable pairs use +inf
+   * - ``all_pairs_bellman_ford_path_length``
+     - No algorithm parameters. Optional finite weights may be negative if there is no negative cycle. Dense output limit applies.
+     - ``all_pairs_bellman_ford_path_length: float64``; unreachable pairs use +inf
+   * - ``google_matrix``
+     - Optional ``params.alpha: float = 0.85`` in [0, 1], ``params.personalization: Mapping[Hashable, float] | None = None``, and ``params.dangling: Mapping[Hashable, float] | None = None``. Weight and map values must be finite and non-negative; each supplied map must have positive sum.
+     - ``google_matrix: float64``
+   * - ``tournament_matrix``
+     - No algorithm parameters or weights; requires ``directed=True`` and a directed tournament.
+     - ``tournament_matrix: float64``
+   * - ``adjacency_matrix``
+     - No algorithm parameters. Optional ``weights: WeightInput = None`` selects weighted output; default is undirected.
+     - ``adjacency_matrix: float64``
+   * - ``laplacian_matrix``, ``normalized_laplacian_matrix``
+     - No algorithm parameters. Optional finite ``weights: WeightInput = None``; default is undirected.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``modularity_matrix``
+     - No algorithm parameters. Optional finite ``weights: WeightInput = None``; requires ``directed=False``.
+     - ``modularity_matrix: float64``
+   * - ``directed_modularity_matrix``
+     - No algorithm parameters. Optional finite ``weights: WeightInput = None``; requires ``directed=True``.
+     - ``directed_modularity_matrix: float64``
+   * - ``bethe_hessian_matrix``
+     - Optional ``params.r: float | None = None``. Requires ``directed=False``; weights are not accepted.
+     - ``bethe_hessian_matrix: float64``
+   * - ``floyd_warshall_predecessor_and_distance``
+     - No algorithm parameters. Optional finite, non-negative weights. Rejects ``out_col`` because it returns two columns.
+     - ``predecessor_index: int64``, ``distance: float64``
+   * - ``edge_boundary``
+     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.nbunch2: Collection[Hashable] | None = None``. Weights are not accepted.
+     - Selected original edge rows and columns; original dtypes
+
+Graph metric results
+~~~~~~~~~~~~~~~~~~~~
+
+Each graph metric is a one-row result. It contains a synthetic node ID named
+``__graph_metric__`` with dtype ``string`` and the value column shown below.
+Use ``out_col`` to rename a single value column.
+
+.. list-table:: Scalar graph metrics
+   :header-rows: 1
+   :widths: 35 43 22
+
+   * - Algorithm
+     - Required and optional parameters; directed/weight rules
+     - Value column and dtype
+   * - ``average_clustering``
+     - Optional ``params.count_zeros: bool = True`` and ``params.weighted: bool = False``; weights supply values used only when weighted is true.
+     - ``average_clustering: float64``
+   * - ``transitivity``, ``s_metric``
+     - No algorithm parameters; edge weights are not used.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``efficiency``
+     - Required ``params.u: Hashable`` and ``params.v: Hashable``.
+     - ``efficiency: float64``
+   * - ``overall_reciprocity``
+     - No algorithm parameters.
+     - ``overall_reciprocity: float64``
+   * - ``mutual_weight``
+     - Required ``params.u: Hashable`` and ``params.v: Hashable``. Optional weights select edge values.
+     - ``mutual_weight: float64``
+   * - ``bellman_ford_path_length``
+     - Required ``params.source: Hashable`` and ``params.target: Hashable``. Finite weights may be negative if no path-reachable negative cycle exists.
+     - ``bellman_ford_path_length: float64``
+   * - ``cut_size``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, ``mixing_expansion``
+     - Required ``params.S: Collection[Hashable]``; optional ``params.T: Collection[Hashable] | None = None`` defaults to the complement. Only ``cut_size`` accepts weights.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``volume``
+     - Required ``params.S: Collection[Hashable]``. Optional weights select weighted mode.
+     - ``volume: float64``
+   * - ``node_expansion``, ``boundary_expansion``
+     - Required ``params.S: Collection[Hashable]``; unweighted.
+     - Corresponding algorithm-named column: ``float64``
+   * - ``total_triangles``
+     - No algorithm parameters or weights; requires ``directed=False``.
+     - ``total_triangles: int64``
+   * - ``number_of_isolates``
+     - No algorithm parameters.
+     - ``number_of_isolates: int64``
+   * - ``inter_community_edges``, ``intra_community_edges``
+     - Required ``params.partition: Sequence[Collection[Hashable]]`` of disjoint communities covering every graph node exactly once.
+     - Corresponding algorithm-named column: ``int64``
+   * - ``is_simple_path``
+     - Required ``params.nodes: Sequence[Hashable]``; unknown IDs produce ``False``.
+     - ``is_simple_path: bool``
+   * - ``has_path``
+     - Required ``params.source: Hashable`` and ``params.target: Hashable``.
+     - ``has_path: bool``
+   * - ``is_isolate``
+     - Required ``params.n: Hashable``.
+     - ``is_isolate: bool``
+   * - ``is_dominating_set``
+     - Required ``params.nbunch: Collection[Hashable]``; requires ``directed=False``.
+     - ``is_dominating_set: bool``
+   * - ``is_connected``
+     - No algorithm parameters; defaults to undirected.
+     - ``is_connected: bool``
+   * - ``is_weakly_connected``
+     - No algorithm parameters; defaults to directed.
+     - ``is_weakly_connected: bool``
+   * - ``is_regular``
+     - No algorithm parameters.
+     - ``is_regular: bool``
+   * - ``is_k_regular``
+     - Required ``params.k: int >= 0``.
+     - ``is_k_regular: bool``
+   * - ``is_tournament``
+     - No algorithm parameters; directed graph predicate.
+     - ``is_tournament: bool``
+   * - ``is_triad``
+     - No algorithm parameters.
+     - ``is_triad: bool``
+   * - ``negative_edge_cycle``
+     - No algorithm parameters. Optional finite edge weights may be negative.
+     - ``negative_edge_cycle: bool``
+
+Graph results
+~~~~~~~~~~~~~
+
+These algorithms return graph-shaped results and reject ``out_col``. Unless
+noted, they preserve selected original node and edge rows and their columns.
+
+.. list-table:: Graph transforms
+   :header-rows: 1
+   :widths: 25 45 30
+
+   * - Algorithm
+     - Required and optional parameters; directed/weight rules
+     - Result
+   * - ``ego_graph``
+     - Required ``params.n: Hashable``. Optional ``params.radius: int | float = 1``, ``params.center: bool = True``, ``params.undirected: bool = False``. Pass edge weights through ``weights`` for weighted radius; do not also pass ``params.distance``.
+     - Induced subgraph around the selected node
+   * - ``k_truss``
+     - Required ``params.k: int >= 2``. Requires ``directed=False``; weights are not accepted.
+     - Edges in the requested truss
+   * - ``complement``
+     - No algorithm parameters or weights. Uses the selected directed mode; output is limited to 1,000,000 edges.
+     - Graph of absent edges
+   * - ``reverse``
+     - No algorithm parameters or weights.
+     - Graph with reversed directed edges
+
+The adapter exposes 76 algorithms. Its optional high-level routines require
+``graphblas-algorithms==2023.10.0`` (installed by the GraphBLAS extra on Python
+3.9+); PageRank, triangles, and matrix conversion use ``python-graphblas``.
 The binary graph operators ``compose``, ``difference``, ``disjoint_union``,
 ``full_join``, ``intersection``, ``symmetric_difference``, and ``union`` are
-not exposed by this single-graph adapter: each requires a second graph input,
-which the ``compute_graphblas`` and Cypher ``CALL`` contracts do not carry.
-Likewise, ``fast_could_be_isomorphic`` and ``faster_could_be_isomorphic``
-compare two graphs and are not exposed for the same input-contract reason.
-
-.. list-table:: GraphBLAS parameters
-   :header-rows: 1
-   :widths: 18 22 60
-
-   * - Parameter
-     - Type and default
-     - Description
-   * - ``alg``
-     - string
-     - ``pagerank``, ``personalized_pagerank``, ``triangles``, ``degree_centrality``, ``in_degree_centrality``, ``out_degree_centrality``, ``betweenness_centrality``, ``eigenvector_centrality``, ``katz_centrality``, ``hits``, ``clustering``, ``complement``, ``reverse``,
-       ``reciprocity``, ``average_clustering``, ``square_clustering``, ``transitivity``, ``s_metric``, ``efficiency``, ``has_path``, ``is_simple_path``, ``negative_edge_cycle``, ``bellman_ford_path``, ``bellman_ford_path_length``, ``is_connected``,
-       ``is_isolate``, ``is_dominating_set``, ``is_weakly_connected``, ``is_regular``, ``is_k_regular``, ``is_tournament``, ``is_triad``, ``lowest_common_ancestor``, ``overall_reciprocity``, ``mutual_weight``,
-       ``ancestors``, ``descendants``, ``descendants_at_distance``, ``node_connected_component``, ``isolates``, ``connected_components``, ``bfs_layers``, ``single_source_shortest_path_length``, ``single_target_shortest_path_length``, ``core_number``, ``all_pairs_shortest_path_length``, ``all_pairs_bellman_ford_path_length``, ``floyd_warshall``, ``floyd_warshall_predecessor_and_distance``, ``google_matrix``, ``tournament_matrix``, ``adjacency_matrix``, ``laplacian_matrix``, ``normalized_laplacian_matrix``, ``modularity_matrix``, ``directed_modularity_matrix``, ``bethe_hessian_matrix``, ``ego_graph``, ``common_neighbors``, ``jaccard``, ``node_boundary``, ``edge_boundary``, ``single_source_bellman_ford_path_length``, ``number_of_isolates``, ``total_triangles``, ``inter_community_edges``, ``intra_community_edges``, ``cut_size``, ``volume``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, ``mixing_expansion``, ``node_expansion``, ``boundary_expansion``, or ``k_truss``.
-   * - ``out_col``
-     - string or ``None``; default ``None``
-     - Name for a node or graph-metric output column; graph transforms do not add a column.
-   * - ``directed``
-     - boolean or ``None``; signature default ``None``
-     - ``None`` selects directed mode for PageRank, centralities, and directed predicates. It selects undirected mode for triangles, ``total_triangles``, clustering, ``square_clustering``, the cut metrics, undirected matrix outputs, ``is_connected``, ``node_connected_component``, ``connected_components``, ``core_number``, and k-truss. Triangle counts, ``total_triangles``, ``square_clustering``, ``node_connected_component``, ``connected_components``, ``core_number``, and k-truss reject explicit ``True``.
-   * - ``damping``
-     - float, ``0.85``
-     - PageRank probability of following an edge, from 0 through 1.
-   * - ``max_iter``
-     - integer, ``100``
-     - Maximum PageRank iterations.
-   * - ``tol``
-     - float, ``1e-6``
-     - Positive PageRank convergence tolerance.
-   * - ``weights``
-     - column name or sequence; default ``None``
-     - Optional non-negative PageRank edge weights. Triangle counts do not use weights.
-   * - ``params``
-     - mapping, ``None``
-     - PageRank options are ``damping``, ``max_iter``, ``tol``, and ``weights``. Personalized PageRank requires a non-empty ``personalization`` mapping from original node IDs to finite, non-negative preferences with a positive total. Other routines accept their upstream options here, such as ``k`` for ``k_truss``.
+not exposed because they require a second graph input. Likewise,
+``fast_could_be_isomorphic`` and ``faster_could_be_isomorphic`` compare two
+graphs and are not exposed by this single-graph adapter.
 
 Triangle counts treat the graph as simple and undirected. Parallel edges and
 self-loops do not increase the count. Results keep pandas, Polars, or cuDF

@@ -1,6 +1,7 @@
 """Tests for the optional GraphBLAS graph plugin."""
 
 import builtins
+import importlib.util
 import os
 from importlib import metadata
 
@@ -2070,9 +2071,38 @@ def test_compute_graphblas_supports_cudf_frames():
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     ranked = graph.compute_graphblas("pagerank", directed=False)
     triangles = graph.compute_graphblas("triangles", directed=False)
-    assert isinstance(ranked._nodes, cudf.DataFrame)
-    assert isinstance(ranked._edges, cudf.DataFrame)
-    assert isinstance(triangles._nodes, cudf.DataFrame)
+    from graphistry.tests.plugins._gpu_engine_roundtrip import (
+        assert_graph_frame_family,
+        assert_pagerank_result,
+    )
+
+    assert_pagerank_result(ranked, cudf.DataFrame)
+    assert_graph_frame_family(triangles, cudf.DataFrame)
+    assert triangles._nodes["triangles"].sum() == 3
+
+
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+def test_compute_graphblas_supports_polars_gpu_frames():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")
+    if importlib.util.find_spec("cudf_polars") is None:
+        pytest.skip("polars-gpu requires cudf_polars (RAPIDS 26.02+ image)")
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.tests.plugins._gpu_engine_roundtrip import (
+        assert_graph_frame_family,
+        assert_pagerank_result,
+    )
+
+    # raise_on_fail makes this a real GPU collect: an unsupported plan cannot silently fall back.
+    edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    gpu_edges = edges.lazy().collect(engine=pl.GPUEngine(raise_on_fail=True))
+    assert isinstance(gpu_edges, pl.DataFrame)
+    graph = graphistry.edges(gpu_edges, "src", "dst").materialize_nodes(engine="polars")
+    ranked = graph.compute_graphblas("pagerank", directed=False)
+    triangles = graph.compute_graphblas("triangles", directed=False)
+    assert_pagerank_result(ranked, pl.DataFrame)
+    assert_graph_frame_family(triangles, pl.DataFrame)
     assert triangles._nodes["triangles"].sum() == 3
 
 
