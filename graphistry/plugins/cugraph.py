@@ -18,9 +18,6 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
-# Algorithms that need a normalized arc view with duplicate-edge weights folded
-# before cuGraph ingestion. Keep this as a capability set so dispatch does not
-# special-case one algorithm at each graph-construction site.
 _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
 #import logging
@@ -578,8 +575,7 @@ def to_cugraph_arc_graph(
     if source is None or destination is None:
         raise ValueError('Arc graph construction requires source and destination columns')
     weight = self._edge_weight
-    # Let PageRank construct the transpose for explicitly weighted graphs so
-    # cuGraph preserves the bound edge attribute on its weighted path.
+    # Weighted PageRank must build the transpose itself to preserve bound weights.
     store_transposed = weight is None
     edge_columns = [source, destination] + ([weight] if weight is not None else [])
     edge_rows = self._edges[edge_columns]
@@ -792,7 +788,7 @@ def compute_cugraph_core(
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
-            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)
+            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)  # hygiene-ok: dynamic-attr -- Dask algorithms are selected by registry name
             if distributed is None:
                 raise NotImplementedError(
                     f"distributed cuGraph does not support {alg} through this plugin"
