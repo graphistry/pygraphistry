@@ -46,8 +46,8 @@ Its public signature is::
 ``WeightInput`` is ``str | Sequence[float] | np.ndarray | pandas.Series |
 ArrowConvertibleSeries``. A string selects a bound edge column; a sequence or
 series supplies one value per edge. Algorithm-specific options can be supplied
-in ``params`` (also used by GFQL and local Cypher). ``out_col`` renames a
-single output column.
+in ``params``. GFQL and local Cypher use the same options. ``out_col`` renames
+the output column.
 
 .. list-table:: Shared inputs and option types
    :header-rows: 1
@@ -345,7 +345,7 @@ the original edge rows and attributes and write an edge-score column.
      - ``pagerank``, ``betweenness``, ``estimate_betweenness``, ``degree_centrality``, ``normalized_core_number``, ``forest_centrality``, ``closeness``, ``harmonic_closeness``, ``bfs``, ``eigenvector_centrality``, ``katz_centrality``, ``local_clustering_coefficient``, ``dijkstra``, ``sfigality``, ``laplacian_centrality``, ``local_square_clustering_coefficient``, ``approx_closeness``, ``approx_electrical_closeness``, ``approx_betweenness``, ``kadabra_betweenness``, ``local_partition_coverage``, ``permanence_centrality``, ``reverse_bfs``, ``k_path_centrality``
      - Algorithm name: ``float64``
    * - Node label or indicator
-     - ``louvain``, ``triangles``, ``connected_components``, ``core_number``, ``cut_clustering``, ``articulation_points``, ``louvain_map_equation``, ``spectral_coloring``, ``gedwalk``, ``approximate_pagerank`` (sparse scores are ``float64``), ``clique_detect``, ``gce``, ``lfm_local``, ``local_t``, ``local_tightness_expansion``, ``page_rank_nibble``, ``tce``, ``two_phase_l``, ``stable_partition_nodes``, ``weakly_connected_components``, ``strongly_connected_components``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``topological_sort``, ``approx_group_betweenness``, ``group_degree``, ``group_harmonic_closeness``, ``group_closeness``, ``group_closeness_local_swaps``, ``top_closeness``, ``top_harmonic_closeness``, ``reachable_nodes``, ``reachable_nodes_lower_bound``, ``reachable_nodes_upper_bound``, ``independent_set``, ``spectral_partitioner``
+     - ``louvain``, ``triangles``, ``connected_components``, ``core_number``, ``cut_clustering``, ``articulation_points``, ``louvain_map_equation``, ``spectral_coloring``, ``gedwalk``, ``approximate_pagerank`` with sparse float64 scores, ``clique_detect``, ``gce``, ``lfm_local``, ``local_t``, ``local_tightness_expansion``, ``page_rank_nibble``, ``tce``, ``two_phase_l``, ``stable_partition_nodes``, ``weakly_connected_components``, ``strongly_connected_components``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``topological_sort``, ``approx_group_betweenness``, ``group_degree``, ``group_harmonic_closeness``, ``group_closeness``, ``group_closeness_local_swaps``, ``top_closeness``, ``top_harmonic_closeness``, ``reachable_nodes``, ``reachable_nodes_lower_bound``, ``reachable_nodes_upper_bound``, ``independent_set``, ``spectral_partitioner``
      - Algorithm name: ``int64``; ``approximate_pagerank``: ``float64``
    * - Edge score
      - ``spanning_edge_centrality``, ``approx_spanning_edge_centrality``
