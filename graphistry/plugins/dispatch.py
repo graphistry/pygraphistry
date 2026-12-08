@@ -10,7 +10,7 @@ import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
-from graphistry._output_column import resolve_output_column
+from graphistry.utils._output_column import resolve_output_column
 from graphistry.plugins._cpu_graph_substrate import guard_pagerank_output_column
 from graphistry.plugins.backends import available_backends
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
