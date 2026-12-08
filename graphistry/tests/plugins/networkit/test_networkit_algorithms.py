@@ -644,8 +644,13 @@ def test_networkit_degenerate_graphs_return_declared_values(algorithm, declared_
         assert values == expected_singleton
 
 
-def test_networkit_empty_approximate_pagerank_uses_registry_float64():
+def test_networkit_empty_approximate_pagerank_uses_registry_float64(monkeypatch):
     import graphistry
+    from graphistry.plugins.networkit import _api
+
+    monkeypatch.setattr(
+        _api, "validate_networkit_options", lambda *args, **kwargs: False
+    )
 
     nodes = pd.DataFrame({"id": pd.Series([], dtype=object)})
     edges = pd.DataFrame(
