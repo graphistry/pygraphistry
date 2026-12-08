@@ -28,13 +28,69 @@ Algorithms and parameters
 
 ``compute_networkit`` adds algorithm results to the bound node table.
 
-``directed`` defaults to ``True`` for PageRank, betweenness, degree centrality,
-closeness scores, harmonic closeness, and BFS. Louvain, connected components,
-core numbers, community algorithms, and triangle counts default to ``False`` because they require
-undirected input. Components, degree centrality, core numbers, and closeness
-algorithms, eigenvector centrality, Katz centrality, and approximate betweenness
-algorithms reject edge weights.
-BFS ignores edge weights and requires a source.
+Its public signature is::
+
+   compute_networkit(
+       alg: str,
+       out_col: str | None = None,
+       directed: bool | None = None,
+       weights: WeightInput | None = None,
+       damping: float = 0.85,
+       tol: float = 1e-9,
+       max_iter: int | None = None,
+       k: int | None = None,
+       normalized: bool = False,
+       params: Mapping[str, object] | None = None,
+   )
+
+``WeightInput`` is ``str | Sequence[float] | np.ndarray | pandas.Series |
+ArrowConvertibleSeries``. A string selects a bound edge column; a sequence or
+series supplies one value per edge. Algorithm-specific options can be supplied
+in ``params`` (also used by GFQL and local Cypher). ``out_col`` renames a
+single output column.
+
+.. list-table:: Shared inputs and option types
+   :header-rows: 1
+   :widths: 23 37 40
+
+   * - Input
+     - Type and default
+     - Contract
+   * - ``alg``
+     - Required ``str``
+     - One of the registered algorithm names in the tables below.
+   * - ``out_col``
+     - ``str | None = None``
+     - Output column name; defaults to the algorithm name.
+   * - ``directed``
+     - ``bool | None = None``
+     - ``None`` uses the per-algorithm default listed in the existing options table; algorithms that require undirected input reject ``True``.
+   * - ``weights``
+     - ``WeightInput | None = None``
+     - Accepted only where listed. Strength weights are summed for parallel edges; distance weights remain separate for betweenness.
+   * - ``damping``
+     - ``float = 0.85``
+     - PageRank damping in ``[0, 1]``.
+   * - ``tol``
+     - ``float = 1e-9``
+     - PageRank and eigenvector convergence tolerance; must be positive and finite where validated.
+   * - ``max_iter``
+     - ``int | None = None``
+     - Optional PageRank iteration limit; a supplied value must be a positive integer.
+   * - ``k``
+     - ``int | None = None``
+     - Algorithm-specific sample count or group size; see the algorithm options below.
+   * - ``normalized``
+     - ``bool = False``
+     - Algorithm-specific normalization; this top-level value applies to betweenness and closeness routines that expose it.
+   * - ``params``
+     - ``Mapping[str, object] | None = None``
+     - Unknown keys are rejected. Node-valued options use original Graphistry IDs unless explicitly documented as dense-order labels.
+
+``directed=None`` uses the default listed for each algorithm in the options
+table. PageRank and betweenness follow edge orientation by default. Algorithms
+that require an undirected graph reject ``directed=True``. BFS is unweighted
+and requires a source node ID.
 
 .. list-table:: Algorithm options
    :header-rows: 1
@@ -137,10 +193,10 @@ BFS ignores edge weights and requires a source.
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
    * - ``harmonic_closeness``
-     - ``normalized=False``
+     - ``normalized=False``, ``directed=False``
      - Return harmonic node closeness, which remains defined for disconnected graphs.
    * - ``approx_closeness``
-     - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``
+     - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
      - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
@@ -149,7 +205,7 @@ BFS ignores edge weights and requires a source.
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
      - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
    * - ``kadabra_betweenness``
-     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=True``
+     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=False``
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
      - ``nSamples`` (required), ``normalized=False``, ``parallel=False``
@@ -167,13 +223,13 @@ BFS ignores edge weights and requires a source.
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
      - Return node membership for the maximum group-degree set. ``countGroupNodes`` controls whether members count in the score.
    * - ``group_harmonic_closeness``
-     - ``k=1``
+     - ``k=1``, ``directed=False``
      - Return node membership for NetworKit's group-harmonic-closeness selection.
    * - ``group_closeness``
-     - ``k=1``, ``H=0``
+     - ``k=1``, ``H=0``, ``directed=False``
      - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
    * - ``group_closeness_local_swaps``
-     - ``group`` (required), ``maxSwaps=0``
+     - ``group`` (required), ``maxSwaps=0``, ``directed=False``
      - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
@@ -208,9 +264,27 @@ BFS ignores edge weights and requires a source.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
      - Assign each node to one of the requested spectral partitions. Partition labels are arbitrary integers.
+   * - ``dijkstra``
+     - Required ``params.source: Hashable``; optional ``weights: WeightInput``
+     - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.
+   * - ``topological_sort``
+     - No algorithm-specific parameters
+     - Return each node's zero-based position in a directed topological order as int64.
+   * - ``parallel_connected_components``
+     - No algorithm-specific parameters; ``directed=False`` by default
+     - Return int64 component labels for connected components in an undirected graph.
+   * - ``local_clustering_coefficient``, ``local_square_clustering_coefficient``
+     - No algorithm-specific parameters; ``directed=False`` by default
+     - Return float64 per-node clustering scores on a simple undirected graph.
+   * - ``sfigality``
+     - No algorithm-specific parameters; ``directed=False`` by default
+     - Return each node's float64 sfigality score.
+   * - ``laplacian_centrality``
+     - Optional ``params.normalized: bool = False``; ``directed=False`` by default
+     - Return a float64 per-node Laplacian centrality score.
    * - All algorithms
      - ``out_col=None``
-     - Use the algorithm name as the output node column unless a name is supplied.
+     - Use the algorithm name as the output column on the returned row family unless a name is supplied.
    * - PageRank, betweenness, Louvain
      - ``weights=None``
      - Optional edge-weight column or sequence. PageRank and Louvain treat weights as strength; betweenness treats them as distance.
@@ -218,6 +292,72 @@ BFS ignores edge weights and requires a source.
 You can nest the same options under ``params`` in GFQL and local Cypher calls.
 Betweenness accepts either ``k`` or ``nSamples`` for source sampling. Specify
 one at a time.
+
+Parameter names in the options table use these Python types:
+
+.. list-table:: Algorithm option types and constraints
+   :header-rows: 1
+   :widths: 25 34 41
+
+   * - Option
+     - Type
+     - Constraint or interpretation
+   * - ``weights``
+     - ``WeightInput | None``
+     - One value per edge or a bound edge-column name. PageRank, Louvain, Leiden, clique detection, and local tightness expansion use strength semantics; betweenness and Dijkstra use distance semantics.
+   * - ``source``, ``seed``
+     - ``Hashable`` or ``Sequence[Hashable]``
+     - Original node IDs. ``seed`` accepts one ID or a sequence for approximate PageRank; the local community routines require one seed.
+   * - ``group``
+     - ``Sequence[Hashable]``
+     - A non-empty collection of original node IDs.
+   * - ``partition``
+     - ``Sequence[int]``
+     - One non-negative integer label per node in the adapter's deterministic dense-node order.
+   * - ``normalized``, ``directed``, ``randomize``, ``parallel``, ``hierarchical``, ``balances``, ``outDeg``, ``countGroupNodes``, ``deterministic``, ``first_heu``, ``sec_heu``, ``useNBbound``, ``refine``, ``useJaccard``
+     - ``bool``
+     - Boolean switches; defaults and supported algorithms are shown in the options table.
+   * - ``max_iter``, ``nSamples``, ``k``, ``iterations``, ``maxIterations``, ``maxSwaps``, ``groupSize``, ``count``, ``startFactor``, ``unionSample``
+     - ``int`` (or ``None`` where shown)
+     - Integer iteration, sample, group, or partition counts; algorithm-specific minimums and defaults are shown in the options table.
+   * - ``damping``, ``tol``, ``gamma``, ``alpha``, ``beta``, ``epsilon``, ``delta``, ``eps``, ``kappa``, ``universalConstant``, ``spectralDelta``, ``err``, ``updateThreshold``
+     - ``float``
+     - Numeric algorithm options. Published ranges and defaults are listed in the options table and enforced by the upstream algorithm or adapter.
+   * - ``variant``, ``bs``, ``gs``, ``Q``, ``parallelizationStrategy``
+     - ``str``
+     - Enumerated values are stated in the algorithm options table.
+
+Result families and output types
+--------------------------------
+
+All node algorithms keep the bound node table and write the result to the
+algorithm-named column unless ``out_col`` is supplied. Edge algorithms keep
+the original edge rows and attributes and write an edge-score column.
+
+.. list-table:: Result schema by family
+   :header-rows: 1
+   :widths: 18 58 24
+
+   * - Result kind
+     - Algorithms
+     - Default output column and dtype
+   * - Node score
+     - ``pagerank``, ``betweenness``, ``estimate_betweenness``, ``degree_centrality``, ``normalized_core_number``, ``forest_centrality``, ``closeness``, ``harmonic_closeness``, ``bfs``, ``eigenvector_centrality``, ``katz_centrality``, ``local_clustering_coefficient``, ``dijkstra``, ``sfigality``, ``laplacian_centrality``, ``local_square_clustering_coefficient``, ``approx_closeness``, ``approx_electrical_closeness``, ``approx_betweenness``, ``kadabra_betweenness``, ``local_partition_coverage``, ``permanence_centrality``, ``reverse_bfs``, ``k_path_centrality``
+     - Algorithm name: ``float64``
+   * - Node label or indicator
+     - ``louvain``, ``triangles``, ``connected_components``, ``core_number``, ``cut_clustering``, ``articulation_points``, ``louvain_map_equation``, ``spectral_coloring``, ``gedwalk``, ``approximate_pagerank`` (sparse scores are ``float64``), ``clique_detect``, ``gce``, ``lfm_local``, ``local_t``, ``local_tightness_expansion``, ``page_rank_nibble``, ``tce``, ``two_phase_l``, ``stable_partition_nodes``, ``weakly_connected_components``, ``strongly_connected_components``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``topological_sort``, ``approx_group_betweenness``, ``group_degree``, ``group_harmonic_closeness``, ``group_closeness``, ``group_closeness_local_swaps``, ``top_closeness``, ``top_harmonic_closeness``, ``reachable_nodes``, ``reachable_nodes_lower_bound``, ``reachable_nodes_upper_bound``, ``independent_set``, ``spectral_partitioner``
+     - Algorithm name: ``int64``; ``approximate_pagerank``: ``float64``
+   * - Edge score
+     - ``spanning_edge_centrality``, ``approx_spanning_edge_centrality``
+     - Algorithm name: ``float64``
+
+The ``directed`` default is ``False`` for the algorithms named in the
+``directed=False`` rows of the algorithm options table and ``True`` otherwise.
+Component labels, community IDs, colors, and membership indicators are integer
+columns; community/color labels are arbitrary and should be compared by
+membership rather than numeric equality. ``bfs``, ``reverse_bfs``, and
+``dijkstra`` return ``float64`` distances, using infinity for unreachable
+nodes. ``topological_sort`` returns each node's integer position in the order.
 
 Parallel Leiden defaults to ``randomize=False`` for repeatable node ordering;
 community IDs are arbitrary and should be compared by group membership.

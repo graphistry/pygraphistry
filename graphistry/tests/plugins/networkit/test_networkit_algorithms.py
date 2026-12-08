@@ -1859,6 +1859,30 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
+@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+def test_networkit_supports_polars_gpu_frames():
+    pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")
+    pytest.importorskip("cudf_polars", reason="polars-gpu requires cudf_polars")
+    pl = pytest.importorskip("polars")
+    _require_networkit()
+    import graphistry
+    from graphistry.tests.plugins._gpu_engine_roundtrip import (
+        assert_graph_frame_family,
+        assert_pagerank_result,
+    )
+
+    # raise_on_fail ensures that Polars executes the input collect on the GPU.
+    edges = pl.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    gpu_edges = edges.lazy().collect(engine=pl.GPUEngine(raise_on_fail=True))
+    graph = graphistry.edges(gpu_edges, "src", "dst").materialize_nodes(engine="polars")
+
+    ranked = graph.compute_networkit("pagerank", directed=False)
+    triangles = graph.compute_networkit("triangles", directed=False)
+    assert_pagerank_result(ranked, pl.DataFrame)
+    assert_graph_frame_family(triangles, pl.DataFrame)
+    assert triangles._nodes["triangles"].sum() == 3
+
+
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "estimate_betweenness", "louvain", "triangles", "approx_closeness", "approx_electrical_closeness", "approx_betweenness", "kadabra_betweenness", "local_partition_coverage", "permanence_centrality", "approx_group_betweenness", "group_degree", "group_harmonic_closeness", "group_closeness", "group_closeness_local_swaps", "top_closeness", "top_harmonic_closeness", "reverse_bfs", "reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound", "independent_set", "k_path_centrality", "spectral_partitioner", "articulation_points", "louvain_map_equation", "spectral_coloring"])
 def test_networkit_algorithms_preserve_polars_node_outputs(algorithm):
     pl = pytest.importorskip("polars")
