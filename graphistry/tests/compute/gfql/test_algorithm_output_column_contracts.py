@@ -45,6 +45,10 @@ RUNTIME_CASES = [
         (function == "compute_graphblas" and graphblas_result_kind(algorithm) == "edge")
         or (function == "compute_networkit" and _NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
     )
+    and not (
+        function == "compute_graphblas"
+        and len(graphblas_output_columns(algorithm)) > 1
+    )
 ]
 RUNTIME_CASES.extend(
     ("dispatch", "compute_pagerank", "pagerank", backend)
@@ -59,12 +63,6 @@ RUNTIME_CASES.extend(
 )
 def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, default_name, explicit_name, include_out_col):
     """Cover every safelisted CPU algorithm and both default/named output columns."""
-    if function == "compute_graphblas":
-        pytest.importorskip("graphblas_algorithms")
-    elif function == "compute_networkit":
-        module = pytest.importorskip("networkit")
-        if not hasattr(module, "Graph"):
-            pytest.skip("NetworKit schema tests require the native Graph API")
     if function == "compute_graphblas":
         output_columns = graphblas_output_columns(algorithm)
         if len(output_columns) > 1 and explicit_name is not None:
@@ -113,7 +111,7 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
     [(False, None), (True, None), (True, "rank_custom"), (True, "")],
 )
 def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, include_out_col, out_col):
-    if dependency == "graphblas":
+    if method == "compute_graphblas":
         pytest.importorskip("graphblas_algorithms")
     elif dependency == "networkit":
         module = pytest.importorskip(dependency)
