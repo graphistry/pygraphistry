@@ -1,8 +1,10 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
 from collections import Counter
+import hashlib
 import inspect
 import os
 
+import numpy as np
 import pytest
 
 import graphistry
@@ -322,11 +324,8 @@ def test_variable_length_keeps_its_traversal_schema(engine, route_context, query
     assert_same_frame(actual._nodes, expected._nodes, engine)
 
 
-def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine, request):
+def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine):
     """#2465: Polars unpinned joins emit the bigger side's order when the walk is small and the node table is wide."""
-    if engine == "cudf":
-        request.applymarker(pytest.mark.xfail(
-            strict=False, reason="pre-existing cuDF varlen ordering, see #2564"))
     cons = df_cons(Engine(engine))
     wide = 5000
     g = graphistry.nodes(cons({"id": list(range(1, wide + 1))}), "id").edges(
@@ -336,6 +335,26 @@ def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(en
         out = _run(g, query, engine)._nodes
         # hop 1 in edge order, then each frontier node's out-edges in frontier order (the pandas order)
         assert _frame_rows(out, engine) == [(1, q) for q in (3000, 2000, 10, 2, 500, 4)]
+
+
+@pytest.mark.parametrize("engine", [pytest.param(
+    "cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))])
+def test_cudf_variable_length_order_digest_is_stable_on_a_filtered_larger_graph(engine):
+    cons = df_cons(Engine(engine))
+    rng = np.random.default_rng(2564)
+    node_count, edge_count = 10_000, 30_000
+    g = graphistry.nodes(cons({"id": np.arange(node_count, dtype=np.int64),
+                               "k": rng.integers(0, 5, node_count, dtype=np.int8)}), "id").edges(
+        cons({"s": np.arange(edge_count, dtype=np.int64) % node_count,
+              "d": rng.integers(0, node_count, edge_count, dtype=np.int64)}),
+        "s", "d",
+    )
+    query = "MATCH (p)-[*1..3]->(q) WHERE p.k = 1 AND p.id < 200 RETURN p.id AS p, q.id AS q"
+    digests = []
+    for _ in range(5):
+        rows = _run(g, query, engine)._nodes.to_pandas()
+        digests.append(hashlib.sha256(rows.to_json(orient="split").encode("utf-8")).hexdigest())
+    assert len(set(digests)) == 1
 
 
 @pytest.mark.route_engaged(ROUTE)
