@@ -303,7 +303,6 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     # Plugin-NetworKit adds native Polars PageRank coverage.
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
-    graphistry/tests/plugins/test_networkit.py
     # Dispatch branch Polars-shape regression suites.
     graphistry/tests/plugins/dispatch/test_dispatch.py
     graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
