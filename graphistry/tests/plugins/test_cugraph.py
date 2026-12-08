@@ -929,6 +929,7 @@ class Test_cugraph_compute(NoAuthTestCase):
     def test_directed_and_explicit_weight_pagerank_keep_existing_graph(self):
         import cugraph
         import cudf
+        import pandas as pd
 
         edges = cudf.DataFrame({
             "s": ["a", "a", "b", "c"],
@@ -936,11 +937,14 @@ class Test_cugraph_compute(NoAuthTestCase):
             "w": [1.0, 3.0, 2.0, 4.0],
         })
         g = graphistry.edges(edges, "s", "d").bind(edge_weight="w").materialize_nodes()
+        original_edges = g._edges.to_pandas().copy(deep=True)
         for graph, directed in ((g, True), (g, False)):
             actual = compute_cugraph(graph, "pagerank", directed=directed)
-            expected = cugraph.pagerank(graph.to_cugraph(directed=directed))
+            expected = graph.compute_igraph(
+                "pagerank", directed=directed, params={"weights": "w"}
+            )
             actual_scores = actual._nodes.set_index(actual._node)["pagerank"].to_pandas().sort_index()
-            expected_scores = expected.set_index("vertex")["pagerank"].to_pandas().sort_index()
+            expected_scores = expected._nodes.set_index(expected._node)["pagerank"].to_pandas().sort_index()
             pd.testing.assert_series_equal(
                 actual_scores,
                 expected_scores,
@@ -949,6 +953,7 @@ class Test_cugraph_compute(NoAuthTestCase):
                 atol=1e-7,
                 rtol=1e-7,
             )
+            pd.testing.assert_frame_equal(graph._edges.to_pandas(), original_edges)
 
         bet_edges = cudf.DataFrame({
             "s": ["a", "a", "b", "c"],
