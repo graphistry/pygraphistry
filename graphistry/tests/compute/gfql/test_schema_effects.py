@@ -17,6 +17,7 @@ from graphistry.plugins.scipy._registry import (
 )
 from graphistry.compute.gfql.schema_effects import (
     SchemaEffect,
+    apply_graph_schema_effect,
     schema_effect_for_call,
     schema_effect_for_procedure_output,
 )
@@ -166,6 +167,66 @@ def test_scipy_registry_schema_helpers_cover_output_kinds():
         "distance": "float64",
     }
     assert scipy_output_column_types("unknown") == {}
+def test_schema_effect_for_graphblas_algorithm_declares_output_property():
+    effect = schema_effect_for_call(
+        "compute_graphblas", {"alg": "pagerank", "out_col": "rank"}
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"rank": ScalarType("float64")}
+    assert effect.confidence == "declared"
+
+
+def test_schema_effect_for_graphblas_triangles_declares_integer_output():
+    effect = schema_effect_for_call("compute_graphblas", {"alg": "triangles"})
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
+
+
+def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
+    assert schema_effect_for_call("compute_graphblas", {}) is None
+
+
+def test_graphblas_synthetic_schema_effects_replace_stale_labels_and_types():
+    graph = _bound_graph()
+    scalar_effect = schema_effect_for_call("compute_graphblas", {"alg": "total_triangles"})
+    assert scalar_effect is not None
+    scalar_result = graph.nodes(
+        pd.DataFrame({"__graph_metric__": ["graph"], "total_triangles": [1]}),
+        "__graph_metric__",
+    ).edges(pd.DataFrame(columns=["src", "dst"]), "src", "dst", edge=None)
+    scalar_result._edge = None
+    scalar = apply_graph_schema_effect(graph, scalar_result, scalar_effect)
+    assert scalar._gfql_schema.node_types[0].labels == frozenset()
+    assert scalar._gfql_schema.node_types[0].properties == {
+        "__graph_metric__": ScalarType("string"),
+        "total_triangles": ScalarType("int64"),
+    }
+    assert scalar._gfql_schema.edge_types == ()
+
+    pair_effect = schema_effect_for_procedure_output(
+        backend="graphblas", algorithm="jaccard", row_kind="edge", value_columns=["jaccard"]
+    )
+    assert pair_effect is not None
+    pair_result = graph.edges(
+        pd.DataFrame({"src": ["a"], "dst": ["b"], "jaccard": [0.5]}),
+        "src",
+        "dst",
+        edge=None,
+    )
+    pair_result._edge = None
+    pair = apply_graph_schema_effect(graph, pair_result, pair_effect)
+    assert pair._gfql_schema.edge_types == ()
+
+    graph_only_effect = schema_effect_for_procedure_output(
+        backend="graphblas", algorithm="complement", row_kind="graph", value_columns=[]
+    )
+    assert graph_only_effect is not None
+    graph_only = apply_graph_schema_effect(graph, graph, graph_only_effect)
+    assert graph_only._gfql_schema.node_types[0].properties == {}
+    assert graph_only._gfql_schema.node_types[0].labels == frozenset()
+    assert graph_only._gfql_schema.edge_types == ()
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
