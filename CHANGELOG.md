@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Bare `print()` calls in `compute/cluster`, `features`, and `networks`** (#2534, #2565, thanks @afiffathin31): replaced remaining library `print()` calls in `graphistry/compute/cluster.py` (`logger.warning` / `logger.info`), `graphistry/features.py` (`logger.info`), and `graphistry/networks.py` (`logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
 - **Library logging in `hyper_dask`** (#2534, #2560): `hypergraph(..., verbose=True)` reports its link, event and entity counts through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.

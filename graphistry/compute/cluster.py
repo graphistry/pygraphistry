@@ -407,7 +407,7 @@ class ClusterMixin(MIXIN_BASE):
                 X_ = XX
             
             if res._dbscan_engine == 'cuml':
-                print('Transform DBSCAN not yet supported for engine_dbscan=`cuml`, use engine=`umap_learn`, `pandas` or `sklearn` instead')
+                logger.warning('Transform DBSCAN not yet supported for engine_dbscan=`cuml`, use engine=`umap_learn`, `pandas` or `sklearn` instead')
                 return emb, X, y, df
             
             X_, emb = make_safe_gpu_dataframes(X_, emb, Engine.PANDAS)  
@@ -420,7 +420,7 @@ class ClusterMixin(MIXIN_BASE):
                 df = df.assign(_dbscan=labels)
             
             if verbose:
-                print(f"Transformed DBSCAN: {len(df[DBSCAN].unique())} clusters")
+                logger.info("Transformed DBSCAN: %s clusters", len(df[DBSCAN].unique()))
 
             return emb, X, y, df
         else:
