@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL negative zero** (#2334): unary minus now negates instead of computing `0 - x`, and numeric literals no longer collapse `-0.0` to `+0.0`, so `RETURN -0.0` and `-n.x` keep the sign of zero on pandas.
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs

@@ -347,7 +347,7 @@ def _parse_number_token(token: str) -> Union[int, float]:
         return sign * int(lowered[2:], 8)
     if any(c in body for c in (".", "e", "E")):
         value = float(token)
-        return 0.0 if value == 0.0 else value
+        return value
     return int(token)
 
 
