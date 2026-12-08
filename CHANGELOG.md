@@ -20,6 +20,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
 - **RAPIDS 26.10 GFQL residuals** (#2548): preserve empty aggregate identities and nullable re-entry key dtypes, fix cuDF-Polars distinct count and list/scalar interop, recognize string-categorical `searchAny`, and normalize cuGraph graph-write endpoint order. Add CPU coverage for GPU plan branches. For example, `MATCH (n) UNWIND [] AS x RETURN sum(x) AS total` keeps the empty-stream identity `0` on cuDF 26.10.
+- **Deterministic Polars variable-length row order** (#2465, #2554): the Polars binding-row pipeline now pins the join order of variable-length expansions and of the destination-node semi join (`maintain_order`), so rows follow the pandas traversal order (frontier order, then edge order) on every Polars version instead of whatever the join planner picked. For example, `MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q` over a graph with a wide node table could return `q` in node-table order on Polars 2.x; it now returns the walk order, as pandas does.
 - **Cypher `EXISTS` pre-scan performance**: simplify the `EXISTS { ... }` pre-scan on comment-masked queries in `graphistry/compute/gfql/cypher/parser.py` to use a linear clause-boundary scan instead of nested regex backtracking (for example `MATCH (n) WHERE EXISTS { (n)--() } RETURN n` remains accepted and `RETURN EXISTS { (n)--() }` remains rejected).
 - **Feature utility logging** (#2534, #2544): bad set column diagnostics and verbose edge featurization progress now use debug logging instead of writing to stdout.
 - **cuDF GFQL string property indexes** (#2522): recognize cuDF's `StringDtype` columns on 26.10 so explicit indexes build and matching queries use indexed lookup instead of scan fallback.
@@ -99,6 +100,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @BlackYuriJDU (Arthur Araujo da Silva), who made their first contributions in #2538 and #2557 (migrating bare `print()` calls in `PlotterBase`, `layout/circle`, `layout/graph/graph`, and `tigeristry` to module logging).
 - Welcome to new contributor @ChetanChekuri, who made their first contribution in #2560 (migrating bare `print()` calls in `hyper_dask` to module logging).
 - Welcome to new contributor @ilker-ekin (İlker Ekin Erdoğdu), who made their first contribution in #2561 (replacing runtime `assert` checks with explicit raises in GFQL core execution).
+- Welcome to new contributor @kaanbesk, who made their first contribution in #2554 (pinning Polars join order for deterministic variable-length GFQL row order).
 
 ### Added
 

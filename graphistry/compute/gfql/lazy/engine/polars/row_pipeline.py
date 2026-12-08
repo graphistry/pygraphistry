@@ -2940,7 +2940,8 @@ def binding_rows_polars(
                     _und_trail_cols: List[str] = []
                     for _hop in range(1, max_hops + 1):
                         joined = current.join(
-                            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner"
+                            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner",
+                            maintain_order="left_right",
                         )
                         for _used in trail_cols_pl + _und_trail_cols:
                             joined = joined.filter(
@@ -2983,11 +2984,13 @@ def binding_rows_polars(
                 state = state.rename({_ident_col: _new_trail})
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
+            # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
             state = state.join(
                 next_node_ids,
                 left_on=WALK_CURRENT_COL,
                 right_on=node_id,
                 how="semi",
+                maintain_order="left" if sem.is_multihop else "none",
             )
             if not sem.is_multihop:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
