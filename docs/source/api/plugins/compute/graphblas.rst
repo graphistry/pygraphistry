@@ -99,7 +99,7 @@ column defaults to the algorithm name and can be renamed with ``out_col``.
      - Optional ``params.alpha: float = 0.1``, ``params.beta: float | Sequence[float] = 1.0``, ``params.max_iter: int = 1000`` > 0, ``params.tol: float = 1e-6`` finite and > 0, ``params.nstart: Sequence[float] | None = None`` in node-table order, and ``params.normalized: bool = True``. A supplied vector has one value per node.
      - ``katz_centrality: float64``
    * - ``betweenness_centrality``
-     - Optional ``params.normalized: bool = True`` and ``params.endpoints: bool = False``; ``True`` endpoints is unsupported. Optional finite, non-negative weights.
+     - Optional ``params.normalized: bool = True`` and ``params.endpoints: bool = False``; ``True`` endpoints is unsupported. Optional finite, strictly positive weights.
      - ``betweenness_centrality: float64``
    * - ``clustering``, ``square_clustering``
      - Optional ``params.weighted: bool = False``; weights supply values used only when weighted is true. ``square_clustering`` is unweighted and requires ``directed=False``.
