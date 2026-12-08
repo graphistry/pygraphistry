@@ -5,12 +5,23 @@ import pandas as pd
 import pytest
 
 def require_dispatch_dependency(dependency: str) -> None:
-    if dependency == "graphblas":
+    distributions = {
+        "scipy": ("scipy",),
+        "graphblas": ("python-graphblas",),
+        "networkit": ("networkit",),
+    }
+    for distribution in distributions[dependency]:
         try:
-            version("python-graphblas")
+            version(distribution)
+            break
         except PackageNotFoundError:
-            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
-    pytest.importorskip(dependency)
+            continue
+    else:
+        pytest.skip(f"{dependency} dispatch tests require its installed distribution")
+
+    module = pytest.importorskip(dependency)
+    if dependency == "networkit" and not hasattr(module, "Graph"):
+        pytest.skip("NetworKit dispatch tests require the native Graph API")
 
 
 

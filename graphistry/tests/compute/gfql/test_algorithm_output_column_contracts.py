@@ -9,8 +9,13 @@ from graphistry.compute.gfql.schema_effects import (
     schema_effect_for_procedure_output,
 )
 from graphistry.plugins.graphblas import compute_algs as graphblas_algs
+from graphistry.plugins.graphblas._registry import (
+    algorithm_output_columns as graphblas_output_columns,
+    algorithm_result_kind as graphblas_result_kind,
+)
 from graphistry.plugins.igraph import compute_algs as igraph_algs
 from graphistry.plugins.networkit import compute_algs as networkit_algs
+from graphistry.plugins.networkit._registry import _NETWORKIT_REGISTRY
 from graphistry.plugins.cugraph import node_compute_algs_to_attr as cugraph_node_algs
 
 
@@ -19,14 +24,27 @@ ALGORITHM_CASES = [
     *(("compute_igraph", "igraph", alg, alg) for alg in dict.fromkeys(igraph_algs) if alg not in {"spanning_tree", "gomory_hu_tree"}),
     *(("compute_cugraph", "cugraph", alg, alg) for alg in cugraph_node_algs),
     ("compute_scipy", "scipy", "pagerank", "pagerank"),
-    *(("compute_graphblas", "graphblas", alg, alg) for alg in graphblas_algs),
-    *(("compute_networkit", "networkit", alg, alg) for alg in networkit_algs),
+    *(
+        ("compute_graphblas", "graphblas", alg, output)
+        for alg in graphblas_algs
+        if graphblas_result_kind(alg) in {"node", "edge"}
+        for output in graphblas_output_columns(alg)
+    ),
+    *(
+        ("compute_networkit", "networkit", alg, alg)
+        for alg in networkit_algs
+        if _NETWORKIT_REGISTRY[alg].row_kind in {"node", "edge"}
+    ),
     *(("compute_pagerank", backend, "pagerank", "pagerank") for backend in ("igraph", "scipy", "graphblas", "networkit", "cugraph")),
 ]
 RUNTIME_CASES = [
     (backend, function, algorithm, backend)
     for function, backend, algorithm, _default_name in ALGORITHM_CASES
     if function not in {"compute_cugraph", "compute_pagerank"}
+    and not (
+        (function == "compute_graphblas" and graphblas_result_kind(algorithm) == "edge")
+        or (function == "compute_networkit" and _NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
+    )
 ]
 RUNTIME_CASES.extend(
     ("dispatch", "compute_pagerank", "pagerank", backend)
@@ -41,6 +59,16 @@ RUNTIME_CASES.extend(
 )
 def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, default_name, explicit_name, include_out_col):
     """Cover every safelisted CPU algorithm and both default/named output columns."""
+    if function == "compute_graphblas":
+        pytest.importorskip("graphblas_algorithms")
+    elif function == "compute_networkit":
+        module = pytest.importorskip("networkit")
+        if not hasattr(module, "Graph"):
+            pytest.skip("NetworKit schema tests require the native Graph API")
+    if function == "compute_graphblas":
+        output_columns = graphblas_output_columns(algorithm)
+        if len(output_columns) > 1 and explicit_name is not None:
+            pytest.skip("multi-output GraphBLAS algorithms reject out_col")
     params = {"out_col": explicit_name} if include_out_col else {}
     if function == "compute_pagerank":
         params["backend"] = backend
@@ -49,21 +77,31 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
     validate_call_params(function, params)
 
     expected = default_name if explicit_name is None else explicit_name
-    additions = SAFELIST_V1[function]["schema_effects"]["adds_node_cols"]
+    row_kind = "edge" if (
+        (function == "compute_networkit" and _NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
+        or (function == "compute_graphblas" and graphblas_result_kind(algorithm) == "edge")
+    ) else "node"
+    schema_key = "adds_edge_cols" if row_kind == "edge" else "adds_node_cols"
+    additions = SAFELIST_V1[function]["schema_effects"][schema_key]
     safelist_columns = additions(params) if callable(additions) else additions
     call_effect = schema_effect_for_call(function, params)
     procedure_effect = schema_effect_for_procedure_output(
         backend=backend,
         algorithm=algorithm,
-        row_kind="node",
+        row_kind=row_kind,
         value_columns=[expected],
     )
-
     assert expected in safelist_columns
     assert call_effect is not None
-    assert expected in call_effect.adds_node_properties
+    call_columns = call_effect.adds_edge_properties if row_kind == "edge" else call_effect.adds_node_properties
+    assert expected in call_columns
     assert procedure_effect is not None
-    assert expected in procedure_effect.adds_node_properties
+    procedure_columns = (
+        procedure_effect.adds_edge_properties
+        if row_kind == "edge"
+        else procedure_effect.adds_node_properties
+    )
+    assert expected in procedure_columns
 
 
 @pytest.mark.parametrize(
@@ -75,7 +113,14 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
     [(False, None), (True, None), (True, "rank_custom"), (True, "")],
 )
 def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algorithm, dependency, include_out_col, out_col):
-    pytest.importorskip(dependency)
+    if dependency == "graphblas":
+        pytest.importorskip("graphblas_algorithms")
+    elif dependency == "networkit":
+        module = pytest.importorskip(dependency)
+        if not hasattr(module, "Graph"):
+            pytest.skip("NetworKit runtime tests require the native Graph API")
+    else:
+        pytest.importorskip(dependency)
     import graphistry
 
     edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})

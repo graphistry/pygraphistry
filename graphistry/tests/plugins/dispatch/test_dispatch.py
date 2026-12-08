@@ -5,12 +5,23 @@ from itertools import product
 from inspect import signature
 
 def require_dispatch_dependency(dependency: str) -> None:
-    if dependency == "graphblas":
+    distributions = {
+        "scipy": ("scipy",),
+        "graphblas": ("python-graphblas",),
+        "networkit": ("networkit",),
+    }
+    for distribution in distributions[dependency]:
         try:
-            version("python-graphblas")
+            version(distribution)
+            break
         except PackageNotFoundError:
-            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
-    pytest.importorskip(dependency)
+            continue
+    else:
+        pytest.skip(f"{dependency} dispatch tests require its installed distribution")
+
+    module = pytest.importorskip(dependency)
+    if dependency == "networkit" and not hasattr(module, "Graph"):
+        pytest.skip("NetworKit dispatch tests require the native Graph API")
 
 
 from graphistry.Engine import Engine
@@ -418,6 +429,7 @@ def test_auto_dispatch_skips_import_broken_graphblas(monkeypatch):
         raise ImportError("not installed")
 
     monkeypatch.setattr(backends, "import_module", import_with_broken_graphblas)
+    monkeypatch.setattr(backends, "version", lambda _distribution: "test")
     available = dispatch._available_backends()
     assert available == ("scipy", "igraph")
     assert "graphblas" in imported
@@ -464,6 +476,7 @@ def test_auto_dispatch_uses_igraph_when_graphblas_and_scipy_are_unavailable(monk
         raise ImportError("not installed")
 
     monkeypatch.setattr(backends, "import_module", import_without_graphblas_or_scipy)
+    monkeypatch.setattr(backends, "version", lambda _distribution: "test")
     available = dispatch._available_backends()
     assert available == ("igraph",)
     assert dispatch._select_backend(Engine.PANDAS, "auto", available) == "igraph"
