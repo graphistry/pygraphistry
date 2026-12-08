@@ -67,7 +67,7 @@ the output column.
      - ``None`` uses the per-algorithm default listed in the existing options table; algorithms that require undirected input reject ``True``.
    * - ``weights``
      - ``WeightInput | None = None``
-     - Accepted only where listed. Strength weights are summed for parallel edges; distance weights remain separate for betweenness.
+     - Accepted only where listed. Values must be finite and non-negative. Strength weights are summed for parallel edges; distance weights stay separate for betweenness and Dijkstra.
    * - ``damping``
      - ``float = 0.85``
      - PageRank damping in ``[0, 1]``.
@@ -304,7 +304,7 @@ Parameter names in the options table use these Python types:
      - Constraint or interpretation
    * - ``weights``
      - ``WeightInput | None``
-     - One value per edge or a bound edge-column name. PageRank, Louvain, Leiden, clique detection, and local tightness expansion use strength semantics; betweenness and Dijkstra use distance semantics.
+     - One value per edge or a bound edge-column name. PageRank, Louvain, Louvain Map Equation, Parallel Leiden, clique detection, and local tightness expansion use strength semantics. Betweenness and Dijkstra use distance semantics.
    * - ``source``, ``seed``
      - ``Hashable`` or ``Sequence[Hashable]``
      - Original node IDs. ``seed`` accepts one ID or a sequence for approximate PageRank; the local community routines require one seed.
