@@ -5,14 +5,15 @@ from importlib import metadata
 import pandas as pd
 import pytest
 
-import graphistry
+try:
+    metadata.version("scipy")
+except metadata.PackageNotFoundError:
+    pytest.skip("SciPy procedure execution requires SciPy", allow_module_level=True)
 
 
 def test_cypher_scipy_pagerank_executes_and_aligns_result_columns():
-    try:
-        metadata.version("scipy")
-    except metadata.PackageNotFoundError:
-        pytest.skip("SciPy procedure execution requires SciPy")
+    import graphistry
+
     graph = graphistry.nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id").edges(
         pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]}), "src", "dst"
     )
