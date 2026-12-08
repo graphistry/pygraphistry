@@ -512,9 +512,18 @@ For Polars input, results keep Polars frames:
 Local Cypher
 ------------
 
-Use a bare call to return PageRank or node-score rows. Use ``.write()`` to store
-graph-shaped results such as triangle counts or a k-truss subgraph for later
-GFQL operations.
+All 76 algorithms above are available as Cypher procedures. Bare calls return
+rows for row-producing algorithms. Use ``.write()`` to attach results to the
+graph or run a graph-only transformation. Pass algorithm options
+inside ``params`` or as flat arguments. Top-level options such as ``directed``,
+``weights``, and ``out_col`` work with either form.
+
+Node algorithms yield ``nodeId`` and the output columns listed in the table, or
+the column names supplied through ``out_col``. Pair and boundary algorithms
+yield ``source``, ``destination``, and the edge columns listed in their table.
+``edge_boundary`` preserves the selected original edge rows. Graph-only
+transformations such as ``k_truss``, ``complement``, ``reverse``, and
+``ego_graph`` use ``.write()``.
 
 .. code-block:: cypher
 
@@ -534,7 +543,8 @@ To store triangle counts on the graph, run a separate query:
 
    CALL graphistry.graphblas.reciprocity.write()
 
-   CALL graphistry.graphblas.overall_reciprocity() YIELD nodeId, overall_reciprocity
+   CALL graphistry.graphblas.overall_reciprocity()
+   YIELD nodeId, overall_reciprocity
    RETURN nodeId, overall_reciprocity
 
    CALL graphistry.graphblas.k_truss.write({directed: false, params: {k: 3}})
