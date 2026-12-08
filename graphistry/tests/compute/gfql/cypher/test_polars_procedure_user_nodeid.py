@@ -1,12 +1,22 @@
 """Regression coverage for Polars Cypher procedure projection names."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 import pytest
+
+
+def require_scipy() -> None:
+    try:
+        version("scipy")
+    except PackageNotFoundError:
+        pytest.skip("SciPy PageRank tests require the scipy distribution")
+    pytest.importorskip("scipy")
 
 
 @pytest.mark.parametrize("out_col", ["score", "rank"])
 def test_polars_pagerank_write_preserves_user_nodeid_and_output_column(out_col):
     pl = pytest.importorskip("polars")
-    pytest.importorskip("scipy")
+    require_scipy()
     import graphistry
 
     nodes = pl.DataFrame(

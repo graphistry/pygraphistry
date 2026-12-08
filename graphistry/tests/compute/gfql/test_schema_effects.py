@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, cast
 
 import pandas as pd
@@ -217,6 +218,10 @@ def test_none_out_col_schema_effect_uses_algorithm_default(
 
 
 def test_pagerank_ast_call_declared_type_matches_returned_column():
+    try:
+        version("scipy")
+    except PackageNotFoundError:
+        pytest.skip("SciPy PageRank tests require the scipy distribution")
     pytest.importorskip("scipy")
     from graphistry.compute.ast import call
 

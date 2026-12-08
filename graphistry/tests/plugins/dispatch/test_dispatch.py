@@ -145,7 +145,7 @@ def test_explicit_backend_import_error_does_not_fall_back(monkeypatch):
 
 
 def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
-    pytest.importorskip("scipy")
+    require_dispatch_dependency("scipy")
     pytest.importorskip("igraph")
 
     import graphistry
@@ -290,7 +290,7 @@ def test_compute_pagerank_cugraph_binds_weight_column():
 
 def test_compute_pagerank_polars_gfql_does_not_bridge(monkeypatch):
     pytest.importorskip("polars")
-    pytest.importorskip("scipy")
+    require_dispatch_dependency("scipy")
     pytest.importorskip("igraph")
 
     import polars as pl
@@ -346,7 +346,7 @@ def test_dispatch_rejects_node_id_collision_and_backend_independent_types():
 
 def test_bare_cypher_pagerank_projects_native_polars_frames():
     pytest.importorskip("polars")
-    pytest.importorskip("scipy")
+    require_dispatch_dependency("scipy")
     pytest.importorskip("igraph")
 
     import polars as pl
@@ -898,7 +898,7 @@ def test_pagerank_frame_family_by_input_and_engine(monkeypatch, input_family, en
 def test_pagerank_dispatch_rejects_effective_node_id_output_column(
     input_family, node_binding, out_col
 ):
-    pytest.importorskip("scipy")
+    require_dispatch_dependency("scipy")
     import graphistry
 
     pl = pytest.importorskip("polars") if input_family == "polars" else None

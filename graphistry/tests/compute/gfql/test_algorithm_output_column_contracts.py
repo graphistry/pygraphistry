@@ -1,5 +1,7 @@
 """The backend's result, declared schema, and Cypher projection share one name."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 import pandas as pd
 import pytest
 
@@ -15,7 +17,7 @@ from graphistry.plugins.graphblas._registry import (
 )
 from graphistry.plugins.igraph import compute_algs as igraph_algs
 from graphistry.plugins.networkit import compute_algs as networkit_algs
-from graphistry.plugins.networkit._registry import _NETWORKIT_REGISTRY
+from graphistry.plugins.networkit._registry import NETWORKIT_REGISTRY
 from graphistry.plugins.cugraph import node_compute_algs_to_attr as cugraph_node_algs
 
 
@@ -33,7 +35,7 @@ ALGORITHM_CASES = [
     *(
         ("compute_networkit", "networkit", alg, alg)
         for alg in networkit_algs
-        if _NETWORKIT_REGISTRY[alg].row_kind in {"node", "edge"}
+        if NETWORKIT_REGISTRY[alg].row_kind in {"node", "edge"}
     ),
     *(("compute_pagerank", backend, "pagerank", "pagerank") for backend in ("igraph", "scipy", "graphblas", "networkit", "cugraph")),
 ]
@@ -43,7 +45,7 @@ RUNTIME_CASES = [
     if function not in {"compute_cugraph", "compute_pagerank"}
     and not (
         (function == "compute_graphblas" and graphblas_result_kind(algorithm) == "edge")
-        or (function == "compute_networkit" and _NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
+        or (function == "compute_networkit" and NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
     )
     and not (
         function == "compute_graphblas"
@@ -76,7 +78,7 @@ def test_algorithm_schema_and_cypher_names_match(function, backend, algorithm, d
 
     expected = default_name if explicit_name is None else explicit_name
     row_kind = "edge" if (
-        (function == "compute_networkit" and _NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
+        (function == "compute_networkit" and NETWORKIT_REGISTRY[algorithm].row_kind == "edge")
         or (function == "compute_graphblas" and graphblas_result_kind(algorithm) == "edge")
     ) else "node"
     schema_key = "adds_edge_cols" if row_kind == "edge" else "adds_node_cols"
@@ -117,6 +119,12 @@ def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algo
         module = pytest.importorskip(dependency)
         if not hasattr(module, "Graph"):
             pytest.skip("NetworKit runtime tests require the native Graph API")
+    elif dependency == "scipy":
+        try:
+            version("scipy")
+        except PackageNotFoundError:
+            pytest.skip("SciPy runtime tests require the scipy distribution")
+        pytest.importorskip(dependency)
     else:
         pytest.importorskip(dependency)
     import graphistry

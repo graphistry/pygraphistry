@@ -5,11 +5,12 @@ import pandas as pd
 import pytest
 
 def require_dispatch_dependency(dependency: str) -> None:
-    if dependency == "graphblas":
+    distribution = {"scipy": "scipy", "graphblas": "python-graphblas"}.get(dependency)
+    if distribution is not None:
         try:
-            version("python-graphblas")
+            version(distribution)
         except PackageNotFoundError:
-            pytest.skip("GraphBLAS dispatch tests require python-graphblas")
+            pytest.skip(f"{dependency} dispatch tests require {distribution}")
     pytest.importorskip(dependency)
 
 
@@ -62,7 +63,7 @@ def _score_map(frame, id_col):
     ],
 )
 def test_dispatch_backends_and_generic_call_cover_polars_shapes(shape):
-    pytest.importorskip("scipy")
+    require_dispatch_dependency("scipy")
     pytest.importorskip("igraph")
     polars = pytest.importorskip("polars")
     outputs = {}
