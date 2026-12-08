@@ -262,10 +262,11 @@ For Polars input, Graphistry keeps Polars node and edge frames:
 Local Cypher
 ------------
 
-All 28 algorithms above support a bare call that returns node rows or a
-``.write()`` call that returns the graph with results attached. Node
-procedures yield ``nodeId`` and the output column listed in the algorithm
-table, or the name supplied through ``out_col``.
+All 28 algorithms above support ``CALL graphistry.scipy.<alg>(...)`` for row
+results and ``CALL graphistry.scipy.<alg>.write(...)`` for graph results. Node
+procedures yield ``nodeId`` and their output column (or ``out_col``); edge
+procedures yield ``source``, ``destination``, and their edge columns. Graph
+output transforms such as ``minimum_spanning_tree`` use ``.write()``.
 
 Pass algorithm options inside ``params`` or as flat procedure arguments.
 Top-level options such as ``directed``, ``weights``, and ``out_col`` work with
