@@ -4811,8 +4811,8 @@ class RowPipelineMixin:
         reachable: List[Any] = []
         current = state_df.copy()
         prev_col = WALK_PREV_COL
-        preserve_cudf_varlen_order = order_varlen_cudf
-        if preserve_cudf_varlen_order:
+        cudf_order_cols: Optional[Tuple[str, str, str]] = None
+        if order_varlen_cudf:
             frontier_order_col = generate_safe_column_name_from(
                 "__gfql_varlen_frontier_order__", list(current.columns) + list(step_pairs.columns)
             )
@@ -4823,6 +4823,7 @@ class RowPipelineMixin:
                 "__gfql_varlen_packed_order__",
                 list(current.columns) + list(step_pairs.columns) + [frontier_order_col, edge_order_col],
             )
+            cudf_order_cols = (frontier_order_col, edge_order_col, packed_order_col)
             edge_order = step_pairs[ident_col] if ident_col in step_pairs.columns else range(len(step_pairs))
             ordered_step_pairs = step_pairs.assign(**{edge_order_col: edge_order})
         else:
@@ -4856,7 +4857,8 @@ class RowPipelineMixin:
         max_iters = max_hops if max_hops is not None else max(len(step_pairs), 1) + 1
         exhausted = False
         for hop in range(1, max_iters + 1):
-            if preserve_cudf_varlen_order:
+            if cudf_order_cols is not None:
+                frontier_order_col, edge_order_col, packed_order_col = cudf_order_cols
                 current = current.assign(**{frontier_order_col: range(len(current))})
                 current = current.merge(
                     ordered_step_pairs,
