@@ -15,7 +15,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **GFQL runtime checks survive `python -O`, part 1** (#2527, #2561): the 20 `assert` statements in `graphistry/compute/chain.py`, `graphistry/compute/hop.py` and `graphistry/compute/gfql/row/{pipeline,ordering}.py` are now explicit `if ...: raise` checks (`RuntimeError` for internal state, `TypeError` for wrong types) or restructured code, so they still run when Python strips asserts. Valid queries are unchanged, for example `g.gfql([n({"id": 1}), e_forward(), n()])` returns the same result; a broken internal invariant now raises a named error instead of failing later.
-- **Library logging in `arrow_uploader`** (#2534): `ArrowUploader.sso_login` reports which SSO endpoint it logs in to through the module logger (`logger.info`) and its SSO configuration hint through `logger.error`, instead of `print()`; the T201 exemption for the file is retired.
+- **Library logging in `arrow_uploader`** (#2534, #2566): `ArrowUploader.sso_login` reports which SSO endpoint it logs in to through the module logger (`logger.info`) and its SSO configuration hint through `logger.error`, instead of `print()`; the T201 exemption for the file is retired.
 - **Bare `print()` calls in `compute/cluster`, `features`, and `networks`** (#2534, #2565, thanks @afiffathin31): replaced remaining library `print()` calls in `graphistry/compute/cluster.py` (`logger.warning` / `logger.info`), `graphistry/features.py` (`logger.info`), and `graphistry/networks.py` (`logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
 - **Library logging in `hyper_dask`** (#2534, #2560): `hypergraph(..., verbose=True)` reports its link, event and entity counts through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
@@ -102,6 +102,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @ChetanChekuri, who made their first contribution in #2560 (migrating bare `print()` calls in `hyper_dask` to module logging).
 - Welcome to new contributor @ilker-ekin (İlker Ekin Erdoğdu), who made their first contribution in #2561 (replacing runtime `assert` checks with explicit raises in GFQL core execution).
 - Welcome to new contributor @kaanbesk, who made their first contribution in #2554 (pinning Polars join order for deterministic variable-length GFQL row order).
+- Welcome to new contributor @pratyushdeosingh (Pratyush Deo Singh), who made their first contribution in #2566 (migrating bare `print()` calls in `arrow_uploader` to module logging).
 
 ### Added
 
