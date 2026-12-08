@@ -1,6 +1,7 @@
 """Held correctness cases for NetworKit ID mapping and self-loop parity."""
 
 import faulthandler
+import os
 import sys
 import threading
 from importlib.metadata import PackageNotFoundError, version as package_version
@@ -10,9 +11,15 @@ import pytest
 
 
 def _emit_networkit_hang_guard(request: pytest.FixtureRequest) -> None:
+    capmanager = request.config.pluginmanager.get_plugin("capturemanager")
+    if capmanager is not None:
+        capmanager.suspend_global_capture(in_=False)
     stderr = sys.__stderr__ or sys.stderr
     stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n")
     stderr.flush()
+    faulthandler.dump_traceback(file=sys.__stderr__ or sys.stderr, all_threads=True)
+    (sys.__stderr__ or sys.stderr).flush()
+    os._exit(1)
 
 
 @pytest.fixture(autouse=True)

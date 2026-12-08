@@ -490,8 +490,17 @@ For Polars input, results keep Polars frames:
 Local Cypher
 ------------
 
-Bare calls return node rows. Use ``.write()`` to store results on the graph
-for later GFQL operations.
+All 63 algorithms above are available as ``CALL graphistry.networkit.<alg>(...)``
+procedures. The 61 node algorithms return node rows with ``nodeId`` and the
+algorithm-named output column (or the name supplied through ``out_col``). The
+two edge algorithms, ``spanning_edge_centrality`` and
+``approx_spanning_edge_centrality``, return edge rows with ``source``,
+``destination``, and the edge-score column listed in the table. Use
+``CALL graphistry.networkit.<alg>.write(...)`` to attach results to the graph.
+
+Pass algorithm options inside ``params`` or as flat procedure arguments.
+Top-level options such as ``directed``, ``weights``, ``out_col``, and ``params``
+work with either form.
 
 .. code-block:: cypher
 
@@ -504,6 +513,14 @@ Each query calls one procedure. To run betweenness, use a separate query:
 
    CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
+
+Flat options also work. Edge procedures yield their edge columns:
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.spanning_edge_centrality({directed: false})
+   YIELD source, destination, spanning_edge_centrality
+   RETURN source, destination, spanning_edge_centrality
 
 To store triangle counts on the graph, run another query:
 
