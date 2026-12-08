@@ -20,6 +20,7 @@ from graphistry.plugins.networkit._options import (
 
 class NativeGraph(Protocol):
     def numberOfNodes(self) -> int: ...
+    def numberOfEdges(self) -> int: ...
     def degree(self, node: int) -> int: ...
 
 def run_networkit_centrality(
@@ -168,6 +169,8 @@ def run_networkit_centrality(
         return values
     elif alg == "kadabra_betweenness":
         options = params or {}
+        if graph.numberOfNodes() <= 3 or graph.numberOfEdges() == 0:
+            return nk.centrality.Betweenness(graph, normalized=True).run().scores()
         values = nk.centrality.KadabraBetweenness(
             graph,
             err=_option_float(options, "err", 0.01),

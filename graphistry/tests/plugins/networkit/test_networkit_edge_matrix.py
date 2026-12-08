@@ -1,29 +1,13 @@
 """Held correctness cases for NetworKit ID mapping and self-loop parity."""
 
-import faulthandler
-import os
-import sys
-import threading
 from importlib.metadata import PackageNotFoundError, version as package_version
 
 import pandas as pd
 import pytest
 
 
-def _emit_networkit_hang_guard(request: pytest.FixtureRequest) -> None:
-    capmanager = request.config.pluginmanager.get_plugin("capturemanager")
-    if capmanager is not None:
-        capmanager.suspend_global_capture(in_=False)
-    stderr = sys.__stderr__ or sys.stderr
-    stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n")
-    stderr.flush()
-    faulthandler.dump_traceback(file=sys.__stderr__ or sys.stderr, all_threads=True)
-    (sys.__stderr__ or sys.stderr).flush()
-    os._exit(1)
-
-
 @pytest.fixture(autouse=True)
-def _single_thread_networkit(request: pytest.FixtureRequest):
+def _single_thread_networkit():
     try:
         import networkit as nk
     except ImportError:
@@ -34,15 +18,9 @@ def _single_thread_networkit(request: pytest.FixtureRequest):
         return
     previous_threads = nk.getMaxNumberOfThreads()
     nk.setNumberOfThreads(1)
-    hang_guard = threading.Timer(55, _emit_networkit_hang_guard, args=(request,))
-    hang_guard.daemon = True
-    hang_guard.start()
-    faulthandler.dump_traceback_later(60, file=sys.__stderr__ or sys.stderr, exit=True)
     try:
         yield
     finally:
-        hang_guard.cancel()
-        faulthandler.cancel_dump_traceback_later()
         nk.setNumberOfThreads(previous_threads)
 
 

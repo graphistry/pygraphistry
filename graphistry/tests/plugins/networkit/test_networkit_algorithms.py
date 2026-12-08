@@ -1,14 +1,12 @@
 """Tests for the optional upstream NetworKit graph plugin."""
 
 import builtins
-import faulthandler
 import inspect
 import json
 import os
 import random
 import subprocess
 import sys
-import threading
 from importlib.metadata import PackageNotFoundError, version as package_version
 from types import SimpleNamespace
 
@@ -17,20 +15,8 @@ import pandas as pd
 import pytest
 
 
-def _emit_networkit_hang_guard(request: pytest.FixtureRequest) -> None:
-    capmanager = request.config.pluginmanager.get_plugin("capturemanager")
-    if capmanager is not None:
-        capmanager.suspend_global_capture(in_=False)
-    stderr = sys.__stderr__ or sys.stderr
-    stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n")
-    stderr.flush()
-    faulthandler.dump_traceback(file=sys.__stderr__ or sys.stderr, all_threads=True)
-    (sys.__stderr__ or sys.stderr).flush()
-    os._exit(1)
-
-
 @pytest.fixture(autouse=True)
-def _single_thread_networkit(request: pytest.FixtureRequest):
+def _single_thread_networkit():
     try:
         import networkit as nk
     except ImportError:
@@ -41,15 +27,9 @@ def _single_thread_networkit(request: pytest.FixtureRequest):
         return
     previous_threads = nk.getMaxNumberOfThreads()
     nk.setNumberOfThreads(1)
-    hang_guard = threading.Timer(55, _emit_networkit_hang_guard, args=(request,))
-    hang_guard.daemon = True
-    hang_guard.start()
-    faulthandler.dump_traceback_later(60, file=sys.__stderr__ or sys.stderr, exit=True)
     try:
         yield
     finally:
-        hang_guard.cancel()
-        faulthandler.cancel_dump_traceback_later()
         nk.setNumberOfThreads(previous_threads)
 
 
@@ -2092,12 +2072,16 @@ def test_networkit_approx_electrical_closeness_rejects_invalid_options(options):
         )
 
 
-def test_networkit_kadabra_betweenness_matches_upstream_with_fixed_seed():
+def test_networkit_kadabra_betweenness_five_node_path_matches_upstream_with_fixed_seed():
     _require_networkit()
     import networkit as nk
+    import graphistry
     from graphistry.plugins import networkit as plugin
 
-    graph = _graph()
+    edges = pd.DataFrame(
+        {"src": ["a", "b", "c", "d"], "dst": ["b", "c", "d", "e"]}
+    )
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     options = {"err": 0.05, "delta": 0.1, "deterministic": True}
     nk.engineering.setSeed(73, True)
     native, _data = plugin._networkit_graph(
@@ -2112,6 +2096,15 @@ def test_networkit_kadabra_betweenness_matches_upstream_with_fixed_seed():
         "id"
     )["kadabra_betweenness"].to_numpy()
     np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0)
+
+
+def test_networkit_kadabra_betweenness_small_triangle_uses_exact_scores():
+    _require_networkit()
+    graph = _graph()
+    actual = graph.compute_networkit("kadabra_betweenness")._nodes.set_index("id")[
+        "kadabra_betweenness"
+    ]
+    assert actual.to_dict() == {"a": 0.0, "b": 0.0, "c": 0.0}
 
 
 @pytest.mark.parametrize("options", [{"err": 0}, {"delta": True}, {"k": 3}])
