@@ -13,3 +13,4 @@ Plugins - Compute & Layout
    Graphviz Layouts <../demos/demos_databases_apis/graphviz/graphviz.ipynb>
    HyperNetX <../demos/demos_databases_apis/hypernetx/hypernetx.ipynb>
    NetworkX <../demos/demos_databases_apis/networkx/networkx.ipynb>
+   SciPy <../demos/demos_databases_apis/scipy/scipy.ipynb>

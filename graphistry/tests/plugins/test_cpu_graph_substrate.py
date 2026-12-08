@@ -10,7 +10,9 @@ from graphistry.plugins._cpu_graph_substrate import (
     edge_multiplicity,
     prepare_dense_graph_input,
     simple_undirected_pairs,
+    validate_nonnegative_finite_weights,
 )
+from graphistry.plugins.scipy import to_coo, to_csr
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
@@ -31,6 +33,17 @@ def test_guard_output_columns_rejects_effective_node_binding(engine, edges_only)
 
     with pytest.raises(ValueError, match="cannot overwrite the node ID column"):
         guard_output_columns(graph, effective._node, context="igraph betweenness")
+
+
+def test_validate_nonnegative_finite_weights_accepts_missing_and_valid_weights():
+    assert validate_nonnegative_finite_weights(None) is None
+    assert validate_nonnegative_finite_weights(np.asarray([0.0, 1.5])) is None
+
+
+@pytest.mark.parametrize("weights", [[-1.0], [np.nan], [np.inf], [-np.inf]])
+def test_validate_nonnegative_finite_weights_rejects_negative_or_non_finite_values(weights):
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        validate_nonnegative_finite_weights(np.asarray(weights), context="PageRank")
 
 
 def test_prepare_dense_graph_input_maps_ids_and_extracts_weights():

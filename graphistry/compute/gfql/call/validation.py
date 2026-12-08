@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from graphistry.utils._output_column import resolve_output_column
+from graphistry.plugins.scipy._registry import scipy_node_schema_columns
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLTypeError
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.gfql.call.support import (
@@ -791,6 +792,25 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         description='Run igraph algorithms',
         schema_effects=_schema_effects(
             adds_node_cols=lambda p: [resolve_output_column(p.get('out_col'), p['alg'])]
+        ),
+    ),
+
+    'compute_scipy': _safelist_entry(
+        {'alg', 'out_col', 'directed', 'damping', 'max_iter', 'tol', 'weights', 'params'},
+        required_params={'alg'},
+        param_validators={
+            'alg': is_string,
+            'out_col': is_string_or_none,
+            'directed': is_bool,
+            'damping': lambda v: is_int_or_float(v) and 0 <= v <= 1,
+            'max_iter': lambda v: is_int(v) and v > 0,
+            'tol': lambda v: is_int_or_float(v) and v > 0,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'params': is_dict,
+        },
+        description='Run SciPy sparse graph algorithms',
+        schema_effects=_schema_effects(
+            adds_node_cols=scipy_node_schema_columns
         ),
     ),
 

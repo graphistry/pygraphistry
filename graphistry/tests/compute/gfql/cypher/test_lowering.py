@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import fields as dataclass_fields
 from collections import Counter
+import builtins
+from importlib import metadata
 from pathlib import Path
 import os
 
@@ -9524,6 +9526,7 @@ def test_cypher_to_gfql_rejects_union_programs() -> None:
     [
         ("CALL graphistry.degree()", "graphistry.degree", "rows"),
         ("CALL graphistry.igraph.pagerank()", "graphistry.igraph.pagerank", "rows"),
+        ("CALL graphistry.scipy.pagerank()", "graphistry.scipy.pagerank", "rows"),
         ("CALL graphistry.igraph.spanning_tree.write()", "graphistry.igraph.spanning_tree.write", "graph"),
         ("CALL graphistry.cugraph.louvain()", "graphistry.cugraph.louvain", "rows"),
         ("CALL graphistry.cugraph.edge_betweenness_centrality()", "graphistry.cugraph.edge_betweenness_centrality", "rows"),
@@ -9556,6 +9559,40 @@ def test_cypher_to_gfql_rejects_call_programs() -> None:
         cypher_to_gfql("CALL graphistry.degree()")
 
     assert exc_info.value.code == ErrorCode.E108
+
+
+def test_compile_cypher_call_rejects_unsupported_scipy_algorithm():
+    with pytest.raises(GFQLValidationError, match="Unsupported graphistry.scipy.* procedure"):
+        _compile_query("CALL graphistry.scipy.triangles()")
+
+
+def test_compile_cypher_call_preserves_scipy_reserved_output_option():
+    compiled = _compile_query("CALL graphistry.scipy.pagerank({out_col: 'pr'})")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {"alg": "pagerank", "out_col": "pr"}
+
+
+def test_compile_cypher_scipy_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot specify weights both at top level and in params"):
+        _compile_query(
+            "CALL graphistry.scipy.pagerank({weights: 'outer', params: {weights: 'inner'}})"
+        )
+
+
+def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_scipy(name, *args, **kwargs):
+        if name == "scipy" or name.startswith("scipy."):
+            raise ImportError("SciPy is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_scipy)
+    with pytest.raises(GFQLValidationError, match="requires the optional 'scipy' dependency") as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.scipy.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
 
 
 @pytest.mark.parametrize(
@@ -9985,6 +10022,10 @@ def test_string_cypher_executes_networkx_strongly_connected_components_row_call(
 
 def test_string_cypher_executes_networkx_hits_row_and_write_calls() -> None:
     pytest.importorskip("networkx")
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("NetworkX HITS requires the optional SciPy dependency")
 
     rows = _mk_simple_path_graph().gfql(
         "CALL graphistry.nx.hits() "

@@ -1375,6 +1375,7 @@ class ASTCall(ASTObject):
             'get_topological_levels': ['level_col'],
             'compute_cugraph': ['out_col'],
             'compute_igraph': ['out_col'],
+            'compute_scipy': ['out_col'],
             'encode_point_color': ['column'],
             'encode_edge_color': ['column'],
             'encode_point_size': ['column'],

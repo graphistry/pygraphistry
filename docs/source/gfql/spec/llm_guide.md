@@ -278,6 +278,11 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 {"type": "Call", "function": "compute_cugraph", "params": {"alg": "pagerank", "out_col": "score"}}
 ```
 
+**SciPy PageRank:** `call('compute_scipy', {'alg': 'pagerank', 'directed': false})`
+```json
+{"type": "Call", "function": "compute_scipy", "params": {"alg": "pagerank", "directed": false}}
+```
+
 **Betweenness Centrality:** `call('compute_cugraph', {'alg': 'betweenness_centrality', 'out_col': 'bc'})`
 ```json
 {"type": "Call", "function": "compute_cugraph", "params": {"alg": "betweenness_centrality", "out_col": "bc"}}
@@ -539,7 +544,7 @@ See [Quick Example](#quick-example-fraud-detection) for full JSON example.
 
 ## Call Functions
 
-**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_igraph`, `get_degrees`, `get_indegrees`, `get_outdegrees`
+**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_igraph`, `compute_scipy` (pagerank), `get_degrees`, `get_indegrees`, `get_outdegrees`
 
 **Transforms:** `hypergraph`, `umap`, `collapse`, `materialize_nodes`
 

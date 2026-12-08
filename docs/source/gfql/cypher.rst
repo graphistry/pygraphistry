@@ -475,6 +475,7 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId``
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
+  - ``CALL graphistry.scipy.pagerank()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:
@@ -487,6 +488,7 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.nx.edge_betweenness_centrality.write()``
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``
+  - ``CALL graphistry.scipy.pagerank.write()``
 
 - Bare procedures without ``.write()`` stay row-returning even when you omit
   ``YIELD ... RETURN ...``. For example, ``CALL graphistry.degree()`` projects
@@ -532,6 +534,8 @@ Procedure And Multi-Branch Forms
   keys mirror ``compute_igraph()`` / ``compute_cugraph()`` options such as
   ``out_col``, ``directed``, ``kind``, ``use_vids``, and ``params``; any extra
   keys are forwarded into the nested algorithm ``params`` dictionary.
+  ``graphistry.scipy.pagerank`` accepts ``out_col`` and ``directed`` directly;
+  PageRank options such as ``damping`` go under ``params``.
 
 Component-labeling examples:
 

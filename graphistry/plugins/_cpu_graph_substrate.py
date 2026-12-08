@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Iterator, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,7 @@ class DenseGraphInput:
 
     graph: Plottable
     row_vids: np.ndarray
+    node_ids: np.ndarray
     pairs: np.ndarray
     weight_values: Optional[np.ndarray]
 
@@ -47,6 +48,39 @@ def guard_output_columns(
             f"{context} output column {out_col!r} cannot overwrite the node ID column "
             "or an edge endpoint binding"
         )
+
+
+def validate_nonnegative_finite_weights(
+    weights: Optional[np.ndarray],
+    *,
+    context: str = "algorithm",
+) -> None:
+    """Validate raw non-negative finite edge weights before sparse aggregation."""
+    if weights is None:
+        return
+    values = np.asarray(weights, dtype=np.float64)
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError(f"{context} weights must be finite and non-negative")
+
+
+_LeftT = TypeVar("_LeftT")
+_RightT = TypeVar("_RightT")
+_ItemT = TypeVar("_ItemT", covariant=True)
+
+
+class _SizedIterable(Protocol[_ItemT]):
+    def __len__(self) -> int: ...
+
+    def __iter__(self) -> Iterator[_ItemT]: ...
+
+
+def _zip_equal(
+    left: _SizedIterable[_LeftT], right: _SizedIterable[_RightT], *, context: str
+) -> Iterator[Tuple[_LeftT, _RightT]]:
+    """Zip aligned outputs after checking equal lengths on Python 3.8+."""
+    if len(left) != len(right):
+        raise ValueError(f"{context} returned mismatched result lengths.")
+    return zip(left, right)
 
 
 def dense_endpoint_ids(
@@ -158,6 +192,12 @@ def prepare_dense_graph_input(
         raise ValueError("CPU graph plugins require node ID values")
     if node_count != len(nodes):
         raise ValueError("invalid node ID column")
+    if node_values is None:
+        if node_array is not None and pa.types.is_integer(node_array.type):
+            node_values = np.asarray(node_array.to_numpy(zero_copy_only=False))
+        else:
+            node_values = series_to_numpy(node_series)
+    assert node_values is not None
 
     row_vids: np.ndarray
     pairs: np.ndarray
@@ -209,7 +249,7 @@ def prepare_dense_graph_input(
         weight_values = np.asarray(weight_name)
         if len(weight_values) != len(edges):
             raise ValueError("weights must have one value per edge")
-    return DenseGraphInput(working, row_vids, pairs, weight_values)
+    return DenseGraphInput(working, row_vids, node_values, pairs, weight_values)
 
 
 def edge_multiplicity(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
