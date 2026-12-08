@@ -74,7 +74,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
-    graphistry/tests/compute/gfql/cypher/test_p0266_polars_procedure_user_nodeid.py
+    graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     graphistry/tests/compute/gfql/cypher/test_null_equality_conjunction.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_2262.py
     # #2318 empty-map patterns are engine-parametrized; polars params only run here
@@ -305,8 +305,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
     graphistry/tests/plugins/test_networkit.py
     # Dispatch branch Polars-shape regression suites.
-    graphistry/tests/plugins/test_dispatch.py
-    graphistry/tests/plugins/test_dispatch_polars_shape_amplification.py
+    graphistry/tests/plugins/dispatch/test_dispatch.py
+    graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
+    graphistry/tests/plugins/dispatch/test_dispatch_polars_shape_amplification.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

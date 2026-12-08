@@ -83,6 +83,17 @@ The backend-specific test suites contain the fixtures for direction, duplicate
 edges, weights, and output types: ``graphistry/tests/plugins/test_igraph.py``,
 ``test_scipy.py``, ``test_graphblas.py``, and ``test_networkit.py``.
 
+PageRank in GFQL and Cypher
+---------------------------
+
+Use ``compute_pagerank`` from Python, GFQL, or local Cypher to select a PageRank
+backend. The ``backend`` option chooses the graph algorithm library. The
+``engine`` option chooses dataframe execution. The same backend order and
+options apply in each form. See :doc:`dispatch` for examples.
+
+Use a backend-specific method for algorithms outside PageRank. See each plugin
+page for its available methods and input rules.
+
 Selection rules
 ---------------
 

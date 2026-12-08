@@ -99,16 +99,28 @@ when ``engine='pandas'``.
    cpu = g.compute_pagerank(backend='graphblas', directed=False)
    gpu = g.compute_pagerank(backend='cugraph', engine='cudf', directed=False)
 
-GFQL supports the same method. Local Cypher can select the backend in its options map:
+PageRank in GFQL and Cypher
+---------------------------
+
+GFQL and local Cypher use the same dispatcher options as Python. Set
+``backend`` to select an algorithm library. Set ``engine`` to select dataframe
+execution. The backend order stays the same when ``backend='auto'``.
 
 .. code-block:: python
 
    from graphistry.compute.ast import call
-   scored = g.gfql([call('compute_pagerank', {'backend': 'scipy'})])
+   scored = g.gfql([call('compute_pagerank', {
+       'backend': 'networkit', 'directed': False, 'weights': 'strength'
+   })])
 
 .. code-block:: cypher
 
-   CALL graphistry.pagerank.write({backend: 'graphblas', out_col: 'score'})
+   CALL graphistry.pagerank.write({
+     backend: 'networkit', directed: false, weights: 'strength', out_col: 'score'
+   })
+
+The row form returns node identifiers and PageRank values. The ``.write()``
+form stores the values on the graph's node frame.
 
 When to choose a direct backend
 -------------------------------
