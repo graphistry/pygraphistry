@@ -10,8 +10,7 @@ The base ``python-graphblas`` package provides PageRank and triangle counts.
 The optional ``graphblas-algorithms`` package adds centrality, clustering,
 reciprocity, and graph predicates. Its options follow NetworkX function
 conventions.
-Version 2023.10.0 requires Python 3.9 or newer and installs SciPy. The base
-PageRank and triangle routines remain available on Python 3.8. See :doc:`scipy`
+Version 2023.10.0 of ``graphblas-algorithms`` installs SciPy. See :doc:`scipy`
 for the broader ``csgraph`` catalog. Runtime varies with graph size, density,
 algorithm, and SuiteSparse build.
 
