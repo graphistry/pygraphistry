@@ -16,6 +16,7 @@ from typing_extensions import Literal
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.ir.types import LogicalType, ScalarType
+from graphistry.plugins.scipy._registry import scipy_output_column_types, scipy_result_kind
 from graphistry.schema import EdgeType, GraphSchema, NodeType
 
 
@@ -198,6 +199,26 @@ def schema_effect_for_call(function: str, params: Mapping[str, Any]) -> Optional
             },
             confidence="declared",
         )
+    if function == "compute_scipy":
+        algorithm = params.get("alg", "pagerank")
+        if not isinstance(algorithm, str):
+            return None
+        result_kind = scipy_result_kind(algorithm)
+        if result_kind == "graph_only":
+            return SchemaEffect(confidence="declared")
+        out_col_param = params.get("out_col")
+        if out_col_param is not None and not isinstance(out_col_param, str):
+            return None
+        type_map = {"int64": _INT64, "float64": _FLOAT64}
+        output_types = {
+            column: type_map[type_name]
+            for column, type_name in scipy_output_column_types(algorithm, out_col_param).items()
+        }
+        if result_kind == "edge":
+            return SchemaEffect(adds_edge_properties=output_types, confidence="declared")
+        if result_kind == "node":
+            return SchemaEffect(adds_node_properties=output_types, confidence="declared")
+        return None
     return None
 
 
@@ -218,6 +239,33 @@ def schema_effect_for_procedure_output(
             },
             confidence="declared",
         )
+    if backend == "scipy":
+        if algorithm is None:
+            return None
+        result_kind = scipy_result_kind(algorithm)
+        if result_kind == "graph_only":
+            return SchemaEffect(confidence="declared")
+        if not value_columns:
+            return None
+        type_names = tuple(scipy_output_column_types(algorithm).values())
+        if len(type_names) != len(value_columns):
+            return None
+        type_map = {"int64": _INT64, "float64": _FLOAT64}
+        output_types = {
+            value_columns[index]: type_map[type_names[index]]
+            for index in range(len(value_columns))
+        }
+        if row_kind == "edge":
+            return SchemaEffect(
+                adds_edge_properties=output_types,
+                confidence="declared",
+            )
+        if row_kind in {"node", "node_or_graph"}:
+            return SchemaEffect(
+                adds_node_properties=output_types,
+                confidence="declared",
+            )
+        return None
     if not value_columns:
         return None
     if row_kind == "edge":

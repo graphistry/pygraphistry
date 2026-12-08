@@ -40,6 +40,8 @@ from graphistry.plugins.cugraph import (
     node_compute_algs_to_attr,
 )
 from graphistry.plugins.igraph import compute_algs as _IGRAPH_COMPUTE_ALGS
+from graphistry.plugins.scipy import compute_algs as _SCIPY_COMPUTE_ALGS
+from graphistry.plugins.scipy._registry import SCIPY_RESERVED_KEYS as _SCIPY_RESERVED_KEYS
 
 if TYPE_CHECKING:
     from graphistry.compute.execution_context import ExecutionContext
@@ -47,7 +49,7 @@ if TYPE_CHECKING:
 
 
 _ROW_KIND = Literal["degree", "node", "edge", "graph_only", "node_or_graph"]
-_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "index"]
+_BACKEND = Literal["degree", "cugraph", "igraph", "networkx", "scipy", "index"]
 
 _DEGREE_OUTPUTS: Tuple[str, ...] = ("nodeId", "degree", "degree_in", "degree_out")
 _CUGRAPH_RESERVED_KEYS = frozenset({"out_col", "params", "kind", "directed", "G"})
@@ -150,7 +152,7 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
 
     is_write = parts[-1] == "write"
     backend_name = parts[1]
-    if backend_name not in {"igraph", "cugraph", "nx"}:
+    if backend_name not in {"igraph", "cugraph", "nx", "scipy"}:
         raise _unsupported_call(
             "Unsupported Cypher CALL procedure in the local compiler",
             call=call,
@@ -165,6 +167,22 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             value=call.procedure,
         )
     algorithm = algorithm_parts[0]
+
+    if backend_name == "scipy":
+        if algorithm not in _SCIPY_COMPUTE_ALGS:
+            raise _unsupported_call(
+                "Unsupported graphistry.scipy.* procedure in the local compiler",
+                call=call,
+                value=call.procedure,
+            )
+        return _ProcedureDefinition(
+            procedure=call.procedure,
+            backend="scipy",
+            algorithm=algorithm,
+            call_function="compute_scipy",
+            result_kind="graph" if is_write else "rows",
+            row_kind="edge" if algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "yen", "reconstruct_path", "construct_dist_matrix", "maximum_flow", "laplacian", "maximum_bipartite_matching", "min_weight_full_bipartite_matching"} else "node",
+        )
 
     if backend_name == "igraph":
         if algorithm not in _IGRAPH_COMPUTE_ALGS:
@@ -379,6 +397,40 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
     if definition.backend == "degree":
         return _DEGREE_OUTPUTS[1:]
 
+    if definition.backend == "scipy":
+        assert definition.algorithm is not None
+        if definition.algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "reconstruct_path", "maximum_bipartite_matching"}:
+            return ()
+        if definition.algorithm == "min_weight_full_bipartite_matching":
+            return ("weight",)
+        if definition.algorithm == "yen":
+            return ("path_index", "step", "distance")
+        if definition.algorithm == "construct_dist_matrix":
+            return ("distance",)
+        if definition.algorithm == "maximum_flow":
+            return ("flow", "flow_value")
+        if definition.algorithm == "laplacian":
+            return ("laplacian",)
+        if definition.algorithm == "structural_rank":
+            return ("structural_rank",)
+        if definition.algorithm in {"connected_components", "strongly_connected_components"}:
+            return ("labels",)
+        if definition.algorithm in {
+            "breadth_first_order",
+            "depth_first_order",
+            "reverse_cuthill_mckee",
+        }:
+            return ("order",)
+        if definition.algorithm in {
+            "shortest_path",
+            "dijkstra",
+            "bellman_ford",
+            "johnson",
+            "floyd_warshall",
+        }:
+            return ("distance",)
+        return (definition.algorithm,)
+
     if definition.backend == "igraph":
         assert definition.algorithm is not None
         return (definition.algorithm,)
@@ -509,6 +561,8 @@ def _normalize_call_params(
             raise _invalid_call_argument(exc.message, call=call, value=raw_options) from exc
     if definition.backend == "igraph":
         reserved_keys = _IGRAPH_RESERVED_KEYS
+    elif definition.backend == "scipy":
+        reserved_keys = _SCIPY_RESERVED_KEYS
     elif definition.backend == "networkx":
         reserved_keys = _NETWORKX_RESERVED_KEYS
     else:
@@ -526,6 +580,14 @@ def _normalize_call_params(
             call=call,
             value=nested_params,
             field="call.args.params",
+        )
+
+    if definition.backend == "scipy" and "weights" in top_level_params and "weights" in algorithm_params:
+        raise _invalid_call_argument(
+            "Graphistry SciPy CALL cannot specify weights both at top level and in params",
+            call=call,
+            value="weights",
+            field="call.args.weights",
         )
 
     extra_params = {k: v for k, v in raw_options.items() if k not in reserved_keys}
@@ -725,10 +787,33 @@ def _execute_backend_call(
             params = dict(compiled_call.call_params)
             return _materialized_graph(base_graph).compute_igraph(**params)
         except ImportError as exc:
+            if compiled_call.algorithm == "yen" and "scipy>=1.14.0" in str(exc):
+                raise GFQLValidationError(
+                    ErrorCode.E108,
+                    "graphistry.scipy.yen requires scipy>=1.14.0",
+                    field="call",
+                    value=compiled_call.procedure,
+                    suggestion="Upgrade SciPy to 1.14.0 or newer, or use another graph backend.",
+                    line=compiled_call.line,
+                    column=compiled_call.column,
+                    language="cypher",
+                ) from exc
             _raise_missing_backend_dependency(
                 compiled_call,
                 dependency="python-igraph",
                 suggestion="Install python-igraph or use graphistry.cugraph.* procedures.",
+                exc=exc,
+            )
+
+    if compiled_call.call_function == "compute_scipy":
+        try:
+            computed = _materialized_graph(base_graph).compute_scipy(**dict(compiled_call.call_params))
+            return _align_computed_result_columns(computed, compiled_call)
+        except ImportError as exc:
+            _raise_missing_backend_dependency(
+                compiled_call,
+                dependency="scipy",
+                suggestion="Install SciPy or use graphistry.igraph.* procedures.",
                 exc=exc,
             )
 

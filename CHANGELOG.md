@@ -51,6 +51,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **SciPy graph plugin**: added CSR conversion, sparse PageRank, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
+
 - **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
 
 - **Polars igraph graph results**: graph-returning igraph algorithms preserve native Polars node and edge frames.
@@ -144,6 +146,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`plot(memoize=False)` applies to file uploads**: when a plot uploads its nodes and edges as files, `memoize=False` now also skips reuse of previously uploaded files instead of only skipping the local conversion cache.
 - **CPU PageRank node IDs**: reject output columns that would replace the node ID column.
 - **Igraph layouts with vertex attributes**: preserve vertex names and align layer and type values with their vertex IDs.
+- **SciPy PageRank duplicate weights**: sum narrow integer and boolean edge weights as float64 before combining duplicate edges.
 
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 

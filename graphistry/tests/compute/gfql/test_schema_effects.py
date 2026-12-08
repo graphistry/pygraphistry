@@ -10,7 +10,16 @@ from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.call.executor import execute_call
 from graphistry.compute.gfql.ir.types import ScalarType
-from graphistry.compute.gfql.schema_effects import SchemaEffect
+from graphistry.plugins.scipy._registry import (
+    scipy_node_schema_columns,
+    scipy_output_column_types,
+    scipy_result_kind,
+)
+from graphistry.compute.gfql.schema_effects import (
+    SchemaEffect,
+    schema_effect_for_call,
+    schema_effect_for_procedure_output,
+)
 from graphistry.schema import EdgeType, GraphSchema, NodeType
 
 
@@ -56,6 +65,107 @@ def test_schema_effect_model_is_internal_and_confidence_checked() -> None:
 
     with pytest.raises(ValueError, match="SchemaEffect.confidence"):
         SchemaEffect(confidence="guessed")  # type: ignore[arg-type]
+
+
+def test_schema_effect_for_scipy_pagerank_declares_output_property():
+    effect = schema_effect_for_call("compute_scipy", {"out_col": "pr"})
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"pr": ScalarType("float64")}
+    assert effect.confidence == "declared"
+
+
+@pytest.mark.parametrize(
+    "params,expected_kind",
+    [
+        ({"alg": None}, None),
+        ({"alg": "minimum_spanning_tree"}, "graph"),
+        ({"alg": "pagerank", "out_col": 1}, None),
+        ({"alg": "yen"}, "edge"),
+        ({"alg": "pagerank"}, "node"),
+        ({"alg": "not_a_scipy_algorithm"}, None),
+    ],
+)
+def test_scipy_call_schema_effect_branches(params, expected_kind):
+    effect = schema_effect_for_call("compute_scipy", params)
+
+    if expected_kind == "graph":
+        assert effect == SchemaEffect(confidence="declared")
+    elif expected_kind == "edge":
+        assert effect is not None
+        assert effect.adds_edge_properties == {
+            "path_index": ScalarType("int64"),
+            "step": ScalarType("int64"),
+            "distance": ScalarType("float64"),
+        }
+    elif expected_kind == "node":
+        assert effect is not None
+        assert effect.adds_node_properties == {"pagerank": ScalarType("float64")}
+    else:
+        assert effect is None
+
+
+@pytest.mark.parametrize(
+    "algorithm,row_kind,value_columns,expected",
+    [
+        (None, "node", ("score",), None),
+        ("minimum_spanning_tree", "graph", (), "graph"),
+        ("pagerank", "node", (), None),
+        ("yen", "edge", ("distance",), None),
+        (
+            "yen",
+            "edge",
+            ("path_index", "step", "distance"),
+            "edge",
+        ),
+        ("pagerank", "node", ("score",), "node"),
+        ("pagerank", "unexpected", ("score",), None),
+    ],
+)
+def test_scipy_procedure_schema_effect_branches(algorithm, row_kind, value_columns, expected):
+    effect = schema_effect_for_procedure_output(
+        backend="scipy",
+        algorithm=algorithm,
+        row_kind=row_kind,
+        value_columns=value_columns,
+    )
+
+    if expected == "graph":
+        assert effect == SchemaEffect(confidence="declared")
+    elif expected == "edge":
+        assert effect is not None
+        assert effect.adds_edge_properties == {
+            "path_index": ScalarType("int64"),
+            "step": ScalarType("int64"),
+            "distance": ScalarType("float64"),
+        }
+    elif expected == "node":
+        assert effect is not None
+        assert effect.adds_node_properties == {"score": ScalarType("float64")}
+    else:
+        assert effect is None
+
+
+def test_scipy_registry_schema_helpers_cover_output_kinds():
+    assert scipy_result_kind("minimum_spanning_tree") == "graph_only"
+    assert scipy_result_kind("yen") == "edge"
+    assert scipy_result_kind("pagerank") == "node"
+    assert scipy_result_kind("unknown") == "unknown"
+
+    assert scipy_node_schema_columns({"alg": 1}) == ()
+    assert scipy_node_schema_columns({"alg": "minimum_spanning_tree"}) == ()
+    assert scipy_node_schema_columns({"alg": "pagerank", "out_col": 1}) == ()
+    assert scipy_node_schema_columns({"alg": "pagerank", "out_col": "score"}) == (
+        "score",
+    )
+
+    assert scipy_output_column_types("pagerank", "score") == {"score": "float64"}
+    assert scipy_output_column_types("yen") == {
+        "path_index": "int64",
+        "step": "int64",
+        "distance": "float64",
+    }
+    assert scipy_output_column_types("unknown") == {}
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
