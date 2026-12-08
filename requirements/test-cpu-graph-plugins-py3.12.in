@@ -1,0 +1,8 @@
+-c test-py3.12.lock
+scipy
+python-graphblas
+networkit
+igraph
+polars
+networkx
+graphblas-algorithms==2023.10.0

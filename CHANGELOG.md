@@ -14,13 +14,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL runtime checks survive `python -O`, part 1** (#2527, #2561): the 20 `assert` statements in `graphistry/compute/chain.py`, `graphistry/compute/hop.py` and `graphistry/compute/gfql/row/{pipeline,ordering}.py` are now explicit `if ...: raise` checks (`RuntimeError` for internal state, `TypeError` for wrong types) or restructured code, so they still run when Python strips asserts. Valid queries are unchanged, for example `g.gfql([n({"id": 1}), e_forward(), n()])` returns the same result; a broken internal invariant now raises a named error instead of failing later.
+- **Bare `print()` calls in `compute/cluster`, `features`, and `networks`** (#2534, #2565, thanks @afiffathin31): replaced remaining library `print()` calls in `graphistry/compute/cluster.py` (`logger.warning` / `logger.info`), `graphistry/features.py` (`logger.info`), and `graphistry/networks.py` (`logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
+- **Library logging in `hyper_dask`** (#2534, #2560): `hypergraph(..., verbose=True)` reports its link, event and entity counts through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in `tigeristry`** (#2534, #2557): `Tigeristry.__log` reports through the module logger instead of `print()`; the T201 exemption for the file is retired.
 - **Library logging in three modules** (#2534, #2538): `PlotterBase`, `layout/circle` and `layout/graph/graph` report through their module logger instead of `print()`; the T201 exemptions for those files are retired.
 - **RAPIDS 26.10 GFQL residuals** (#2548): preserve empty aggregate identities and nullable re-entry key dtypes, fix cuDF-Polars distinct count and list/scalar interop, recognize string-categorical `searchAny`, and normalize cuGraph graph-write endpoint order. Add CPU coverage for GPU plan branches. For example, `MATCH (n) UNWIND [] AS x RETURN sum(x) AS total` keeps the empty-stream identity `0` on cuDF 26.10.
-- **Deterministic Polars variable-length row order** (#2465): the Polars binding-row pipeline now pins the join order of variable-length expansions and of the destination-node semi join (`maintain_order`), so rows follow the pandas traversal order (frontier order, then edge order) on every Polars version instead of whatever the join planner picked. For example, `MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q` over a graph with a wide node table could return `q` in node-table order on Polars 2.x; it now returns the walk order, as pandas does.
+- **Deterministic Polars variable-length row order** (#2465, #2554): the Polars binding-row pipeline now pins the join order of variable-length expansions and of the destination-node semi join (`maintain_order`), so rows follow the pandas traversal order (frontier order, then edge order) on every Polars version instead of whatever the join planner picked. For example, `MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q` over a graph with a wide node table could return `q` in node-table order on Polars 2.x; it now returns the walk order, as pandas does.
 - **Cypher `EXISTS` pre-scan performance**: simplify the `EXISTS { ... }` pre-scan on comment-masked queries in `graphistry/compute/gfql/cypher/parser.py` to use a linear clause-boundary scan instead of nested regex backtracking (for example `MATCH (n) WHERE EXISTS { (n)--() } RETURN n` remains accepted and `RETURN EXISTS { (n)--() }` remains rejected).
 - **Feature utility logging** (#2534, #2544): bad set column diagnostics and verbose edge featurization progress now use debug logging instead of writing to stdout.
 - **cuDF GFQL string property indexes** (#2522): recognize cuDF's `StringDtype` columns on 26.10 so explicit indexes build and matching queries use indexed lookup instead of scan fallback.
+- **GFQL property-index dtype support** (#2547): admit pandas Arrow `string_view`, nullable `BooleanDtype`, and Arrow bool keys. Pandas string_view lookups normalize only the queried result column to bypass missing PyArrow comparison/selection kernels; cuDF 26.10 Arrow `string_view` conversion remains unsupported.
 - **Bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto`** (#2534, #2542): replaced remaining library `print()` calls in `graphistry/ai_utils.py` (`logger.debug`), `graphistry/nodexlistry.py` (`logger.warning`), and `graphistry/plugins/kusto.py` (removed duplicate `print()` alongside `logger.info`), retiring all three modules from Ruff `T201` ignores and `PRINT_BASELINE`.
 - **Verbose logging in `ai_utils` edge inference** (#2526): the `verbose=True` debug messages passed print-style arguments to `logger.debug`, so the standard library reported a logging error instead of the message. They now use `%s` placeholders, for example `- Batch has 5 nodes`.
 
@@ -46,9 +50,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
+
+- **Polars igraph graph results**: graph-returning igraph algorithms preserve native Polars node and edge frames.
+
+- **igraph algorithms and layouts accept named input attributes in `params`**: `compute_igraph` and `layout_igraph` attach the selected node or edge columns before running the dense graph adapter, including label-propagation labels, Infomap weights, Sugiyama layers, and bipartite types.
+
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
+
+- **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
 
 - **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).
 
@@ -86,6 +98,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Welcome to new contributor @stan270, who made their first contribution in #2544 (migrating `graphistry/feature_utils.py` bare `print()` calls to module logging).
 - Welcome to new contributor @afiffathin31, who made their first contribution in #2542 (migrating bare `print()` calls in `ai_utils`, `nodexlistry`, and `plugins/kusto` to module logging).
 - Welcome to new contributor @BlackYuriJDU (Arthur Araujo da Silva), who made their first contributions in #2538 and #2557 (migrating bare `print()` calls in `PlotterBase`, `layout/circle`, `layout/graph/graph`, and `tigeristry` to module logging).
+- Welcome to new contributor @ChetanChekuri, who made their first contribution in #2560 (migrating bare `print()` calls in `hyper_dask` to module logging).
+- Welcome to new contributor @ilker-ekin (İlker Ekin Erdoğdu), who made their first contribution in #2561 (replacing runtime `assert` checks with explicit raises in GFQL core execution).
+- Welcome to new contributor @kaanbesk, who made their first contribution in #2554 (pinning Polars join order for deterministic variable-length GFQL row order).
 
 ### Added
 
@@ -125,6 +140,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - **`plot(memoize=False)` applies to file uploads**: when a plot uploads its nodes and edges as files, `memoize=False` now also skips reuse of previously uploaded files instead of only skipping the local conversion cache.
+- **CPU PageRank node IDs**: reject output columns that would replace the node ID column.
+- **Igraph layouts with vertex attributes**: preserve vertex names and align layer and type values with their vertex IDs.
+
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
 - **GFQL string equality on a pandas `object` column with non-string cells**: a filter such as `n({"tag": "a"})` on a column that also holds numpy arrays (as read from list-typed Parquet or Arrow columns) or other objects no longer raises `ValueError: The truth value of an array ... is ambiguous`, warns per cell, or matches a one-element array by truthiness. Only string cells are compared; every other cell is a non-match. Applies to `filter_by_dict`, the property-index residual, the seeded-hop fast paths and the indexed edge match. All-string columns keep the native comparison (#2365).
