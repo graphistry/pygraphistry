@@ -497,6 +497,10 @@ Procedure And Multi-Branch Forms
   ``.write()`` when you want enrich-then-``MATCH`` graph workflows with
   traversable edges (for example, ``assert not result._edges.empty``).
 
+- GraphBLAS procedures follow the same ``graphistry.graphblas.<alg>`` naming
+  convention; see :ref:`graphblas` for the available
+  algorithms and result shapes. Append ``.write()`` for graph-shaped outputs.
+
 - For ``graphistry.igraph.<alg>()`` and node-oriented ``graphistry.cugraph.<alg>()``,
   row mode uses ``nodeId`` plus the algorithm output columns (for example,
   ``pagerank`` or ``louvain``). For edge-oriented ``graphistry.cugraph.<alg>()``,

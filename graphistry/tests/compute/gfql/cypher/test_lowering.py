@@ -9554,6 +9554,23 @@ def test_compile_cypher_call_returns_procedure_program(query: str, procedure: st
     assert compiled.logical_plan_defer_reason is None
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "row_kind"),
+    [
+        ("all_pairs_shortest_path_length", "edge"),
+        ("floyd_warshall", "edge"),
+        ("floyd_warshall_predecessor_and_distance", "edge"),
+        ("all_pairs_bellman_ford_path_length", "edge"),
+        ("complement", "graph_only"),
+        ("k_truss", "graph_only"),
+    ],
+)
+def test_compile_graphblas_call_uses_registered_result_family(algorithm: str, row_kind: str) -> None:
+    compiled = _compile_query(f"CALL graphistry.graphblas.{algorithm}()")
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == row_kind
+
+
 def test_cypher_to_gfql_rejects_call_programs() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         cypher_to_gfql("CALL graphistry.degree()")
@@ -9593,6 +9610,53 @@ def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatc
         _mk_simple_path_graph().gfql("CALL graphistry.scipy.pagerank()")
 
     assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
+
+
+def test_compile_cypher_call_rejects_unknown_graphblas_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Unsupported graphistry.graphblas",
+    ):
+        _compile_query("CALL graphistry.graphblas.no_such_algorithm()")
+
+
+def test_compile_cypher_call_preserves_graphblas_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.graphblas.pagerank({directed: false, weights: 'strength', params: {max_iter: 25}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "weights": "strength",
+        "params": {"max_iter": 25},
+    }
+
+
+def test_compile_cypher_graphblas_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot repeat the same algorithm parameter in params and at top level"):
+        _compile_query("CALL graphistry.graphblas.pagerank({weights: 'outer', params: {weights: 'inner'}})")
+
+
+def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_graphblas(name, *args, **kwargs):
+        if name == "graphblas" or name.startswith("graphblas."):
+            raise ImportError("python-graphblas is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_graphblas)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'python-graphblas' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.graphblas.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install python-graphblas or use graphistry.scipy.pagerank."
+    )
 
 
 @pytest.mark.parametrize(
