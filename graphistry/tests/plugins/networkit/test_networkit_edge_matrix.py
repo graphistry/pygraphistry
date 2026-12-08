@@ -1,5 +1,8 @@
 """Held correctness cases for NetworKit ID mapping and self-loop parity."""
 
+import faulthandler
+import sys
+import threading
 from importlib.metadata import PackageNotFoundError, version as package_version
 
 import pandas as pd
@@ -7,7 +10,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _single_thread_networkit():
+def _single_thread_networkit(request: pytest.FixtureRequest):
     try:
         import networkit as nk
     except ImportError:
@@ -18,9 +21,18 @@ def _single_thread_networkit():
         return
     previous_threads = nk.getMaxNumberOfThreads()
     nk.setNumberOfThreads(1)
+    hang_guard = threading.Timer(
+        55,
+        lambda: (sys.stderr.write(f"\n[HANG-GUARD] {request.node.nodeid}\n"), sys.stderr.flush()),
+    )
+    hang_guard.daemon = True
+    hang_guard.start()
+    faulthandler.dump_traceback_later(60, exit=True)
     try:
         yield
     finally:
+        hang_guard.cancel()
+        faulthandler.cancel_dump_traceback_later()
         nk.setNumberOfThreads(previous_threads)
 
 
