@@ -183,12 +183,17 @@ def test_supported_missing_or_stale_indexes_do_not_report_unsupported_storage(en
 
 
 def test_unsupported_storage_diagnostics_do_not_run_on_untraced_queries(engine, monkeypatch):
-    from graphistry.compute.gfql.index import property_keys
+    # Import every patched module before installing sentinels: a lazy import triggered by a
+    # string-target patch could bind the sentinel into a module-level alias (e.g. via
+    # ``from .property_keys import uncovered_property_column``), and monkeypatch teardown
+    # would then "restore" that alias to the sentinel, leaking it into later tests.
+    from graphistry.compute import gfql_fast_paths
+    from graphistry.compute.gfql.index import property_keys, property_lookup
     def unexpected_classifier(*args, **kwargs):
         pytest.fail("Coverage classification must only run while tracing")
     monkeypatch.setattr(property_keys, "uncovered_property_column", unexpected_classifier)
-    monkeypatch.setattr("graphistry.compute.gfql_fast_paths._node_lookup_scan_reason", unexpected_classifier)
-    monkeypatch.setattr("graphistry.compute.gfql.index.property_lookup.uncovered_property_column", unexpected_classifier)
+    monkeypatch.setattr(gfql_fast_paths, "_node_lookup_scan_reason", unexpected_classifier)
+    monkeypatch.setattr(property_lookup, "uncovered_property_column", unexpected_classifier)
     ids = np.arange(400)
     g = graph(engine).nodes(df_to_engine(pd.DataFrame({"id": ids, "active": ids % 2 == 0}), Engine(engine)), "id")
     assert len(g.gfql([n({"active": True})], engine=engine)._nodes) == 200
