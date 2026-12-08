@@ -6,6 +6,24 @@ import pandas as pd
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _single_thread_networkit():
+    try:
+        import networkit as nk
+    except ImportError:
+        yield
+        return
+    if not hasattr(nk, "getMaxNumberOfThreads") or not hasattr(nk, "setNumberOfThreads"):
+        yield
+        return
+    previous_threads = nk.getMaxNumberOfThreads()
+    nk.setNumberOfThreads(1)
+    try:
+        yield
+    finally:
+        nk.setNumberOfThreads(previous_threads)
+
+
 def _require_networkit() -> None:
     """Skip native cases when the optional distribution is not installed."""
     try:
