@@ -2027,6 +2027,36 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
         "a": 0.4, "b": 0.6,
     }
 
+    selected_builders = []
+
+    def builder_spy(name):
+        def capture(current, **kwargs):
+            selected_builders.append((name, current, kwargs))
+            return graph_object
+
+        return capture
+
+    monkeypatch.setattr(
+        cugraph_plugin, "to_cugraph_simple_graph", builder_spy("simple")
+    )
+    monkeypatch.setattr(
+        cugraph_plugin,
+        "to_cugraph_pagerank_graph",
+        builder_spy("pagerank"),
+    )
+    cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", params={}, kind="BiPartiteGraph"
+    )
+    assert selected_builders == [
+        ("simple", graph, {"directed": True, "kind": "BiPartiteGraph"})
+    ]
+
+    selected_builders.clear()
+    cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", params={}, kind="Graph"
+    )
+    assert selected_builders == [("pagerank", graph, {"directed": True, "kind": "Graph"})]
+
     routed = {}
     def record_builder(current, **kwargs):
         routed["call"] = (current, kwargs)
