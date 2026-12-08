@@ -18,6 +18,11 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
+# Algorithms that need a normalized arc view with duplicate-edge weights folded
+# before cuGraph ingestion. Keep this as a capability set so dispatch does not
+# special-case one algorithm at each graph-construction site.
+_TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
+
 #import logging
 #logger.setLevel(logging.DEBUG)
 
@@ -560,30 +565,33 @@ def to_cugraph_simple_graph(
     return G
 
 
-def to_cugraph_pagerank_graph(
+def to_cugraph_arc_graph(
     self: Plottable,
     directed: bool = True,
     kind: CuGraphKind = 'Graph',
 ) -> 'cugraph.Graph':
-    """Build PageRank arcs with the same multiplicity and symmetry as CPU CSR."""
+    """Build transposed weighted arcs with duplicate counts folded."""
     import cudf
     import cugraph
 
     source, destination = self._source, self._destination
     if source is None or destination is None:
-        raise ValueError('PageRank graph construction requires source and destination columns')
+        raise ValueError('Arc graph construction requires source and destination columns')
     weight = self._edge_weight
+    # Let PageRank construct the transpose for explicitly weighted graphs so
+    # cuGraph keeps the bound edge attribute on its weighted path.
+    store_transposed = weight is None
     edge_columns = [source, destination] + ([weight] if weight is not None else [])
     edge_rows = self._edges[edge_columns]
     is_dask = is_dask_cudf_df(edge_rows)
     edges = edge_rows if is_dask else df_to_gdf(edge_rows)
     if weight is None:
-        weight = '__graphistry_pagerank_weight__'
+        weight = '__graphistry_arc_weight__'
         while weight in edges.columns:
             weight += '_'
         edges = edges.assign(**{weight: 1})
     if not directed:
-        # igraph counts an undirected self-loop twice; mirror the CPU CSR arcs.
+        # Mirror each undirected edge into both directed arcs, including loops.
         reverse = edges.assign(**{
             source: edges[destination],
             destination: edges[source],
@@ -633,17 +641,17 @@ def to_cugraph_pagerank_graph(
                 edges = cudf.concat([edges, isolated_edges], ignore_index=True)
 
     if kind not in ('Graph', 'MultiGraph'):
-        raise ValueError('PageRank arc construction requires kind="Graph" or "MultiGraph"')
+        raise ValueError('Arc graph construction requires kind="Graph" or "MultiGraph"')
     G = cugraph.Graph(directed=True)
     if is_dask:
         G.from_dask_cudf_edgelist(
             edges, source=source, destination=destination,
-            edge_attr=weight, store_transposed=True,
+            edge_attr=weight, store_transposed=store_transposed,
         )
     else:
         G.from_cudf_edgelist(
             edges, source=source, destination=destination,
-            edge_attr=weight, store_transposed=True,
+            edge_attr=weight, store_transposed=store_transposed,
         )
     return G
 
@@ -771,26 +779,22 @@ def compute_cugraph_core(
         params = {**params, 'use_weight': params.get('use_weight', True)}
         params.pop('weights', None)
 
+    params = dict(params)
+
     if G is None:
-        if alg == 'pagerank' and kind == 'BiPartiteGraph':
-            if self._edge_weight is None:
-                G = to_cugraph_simple_graph(self, directed=directed, kind=kind)
-            else:
-                G = to_cugraph(self, kind=kind, directed=directed)
-        elif alg == 'pagerank':
-            G = to_cugraph_pagerank_graph(self, directed=directed, kind=kind)
+        if alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph':
+            G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
             G = to_cugraph(self, kind=kind, directed=directed)
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
-            if alg != 'pagerank':
+            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)
+            if distributed is None:
                 raise NotImplementedError(
                     f"distributed cuGraph does not support {alg} through this plugin"
                 )
-            from cugraph.dask.link_analysis.pagerank import pagerank
-
-            out = pagerank(G, **params)
+            out = distributed(G, **params)
         else:
             out = getattr(cugraph, alg)(G, **params)
         if isinstance(out, tuple):

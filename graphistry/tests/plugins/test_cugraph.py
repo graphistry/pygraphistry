@@ -1671,7 +1671,7 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
     assert dg.frame.set_index(["s", "d"])[dg.edge_attr].to_dict() == {("a", "b"): 2, ("b", "a"): 1, ("c", "b"): 1}
     assert ug.nodes == ["a", "b", "c"] and dg.nodes == ["a", "b", "c"]
 
-    pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+    pagerank_graph = cugraph_plugin.to_cugraph_arc_graph(
         undirected, directed=False
     )
     pagerank_arcs = pagerank_graph.frame.set_index(
@@ -1694,9 +1694,10 @@ def test_multiplicity_graph_builders_without_gpu_runtime(monkeypatch):
         weighted_graph, directed=False
     )
     assert non_pagerank_graph.frame["weight"].tolist() == [1.0, 1.0, 2.0]
-    weighted_pagerank_graph = cugraph_plugin.to_cugraph_pagerank_graph(
+    weighted_pagerank_graph = cugraph_plugin.to_cugraph_arc_graph(
         weighted_graph, directed=False
     )
+    assert weighted_pagerank_graph.store_transposed is False
     weighted_pagerank_arcs = weighted_pagerank_graph.frame.set_index(
         ["s", "d"]
     )[weighted_pagerank_graph.edge_attr].to_dict()
@@ -1980,27 +1981,27 @@ def test_cpu_pagerank_graph_builders_preserve_arcs_isolates_and_errors(monkeypat
     graph = graphistry.nodes(pd.DataFrame({"n": ["a", "b", "z"]}), "n").edges(
         pd.DataFrame({"s": ["a", "a"], "d": ["b", "b"]}), "s", "d"
     )
-    pagerank = cugraph_plugin.to_cugraph_pagerank_graph(graph, directed=False)
+    pagerank = cugraph_plugin.to_cugraph_arc_graph(graph, directed=False)
     rows = pagerank.frame.set_index(["s", "d"])[pagerank.edge_attr]
     assert rows.to_dict() == {("a", "b"): 2, ("b", "a"): 2, ("z", "z"): 0}
 
     collision = graphistry.edges(
-        pd.DataFrame({"__graphistry_pagerank_weight__": ["a"], "d": ["b"]}),
-        "__graphistry_pagerank_weight__",
+        pd.DataFrame({"__graphistry_arc_weight__": ["a"], "d": ["b"]}),
+        "__graphistry_arc_weight__",
         "d",
     )
-    assert cugraph_plugin.to_cugraph_pagerank_graph(collision).edge_attr == (
-        "__graphistry_pagerank_weight___"
+    assert cugraph_plugin.to_cugraph_arc_graph(collision).edge_attr == (
+        "__graphistry_arc_weight___"
     )
     with pytest.raises(ValueError, match="requires source and destination"):
         unbound = graphistry.edges(graph._edges)
-        cugraph_plugin.to_cugraph_pagerank_graph(unbound)
+        cugraph_plugin.to_cugraph_arc_graph(unbound)
     with pytest.raises(ValueError, match='kind="Graph" or "MultiGraph"'):
-        cugraph_plugin.to_cugraph_pagerank_graph(graph, kind="BiPartiteGraph")
+        cugraph_plugin.to_cugraph_arc_graph(graph, kind="BiPartiteGraph")
 
     graph._edges = FakeDaskFrame(graph._edges)
     graph._nodes = FakeDaskFrame(graph._nodes)
-    dask_graph = cugraph_plugin.to_cugraph_pagerank_graph(graph, directed=False)
+    dask_graph = cugraph_plugin.to_cugraph_arc_graph(graph, directed=False)
     dask_rows = dask_graph.frame.compute().set_index(["s", "d"])[dask_graph.edge_attr]
     assert dask_rows.to_dict() == rows.to_dict()
 
@@ -2008,10 +2009,9 @@ def test_cpu_pagerank_graph_builders_preserve_arcs_isolates_and_errors(monkeypat
 def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
     cugraph_plugin, FakeGraph, FakeDaskFrame = _install_cpu_cugraph_fakes(monkeypatch)
     graph = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
-    with pytest.raises(ValueError, match='kind="Graph"'):
-        cugraph_plugin.compute_cugraph_core(
-            graph, "pagerank", params={}, kind="BiPartiteGraph"
-        )
+    cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", params={}, kind="BiPartiteGraph"
+    )
 
     weighted = graph.bind(edge_weight="w").edges(
         pd.DataFrame({"s": ["a"], "d": ["b"], "w": [2.0]}), "s", "d"
@@ -2041,14 +2041,15 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
     )
     monkeypatch.setattr(
         cugraph_plugin,
-        "to_cugraph_pagerank_graph",
+        "to_cugraph_arc_graph",
         builder_spy("pagerank"),
     )
+    monkeypatch.setattr(cugraph_plugin, "to_cugraph", builder_spy("generic"))
     cugraph_plugin.compute_cugraph_core(
         graph, "pagerank", params={}, kind="BiPartiteGraph"
     )
     assert selected_builders == [
-        ("simple", graph, {"directed": True, "kind": "BiPartiteGraph"})
+        ("generic", graph, {"kind": "BiPartiteGraph", "directed": True})
     ]
 
     selected_builders.clear()
@@ -2089,18 +2090,14 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
 
     cugraph_dask = ModuleType("cugraph.dask")
     cugraph_dask.__path__ = []
-    link_analysis = ModuleType("cugraph.dask.link_analysis")
-    link_analysis.__path__ = []
-    pagerank_module = ModuleType("cugraph.dask.link_analysis.pagerank")
-    pagerank_module.pagerank = lambda _g, **_params: FakeDaskFrame(
+    cugraph_dask.pagerank = lambda _g, **_params: FakeDaskFrame(
         {"vertex": ["a", "b"], "pagerank": [0.25, 0.75]}
+    )
+    cugraph_dask.betweenness_centrality = lambda _g, **_params: FakeDaskFrame(
+        {"vertex": ["a", "b"], "betweenness_centrality": [0.2, 0.8]}
     )
     sys.modules["cugraph"].dask = cugraph_dask
     monkeypatch.setitem(sys.modules, "cugraph.dask", cugraph_dask)
-    monkeypatch.setitem(sys.modules, "cugraph.dask.link_analysis", link_analysis)
-    monkeypatch.setitem(
-        sys.modules, "cugraph.dask.link_analysis.pagerank", pagerank_module
-    )
     multi_gpu = FakeGraph()
     multi_gpu.multi_gpu = True
     result = cugraph_plugin.compute_cugraph_core(
@@ -2109,6 +2106,12 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
     assert result._node == "id"
     assert result._nodes.set_index("id")["rank"].to_dict() == {
         "a": 0.25, "b": 0.75,
+    }
+    betweenness = cugraph_plugin.compute_cugraph_core(
+        graph, "betweenness_centrality", out_col="bc", params={}, G=multi_gpu
+    )
+    assert betweenness._nodes.set_index("id")["bc"].to_dict() == {
+        "a": 0.2, "b": 0.8,
     }
 
 
