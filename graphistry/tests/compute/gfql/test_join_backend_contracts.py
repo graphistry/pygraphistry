@@ -14,8 +14,8 @@ def test_semijoin_keeps_left_duplicates_without_multiplying_by_right(backend, ke
     left = pd.DataFrame({"id": [2, 1, 2, 3], "payload": [20, 10, 21, 30]})
     right = pd.DataFrame({"key": pd.Series(key_values, dtype="int64")})
     if backend == "cudf":
-        if not os.environ.get("TEST_CUDF"):
-            pytest.skip("TEST_CUDF is required for GPU tests")
+        if os.environ.get("TEST_CUDF") != "1":
+            pytest.skip("TEST_CUDF=1 is required for GPU tests")
         cudf = pytest.importorskip("cudf")
         frame, keys = cudf.from_pandas(left), cudf.from_pandas(right)
         engine = Engine.CUDF

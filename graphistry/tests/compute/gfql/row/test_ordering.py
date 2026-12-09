@@ -229,7 +229,7 @@ def test_where_rows_numeric_filter_returns_correct_rows() -> None:
     assert sorted(out["val"].tolist()) == [51, 60, 99]
 
 
-@pytest.mark.skipif("TEST_CUDF" not in __import__("os").environ, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
+@pytest.mark.skipif(__import__("os").environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
 def test_where_rows_numeric_filter_returns_correct_rows_cudf() -> None:
     # cuDF lane for the numeric dtype-gate end-to-end path: the gate is pure
     # dtype.kind inspection (engine-agnostic), but compute/gfql/row needs paired

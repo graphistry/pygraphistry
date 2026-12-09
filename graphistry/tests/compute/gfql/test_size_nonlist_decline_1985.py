@@ -49,7 +49,7 @@ except ImportError:
 
 polars_only = pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")
 cudf_only = pytest.mark.skipif(
-    "TEST_CUDF" not in os.environ, reason="cuDF lane: set TEST_CUDF=1"
+    os.environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1"
 )
 
 ENGINES = [

@@ -144,6 +144,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- **cuDF test gates require `TEST_CUDF=1`** (#2501): five gates (`test_row_pipeline_boundaries.py`, `row/test_ordering.py`, `test_size_nonlist_decline_1985.py`, `test_policy_hooks.py`, `test_join_backend_contracts.py`) only checked that `TEST_CUDF` was set, so `TEST_CUDF=0` ran the cuDF cases (12 failures in `test_row_pipeline_boundaries.py` on a CPU-only install); they now use `os.environ.get("TEST_CUDF") != "1"` like the other gates. `test_networkx.py::test_compute_networkx_cudf_input_restores_cudf_engine` is gated on `TEST_CUDF=1` before importing cuDF. `bin/ci/ci_gpu_gate_audit.py` fails a gate that does not compare `TEST_CUDF` to `"1"`, pinned by `test_ci_gpu_gate_audit.py`. No runtime behavior changes.
 - **GFQL cuDF null-result expectations on pandas 3** (#2516): assert missingness with `pd.isna` in six Cypher result tests, so both pandas 3 string-dtype `NaN` and older object-dtype `None` represent the same missing value. No runtime behavior changes.
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 

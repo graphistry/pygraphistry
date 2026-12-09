@@ -8,7 +8,9 @@ developer-local evidence only. This guard makes that gap loud rather than silent
    ``pytest -rs`` names what was not run rather than reporting a bare ``s``;
 2. every cuDF gate must read the flag from the environment, so a gate cannot
    quietly become a constant;
-3. ``DEVELOP.md`` must carry the unprotected-receipts note exactly while no
+3. every cuDF gate must compare the flag to ``"1"``, so ``TEST_CUDF=0`` (or any
+   other value) keeps the lane off rather than a mere presence check turning it on;
+4. ``DEVELOP.md`` must carry the unprotected-receipts note exactly while no
    workflow sets ``TEST_CUDF`` -- wiring a real GPU lane retires the note, and
    deleting the note without wiring a lane fails.
 
@@ -17,6 +19,7 @@ not and cannot prove the gated assertions are true; only a GPU lane does that.
 """
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -28,6 +31,7 @@ DEVELOP = REPO / "DEVELOP.md"
 
 FLAG = "TEST_CUDF"
 UNPROTECTED_NOTE = "no CI lane executes cuDF"
+COMPARES_TO_ONE = re.compile(r"""[=!]=\s*["']1["']|["']1["']\s*[=!]=""")
 
 
 class Gate:
@@ -39,6 +43,11 @@ class Gate:
 
     def where(self) -> str:
         return f"{self.path.relative_to(REPO)}:{self.lineno}"
+
+
+def compares_flag_to_one(source: str) -> bool:
+    """True when the gate source compares a value to ``"1"``; ``"TEST_CUDF" in os.environ`` alone does not."""
+    return COMPARES_TO_ONE.search(source) is not None
 
 
 def _reason_of(call: ast.Call) -> Optional[str]:
@@ -151,6 +160,11 @@ def main() -> int:
             failures.append(
                 f"{gate.where()}: cuDF gate does not read {FLAG} from the environment, so it "
                 f"cannot be turned on: {gate.source.splitlines()[0]}"
+            )
+        if not compares_flag_to_one(gate.source):
+            failures.append(
+                f"{gate.where()}: cuDF gate does not compare {FLAG} to \"1\", so {FLAG}=0 still "
+                f"runs it: {gate.source.splitlines()[0]}"
             )
 
     note_present = UNPROTECTED_NOTE in develop
