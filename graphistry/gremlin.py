@@ -1,7 +1,6 @@
-from datetime import datetime
-from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Set, Union, TYPE_CHECKING, cast
+from datetime import date, timedelta
+from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Set, TypeVar, Union, TYPE_CHECKING, cast
 import os, pandas as pd
-import uuid
 from .Plottable import Plottable
 try:
     from gremlin_python.driver.client import Client
@@ -23,44 +22,38 @@ from .util import setup_logger
 logger = setup_logger(__name__)
 
 
-# Gremlin results in dict form: gremlinpython valueMap / elementMap maps, or Neptune / Cosmos DB JSON.
+# Map values stay `object`: gremlinpython decodes an open set of types and these helpers only test and copy them.
 
-#: Scalar property and metadata values.
-GremlinScalar = Union[None, bool, int, float, str, uuid.UUID, datetime]
-
-#: A scalar, a list (multi-properties, valueMap values), or a nested map (``properties``, ``IN`` / ``OUT``).
-GremlinValue = Union[GremlinScalar, List['GremlinValue'], Dict[Hashable, 'GremlinValue']]
-
-#: A vertex or edge in dict form; keys are strings or gremlinpython ``T`` / ``Direction`` tokens.
-GremlinMap = Mapping[Hashable, GremlinValue]
+#: Key type of a vertex or edge map: strings, or gremlinpython ``T`` / ``Direction`` tokens.
+K = TypeVar('K', bound=Hashable)
 
 #: A flattened vertex or edge, keyed by output column name, ready for ``pd.DataFrame``.
-FlatRow = Dict[str, GremlinValue]
+FlatRow = Dict[str, object]
 
-#: A cell of a nodes or edges table row (``DataFrame.iterrows()``), as read by ``node_to_query`` / ``edge_to_query``.
-TableCell = Union[None, bool, int, float, str, datetime]
-TableRow = Mapping[Hashable, TableCell]
+#: A scalar cell of a nodes or edges table row (``DataFrame.iterrows()``); ``pd.isna`` must return a bool.
+TableCell = Union[None, bool, int, float, complex, str, bytes, date, timedelta]
+TableRow = Mapping[str, TableCell]
 
 
-def clean_str(v: Union[GremlinValue, Hashable]) -> str:
+def clean_str(v: Hashable) -> str:
     if isinstance(v, str):
         return v.replace('"', r'\"')
     return str(v)
 
 
-def element_id(item: GremlinMap) -> Optional[Hashable]:
+def element_id(item: Mapping[K, object]) -> Optional[Hashable]:
     """
     Id of a vertex or edge in dict form: ``T.id`` (Neptune), else ``id``, else None.
     Ids are kept in seen-sets, so an unhashable id raises TypeError like a set lookup would.
     """
-    if 'T.id' in item:
-        raw = item['T.id']
-    elif 'id' in item:
-        raw = item['id']
+    by_name: Dict[Hashable, object] = {k: v for k, v in item.items() if k == 'T.id' or k == 'id'}
+    if 'T.id' in by_name:
+        raw = by_name['T.id']
+    elif 'id' in by_name:
+        raw = by_name['id']
     else:
         return None
-    if isinstance(raw, (list, dict)):
-        raise TypeError(f"unhashable type: '{type(raw).__name__}'")
+    hash(raw)
     return raw
 
 
@@ -85,6 +78,8 @@ def node_to_query(
 
     if untyped:
         base = 'g.addV()'
+    elif type_col is None:
+        raise ValueError('node_to_query needs type_col unless untyped=True')
     else:
         base = f'g.addV(\'{clean_str(d[type_col])}\')'
 
@@ -131,17 +126,19 @@ def edge_to_query(d: TableRow, from_col: str, to_col: str, type_col: Optional[st
     Assumes properties from, to, type
     * If type is None, try to default to fields  'edgeType', 'category', or 'type'. Skip via untyped=True.
     """
-    if (not untyped) and (type_col is None):
-        if 'edgeType' in d:
-            type_col = 'edgeType'
-        elif 'category' in d:
-            type_col = 'category'
-        elif 'type' in d:
-            type_col = 'type'
-        else:
-            raise Exception('Must specify edge type_col or provide edge column edgeType, category, or type')
-    
-    addE = f'addE(\'{clean_str(d[type_col])}\')' if not untyped else 'addE()'
+    if untyped:
+        addE = 'addE()'
+    else:
+        if type_col is None:
+            if 'edgeType' in d:
+                type_col = 'edgeType'
+            elif 'category' in d:
+                type_col = 'category'
+            elif 'type' in d:
+                type_col = 'type'
+            else:
+                raise Exception('Must specify edge type_col or provide edge column edgeType, category, or type')
+        addE = f'addE(\'{clean_str(d[type_col])}\')'
     base = f'g.v(\'{clean_str(d[from_col])}\').{addE}.to(g.v(\'{clean_str(d[to_col])}\'))'
     if True:
         skiplist = [from_col, to_col, type_col]
@@ -175,7 +172,7 @@ def edges_to_queries(g: Plottable, type_col: Optional[str] = None, untyped: bool
 
 
 #https://github.com/graphistry/graph-app-kit/blob/master/src/python/neptune_helper/gremlin_helper.py
-def flatten_vertex_dict(vertex: GremlinMap, id_col: str = 'id', label_col: str = 'label') -> FlatRow:
+def flatten_vertex_dict(vertex: Mapping[K, object], id_col: str = 'id', label_col: str = 'label') -> FlatRow:
     """
     Convert gremlin vertex (in dict form) to flat dict appropriate for pandas
     - Metadata names take priority over property names
@@ -186,6 +183,7 @@ def flatten_vertex_dict(vertex: GremlinMap, id_col: str = 'id', label_col: str =
 
     d: FlatRow = {}
     props: FlatRow = {}
+    by_name: Dict[Hashable, object] = {k: v for k, v in vertex.items()}
     for k in vertex.keys():
 
         if k == 'type':
@@ -196,7 +194,7 @@ def flatten_vertex_dict(vertex: GremlinMap, id_col: str = 'id', label_col: str =
             continue
 
         if k == 'label' or k == 'T.label':
-            d[label_col] = vertex[label_col]
+            d[label_col] = by_name[label_col]
             continue
 
         v = vertex[k]
@@ -225,7 +223,7 @@ def flatten_vertex_dict(vertex: GremlinMap, id_col: str = 'id', label_col: str =
 
 def flatten_vertex_dict_adder(
     nodes: List[FlatRow], nodes_hits: Set[Hashable],
-    item: GremlinMap, id_col: str = 'id', label_col: str = 'label'
+    item: Mapping[K, object], id_col: str = 'id', label_col: str = 'label'
 ) -> Optional[FlatRow]:
     """
     Return item when added as fresh
@@ -294,7 +292,7 @@ def flatten_vertex_structure_adder(
 
 
 #https://github.com/graphistry/graph-app-kit/blob/master/src/python/neptune_helper/gremlin_helper.py
-def flatten_edge_dict(edge: GremlinMap, src_col: str = 'src', dst_col: str = 'dst') -> FlatRow:
+def flatten_edge_dict(edge: Mapping[K, object], src_col: str = 'src', dst_col: str = 'dst') -> FlatRow:
     """
     Convert gremlin vertex (in dict form) to flat dict appropriate for pandas
     - Metadata names take priority over property names
@@ -353,7 +351,7 @@ def flatten_edge_dict(edge: GremlinMap, src_col: str = 'src', dst_col: str = 'ds
 
 def flatten_edge_dict_adder(
     edges: List[FlatRow], edges_hits: Set[Hashable],
-    item: GremlinMap, src_col: str = 'src', dst_col: str = 'dst'
+    item: Mapping[K, object], src_col: str = 'src', dst_col: str = 'dst'
 ) -> Optional[FlatRow]:
     """
     Return item when added as fresh
@@ -377,7 +375,7 @@ def flatten_edge_dict_adder(
 def resultset_to_g_structured_item(
     edges: List[FlatRow], edges_hits: Set[Hashable],
     nodes: List[FlatRow], nodes_hits: Set[Hashable],
-    item: Union['GremlinEdge', 'GremlinVertex', 'GremlinPath', GremlinValue], ignore_errors: bool
+    item: object, ignore_errors: bool  # hygiene-ok: object-annotation -- any value a result set yields; narrowed by isinstance
 ) -> bool:
     """
     Return true if matched
