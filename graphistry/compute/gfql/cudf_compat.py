@@ -15,6 +15,16 @@ def cudf_version() -> Tuple[int, int]:
 
 
 @lru_cache(maxsize=1)
+def uses_cudf_native_cross_join() -> bool:
+    """Use the native cuDF cross join from 25.12, its first supported release.
+
+    The 25.02 lane lacks ``merge(how="cross")`` and uses the positional product
+    fallback in GFQL. This gate is based on measured 25.02/25.12/26.02/26.10 images.
+    """
+    return cudf_version() >= (25, 12)
+
+
+@lru_cache(maxsize=1)
 def uses_cudf_nullable_integer_isin_workaround() -> bool:
     """Whether cuDF's nullable integer ``Series.isin`` needs a null-free RHS."""
     return cudf_version() >= (26, 10)
@@ -57,5 +67,9 @@ register_process_singleton(
 )
 register_process_singleton(
     uses_cudf_nullable_integer_isin_workaround,
+    "Installed cuDF version is fixed for this Python process and does not need clearing.",
+)
+register_process_singleton(
+    uses_cudf_native_cross_join,
     "Installed cuDF version is fixed for this Python process and does not need clearing.",
 )

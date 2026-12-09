@@ -12,7 +12,7 @@ from graphistry.Engine import Engine, df_cons
 from graphistry.tests.compute.gfql.routes.switch import ROUTES, _targets, routes_off
 
 
-pytestmark = pytest.mark.skipif(
+CUDF_ONLY = pytest.mark.skipif(
     os.environ.get("TEST_CUDF") != "1", reason="cuDF tests need TEST_CUDF=1"
 )
 
@@ -65,8 +65,8 @@ FAST_ROUTES = ("indexed-kernel", "native-fast", "bindings-skip-traversal")
 REPEATS = 5
 
 
-def _graph(*, duplicates, wide):
-    cons = df_cons(Engine.CUDF)
+def _graph(*, duplicates, wide, engine="cudf"):
+    cons = df_cons(Engine.CUDF if engine == "cudf" else Engine.PANDAS)
     node_count = 6000
     ids = np.arange(node_count, dtype=np.int64)
     node_data = {"id": ids, "k": (ids % 5).astype(np.int8)}
@@ -85,8 +85,8 @@ def _graph(*, duplicates, wide):
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
-def _digests(frame):
-    rows = frame.to_pandas()
+def _digests(frame, *, pandas_frame=False):
+    rows = frame if pandas_frame else frame.to_pandas()
     ordered = rows.to_json(orient="split", double_precision=15).encode("utf-8")
     row_set = json.dumps(
         sorted(tuple(row) for row in rows.itertuples(index=False, name=None)),
@@ -134,6 +134,7 @@ def _run_five(g, query, mode, monkeypatch):
 
 
 @pytest.mark.parametrize("shape", sorted(CASES))
+@CUDF_ONLY
 def test_cudf_variable_length_order_is_stable_across_route_controls(shape, monkeypatch):
     query, duplicates, wide = CASES[shape]
     g = _graph(duplicates=duplicates, wide=wide)
@@ -142,3 +143,33 @@ def test_cudf_variable_length_order_is_stable_across_route_controls(shape, monke
     assert _run_five(g, query, "default", monkeypatch) == general
     for route in FAST_ROUTES:
         assert _run_five(g, query, route, monkeypatch) == general
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "polars-gpu", "cudf"])
+@pytest.mark.parametrize("shape", sorted(CASES))
+def test_variable_length_order_repeats_within_each_engine(engine, shape):
+    if engine in ("polars", "polars-gpu"):
+        pl = pytest.importorskip("polars")
+        if engine == "polars-gpu":
+            if os.environ.get("TEST_POLARS_GPU") != "1":
+                pytest.skip("Polars GPU tests need TEST_POLARS_GPU=1")
+            try:
+                pl.DataFrame({"v": [1]}).lazy().collect(
+                    engine=pl.GPUEngine(executor="in-memory", raise_on_fail=True)
+                )
+            except Exception:
+                # Backend/executor setup failures skip this engine as a whole;
+                # failures after this probe are not treated as capability skips.
+                pytest.skip("Polars in-memory GPU executor unavailable")
+    elif engine == "cudf":
+        if os.environ.get("TEST_CUDF") != "1":
+            pytest.skip("cuDF tests need TEST_CUDF=1")
+        pytest.importorskip("cudf")
+
+    query, duplicates, wide = CASES[shape]
+    g = _graph(duplicates=duplicates, wide=wide, engine=engine)
+    digests = []
+    for _ in range(REPEATS):
+        frame = g.gfql(query, engine=engine)._nodes
+        digests.append(_digests(frame, pandas_frame=engine == "pandas"))
+    assert len(set(digests)) == 1, f"{engine} changed its ordered rows or row set"
