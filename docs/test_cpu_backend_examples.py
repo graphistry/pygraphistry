@@ -73,10 +73,10 @@ def extract_blocks(path: Path) -> list[Block]:
     return result
 
 
-def audit_local_cypher_docs(repo: Path) -> int:
+def audit_local_cypher_docs(repo: Path, parser_repo: Path | None = None) -> int:
     """Parse every documented Graphistry Cypher block as one procedure query."""
     source_root = repo / "docs" / "source"
-    sys.path.insert(0, str(repo))
+    sys.path.insert(0, str(parser_repo or repo))
     from graphistry.compute.gfql.cypher import parse_cypher
 
     checked = 0
@@ -248,12 +248,14 @@ def run_page(repo: Path, page: str) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--parser-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--pages", nargs="+", choices=tuple(PAGES), default=list(PAGES))
     args = parser.parse_args()
     repo = args.root.resolve()
-    if not (repo / "graphistry").is_dir():
-        raise SystemExit(f"repository package directory not found: {repo / 'graphistry'}")
-    audit_local_cypher_docs(repo)
+    parser_repo = args.parser_root.resolve() if args.parser_root else repo
+    if not (parser_repo / "graphistry").is_dir():
+        raise SystemExit(f"repository package directory not found: {parser_repo / 'graphistry'}")
+    audit_local_cypher_docs(repo, parser_repo)
     totals = [run_page(repo, page) for page in args.pages]
     print(f"Executed {sum(totals)} Python/Cypher blocks across {len(totals)} pages")
 
