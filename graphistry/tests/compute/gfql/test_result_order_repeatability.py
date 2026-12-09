@@ -22,6 +22,10 @@ QUERY_SITES = {
         "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[r]->(b) } "
         "RETURN a.id AS a, b.id AS b"
     ),
+    "anti-exists-multikey": (
+        "MATCH (a)-[e]->(b) WHERE NOT (b)-[]->(a) "
+        "RETURN a.id AS a, e.seq AS e, b.id AS b"
+    ),
     "optional-multikey": (
         "MATCH (a)-[e]->(b) OPTIONAL MATCH (a)-[r]->(b) "
         "RETURN a.id AS a, b.id AS b"
@@ -115,6 +119,9 @@ def test_row_order_repeats_on_same_engine(engine, site):
         try:
             frame = graph.gfql(query, engine=engine)._nodes
         except Exception as error:
+            if engine == "polars" and site == "anti-exists-multikey":
+                assert "does not yet natively support cypher row op 'anti_semi_apply'" in str(error)
+                pytest.skip("Polars currently declines anti-semi apply")
             if engine == "polars" and site == "exists-multikey" and "semi_apply_mark" in str(error):
                 pytest.skip("this Polars version declines two-alias EXISTS; see #2578")
             if (
