@@ -3,6 +3,7 @@ name: Dependency Review
 on:
   pull_request:
     branches: [ master, develop ]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions: {}
 

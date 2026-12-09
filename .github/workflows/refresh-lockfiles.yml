@@ -1,0 +1,191 @@
+name: Refresh lockfiles
+
+on:
+  schedule:
+    - cron: '0 8 1 * *'
+  workflow_dispatch:
+    inputs:
+      bump_spark_in:
+        description: Resolve newer direct Spark pins within setup.py bounds
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+env:
+  UV_EXCLUDE_NEWER: "6 days"
+
+concurrency:
+  group: refresh-lockfiles
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.repository == 'graphistry/pygraphistry'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    # uv may execute third-party sdist build backends during resolution. This
+    # job has a read-only runtime token; never restore generated locks from cache.
+    outputs:
+      base_sha: ${{ steps.base.outputs.base_sha }}
+      artifact_attempt: ${{ steps.base.outputs.artifact_attempt }}
+      has_changes: ${{ steps.diff.outputs.has_changes }}
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+          persist-credentials: false
+      - name: Record base commit
+        id: base
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]] || { echo 'invalid run_attempt' >&2; exit 1; }
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "artifact_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install hashed uv
+        run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
+      - name: Compute canonical cutoff
+        id: cutoff
+        run: echo "value=$(date -u -d '6 days ago' +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+      - name: Optionally bump Spark direct pins
+        if: inputs.bump_spark_in
+        env:
+          CUTOFF: ${{ steps.cutoff.outputs.value }}
+        run: python3 bin/bump-spark-lock-pins.py requirements/spark-py3.14.in setup.py "$CUTOFF"
+      - name: Resolve lockfiles
+        env:
+          CUTOFF: ${{ steps.cutoff.outputs.value }}
+        run: FRESH=1 EXCLUDE_NEWER="$CUTOFF" PROFILES='rtd spark' VERSIONS='3.12 3.14' ./bin/generate-lockfiles.sh
+      - name: Discard timestamp-only differences and stage allowed outputs
+        id: diff
+        run: |
+          set -euo pipefail
+          files=(requirements/rtd-py3.12.lock requirements/spark-py3.14.in requirements/spark-py3.14.lock)
+          for path in "${files[@]}"; do
+            if git diff --quiet --ignore-matching-lines='^#    uv pip compile ' -- "$path"; then
+              git restore -- "$path"
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/refresh-artifact"
+          changed=()
+          while IFS= read -r path; do
+            case "$path" in
+              requirements/rtd-py3.12.lock|requirements/spark-py3.14.in|requirements/spark-py3.14.lock)
+                changed+=("$path") ;;
+              '') ;;
+              *) echo "unexpected changed path: $path" >&2; exit 1 ;;
+            esac
+          done < <(git diff --name-only)
+          for path in "${changed[@]}"; do cp -- "$path" "$RUNNER_TEMP/refresh-artifact/$(basename "$path")"; done
+          if ((${#changed[@]})); then echo 'has_changes=true' >> "$GITHUB_OUTPUT"; else echo 'has_changes=false' >> "$GITHUB_OUTPUT"; fi
+      - name: Upload candidate lockfiles
+        if: steps.diff.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: refreshed-lockfiles-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/refresh-artifact/*
+          if-no-files-found: error
+          retention-days: 3
+
+  open-pr:
+    if: github.repository == 'graphistry/pygraphistry' && needs.resolve.outputs.has_changes == 'true'
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout trusted develop
+        # v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: develop
+          persist-credentials: false
+      - name: Confirm trusted base has not advanced
+        env:
+          BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'invalid base_sha' >&2; exit 1; }
+          [[ "$BASE_SHA" == "$(git rev-parse HEAD)" ]] || {
+            echo 'develop advanced after resolve; refusing to validate or publish this artifact' >&2
+            exit 1
+          }
+      - name: Download candidate artifact
+        # v4.1.7
+        uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e
+        with:
+          name: refreshed-lockfiles-${{ github.run_id }}-${{ needs.resolve.outputs.artifact_attempt }}
+          path: ${{ runner.temp }}/refresh-artifact
+      - name: Compute trusted canonical cutoff
+        id: cutoff
+        run: echo "value=$(date -u -d '6 days ago' +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+      - name: Validate candidate as untrusted data
+        env:
+          BUMP_SPARK_IN: ${{ inputs.bump_spark_in || false }}
+          CANONICAL_CUTOFF: ${{ steps.cutoff.outputs.value }}
+          PACKAGE_DIFF: ${{ runner.temp }}/package-diff.md
+        run: python3 bin/validate-refresh-lockfiles-artifact.py "$RUNNER_TEMP/refresh-artifact" "$GITHUB_WORKSPACE" "$BUMP_SPARK_IN" "$CANONICAL_CUTOFF" "$PACKAGE_DIFF"
+      - name: Apply validated files and open one draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/refresh-artifact"
+          while IFS= read -r -d '' file; do cp -- "$file" requirements/; done < <(find "$artifact" -maxdepth 1 -type f -print0)
+          git add -- requirements/rtd-py3.12.lock requirements/spark-py3.14.in requirements/spark-py3.14.lock
+          if git diff --cached --quiet; then echo 'candidate has no effective changes'; exit 0; fi
+          summary="$(git diff --cached --stat)"
+          body_file="$RUNNER_TEMP/pr-body.md"
+          {
+            echo 'Monthly hashed dependency lock refresh for RTD Python 3.12 and Spark Python 3.14.'
+            echo
+            echo 'Changed files:'
+            echo '```'
+            printf '%s\n' "$summary"
+            echo '```'
+            echo
+            echo 'Package changes:'
+            cat "$RUNNER_TEMP/package-diff.md"
+            echo
+            echo 'Generated with the repository lockfile script and validated against the exact develop base.'
+            echo
+            echo 'Security and review notes:'
+            echo '- Resolution can execute third-party sdist build code with a read-only runtime token and write default-branch Actions cache entries; no cache feeding installs may be restored across workflows.'
+            echo '- Human review of this draft PR remains the final gate for the monthly package set.'
+          } > "$body_file"
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git switch --force-create chore/refresh-lockfiles
+          git commit -m 'chore: refresh dependency lockfiles'
+          gh auth setup-git
+          existing="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f "head=${GITHUB_REPOSITORY%%/*}:chore/refresh-lockfiles" -f 'base=develop' -f 'state=open' \
+            --jq '[.[] | select(.head.repo.full_name == .base.repo.full_name)] | first // empty')"
+          if [[ -n "$existing" ]]; then
+            number="$(jq -r '.number' <<< "$existing")"
+            is_draft="$(gh pr view "$number" --json isDraft --jq .isDraft)"
+            if [[ "$is_draft" == false ]]; then gh pr ready --undo "$number"; fi
+          fi
+          remote_sha="$(git ls-remote --heads origin refs/heads/chore/refresh-lockfiles | awk '{print $1}')"
+          if [[ -n "$remote_sha" ]]; then
+            git push --force-with-lease="refs/heads/chore/refresh-lockfiles:${remote_sha}" origin HEAD:refs/heads/chore/refresh-lockfiles
+          else
+            git push origin HEAD:refs/heads/chore/refresh-lockfiles
+          fi
+          if [[ -n "$existing" ]]; then
+            number="$(jq -r '.number' <<< "$existing")"
+            gh pr edit "$number" --title 'chore: refresh dependency lockfiles' --body-file "$body_file"
+          else
+            gh pr create --draft --base develop --head chore/refresh-lockfiles \
+              --title 'chore: refresh dependency lockfiles' --body-file "$body_file"
+          fi

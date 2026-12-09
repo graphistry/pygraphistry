@@ -10,6 +10,7 @@ on:
       - master
       - develop
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
   #Enable UI-driven branch testing
   workflow_dispatch:
@@ -584,17 +585,9 @@ jobs:
       uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    - name: Cache lockfiles
-      id: lockfile-cache
-      uses: actions/cache@v4
-      with:
-        path: requirements/*.lock
-        key: lockfiles-cd${{ inputs.cooldown_days || '6' }}-${{ hashFiles('requirements/uv.lock', 'setup.py', 'pyproject.toml', 'requirements/*.txt', 'requirements/*.in', 'bin/generate-lockfiles.sh') }}
     - name: Install uv
-      if: steps.lockfile-cache.outputs.cache-hit != 'true'
       run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock  # pinned version; bump periodically
     - name: Generate lockfiles
-      if: steps.lockfile-cache.outputs.cache-hit != 'true'
       env:
         COOLDOWN_DAYS: ${{ inputs.cooldown_days || '6' }}
       run: |
@@ -629,9 +622,13 @@ jobs:
     - name: Verify committed RTD lockfile
       run: |
         set -euo pipefail
-        exclude_newer=$(sed -n 's/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/rtd-py3.12.lock | head -n 1)
+        exclude_newer=$(sed -n '2s/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/rtd-py3.12.lock)
         if [ -z "${exclude_newer}" ]; then
           echo "::error::requirements/rtd-py3.12.lock is missing an --exclude-newer timestamp in its generated header"
+          exit 1
+        fi
+        if ! [[ "${exclude_newer}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ! python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ")' "${exclude_newer}"; then
+          echo "::error::requirements/rtd-py3.12.lock has an invalid exclude_newer timestamp: ${exclude_newer}"
           exit 1
         fi
 
@@ -661,9 +658,13 @@ jobs:
     - name: Verify committed Spark lockfile
       run: |
         set -euo pipefail
-        exclude_newer=$(sed -n 's/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/spark-py3.14.lock | head -n 1)
+        exclude_newer=$(sed -n '2s/.*--exclude-newer \([^ ]*\).*/\1/p' requirements/spark-py3.14.lock)
         if [ -z "${exclude_newer}" ]; then
           echo "::error::requirements/spark-py3.14.lock is missing an --exclude-newer timestamp in its generated header"
+          exit 1
+        fi
+        if ! [[ "${exclude_newer}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || ! python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ")' "${exclude_newer}"; then
+          echo "::error::requirements/spark-py3.14.lock has an invalid exclude_newer timestamp: ${exclude_newer}"
           exit 1
         fi
 
@@ -1367,12 +1368,15 @@ jobs:
       with:
         python-version: '3.12'
 
+    - name: Install hashed uv
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
+
     - name: Install test tools and project
       if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
         uv pip install --require-hashes -r requirements/test-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -2380,21 +2384,13 @@ jobs:
         distribution: temurin
         java-version: '17'
 
-    - name: Restore uv cache (spark)
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/uv
-        key: uv-spark-${{ runner.os }}-py3.14-v3-${{ hashFiles('requirements/spark-py3.14.lock') }}
-        restore-keys: |
-          uv-spark-${{ runner.os }}-py3.14-v3-
-
     - name: Install pyspark stack + graphistry
       run: |
         java -version
         python -m venv pygraphistry
         source pygraphistry/bin/activate
         python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
-        uv pip install --require-hashes -r requirements/spark-py3.14.lock
+        uv pip install --no-cache --require-hashes -r requirements/spark-py3.14.lock
         # Spark smoke tests do not require the full test extra toolchain.
         # Install base graphistry deps, but skip heavy contributor-only [test] extras.
         uv pip install -e . --no-deps
