@@ -475,8 +475,16 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
        "k_path_centrality", directed=False,
        params={"alpha": 0.2, "k": 2}  # Raise k for longer paths.
    )
-   spectral = g.compute_networkit(
-       "spectral_partitioner", directed=False, params={"count": 2}
+   spectral_edges = pd.DataFrame({
+       "src": ["a", "b", "c", "d", "e", "f", "c"],
+       "dst": ["b", "c", "a", "e", "f", "d", "d"],
+   })
+   spectral_graph = graphistry.edges(
+       spectral_edges, "src", "dst"
+   ).materialize_nodes()
+   spectral = spectral_graph.compute_networkit(
+       "spectral_partitioner", directed=False,
+       params={"count": 2}  # Needs more nodes than count + 1.
    )
 
 For Polars input, results keep Polars frames:
