@@ -18,7 +18,7 @@ from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
-from .dtypes import is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .dtypes import is_lazy, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
 from .membership import is_in_values
 
 if TYPE_CHECKING:
@@ -543,7 +543,7 @@ def _is_cross_type_predicate(df: "Union[pl.DataFrame, pl.LazyFrame]", col: str, 
     name = type(pred).__name__
     if name == "AllOf" and hasattr(pred, "predicates"):
         return any(_is_cross_type_predicate(df, col, p) for p in pred.predicates)
-    dtype = df.schema.get(col)
+    dtype = (df.collect_schema() if is_lazy(df) else df.schema).get(col)
     col_num = _dtype_numeric(dtype)
     col_str = _dtype_stringlike(dtype)
 
