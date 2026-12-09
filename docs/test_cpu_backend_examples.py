@@ -106,6 +106,9 @@ def audit_local_cypher_docs(repo: Path, parser_repo: Path | None = None) -> int:
                     f"{path.relative_to(repo)}:{block.line}: expected one "
                     f"CALL graphistry.* statement, found {len(calls)}"
                 )
+    print(f"Checked {checked} local Graphistry Cypher documentation block(s)")
+    if checked == 0:
+        errors.append("no local Graphistry Cypher documentation blocks were found")
     if errors:
         raise SystemExit(
             "Local Graphistry Cypher documentation parse failures:\n"
