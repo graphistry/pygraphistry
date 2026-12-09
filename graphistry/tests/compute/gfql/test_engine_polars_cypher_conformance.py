@@ -243,6 +243,76 @@ def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
     _assert_parity(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), query)
 
 
+TWO_ALIAS_EXISTS = [
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[r]->(b) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE NOT EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE NOT (b)-[]->(a) RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[]->()-[]->(b) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a), (b) WHERE EXISTS { (a)-[]->(b) } RETURN a.id AS a, b.id AS b",
+]
+
+
+def _duplicate_edge_graph():
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pd.DataFrame({
+        "s": [1, 1, 2, 2, 3, 1, 4, 4],
+        "d": [2, 2, 1, 3, 1, 3, 4, 4],
+        "w": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _null_id_graph():
+    nodes = pd.DataFrame({"id": [1.0, 2.0, None]})
+    edges = pd.DataFrame({"s": [1.0, None, 2.0, 1.0], "d": [None, 1.0, 1.0, 2.0], "w": [0.1, 0.2, 0.3, 0.4]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _float_endpoint_graph():
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64)})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 1.0, 3.0], dtype=pl.Float64),
+        "w": [0.1, 0.2, 0.3],
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("make_graph", [lambda: BASE, _duplicate_edge_graph, _null_id_graph, _float_endpoint_graph],
+                         ids=["random", "duplicate-edges", "null-ids", "float-endpoints"])
+@pytest.mark.parametrize("query", TWO_ALIAS_EXISTS)
+def test_two_alias_exists_matches_pandas(make_graph, query):
+    """#2578: EXISTS / NOT EXISTS correlated on two outer aliases runs natively on polars
+    with the pandas rows and multiplicity (it used to raise the semi-apply NIE)."""
+    _assert_parity(make_graph(), query)
+
+
+def test_two_alias_exists_keeps_outer_row_order():
+    """#2578: the multi-key semi-apply keeps the polars order of the outer MATCH rows."""
+    g = _duplicate_edge_graph()
+    g = graphistry.nodes(pl.from_pandas(g._nodes), "id").edges(pl.from_pandas(g._edges), "s", "d")
+    outer = g.gfql("MATCH (a)-[e]->(b) RETURN a.id AS a, e.w AS w, b.id AS b", engine="polars")._nodes
+    back = set(zip(g._edges["d"].to_list(), g._edges["s"].to_list()))
+    rows = list(zip(outer["a"].to_list(), outer["w"].to_list(), outer["b"].to_list()))
+    for query, keep in [
+        ("MATCH (a)-[e]->(b) WHERE EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b", True),
+        ("MATCH (a)-[e]->(b) WHERE NOT EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b", False),
+    ]:
+        out = g.gfql(query, engine="polars")._nodes
+        expected = [r for r in rows if ((r[0], r[2]) in back) == keep]
+        assert list(zip(out["a"].to_list(), out["w"].to_list(), out["b"].to_list())) == expected
+
+
+def test_two_alias_exists_with_inner_inequality_still_declines():
+    """The multi-key path does not serve ``neq``: still an honest NIE, never a bridge."""
+    with pytest.raises(NotImplementedError, match="semi_apply_mark"):
+        _duplicate_edge_graph().gfql(
+            "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[]-(b) WHERE a <> b } RETURN a.id AS a",
+            engine="polars",
+        )
+
+
 def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
     """The seeded typed-hop fast path keeps exact equality across numeric endpoint dtypes."""
     nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
