@@ -60,3 +60,17 @@ def test_every_repository_gate_requires_one():
     assert gates
     loose = [gate.where() for gate in gates if not AUDIT.compares_flag_to_one(gate.source)]  # type: ignore[attr-defined]
     assert loose == []
+
+
+def test_the_repository_conftest_carries_the_central_rule():
+    assert AUDIT.central_rule_present(AUDIT.CONFTEST.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("conftest", [
+    "",
+    'import os\nif os.environ.get("TEST_CUDF") != "1":\n    pass\n',
+    'import sys\nsys.modules["cudf"] = None\n',
+    'import os, sys\nif "TEST_CUDF" not in os.environ:\n    sys.modules["cudf"] = None\n',
+])
+def test_a_conftest_without_the_central_rule_is_flagged(conftest):
+    assert not AUDIT.central_rule_present(conftest)  # type: ignore[attr-defined]

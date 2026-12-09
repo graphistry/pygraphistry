@@ -13,10 +13,42 @@ A test that asserts a route SERVES (trace, latency, served-by spy) is an engagem
 a result pin: mark it ``@pytest.mark.route_engaged("<route>", ...)`` and it is skipped when
 one of its routes is off, so the replay reports result divergences only
 (``bin/test-routes-off.sh``).
+
+cuDF lane (#2501): unless ``TEST_CUDF=1``, ``cudf`` is made unimportable for the whole
+session, so every ``pytest.importorskip("cudf")`` skips and a bare ``import cudf`` raises
+``ImportError`` even where cuDF is installed. With ``TEST_CUDF=1``, cuDF must build a
+Series once at startup, or the session stops with an error instead of skipping.
 """
 import os
+import sys
 
 import pytest
+
+
+def _cudf_lane_on(environ=os.environ) -> bool:
+    return environ.get("TEST_CUDF") == "1"
+
+
+def _hide_cudf(modules=sys.modules) -> None:
+    # A None entry makes ``import cudf`` raise ImportError and importlib.util.find_spec("cudf") return None
+    modules["cudf"] = None
+
+
+def _check_cudf_runtime() -> None:
+    try:
+        import cudf
+        cudf.Series([1, 2, 3])
+    except Exception as exc:
+        raise pytest.UsageError(f"TEST_CUDF=1 but cuDF cannot run here: {exc!r}") from exc
+
+
+if not _cudf_lane_on():
+    _hide_cudf()
+
+
+def pytest_configure(config):
+    if _cudf_lane_on():
+        _check_cudf_runtime()
 
 
 def _routes_off():

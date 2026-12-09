@@ -12,7 +12,10 @@ developer-local evidence only. This guard makes that gap loud rather than silent
    other value) keeps the lane off rather than a mere presence check turning it on;
 4. ``DEVELOP.md`` must carry the unprotected-receipts note exactly while no
    workflow sets ``TEST_CUDF`` -- wiring a real GPU lane retires the note, and
-   deleting the note without wiring a lane fails.
+   deleting the note without wiring a lane fails;
+5. ``graphistry/tests/conftest.py`` must keep the central rule that makes ``cudf``
+   unimportable unless ``TEST_CUDF`` is ``"1"``, which is what gates the many tests
+   that only call ``pytest.importorskip("cudf")`` (#2501).
 
 The audit is static: it proves the gates are well formed and counts them. It does
 not and cannot prove the gated assertions are true; only a GPU lane does that.
@@ -28,10 +31,12 @@ REPO = Path(__file__).resolve().parent.parent.parent
 TESTS = REPO / "graphistry" / "tests"
 WORKFLOWS = REPO / ".github" / "workflows"
 DEVELOP = REPO / "DEVELOP.md"
+CONFTEST = TESTS / "conftest.py"
 
 FLAG = "TEST_CUDF"
 UNPROTECTED_NOTE = "no CI lane executes cuDF"
 COMPARES_TO_ONE = re.compile(r"""[=!]=\s*["']1["']|["']1["']\s*[=!]=""")
+HIDES_CUDF = re.compile(r"""modules\[\s*["']cudf["']\s*\]\s*=\s*None""")
 
 
 class Gate:
@@ -48,6 +53,11 @@ class Gate:
 def compares_flag_to_one(source: str) -> bool:
     """True when the gate source compares a value to ``"1"``; ``"TEST_CUDF" in os.environ`` alone does not."""
     return COMPARES_TO_ONE.search(source) is not None
+
+
+def central_rule_present(conftest: str) -> bool:
+    """True when the conftest hides ``cudf`` and reads ``TEST_CUDF``, comparing it to ``"1"``."""
+    return HIDES_CUDF.search(conftest) is not None and FLAG in conftest and compares_flag_to_one(conftest)
 
 
 def _reason_of(call: ast.Call) -> Optional[str]:
@@ -166,6 +176,13 @@ def main() -> int:
                 f"{gate.where()}: cuDF gate does not compare {FLAG} to \"1\", so {FLAG}=0 still "
                 f"runs it: {gate.source.splitlines()[0]}"
             )
+
+    conftest = CONFTEST.read_text(encoding="utf-8") if CONFTEST.is_file() else ""
+    if not central_rule_present(conftest):
+        failures.append(
+            f"{CONFTEST.relative_to(REPO)} no longer sets sys.modules[\"cudf\"] = None unless {FLAG} "
+            f"is \"1\", so tests gated only by pytest.importorskip(\"cudf\") run wherever cuDF imports"
+        )
 
     note_present = UNPROTECTED_NOTE in develop
     if wired and note_present:

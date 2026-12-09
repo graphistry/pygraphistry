@@ -319,7 +319,11 @@ exists: re-run it yourself rather than trusting the last receipt.
 visible: it counts the cuDF gates, requires each to be attributable (a `reason=`
 naming `TEST_CUDF`, so `pytest -rs` names what was not run rather than reporting a
 bare `s`) and to actually read the flag from the environment, and cross-checks this note against
-whether any workflow sets `TEST_CUDF`. Wiring a real GPU lane retires the note;
+whether any workflow sets `TEST_CUDF`. It also requires the central rule in
+`graphistry/tests/conftest.py`: unless `TEST_CUDF=1`, `cudf` is unimportable for the
+whole test session, so tests gated only by `pytest.importorskip("cudf")` skip even on
+a box with cuDF installed, and with `TEST_CUDF=1` the session stops at startup if cuDF
+cannot build a Series. Wiring a real GPU lane retires the note;
 deleting the note without wiring a lane fails the audit. The audit is static -- it
 proves the gates are well formed, never that the gated assertions hold.
 
