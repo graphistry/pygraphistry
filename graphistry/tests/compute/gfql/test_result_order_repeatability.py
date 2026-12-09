@@ -155,3 +155,120 @@ def test_polars_two_alias_exists_order_or_decline_is_unchanged():
     for _ in range(7):
         samples.append(_digest(graph.gfql(query, engine="polars")._nodes, pandas_frame=False))
     assert len(set(samples)) == 1
+
+
+def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
+    """The dataframe-neutral product and ordinal operations are exercised on pandas."""
+    from graphistry.compute.gfql.row.pipeline import (
+        _gfql_anti_semi_rows,
+        _gfql_add_order_column,
+        _gfql_cudf_positions,
+        _gfql_order_spec,
+        _gfql_positional_cartesian_parts,
+        _gfql_restore_order,
+        _gfql_semi_apply_rows,
+    )
+
+    left = pd.DataFrame({"id": [10, 20], "label": ["a", "b"]})
+    right = pd.DataFrame({"id": [1, 2], "value": ["x", "y"]})
+    left_part, right_part = _gfql_positional_cartesian_parts(
+        left,
+        right,
+        [0, 0, 1, 1],
+        [0, 1, 0, 1],
+    )
+    product = pd.concat([left_part, right_part], axis=1)
+    assert list(product.itertuples(index=False, name=None)) == [
+        (10, "a", 1, "x"),
+        (10, "a", 2, "y"),
+        (20, "b", 1, "x"),
+        (20, "b", 2, "y"),
+    ]
+
+    frame = pd.DataFrame({"row": [2, 0, 1], "value": ["c", "a", "b"]})
+    ordered = _gfql_restore_order(
+        _gfql_add_order_column(frame, "__ordinal", [2, 0, 1]),
+        "__ordinal",
+    )
+    assert ordered["row"].tolist() == [0, 1, 2]
+    assert "__ordinal" not in ordered.columns
+
+    order_column, positions = _gfql_order_spec(
+        pd.DataFrame({"__ordinal": [0]}), "__ordinal", [0, 1]
+    )
+    assert order_column == "__ordinal_"
+    assert positions == [0, 1]
+    assert _gfql_order_spec(frame, "__ordinal", None) == (None, None)
+    from graphistry.Engine import Engine
+
+    assert _gfql_cudf_positions(frame, Engine.PANDAS) is None
+
+    left = pd.DataFrame({"key": [3, 1, 2], "value": [30, 10, 20]})
+    right_keys = pd.DataFrame({"key": [2, 3], "hit": [True, True]})
+    anti = _gfql_anti_semi_rows(
+        left, right_keys, ["key"], "hit", "__order", [0, 1, 2]
+    )
+    assert anti["key"].tolist() == [1]
+    semi = _gfql_semi_apply_rows(
+        left, right_keys, ["key"], "hit", "matched", "__order", [0, 1, 2]
+    )
+    assert semi["key"].tolist() == [3, 1, 2]
+    assert semi["matched"].tolist() == [True, False, True]
+
+
+def test_cpu_optional_match_order_helpers_handle_collisions_and_take_order():
+    """Optional-match scratch ordinals share their dataframe operations with CPU frames."""
+    from graphistry.compute.gfql_unified import (
+        _gfql_add_optional_order_columns,
+        _gfql_optional_match_merge,
+        _gfql_take_optional_match_order,
+    )
+
+    left = pd.DataFrame(
+        {
+            "__gfql_optional_left_order__": [-1, -1],
+            "__gfql_optional_right_order__": [-1, -1],
+            "left": [10, 20],
+        }
+    )
+    right = pd.DataFrame({"right": ["a", "b"]})
+    left, right, left_order, right_order = _gfql_add_optional_order_columns(
+        left, right, [0, 1], [0, 1]
+    )
+    assert left_order == "__gfql_optional_left_order___"
+    assert right_order == "__gfql_optional_right_order___"
+    assert left[left_order].tolist() == [0, 1]
+    assert right[right_order].tolist() == [0, 1]
+
+    joined = pd.DataFrame({left_order: [1, 0], "key": [2, 1]})
+    optional_rows = pd.DataFrame(
+        {right_order: [1, 0, 0], "key": [2, 1, 2], "value": ["y", "z", "x"]}
+    )
+    merged = _gfql_optional_match_merge(
+        joined,
+        optional_rows,
+        ["key", right_order, "value"],
+        ["key"],
+        right_order,
+    )
+    ordered = _gfql_take_optional_match_order(
+        merged, left_order, right_order, [2, 0, 1]
+    )
+    assert ordered["value"].tolist() == ["z", "x", "y"]
+    assert list(ordered.columns) == ["key", "value"]
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [((25, 11), False), ((25, 12), True), ((26, 10), True)],
+)
+def test_native_cross_join_version_gate(version, expected, monkeypatch):
+    """The cuDF compatibility threshold is a pure, CPU-testable version predicate."""
+    from graphistry.compute.gfql import cudf_compat
+
+    monkeypatch.setattr(cudf_compat, "cudf_version", lambda: version)
+    cudf_compat.uses_cudf_native_cross_join.cache_clear()
+    try:
+        assert cudf_compat.uses_cudf_native_cross_join() is expected
+    finally:
+        cudf_compat.uses_cudf_native_cross_join.cache_clear()

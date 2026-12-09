@@ -20,6 +20,7 @@ from graphistry.Engine import (
     null_column,
     Engine,
     EngineAbstract,
+    EngineAbstractType,
     is_series_like,
     resolve_engine,
     s_cons,
@@ -133,6 +134,107 @@ from graphistry.compute.gfql.row.integer_text import (
     UNICODE_EXACT_INT64_RE,
     normalize_supported_decimal_digits,
 )
+
+
+def _gfql_add_order_column(
+    frame: DataFrameT, column: str, positions: Sequence[int]
+) -> DataFrameT:
+    """Attach a caller-provided row ordinal using dataframe-neutral operations."""
+    return frame.assign(**{column: positions})
+
+
+def _gfql_restore_order(frame: DataFrameT, column: str) -> DataFrameT:
+    """Restore row order from a temporary ordinal and remove that column."""
+    return _gfql_sort_by_order(frame, column).drop(columns=[column])
+
+
+def _gfql_sort_by_order(frame: DataFrameT, column: str) -> DataFrameT:
+    """Sort a dataframe by a temporary ordinal without changing its schema."""
+    return frame.sort_values(column)
+
+
+def _gfql_order_spec(
+    frame: DataFrameT, base_column: str, positions: Optional[Sequence[int]]
+) -> Tuple[Optional[str], Optional[Sequence[int]]]:
+    """Choose a collision-safe scratch ordinal name when positions are supplied."""
+    if positions is None:
+        return None, None
+    column = base_column
+    while column in frame.columns:
+        column += "_"
+    return column, positions
+
+
+def _gfql_cudf_positions(
+    frame: DataFrameT, engine: EngineAbstractType
+) -> Optional[Sequence[int]]:
+    """Create GPU row positions only for cuDF; CPU callers retain the shared path."""
+    if engine != Engine.CUDF:
+        return None
+    import cupy  # pragma: no cover - cuDF-only import, exercised by GPU lanes
+
+    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only positions
+
+
+def _gfql_positional_cartesian_parts(
+    left: DataFrameT,
+    right: DataFrameT,
+    left_positions: Sequence[int],
+    right_positions: Sequence[int],
+) -> Tuple[DataFrameT, DataFrameT]:
+    """Take a Cartesian product in left-major order, preserving overlapping names."""
+    suffixes = ("_x", "_y")
+    shared = set(left.columns).intersection(right.columns)
+    left_names = {col: f"{col}{suffixes[0]}" for col in shared}
+    right_names = {col: f"{col}{suffixes[1]}" for col in shared}
+    left_part = (
+        left.take(left_positions)
+        .rename(columns=left_names)
+        .reset_index(drop=True)
+    )
+    right_part = (
+        right.take(right_positions)
+        .rename(columns=right_names)
+        .reset_index(drop=True)
+    )
+    return left_part, right_part
+
+
+def _gfql_anti_semi_rows(
+    left: DataFrameT,
+    right_keys: DataFrameT,
+    join_columns: Sequence[str],
+    marker_column: str,
+    order_column: Optional[str] = None,
+    positions: Optional[Sequence[int]] = None,
+) -> DataFrameT:
+    """Filter left rows without matches, restoring input order when requested."""
+    if order_column is not None and positions is not None:
+        left = _gfql_add_order_column(left, order_column, positions)
+    merged = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
+    if order_column is not None:
+        kept = _gfql_restore_order(kept, order_column)
+    return kept
+
+
+def _gfql_semi_apply_rows(
+    left: DataFrameT,
+    right_keys: DataFrameT,
+    join_columns: Sequence[str],
+    marker_column: str,
+    output_column: str,
+    order_column: Optional[str] = None,
+    positions: Optional[Sequence[int]] = None,
+) -> DataFrameT:
+    """Mark left rows with matches, restoring input order when requested."""
+    if order_column is not None and positions is not None:
+        left = _gfql_add_order_column(left, order_column, positions)
+    out = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    if order_column is not None:
+        out = _gfql_restore_order(out, order_column)
+    out[output_column] = ~out[marker_column].isna()
+    return out.drop(columns=[marker_column])
 
 #: Cypher's two numeric kinds; a Literal so a typo'd branch is a type error, not a silent miss.
 CypherNumericKind = Literal["int", "float"]
@@ -5905,7 +6007,7 @@ class RowPipelineMixin:
                 else:
                     # Native cuDF cross merge starts at 25.12; 25.02 uses this fallback.
                     import cupy
-                    import cudf
+                    import cudf  # pragma: no cover - GPU-only import; exercised by cuDF lanes
 
                     left_rows = len(bindings)
                     right_rows = len(right)
@@ -5915,19 +6017,8 @@ class RowPipelineMixin:
                     right_positions = cupy.tile(
                         cupy.arange(right_rows, dtype=cupy.int64), left_rows
                     )
-                    suffixes = ("_x", "_y")
-                    shared = set(bindings.columns).intersection(right.columns)
-                    left_names = {col: f"{col}{suffixes[0]}" for col in shared}
-                    right_names = {col: f"{col}{suffixes[1]}" for col in shared}
-                    left_part = (
-                        bindings.take(left_positions)
-                        .rename(columns=left_names)
-                        .reset_index(drop=True)
-                    )
-                    right_part = (
-                        right.take(right_positions)
-                        .rename(columns=right_names)
-                        .reset_index(drop=True)
+                    left_part, right_part = _gfql_positional_cartesian_parts(
+                        bindings, right, left_positions, right_positions
                     )
                     bindings = cudf.concat([left_part, right_part], axis=1)
             else:
@@ -6363,16 +6454,14 @@ class RowPipelineMixin:
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_anti_semi_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
         engine = resolve_engine(EngineAbstract.AUTO, left_df)
-        order_col = None
-        if engine == Engine.CUDF:
-            import cupy
-
-            order_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_anti_semi_order__")
-            left_df = left_df.assign(**{order_col: cupy.arange(len(left_df), dtype=cupy.int64)})
-        merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
-        kept = merged.loc[merged[marker_col].isna()].drop(columns=[marker_col])
-        if order_col is not None:
-            kept = kept.sort_values(order_col).drop(columns=[order_col])
+        order_col, order_positions = _gfql_order_spec(
+            left_df,
+            "__gfql_anti_semi_order__",
+            _gfql_cudf_positions(left_df, engine),
+        )
+        kept = _gfql_anti_semi_rows(
+            left_df, right_keys, join_cols, marker_col, order_col, order_positions
+        )
         return self._gfql_row_table(kept)
 
     def semi_apply_mark(
@@ -6433,20 +6522,20 @@ class RowPipelineMixin:
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_semi_apply_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
         engine = resolve_engine(EngineAbstract.AUTO, left_df)
-        order_col = None
-        if engine == Engine.CUDF:
-            import cupy
-
-            order_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_semi_apply_order__")
-            left_df = left_df.assign(**{order_col: cupy.arange(len(left_df), dtype=cupy.int64)})
-        merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
-        out_df = merged
-        if order_col is not None:
-            out_df = out_df.sort_values(order_col)
-        out_df[out_col] = ~out_df[marker_col].isna()
-        out_df = out_df.drop(columns=[marker_col])
-        if order_col is not None:
-            out_df = out_df.drop(columns=[order_col])
+        order_col, order_positions = _gfql_order_spec(
+            left_df,
+            "__gfql_semi_apply_order__",
+            _gfql_cudf_positions(left_df, engine),
+        )
+        out_df = _gfql_semi_apply_rows(
+            left_df,
+            right_keys,
+            join_cols,
+            marker_col,
+            out_col,
+            order_col,
+            order_positions,
+        )
         return self._gfql_row_table(out_df)
 
     def join_apply(
