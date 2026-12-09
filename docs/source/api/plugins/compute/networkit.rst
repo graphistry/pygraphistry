@@ -415,12 +415,15 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
 
    graph = g.to_networkit(directed=False)
    ranked = g.compute_networkit("pagerank", directed=False, damping=0.85)
-   sampled = g.compute_networkit("betweenness", directed=False, params={"k": 64})
+   sampled = g.compute_networkit(
+       "betweenness", directed=False, params={"k": 2}  # Raise k for larger graphs.
+   )
    triangles = g.compute_networkit("triangles", directed=False)
    components = g.compute_networkit("connected_components")
    degree = g.compute_networkit("degree_centrality", directed=False, params={"normalized": True})
    approx = g.compute_networkit(
-       "approx_closeness", directed=False, params={"nSamples": 64, "epsilon": 0.1}
+       "approx_closeness", directed=False,
+       params={"nSamples": 2, "epsilon": 0.1}  # Raise nSamples on larger graphs.
    )
    electrical = g.compute_networkit(
        "approx_electrical_closeness", directed=False, params={"epsilon": 0.01}
@@ -432,7 +435,8 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
        "kadabra_betweenness", params={"err": 0.05, "delta": 0.1, "deterministic": True}
    )
    estimated_betweenness = g.compute_networkit(
-       "estimate_betweenness", params={"nSamples": 64, "normalized": True}
+       "estimate_betweenness",
+       params={"nSamples": 2, "normalized": True}  # Raise nSamples on larger graphs.
    )
    partition_coverage = g.compute_networkit(
        "local_partition_coverage", params={"partition": [0, 0, 1]}
@@ -462,13 +466,14 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
    top_harmonic = g.compute_networkit(
        "top_harmonic_closeness", params={"k": 3, "useNBbound": False}
    )
-   distances_to = g.compute_networkit("reverse_bfs", params={"source": "node-1"})
+   distances_to = g.compute_networkit("reverse_bfs", params={"source": "a"})
    reach_counts = g.compute_networkit("reachable_nodes")
    reach_lower = g.compute_networkit("reachable_nodes_lower_bound")
    reach_upper = g.compute_networkit("reachable_nodes_upper_bound")
    independent = g.compute_networkit("independent_set", directed=False)
    k_path = g.compute_networkit(
-       "k_path_centrality", directed=False, params={"alpha": 0.2, "k": 4}
+       "k_path_centrality", directed=False,
+       params={"alpha": 0.2, "k": 2}  # Raise k for longer paths.
    )
    spectral = g.compute_networkit(
        "spectral_partitioner", directed=False, params={"count": 2}
@@ -507,11 +512,12 @@ work with either form.
    CALL graphistry.networkit.pagerank({params: {damping: 0.85, max_iter: 100}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
 
-Each query calls one procedure. To run betweenness, use a separate query:
+Each query calls one procedure. The three-node example uses two betweenness
+samples; increase the sample count for larger graphs. To run betweenness, use a separate query:
 
 .. code-block:: cypher
 
-   CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
+   CALL graphistry.networkit.betweenness({params: {nSamples: 2, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
 
 Flat options also work. Edge procedures yield their edge columns:
