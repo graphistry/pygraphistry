@@ -10,8 +10,6 @@ Use ``engine='polars-gpu'`` for GPU acceleration. Supported queries
 return the same results across engines. Set an explicit engine to control execution; the default
 ``engine='auto'`` selects from the input frames.
 
-The dataframe engine controls how GFQL processes rows. For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
-
 This page assumes you have a graph ``g`` and a ``query``. If not, start with
 :doc:`about`.
 
@@ -96,26 +94,6 @@ The four engines
      - ``polars``
      - explicit, or selected by ``auto`` for cuDF input
      - Polars plans execute through ``cudf_polars``; some query paths use CPU operations.
-
-Selecting a PageRank backend
-----------------------------
-
-The dataframe ``engine`` and the algorithm ``backend`` are separate choices.
-``compute_pagerank(backend='auto')`` uses cuGraph for ``cudf`` and
-``polars-gpu`` engines. CPU frames prefer GraphBLAS, then SciPy, NetworKit, and
-igraph, choosing the first installed library. Set ``backend`` explicitly when
-you want a particular solver.
-
-.. code-block:: python
-
-   g.compute_pagerank(engine='polars', backend='auto')
-   g.compute_pagerank(engine='cudf', backend='cugraph')
-
-Local Cypher uses the same selection options:
-
-.. code-block:: cypher
-
-   CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})
 
 Polars combines operations into lazy plans and uses direct row selection for some
 indexed queries. A query can execute several plans. With ``polars-gpu``, plans submitted
@@ -395,3 +373,27 @@ See also
 - :ref:`gfql-adjacency-index` — queries that start from known nodes
 - :doc:`/api/gfql/index` — GFQL API reference
 - :doc:`remote` — run GFQL on a remote GPU
+CPU graph algorithms
+--------------------
+
+For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
+
+Selecting a PageRank backend
+----------------------------
+
+The dataframe ``engine`` and the algorithm ``backend`` are separate choices.
+``compute_pagerank(backend='auto')`` uses cuGraph for ``cudf`` and
+``polars-gpu`` engines. CPU frames prefer GraphBLAS, then SciPy, NetworKit, and
+igraph, choosing the first installed library. Set ``backend`` explicitly when
+you want a particular solver.
+
+.. code-block:: python
+
+   g.compute_pagerank(engine='polars', backend='auto')
+   g.compute_pagerank(engine='cudf', backend='cugraph')
+
+Local Cypher uses the same selection options:
+
+.. code-block:: cypher
+
+   CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})
