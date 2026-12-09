@@ -38,6 +38,7 @@ from graphistry.compute.remote_response import (
 from graphistry.models.compute.chain_remote import DFImportArgs, OutputTypeGraph, FormatType, output_types_graph
 from graphistry.utils.json import JSONVal, find_non_finite
 from graphistry.otel import inject_trace_headers
+from graphistry.utils.requests import explain_connection_error
 
 
 class CompiledProcedureCallLike(Protocol):
@@ -373,7 +374,8 @@ def chain_remote_generic(
     }
     headers = inject_trace_headers(headers)
 
-    response = requests.post(url, headers=headers, json=request_body, verify=self.session.certificate_validation)
+    with explain_connection_error(url):
+        response = requests.post(url, headers=headers, json=request_body, verify=self.session.certificate_validation)
 
     raise_for_remote_error(response, "GFQL remote operation")
 

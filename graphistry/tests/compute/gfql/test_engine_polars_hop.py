@@ -481,7 +481,7 @@ def test_none_filter_on_object_column_matches_no_rows():
     assert g.gfql([n({"obj": None})], engine="polars")._nodes.height == 0
 
 
-@pytest.mark.parametrize("value", ["a", None])
+@pytest.mark.parametrize("value", ["a", None, 1])
 def test_scalar_filter_on_empty_object_column_matches_no_rows(value):
     """An empty frame (e.g. an empty wavefront) keeps the empty result."""
     from graphistry import n
@@ -489,3 +489,87 @@ def test_scalar_filter_on_empty_object_column_matches_no_rows(value):
     g = _object_column_graph([], [])
 
     assert g.gfql([n({"obj": value})], engine="polars")._nodes.height == 0
+
+
+def test_contains_predicate_on_object_column_raises_typed_error():
+    from graphistry import contains, n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    g = _object_column_graph([1, 2], [object(), "a"])
+
+    with pytest.raises(GFQLSchemaError) as caught:
+        g.gfql([n({"obj": contains("a")})], engine="polars")
+
+    assert caught.value.code == ErrorCode.E302
+    assert caught.value.context["field"] == "obj"
+    assert "Object" in caught.value.context["column_type"]
+
+
+@pytest.mark.parametrize("predicate", [
+    pytest.param(lambda: graphistry.gt(1), id="gt"),
+    pytest.param(lambda: graphistry.lt(1), id="lt"),
+    pytest.param(lambda: graphistry.between(1, 3), id="between"),
+])
+@pytest.mark.parametrize("empty", [False, True])
+def test_comparison_predicate_on_object_column(predicate, empty):
+    from graphistry import n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    g = _object_column_graph([], []) if empty else _object_column_graph(
+        [1, 2], [object(), "a"]
+    )
+
+    if empty:
+        assert g.gfql(
+            [n({"obj": predicate()})], engine="polars"
+        )._nodes.height == 0
+    else:
+        with pytest.raises(GFQLSchemaError) as caught:
+            g.gfql([n({"obj": predicate()})], engine="polars")
+
+        assert caught.value.code == ErrorCode.E302
+        assert caught.value.context["field"] == "obj"
+        assert "Object" in caught.value.context["column_type"]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_membership_on_object_column(empty):
+    from graphistry import n, is_in
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    g = _object_column_graph([], []) if empty else _object_column_graph(
+        [1, 2], [object(), "a"]
+    )
+
+    if empty:
+        assert g.gfql([n({"obj": ["a"]})], engine="polars")._nodes.height == 0
+        assert g.gfql([n({"obj": is_in(["a"])})], engine="polars")._nodes.height == 0
+    else:
+        for value in (["a"], [1], is_in(["a"])):
+            with pytest.raises(GFQLSchemaError) as caught:
+                g.gfql([n({"obj": value})], engine="polars")
+            assert caught.value.code == ErrorCode.E302
+            assert caught.value.context["field"] == "obj"
+            assert "Object" in caught.value.context["column_type"]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_all_of_comparison_on_object_column(empty):
+    """An all_of() that wraps a comparison follows the same rule as the bare comparison."""
+    from graphistry import n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    from graphistry.compute.predicates.logical import all_of
+
+    g = _object_column_graph([], []) if empty else _object_column_graph(
+        [1, 2], [object(), "a"]
+    )
+    predicate = all_of(graphistry.gt(1), graphistry.lt(3))
+
+    if empty:
+        assert g.gfql([n({"obj": predicate})], engine="polars")._nodes.height == 0
+    else:
+        with pytest.raises(GFQLSchemaError) as caught:
+            g.gfql([n({"obj": predicate})], engine="polars")
+        assert caught.value.code == ErrorCode.E302
+        assert caught.value.context["field"] == "obj"
+        assert "Object" in caught.value.context["column_type"]
