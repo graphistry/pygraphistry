@@ -2281,7 +2281,7 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
     if isinstance(node, ListLiteral) and all(isinstance(it, Literal) for it in node.items):
         values = [it.value for it in node.items if isinstance(it, Literal)]
         rhs = pl.DataFrame({as_: values})
-        result = _rewrap(g, table.join(rhs, how="cross"))
+        result = _rewrap(g, table.join(rhs, how="cross", maintain_order="left_right"))
         if g._gfql_rows_node_aliases is None and g._gfql_rows_edge_aliases is None:
             result._gfql_rows_node_aliases = set()
             result._gfql_rows_edge_aliases = set()
