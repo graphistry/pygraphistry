@@ -49,7 +49,7 @@ def test_tigergraph_requests_send_credentials_as_auth_not_url(call, pwd):
     client = _client(pwd=pwd)
     with patch.object(Tigeristry, "_Tigeristry__json_to_graphistry", return_value="result"):
         with patch(
-            f"graphistry.tigeristry.requests.{_request_path(call)}",
+            f"requests.{_request_path(call)}",
             return_value=_successful_response(),
         ) as request:
             assert _invoke(client, call) == "result"
@@ -66,7 +66,7 @@ def test_tigergraph_requests_send_credentials_as_auth_not_url(call, pwd):
 def test_tigergraph_connection_error_does_not_include_password(call, pwd):
     client = _client(pwd=pwd)
     with patch(
-        f"graphistry.tigeristry.requests.{_request_path(call)}",
+        f"requests.{_request_path(call)}",
         side_effect=requests.ConnectionError("connection refused"),
     ):
         with pytest.raises(GraphistryConnectionError) as exc_info:
@@ -80,7 +80,7 @@ def test_tigergraph_connection_error_does_not_include_password(call, pwd):
 @pytest.mark.parametrize("pwd", PASSWORDS)
 def test_tigergraph_dry_run_url_does_not_include_password(call, pwd):
     client = _client(pwd=pwd)
-    with patch(f"graphistry.tigeristry.requests.{_request_path(call)}") as request:
+    with patch(f"requests.{_request_path(call)}") as request:
         if call == "gsql_endpoint":
             url = client.gsql_endpoint("my_query", dry_run=True)
         else:
@@ -97,7 +97,7 @@ def test_tigergraph_omits_auth_when_either_credential_is_missing(call, user, pwd
     client = _client(user=user, pwd=pwd)
     with patch.object(Tigeristry, "_Tigeristry__json_to_graphistry", return_value="result"):
         with patch(
-            f"graphistry.tigeristry.requests.{_request_path(call)}",
+            f"requests.{_request_path(call)}",
             return_value=_successful_response(),
         ) as request:
             assert _invoke(client, call) == "result"
