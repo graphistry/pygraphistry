@@ -383,6 +383,7 @@ jobs:
           '^docs/test_doc_examples\.py$' \
           '^docs/test_cpu_backend_examples\.py$' \
           '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
           '^graphistry/plugins/' \
           '^graphistry/compute/gfql/cypher/procedures/' \
           '^requirements/rtd-py3\.12\.lock$' \
@@ -441,8 +442,7 @@ jobs:
           '^docs/test_doc_examples\.py$' \
           '^docs/test_cpu_backend_examples\.py$' \
           '^docs/source/api/plugins/compute/.*\.rst$' \
-          '^graphistry/plugins/' \
-          '^graphistry/compute/gfql/cypher/procedures/' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 

@@ -73,6 +73,48 @@ def extract_blocks(path: Path) -> list[Block]:
     return result
 
 
+def audit_local_cypher_docs(repo: Path) -> int:
+    """Parse every documented Graphistry Cypher block as one procedure query."""
+    source_root = repo / "docs" / "source"
+    sys.path.insert(0, str(repo))
+    from graphistry.compute.gfql.cypher import parse_cypher
+
+    checked = 0
+    errors = []
+    for path in sorted(
+        candidate
+        for candidate in source_root.rglob("*")
+        if candidate.is_file() and candidate.suffix.lower() in {".rst", ".md"}
+    ):
+        for block in extract_blocks(path):
+            if block.language not in {"cypher", "gfql"}:
+                continue
+            calls = re.findall(r"(?im)^\s*CALL\s+graphistry\.", block.source)
+            if not calls:
+                continue
+            checked += 1
+            try:
+                parse_cypher(block.source)
+            except Exception as exc:
+                errors.append(
+                    f"{path.relative_to(repo)}:{block.line}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                continue
+            if len(calls) != 1:
+                errors.append(
+                    f"{path.relative_to(repo)}:{block.line}: expected one "
+                    f"CALL graphistry.* statement, found {len(calls)}"
+                )
+    if errors:
+        raise SystemExit(
+            "Local Graphistry Cypher documentation parse failures:\n"
+            + "\n".join(errors)
+        )
+    print(f"Parsed {checked} local Graphistry Cypher documentation block(s)")
+    return checked
+
+
 def check_imports(page: str) -> None:
     missing = [name for name in REQUIRES[page] if importlib.util.find_spec(name) is None]
     if missing:
@@ -211,6 +253,7 @@ def main() -> None:
     repo = args.root.resolve()
     if not (repo / "graphistry").is_dir():
         raise SystemExit(f"repository package directory not found: {repo / 'graphistry'}")
+    audit_local_cypher_docs(repo)
     totals = [run_page(repo, page) for page in args.pages]
     print(f"Executed {sum(totals)} Python/Cypher blocks across {len(totals)} pages")
 
