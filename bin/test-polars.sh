@@ -21,6 +21,9 @@ python -m pytest --version
 # `graphistry/tests/compute/gfql/test_polars_lane_completeness.py` parses this array and
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
+    # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
+    graphistry/tests/plugins/scipy/test_polars_amplification.py
+    graphistry/tests/plugins/networkit/test_networkit_algorithms.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
@@ -299,9 +302,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/test_igraph_polars_graph_result.py
     graphistry/tests/layout/test_igraph_polars_layout_amplification.py
     # Plugin-SciPy adds Polars-specific PageRank coverage.
-    graphistry/tests/plugins/scipy/test_polars_amplification.py
-    # Plugin-NetworKit adds native Polars PageRank coverage.
-    graphistry/tests/plugins/networkit/test_networkit_algorithms.py
+    # Result-order repeatability modules include Polars CPU/GPU cases.
+    graphistry/tests/compute/gfql/test_result_order_repeatability.py
+    graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out
