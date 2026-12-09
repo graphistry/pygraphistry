@@ -36,10 +36,6 @@ QUERY_SITES = {
 }
 ENGINES = ("pandas", "polars", "polars-gpu", "cudf")
 EXPECTED_DECLINES = {
-    ("polars", "anti-exists-multikey"),  # existing anti_semi_apply gap
-    ("polars", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
-    ("polars-gpu", "anti-exists-multikey"),  # existing anti_semi_apply gap
-    ("polars-gpu", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
 }
 DECLINE_OR_REPEAT = {
     ("polars", "unwind-list"),  # support depends on collected list-column shape
