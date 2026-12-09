@@ -1,13 +1,19 @@
 import requests
+from urllib.parse import urlsplit, urlunsplit
 import pandas as pd
 
 from graphistry.util import setup_logger
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import explain_connection_error, log_requests_error
 
 logger = setup_logger(__name__)
 
 def merge_dicts(x, y):
     return dict(list(x.items()) + list(y.items()))
+
+def _without_credentials(url: str) -> str:
+    """``url`` without its ``user:password@`` part, for error messages."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition('@')[2]))
 
 class Tigeristry(object):
     """Tigergraph bindings class
@@ -102,7 +108,8 @@ class Tigeristry(object):
         if dry_run:            
             return url
 
-        resp = requests.get(url)
+        with explain_connection_error(_without_credentials(url)):
+            resp = requests.get(url)
         log_requests_error(resp)
         self.__log(resp)
         json = resp.json()
@@ -160,7 +167,8 @@ class Tigeristry(object):
         self.__log(url)
         if dry_run:
             return url
-        response = requests.post(url, data=query)
+        with explain_connection_error(_without_credentials(url)):
+            response = requests.post(url, data=query)
         log_requests_error(response)
         json = response.json()
         return self.__verify_and_unwrap_json_result(json)
