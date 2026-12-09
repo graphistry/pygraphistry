@@ -1,8 +1,10 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
 from collections import Counter
+import hashlib
 import inspect
 import os
 
+import numpy as np
 import pytest
 
 import graphistry
@@ -10,6 +12,8 @@ from graphistry import e_forward, e_reverse, e_undirected, n
 from graphistry.Engine import Engine, df_cons
 from graphistry.compute.ast import rows, select
 from graphistry.compute.gfql.index.api import index_trace, with_index_policy
+from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL, WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 from graphistry.compute.predicates.numeric import gt
 from graphistry.tests.compute.gfql.index.test_float_property_index import assert_same_frame
 from graphistry.tests.compute.gfql.routes.switch import ROUTES, _none, _targets, routes_off
@@ -322,11 +326,8 @@ def test_variable_length_keeps_its_traversal_schema(engine, route_context, query
     assert_same_frame(actual._nodes, expected._nodes, engine)
 
 
-def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine, request):
+def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine):
     """#2465: Polars unpinned joins emit the bigger side's order when the walk is small and the node table is wide."""
-    if engine == "cudf":
-        request.applymarker(pytest.mark.xfail(
-            strict=False, reason="pre-existing cuDF varlen ordering, see #2564"))
     cons = df_cons(Engine(engine))
     wide = 5000
     g = graphistry.nodes(cons({"id": list(range(1, wide + 1))}), "id").edges(
@@ -336,6 +337,51 @@ def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(en
         out = _run(g, query, engine)._nodes
         # hop 1 in edge order, then each frontier node's out-edges in frontier order (the pandas order)
         assert _frame_rows(out, engine) == [(1, q) for q in (3000, 2000, 10, 2, 500, 4)]
+
+
+def test_variable_length_ordering_branch_sorts_by_frontier_then_edge_row():
+    """Exercise the shared ordering branch with pandas; cuDF integration is covered above."""
+    cons = df_cons(Engine.PANDAS)
+    state = cons({WALK_CURRENT_COL: [0, 1], "p": [10, 20]})
+    step_pairs = cons({WALK_FROM_COL: [0, 0, 1, 1], WALK_TO_COL: [2, 1, 4, 3]})
+
+    actual, _ = RowPipelineMixin()._gfql_multihop_binding_rows(
+        state,
+        step_pairs,
+        min_hops=1,
+        max_hops=1,
+        to_fixed_point=False,
+        order_varlen_cudf=True,
+        edge_order_stride=4,
+        ident_col="edge_identity",
+    )
+
+    assert actual[["p", WALK_CURRENT_COL]].values.tolist() == [
+        [10, 2],
+        [10, 1],
+        [20, 4],
+        [20, 3],
+    ]
+
+
+@pytest.mark.parametrize("engine", [pytest.param(
+    "cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))])
+def test_cudf_variable_length_order_digest_is_stable_on_a_filtered_larger_graph(engine):
+    cons = df_cons(Engine(engine))
+    rng = np.random.default_rng(2564)
+    node_count, edge_count = 10_000, 30_000
+    g = graphistry.nodes(cons({"id": np.arange(node_count, dtype=np.int64),
+                               "k": rng.integers(0, 5, node_count, dtype=np.int8)}), "id").edges(
+        cons({"s": np.arange(edge_count, dtype=np.int64) % node_count,
+              "d": rng.integers(0, node_count, edge_count, dtype=np.int64)}),
+        "s", "d",
+    )
+    query = "MATCH (p)-[*1..3]->(q) WHERE p.k = 1 AND p.id < 200 RETURN p.id AS p, q.id AS q"
+    digests = []
+    for _ in range(5):
+        rows = _run(g, query, engine)._nodes.to_pandas()
+        digests.append(hashlib.sha256(rows.to_json(orient="split").encode("utf-8")).hexdigest())
+    assert len(set(digests)) == 1
 
 
 @pytest.mark.route_engaged(ROUTE)
