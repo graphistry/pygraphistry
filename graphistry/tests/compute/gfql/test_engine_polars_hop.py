@@ -445,3 +445,47 @@ def test_temporal_text_traversal_preserves_malformed_error(engine, policy):
         assert caught.value.code == ErrorCode.E302
         assert caught.value.context["field"] == "time"
         assert caught.value.context["value"] == "invalid-temporal"
+
+
+def _object_column_graph(ids, cells):
+    nodes = pl.DataFrame({"id": pl.Series(ids, dtype=pl.Int64), "obj": pl.Series(cells, dtype=pl.Object)})
+    return graphistry.nodes(nodes, "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+
+@pytest.mark.parametrize("value", ["a", True, 1, 1.5])
+@pytest.mark.parametrize("shape", ["node", "source", "destination"])
+def test_scalar_filter_on_object_column_raises_typed_error(shape, value):
+    from graphistry import e_forward, n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    query = {
+        "node": [n({"obj": value})],
+        "source": [n({"obj": value}), e_forward(), n()],
+        "destination": [n(), e_forward(), n({"obj": value})],
+    }[shape]
+    g = _object_column_graph([1, 2], [object(), "a"])
+
+    with pytest.raises(GFQLSchemaError) as caught:
+        g.gfql(query, engine="polars")
+    assert caught.value.code == ErrorCode.E302
+    assert caught.value.context["field"] == "obj"
+    assert "Object" in caught.value.context["column_type"]
+
+
+def test_none_filter_on_object_column_matches_no_rows():
+    """`== None` is all-null, so no row matches, as in pandas; no error."""
+    from graphistry import n
+
+    g = _object_column_graph([1, 2], [object(), "a"])
+
+    assert g.gfql([n({"obj": None})], engine="polars")._nodes.height == 0
+
+
+@pytest.mark.parametrize("value", ["a", None])
+def test_scalar_filter_on_empty_object_column_matches_no_rows(value):
+    """An empty frame (e.g. an empty wavefront) keeps the empty result."""
+    from graphistry import n
+
+    g = _object_column_graph([], [])
+
+    assert g.gfql([n({"obj": value})], engine="polars")._nodes.height == 0
