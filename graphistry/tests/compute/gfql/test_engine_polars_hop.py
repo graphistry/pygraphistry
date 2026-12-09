@@ -551,3 +551,25 @@ def test_membership_on_object_column(empty):
             assert caught.value.code == ErrorCode.E302
             assert caught.value.context["field"] == "obj"
             assert "Object" in caught.value.context["column_type"]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_all_of_comparison_on_object_column(empty):
+    """An all_of() that wraps a comparison follows the same rule as the bare comparison."""
+    from graphistry import n
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    from graphistry.compute.predicates.logical import all_of
+
+    g = _object_column_graph([], []) if empty else _object_column_graph(
+        [1, 2], [object(), "a"]
+    )
+    predicate = all_of(graphistry.gt(1), graphistry.lt(3))
+
+    if empty:
+        assert g.gfql([n({"obj": predicate})], engine="polars")._nodes.height == 0
+    else:
+        with pytest.raises(GFQLSchemaError) as caught:
+            g.gfql([n({"obj": predicate})], engine="polars")
+        assert caught.value.code == ErrorCode.E302
+        assert caught.value.context["field"] == "obj"
+        assert "Object" in caught.value.context["column_type"]
