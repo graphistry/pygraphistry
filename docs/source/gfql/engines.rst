@@ -373,6 +373,7 @@ See also
 - :ref:`gfql-adjacency-index` — queries that start from known nodes
 - :doc:`/api/gfql/index` — GFQL API reference
 - :doc:`remote` — run GFQL on a remote GPU
+
 CPU graph algorithms
 --------------------
 
