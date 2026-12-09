@@ -144,6 +144,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- **Traversal warning comparisons ignore NumPy/pandas internal deprecations** (#2503): `test_rows_bindings_skip_traversal.py` compares the exact warning list of the routed and traversal paths; with NumPy 2.5 and pandas 2.3, NumPy's "'generic' unit for NumPy timedelta is deprecated" `DeprecationWarning`, raised inside `pandas/core/internals/concat.py` a different number of times on each path, failed 16 cases with identical rows. The comparison now leaves out `DeprecationWarning`s raised inside the NumPy or pandas package; GFQL's own warnings and every other category stay exact. No runtime behavior changes.
 - **GFQL cuDF null-result expectations on pandas 3** (#2516): assert missingness with `pd.isna` in six Cypher result tests, so both pandas 3 string-dtype `NaN` and older object-dtype `None` represent the same missing value. No runtime behavior changes.
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
