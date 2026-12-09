@@ -784,17 +784,6 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                 )
         else:
             _eq_dtype = _dtype_of(resolved_col)
-            if _eq_dtype == pl.Object:
-                # Polars has no equality for Object cells; it fails casting them to the literal's type.
-                from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
-                raise GFQLSchemaError(
-                    ErrorCode.E302,
-                    f'Type mismatch: column "{resolved_col}" has Polars dtype Object, which cannot be compared to a scalar',
-                    field=col,
-                    value=resolved_val,
-                    column_type=str(_eq_dtype),
-                    suggestion="Cast the column to a concrete dtype such as pl.String, or use engine='pandas'",
-                )
             _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
             if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
                 assert _eq_dtype is not None
@@ -804,6 +793,16 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                     continue
             if _eq_dtype is not None and not _empty_eager:
                 from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+                if _eq_dtype == pl.Object and resolved_val is not None:
+                    # Polars has no equality for Object cells; it fails casting them to the literal's type.
+                    raise GFQLSchemaError(
+                        ErrorCode.E302,
+                        f'Type mismatch: column "{resolved_col}" has Polars dtype Object, which cannot be compared to a scalar',
+                        field=col,
+                        value=resolved_val,
+                        column_type=str(_eq_dtype),
+                        suggestion="Cast the column to a concrete dtype such as pl.String, or use engine='pandas'",
+                    )
                 _numeric = _eq_dtype.is_numeric() or _eq_dtype == pl.Boolean
                 if _numeric and isinstance(resolved_val, str):
                     raise GFQLSchemaError(
