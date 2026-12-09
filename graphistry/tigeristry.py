@@ -1,5 +1,6 @@
 import requests
 import pandas as pd
+from typing import Dict, Tuple
 
 from graphistry.util import setup_logger
 from graphistry.utils.requests import explain_connection_error, log_requests_error
@@ -30,7 +31,7 @@ class Tigeristry(object):
         port = self.tiger_config['web_port'] if mode == 'web' else self.tiger_config['api_port']
         return self.tiger_config['protocol'] + '://' + self.tiger_config['server'] + ':' + str(port)
 
-    def __request_auth(self):
+    def __request_auth(self) -> Dict[str, Tuple[str, str]]:
         user = self.tiger_config['user']
         pwd = self.tiger_config['pwd']
         return {'auth': (user, pwd)} if user is not None and pwd is not None else {}
