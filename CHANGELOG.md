@@ -71,6 +71,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Contributions are written in English** (#2583): `CONTRIBUTING.md`, the pull request template, `AGENTS.md` and the agent `contribute` skill now ask for issue and pull request text, commit messages and comments in English.
 - **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
 
 - **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).
