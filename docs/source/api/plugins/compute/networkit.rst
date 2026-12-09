@@ -527,8 +527,14 @@ To store triangle counts on the graph, run another query:
 .. code-block:: cypher
 
    CALL graphistry.networkit.triangles.write({directed: false})
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.parallel_leiden({params: {randomize: false}})
    YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.label_propagation({params: {maxIterations: 20}})
    YIELD nodeId, label_propagation RETURN nodeId, label_propagation
 

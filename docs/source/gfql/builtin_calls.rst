@@ -753,37 +753,88 @@ Local Cypher supports the same parameter map:
 
    CALL graphistry.networkit.pagerank({params: {damping: 0.85, max_iter: 100}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
    YIELD nodeId, betweenness RETURN nodeId, betweenness
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.triangles.write({directed: false})
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.parallel_leiden({params: {randomize: false, iterations: 3, gamma: 1.0}})
    YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.label_propagation({params: {maxIterations: 20}})
    YIELD nodeId, label_propagation RETURN nodeId, label_propagation
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.parallel_connected_components()
    YIELD nodeId, parallel_connected_components RETURN nodeId, parallel_connected_components
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.local_clustering_coefficient({directed: false})
    YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.dijkstra({params: {source: 'node-1'}, weights: 'distance'})
    YIELD nodeId, dijkstra RETURN nodeId, dijkstra
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.topological_sort()
    YIELD nodeId, topological_sort RETURN nodeId, topological_sort
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.approx_closeness({directed: false, params: {nSamples: 64, epsilon: 0.1}})
    YIELD nodeId, approx_closeness RETURN nodeId, approx_closeness
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.approx_betweenness({directed: false, params: {epsilon: 0.2, delta: 0.1}})
    YIELD nodeId, approx_betweenness RETURN nodeId, approx_betweenness
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.reverse_bfs({params: {source: 'node-1'}})
    YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.reachable_nodes()
    YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.reachable_nodes_lower_bound()
    YIELD nodeId, reachable_nodes_lower_bound RETURN nodeId, reachable_nodes_lower_bound
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.reachable_nodes_upper_bound()
    YIELD nodeId, reachable_nodes_upper_bound RETURN nodeId, reachable_nodes_upper_bound
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.independent_set({directed: false})
    YIELD nodeId, independent_set RETURN nodeId, independent_set
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.k_path_centrality({directed: false, params: {alpha: 0.2, k: 4}})
    YIELD nodeId, k_path_centrality RETURN nodeId, k_path_centrality
+
+.. code-block:: cypher
+
    CALL graphistry.networkit.spectral_partitioner({directed: false, params: {count: 2}})
    YIELD nodeId, spectral_partitioner RETURN nodeId, spectral_partitioner
 
