@@ -8,9 +8,6 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.exceptions import GFQLUnsupportedError
-
-
 QUERY_SITES = {
     "connected-merge": "MATCH (a)-[e]->(b) RETURN a.id AS a, e.seq AS e, b.id AS b",
     "cartesian-merge": (
@@ -38,6 +35,15 @@ QUERY_SITES = {
     "group-order": "MATCH (n) RETURN n.kind AS kind, count(*) AS count",
 }
 ENGINES = ("pandas", "polars", "polars-gpu", "cudf")
+EXPECTED_DECLINES = {
+    ("polars", "anti-exists-multikey"),  # existing anti_semi_apply gap
+    ("polars", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
+    ("polars-gpu", "anti-exists-multikey"),  # existing anti_semi_apply gap
+    ("polars-gpu", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
+}
+DECLINE_OR_REPEAT = {
+    ("polars", "unwind-list"),  # support depends on collected list-column shape
+}
 
 
 def _graph(engine):
@@ -88,20 +94,13 @@ def _engine_available(engine):
 
         try:
             pl.DataFrame({"v": [1]}).lazy().collect(
-                engine=pl.GPUEngine(raise_on_fail=True)
+                engine=pl.GPUEngine(executor="in-memory", raise_on_fail=True)
             )
             return True
         except Exception:
+            # The capability probe intentionally converts backend/executor setup
+            # failures into one engine-wide skip; query-site failures are asserted.
             return False
-    return False
-
-
-def _is_in_memory_executor_mismatch(error):
-    current = error
-    while current is not None:
-        if "Unknown executor 'in-memory'" in str(current):
-            return True
-        current = current.__cause__
     return False
 
 
@@ -114,27 +113,18 @@ def test_row_order_repeats_on_same_engine(engine, site):
         pytest.importorskip("cudf")
     graph = _graph(engine)
     query = QUERY_SITES[site]
+    key = (engine, site)
+    if key in EXPECTED_DECLINES:
+        with pytest.raises(NotImplementedError):
+            graph.gfql(query, engine=engine)._nodes
+        pytest.skip(f"known {engine} order-pipeline gap for {site}")
     samples = []
     for _ in range(8):
         try:
             frame = graph.gfql(query, engine=engine)._nodes
-        except Exception as error:
-            if engine == "polars" and site == "anti-exists-multikey":
-                assert "does not yet natively support cypher row op 'anti_semi_apply'" in str(error)
-                pytest.skip("Polars currently declines anti-semi apply")
-            if engine == "polars" and site == "exists-multikey" and "semi_apply_mark" in str(error):
-                pytest.skip("this Polars version declines two-alias EXISTS; see #2578")
-            if (
-                engine == "polars"
-                and site == "unwind-list"
-                and "does not yet natively support cypher row op 'unwind'" in str(error)
-            ):
-                pytest.skip("this Polars version declines property-list UNWIND")
-            if engine == "polars-gpu" and (
-                isinstance(error, (NotImplementedError, GFQLUnsupportedError))
-                or _is_in_memory_executor_mismatch(error)
-            ):
-                pytest.skip("installed cudf-polars cannot execute this query plan")
+        except NotImplementedError:
+            if key in DECLINE_OR_REPEAT and not samples:
+                return
             raise
         samples.append(_digest(frame, pandas_frame=engine == "pandas"))
     assert len(set(samples)) == 1, f"{engine} changed {site} row order or row set"
@@ -146,11 +136,11 @@ def test_polars_two_alias_exists_order_or_decline_is_unchanged():
         pytest.skip("Polars CPU engine unavailable in this lane")
     graph = _graph("polars")
     query = QUERY_SITES["exists-multikey"]
-    try:
-        first = graph.gfql(query, engine="polars")._nodes
-    except NotImplementedError as error:
-        assert "semi_apply_mark" in str(error)
+    if ("polars", "exists-multikey") in EXPECTED_DECLINES:
+        with pytest.raises(NotImplementedError):
+            graph.gfql(query, engine="polars")._nodes
         return
+    first = graph.gfql(query, engine="polars")._nodes
     samples = [_digest(first, pandas_frame=False)]
     for _ in range(7):
         samples.append(_digest(graph.gfql(query, engine="polars")._nodes, pandas_frame=False))

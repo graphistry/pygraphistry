@@ -155,10 +155,12 @@ def test_variable_length_order_repeats_within_each_engine(engine, shape):
                 pytest.skip("Polars GPU tests need TEST_POLARS_GPU=1")
             try:
                 pl.DataFrame({"v": [1]}).lazy().collect(
-                    engine=pl.GPUEngine(raise_on_fail=True)
+                    engine=pl.GPUEngine(executor="in-memory", raise_on_fail=True)
                 )
-            except Exception as error:
-                pytest.skip(f"Polars GPU unavailable: {error}")
+            except Exception:
+                # Backend/executor setup failures skip this engine as a whole;
+                # failures after this probe are not treated as capability skips.
+                pytest.skip("Polars in-memory GPU executor unavailable")
     elif engine == "cudf":
         if os.environ.get("TEST_CUDF") != "1":
             pytest.skip("cuDF tests need TEST_CUDF=1")
@@ -168,11 +170,6 @@ def test_variable_length_order_repeats_within_each_engine(engine, shape):
     g = _graph(duplicates=duplicates, wide=wide, engine=engine)
     digests = []
     for _ in range(REPEATS):
-        try:
-            frame = g.gfql(query, engine=engine)._nodes
-        except NotImplementedError as error:
-            if engine == "polars-gpu" and "Unknown executor 'in-memory'" in str(error):
-                pytest.skip("installed cudf-polars declines this variable-length query plan")
-            raise
+        frame = g.gfql(query, engine=engine)._nodes
         digests.append(_digests(frame, pandas_frame=engine == "pandas"))
     assert len(set(digests)) == 1, f"{engine} changed its ordered rows or row set"
