@@ -362,7 +362,12 @@ def _semi_join_prune_arm_rows_to_base_keys(
         if len(join_cols) == 1:
             # polars-stub gap: ``is_polars_df`` cannot narrow the eager-or-lazy union.
             return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))
-        return opt_rows_df.join(joined.select(join_cols).unique(), on=join_cols, how="inner")
+        return opt_rows_df.join(
+            joined.select(join_cols).unique(maintain_order=True),
+            on=join_cols,
+            how="inner",
+            maintain_order="left",
+        )
     if len(join_cols) == 1:
         return opt_rows_df[opt_rows_df[join_cols[0]].isin(joined[join_cols[0]])]
     return opt_rows_df.merge(joined[join_cols].drop_duplicates(), on=join_cols, how="inner")
@@ -672,10 +677,51 @@ def _apply_connected_optional_match(
             ]
 
         if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
+            cudf_order_cols = None
+            if resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF:
+                import cupy
+
+                left_order_col = "__gfql_optional_left_order__"
+                while left_order_col in joined.columns or left_order_col in opt_rows_df.columns:
+                    left_order_col += "_"
+                right_order_col = "__gfql_optional_right_order__"
+                while right_order_col in joined.columns or right_order_col in opt_rows_df.columns:
+                    right_order_col += "_"
+                joined = joined.assign(
+                    **{left_order_col: cupy.arange(len(joined), dtype=cupy.int64)}
+                )
+                opt_rows_df = opt_rows_df.assign(
+                    **{right_order_col: cupy.arange(len(opt_rows_df), dtype=cupy.int64)}
+                )
+                cudf_order_cols = (left_order_col, right_order_col)
             opt_only_cols = [c for c in opt_rows_df.columns if c not in joined.columns or c in join_cols]
             opt_rows_df = _semi_join_prune_arm_rows_to_base_keys(opt_rows_df, joined, join_cols)
             if is_polars_df(joined):
-                joined = joined.join(opt_rows_df.select(opt_only_cols), on=join_cols, how="left")
+                joined = joined.join(
+                    opt_rows_df.select(opt_only_cols),
+                    on=join_cols,
+                    how="left",
+                    maintain_order="left_right",
+                )
+            elif cudf_order_cols is not None:
+                import cupy
+
+                left_order_col, right_order_col = cudf_order_cols
+                opt_rows_df = opt_rows_df.sort_values(right_order_col)
+                joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
+                order = cupy.lexsort(
+                    cupy.stack(
+                        (
+                            joined[right_order_col].fillna(-1).astype("int64").to_cupy(),
+                            joined[left_order_col].to_cupy(),
+                        )
+                    )
+                )
+                joined = (
+                    joined.take(order)
+                    .reset_index(drop=True)
+                    .drop(columns=[left_order_col, right_order_col])
+                )
             else:
                 joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
         else:

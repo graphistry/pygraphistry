@@ -5894,7 +5894,44 @@ class RowPipelineMixin:
                 frame = matched_nodes[[node_id]].copy().rename(columns={node_id: anon_col})
                 anonymous_cols.append(anon_col)
             frame[join_col] = 1
-            bindings = frame if bindings is None else bindings.merge(frame, on=join_col, how="inner", sort=False)
+            if bindings is None:
+                bindings = frame
+            elif engine == Engine.CUDF:
+                from graphistry.compute.gfql.cudf_compat import uses_cudf_native_cross_join
+
+                right = frame.drop(columns=[join_col])
+                if uses_cudf_native_cross_join():
+                    bindings = bindings.merge(right, how="cross")
+                else:
+                    # Native cuDF cross merge starts at 25.12; 25.02 uses this fallback.
+                    import cupy
+                    import cudf
+
+                    left_rows = len(bindings)
+                    right_rows = len(right)
+                    left_positions = cupy.repeat(
+                        cupy.arange(left_rows, dtype=cupy.int64), right_rows
+                    )
+                    right_positions = cupy.tile(
+                        cupy.arange(right_rows, dtype=cupy.int64), left_rows
+                    )
+                    suffixes = ("_x", "_y")
+                    shared = set(bindings.columns).intersection(right.columns)
+                    left_names = {col: f"{col}{suffixes[0]}" for col in shared}
+                    right_names = {col: f"{col}{suffixes[1]}" for col in shared}
+                    left_part = (
+                        bindings.take(left_positions)
+                        .rename(columns=left_names)
+                        .reset_index(drop=True)
+                    )
+                    right_part = (
+                        right.take(right_positions)
+                        .rename(columns=right_names)
+                        .reset_index(drop=True)
+                    )
+                    bindings = cudf.concat([left_part, right_part], axis=1)
+            else:
+                bindings = bindings.merge(frame, on=join_col, how="inner", sort=False)
 
         if bindings is None:
             return self._gfql_row_table(self._gfql_empty_frame(base_nodes))
@@ -6325,8 +6362,17 @@ class RowPipelineMixin:
         right_keys = right_df[join_cols].drop_duplicates()
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_anti_semi_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
+        engine = resolve_engine(EngineAbstract.AUTO, left_df)
+        order_col = None
+        if engine == Engine.CUDF:
+            import cupy
+
+            order_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_anti_semi_order__")
+            left_df = left_df.assign(**{order_col: cupy.arange(len(left_df), dtype=cupy.int64)})
         merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
         kept = merged.loc[merged[marker_col].isna()].drop(columns=[marker_col])
+        if order_col is not None:
+            kept = kept.sort_values(order_col).drop(columns=[order_col])
         return self._gfql_row_table(kept)
 
     def semi_apply_mark(
@@ -6386,9 +6432,21 @@ class RowPipelineMixin:
         right_keys = right_df[join_cols].drop_duplicates()
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_semi_apply_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
+        engine = resolve_engine(EngineAbstract.AUTO, left_df)
+        order_col = None
+        if engine == Engine.CUDF:
+            import cupy
+
+            order_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_semi_apply_order__")
+            left_df = left_df.assign(**{order_col: cupy.arange(len(left_df), dtype=cupy.int64)})
         merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
-        out_df = merged.drop(columns=[marker_col])
-        out_df[out_col] = ~merged[marker_col].isna()
+        out_df = merged
+        if order_col is not None:
+            out_df = out_df.sort_values(order_col)
+        out_df[out_col] = ~out_df[marker_col].isna()
+        out_df = out_df.drop(columns=[marker_col])
+        if order_col is not None:
+            out_df = out_df.drop(columns=[order_col])
         return self._gfql_row_table(out_df)
 
     def join_apply(
