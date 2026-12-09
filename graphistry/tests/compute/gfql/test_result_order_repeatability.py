@@ -184,6 +184,15 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
         (20, "b", 1, "x"),
         (20, "b", 2, "y"),
     ]
+    cartesian_digests = []
+    for _ in range(8):
+        repeated_left, repeated_right = _gfql_positional_cartesian_parts(
+            left, right, [0, 0, 1, 1], [0, 1, 0, 1]
+        )
+        cartesian_digests.append(
+            _digest(pd.concat([repeated_left, repeated_right], axis=1), pandas_frame=True)[0]
+        )
+    assert len(set(cartesian_digests)) == 1
 
     frame = pd.DataFrame({"row": [2, 0, 1], "value": ["c", "a", "b"]})
     ordered = _gfql_restore_order(
@@ -209,11 +218,31 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
         left, right_keys, ["key"], "hit", "__order", [0, 1, 2]
     )
     assert anti["key"].tolist() == [1]
+    anti_digests = [
+        _digest(
+            _gfql_anti_semi_rows(
+                left, right_keys, ["key"], "hit", "__order", [0, 1, 2]
+            ),
+            pandas_frame=True,
+        )[0]
+        for _ in range(8)
+    ]
+    assert len(set(anti_digests)) == 1
     semi = _gfql_semi_apply_rows(
         left, right_keys, ["key"], "hit", "matched", "__order", [0, 1, 2]
     )
     assert semi["key"].tolist() == [3, 1, 2]
     assert semi["matched"].tolist() == [True, False, True]
+    semi_digests = [
+        _digest(
+            _gfql_semi_apply_rows(
+                left, right_keys, ["key"], "hit", "matched", "__order", [0, 1, 2]
+            ),
+            pandas_frame=True,
+        )[0]
+        for _ in range(8)
+    ]
+    assert len(set(semi_digests)) == 1
 
 
 def test_cpu_optional_match_order_helpers_handle_collisions_and_take_order():
@@ -244,16 +273,22 @@ def test_cpu_optional_match_order_helpers_handle_collisions_and_take_order():
     optional_rows = pd.DataFrame(
         {right_order: [1, 0, 0], "key": [2, 1, 2], "value": ["y", "z", "x"]}
     )
-    merged = _gfql_optional_match_merge(
-        joined,
-        optional_rows,
-        ["key", right_order, "value"],
-        ["key"],
-        right_order,
-    )
-    ordered = _gfql_take_optional_match_order(
-        merged, left_order, right_order, [2, 0, 1]
-    )
+    digests = []
+    ordered = None
+    for _ in range(8):
+        merged = _gfql_optional_match_merge(
+            joined,
+            optional_rows,
+            ["key", right_order, "value"],
+            ["key"],
+            right_order,
+        )
+        ordered = _gfql_take_optional_match_order(
+            merged, left_order, right_order, [2, 0, 1]
+        )
+        digests.append(_digest(ordered, pandas_frame=True)[0])
+    assert len(set(digests)) == 1
+    assert ordered is not None
     assert ordered["value"].tolist() == ["z", "x", "y"]
     assert list(ordered.columns) == ["key", "value"]
 

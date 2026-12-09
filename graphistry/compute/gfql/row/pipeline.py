@@ -171,9 +171,9 @@ def _gfql_cudf_positions(
     """Create GPU row positions only for cuDF; CPU callers retain the shared path."""
     if engine != Engine.CUDF:
         return None
-    import cupy  # pragma: no cover - cuDF-only import, exercised by GPU lanes
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only positions
+    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
 
 def _gfql_positional_cartesian_parts(
@@ -6007,7 +6007,7 @@ class RowPipelineMixin:
                 else:
                     # Native cuDF cross merge starts at 25.12; 25.02 uses this fallback.
                     import cupy
-                    import cudf  # pragma: no cover - GPU-only import; exercised by cuDF lanes
+                    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
                     left_rows = len(bindings)
                     right_rows = len(right)

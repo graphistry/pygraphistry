@@ -736,7 +736,7 @@ def _apply_connected_optional_match(
         if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
             cudf_order_cols = None
             if resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF:
-                import cupy  # pragma: no cover - GPU-only import; exercised by cuDF lanes
+                import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
                 joined, opt_rows_df, left_order_col, right_order_col = (
                     _gfql_add_optional_order_columns(
