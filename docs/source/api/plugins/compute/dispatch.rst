@@ -93,7 +93,11 @@ when ``engine='pandas'``.
    import graphistry
    import pandas as pd
 
-   edges = pd.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
+   edges = pd.DataFrame({
+       "src": ["a", "b", "a"],
+       "dst": ["b", "c", "c"],
+       "strength": [1.0, 1.0, 1.0],
+   })
    g = graphistry.edges(edges, "src", "dst").materialize_nodes()
 
    cpu = g.compute_pagerank(backend='graphblas', directed=False)
