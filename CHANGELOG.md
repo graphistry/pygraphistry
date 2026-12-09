@@ -145,6 +145,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- **Upload and auth tests no longer depend on test order** (#2589): `test_pygraphistry.py` imports `unittest.mock` itself, so `test_refresh_switches_org` passes when run alone, and the `PyGraphistry.privacy()` tests in `test_arrow_uploader.py` restore the session's privacy afterwards, so `test_plot_memoize_false_disables_file_upload_cache` no longer tries to post a share link when it runs after them.
 - **GFQL cuDF null-result expectations on pandas 3** (#2516): assert missingness with `pd.isna` in six Cypher result tests, so both pandas 3 string-dtype `NaN` and older object-dtype `None` represent the same missing value. No runtime behavior changes.
 - **GFQL Polars variable-length row-order flake (#2475)**: register a targeted marker for known order nondeterminism and keep result rows, schema and dtypes hard-pinned while only the affected exact-order check is a non-strict xfail. No query behavior changes.
 
