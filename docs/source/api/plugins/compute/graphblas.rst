@@ -541,11 +541,17 @@ To store triangle counts on the graph, run a separate query:
    CALL graphistry.graphblas.degree_centrality() YIELD nodeId, degree_centrality
    RETURN nodeId, degree_centrality
 
+.. code-block:: cypher
+
    CALL graphistry.graphblas.reciprocity.write()
+
+.. code-block:: cypher
 
    CALL graphistry.graphblas.overall_reciprocity()
    YIELD nodeId, overall_reciprocity
    RETURN nodeId, overall_reciprocity
+
+.. code-block:: cypher
 
    CALL graphistry.graphblas.k_truss.write({directed: false, params: {k: 3}})
 
