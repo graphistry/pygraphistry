@@ -20,7 +20,6 @@ from graphistry.Engine import (
     null_column,
     Engine,
     EngineAbstract,
-    EngineAbstractType,
     is_series_like,
     resolve_engine,
     s_cons,
@@ -166,14 +165,17 @@ def _gfql_order_spec(
 
 
 def _gfql_cudf_positions(
-    frame: DataFrameT, engine: EngineAbstractType
+    frame: DataFrameT, engine: Engine
 ) -> Optional[Sequence[int]]:
     """Create GPU row positions only for cuDF; CPU callers retain the shared path."""
     if engine != Engine.CUDF:
         return None
     import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    positions: Sequence[int] = cupy.arange(
+        len(frame), dtype=cupy.int64
+    )  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    return positions
 
 
 def _gfql_positional_cartesian_parts(
