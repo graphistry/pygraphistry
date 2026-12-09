@@ -1,14 +1,20 @@
 """Small CPU filters preserve expression filtering, including errors and fallback."""
+import warnings
+
 import pytest
 
 pl = pytest.importorskip("polars")
 from polars.testing import assert_frame_equal
+import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.chain_fast_paths import _verify_scalar_filters_on_hit
+from graphistry.compute.exceptions import GFQLSchemaError
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql.lazy.engine.polars.predicates import (
     _filter_singleton_equalities, _filter_small_equalities, filter_by_dict_polars, filter_expr_by_dict_polars,
 )
+from graphistry.compute.predicates.numeric import gt
+from graphistry.compute.predicates.str import contains
 
 
 def oracle(frame, filters):
@@ -272,3 +278,38 @@ def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target):
             with pytest.raises(pl.exceptions.InvalidOperationError):
                 filter_by_dict_polars(frame, {"time": "invalid-temporal"})
     assert_frame_equal(frame, original)
+
+
+@pytest.mark.parametrize("frame,filters", [
+    (pl.LazyFrame({"x": [1, 5]}), {"x": 5}),
+    (pl.LazyFrame({"x": [1, 5]}), {"x": gt(1)}),
+    (pl.LazyFrame({"x": [1, 5], "s": ["a", "b"]}), {"s": contains("b"), "x": [1, 5]}),
+    (pl.LazyFrame({"id": [1, 2], "type": ["Person", "City"]}), {"label__Person": True}),
+    (pl.LazyFrame({"label__Person": [True, False]}), {"type": "Person"}),
+])
+def test_lazy_frame_filter_reads_schema_without_performance_warning(frame, filters):
+    """#2364: column and dtype lookups on a LazyFrame go through ``collect_schema()``."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        actual = filter_by_dict_polars(frame, filters)
+    assert_frame_equal(actual.collect(), oracle(frame.collect(), filters))
+
+
+def test_lazy_frame_missing_column_error_lists_columns_without_performance_warning():
+    frame = pl.LazyFrame({"x": [1]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        with pytest.raises(GFQLSchemaError) as raised:
+            filter_by_dict_polars(frame, {"missing": 1})
+    assert raised.value.context["suggestion"] == "Available columns: x"
+
+
+def test_cypher_edge_property_filter_does_not_warn_on_lazy_candidates():
+    """#2364: the Polars rows pipeline filters edges as a LazyFrame."""
+    nodes = pl.DataFrame({"id": [1, 2, 3], "v": [1, 2, 3]})
+    edges = pl.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        result = g.gfql("MATCH (n)-[e {w: 5}]->(m) WHERE m.v > 1 RETURN m.id AS id", engine="polars")
+    assert result._nodes["id"].to_list() == [2]
