@@ -448,23 +448,23 @@ Convert a graph, compute PageRank, or use sampled betweenness on larger graphs:
        "approx_group_betweenness", directed=False, params={"groupSize": 2}
    )
    degree_group = g.compute_networkit(
-       "group_degree", directed=False, params={"k": 3, "countGroupNodes": True}
+       "group_degree", directed=False, params={"k": 2, "countGroupNodes": True}  # Raise k for larger graphs.
    )
    harmonic_group = g.compute_networkit(
-       "group_harmonic_closeness", params={"k": 3}
+       "group_harmonic_closeness", params={"k": 2}  # Raise k for larger graphs.
    )
    group_close = g.compute_networkit(
-       "group_closeness", params={"k": 3, "H": 0}
+       "group_closeness", params={"k": 2, "H": 0}  # Raise k for larger graphs.
    )
    group_swapped = g.compute_networkit(
        "group_closeness_local_swaps", directed=False,
        params={"group": ["a", "b"], "maxSwaps": 2}
    )
    top_close = g.compute_networkit(
-       "top_closeness", params={"k": 3, "first_heu": True, "sec_heu": True}
+       "top_closeness", params={"k": 2, "first_heu": True, "sec_heu": True}  # Raise k for larger graphs.
    )
    top_harmonic = g.compute_networkit(
-       "top_harmonic_closeness", params={"k": 3, "useNBbound": False}
+       "top_harmonic_closeness", params={"k": 2, "useNBbound": False}  # Raise k for larger graphs.
    )
    distances_to = g.compute_networkit("reverse_bfs", params={"source": "a"})
    reach_counts = g.compute_networkit("reachable_nodes")
