@@ -22,7 +22,7 @@ from .feature_utils import (FeatureMixin,
 from graphistry.plugins_types.embed_types import XSymbolic, YSymbolic
 from .PlotterBase import Plottable, PlotterBase
 from .util import setup_logger
-from .utils.plottable_memoize import check_set_memoize
+from .utils.plottable_memoize import MemoizeSlot, check_memoize, set_memoize
 from graphistry.otel import otel_traced, otel_detail_enabled
 
 logger = setup_logger(__name__)
@@ -203,16 +203,16 @@ def make_safe_umap_gpu_dataframes(
 # #############################################################################
 
 
-def reuse_umap(g: Plottable, memoize: bool, metadata: Any) -> Optional[Plottable]:
-    o = check_set_memoize(
+def reuse_umap(g: Plottable, memoize: bool, metadata: Any) -> Tuple[Optional[Plottable], Optional[MemoizeSlot]]:
+    o, slot = check_memoize(
         g, metadata, attribute="_umap_param_to_g", name="umap", memoize=memoize
     )
 
     if o is False:
-        return None
+        return None, slot
     
     if isinstance(o, PlotterBase):
-        return o
+        return o, slot
     
     raise ValueError(f'Expected Plottable or False, got {type(o)}')
 
@@ -675,7 +675,7 @@ class UMAPMixin(MIXIN_BASE):
             "umap_transform_kwargs": umap_transform_kwargs,
         }
 
-        old_res = reuse_umap(res, memoize, umap_kwargs_reuse)
+        old_res, memoize_slot = reuse_umap(res, memoize, umap_kwargs_reuse)
         if old_res:
             logger.debug(" --- [[ RE-USING UMAP ]], umap previous n_components: %s", umap_params['n_components'])
             fresh_res: UMAPMixin = copy.copy(res)
@@ -699,6 +699,7 @@ class UMAPMixin(MIXIN_BASE):
         
         emb = res._umap_fit_transform(X_, y_, umap_fit_kwargs, umap_transform_kwargs)
         res._xy = emb
+        set_memoize(memoize_slot, res)
         return res
 
     def _set_features(  # noqa: E303
