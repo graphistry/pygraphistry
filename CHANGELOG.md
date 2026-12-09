@@ -49,6 +49,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Polars GPU multi-frame collection** (#2516): GFQL collects each lazy frame separately on GPU targets. This matches the existing fallback on cuDF-Polars versions where `collect_all` rejects Graphistry's GPU-engine argument, and also handles newer versions that raise when collecting all frames on GPU.
 
+### Infrastructure
+
+- **CI: changed-line coverage counts the Graphviz lane** (#2499): the py3.12 `test-graphviz` cell runs under coverage and uploads `graphviz-coverage-py3.12`, and `changed-line-coverage` adds that data to `coverage combine` when the lane ran, so lines in `graphistry/plugins/graphviz.py` that only the pygraphviz tests execute no longer count as uncovered. `bin/test-graphviz.sh` now passes its arguments to pytest, as its header says.
+
 ### Performance
 
 - **GFQL bounded Parquet hop** (#2453, thanks @vikingps): on Polars 2.1.0+, a call such as `g.hop(seeds, hops=2, limits=HopLimits())` can skip row groups between the source IDs of a frontier of up to 16 nodes.
