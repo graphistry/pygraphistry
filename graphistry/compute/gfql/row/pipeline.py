@@ -4802,6 +4802,8 @@ class RowPipelineMixin:
         max_hops: Optional[int],
         to_fixed_point: bool,
         avoid_immediate_backtrack: bool = False,
+        order_varlen_cudf: bool = False,
+        edge_order_stride: int = 0,
         hop_column: Optional[str] = None,
         trail_cols: Optional[List[str]] = None,
         ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
@@ -4809,6 +4811,23 @@ class RowPipelineMixin:
         reachable: List[Any] = []
         current = state_df.copy()
         prev_col = WALK_PREV_COL
+        cudf_order_cols: Optional[Tuple[str, str, str]] = None
+        if order_varlen_cudf:
+            frontier_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_frontier_order__", list(current.columns) + list(step_pairs.columns)
+            )
+            edge_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_edge_order__", list(current.columns) + list(step_pairs.columns) + [frontier_order_col]
+            )
+            packed_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_packed_order__",
+                list(current.columns) + list(step_pairs.columns) + [frontier_order_col, edge_order_col],
+            )
+            cudf_order_cols = (frontier_order_col, edge_order_col, packed_order_col)
+            edge_order = step_pairs[ident_col] if ident_col in step_pairs.columns else range(len(step_pairs))
+            ordered_step_pairs = step_pairs.assign(**{edge_order_col: edge_order})
+        else:
+            ordered_step_pairs = step_pairs
         shortest_path_mode = is_shortest_path_hops_column(hop_column)
         # A relationship binds at most once per path; shortestPath is exempt (BFS never reuses one).
         trail_tracking = (
@@ -4838,7 +4857,23 @@ class RowPipelineMixin:
         max_iters = max_hops if max_hops is not None else max(len(step_pairs), 1) + 1
         exhausted = False
         for hop in range(1, max_iters + 1):
-            current = current.merge(step_pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+            if cudf_order_cols is not None:
+                frontier_order_col, edge_order_col, packed_order_col = cudf_order_cols
+                current = current.assign(**{frontier_order_col: range(len(current))})
+                current = current.merge(
+                    ordered_step_pairs,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=WALK_FROM_COL,
+                    how="inner",
+                )
+                current[packed_order_col] = (
+                    current[frontier_order_col] * edge_order_stride + current[edge_order_col]
+                )
+                current = current.sort_values(packed_order_col).drop(
+                    columns=[frontier_order_col, edge_order_col, packed_order_col]
+                )
+            else:
+                current = current.merge(step_pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
             if len(current) == 0:
                 exhausted = True
                 break
@@ -5314,6 +5349,8 @@ class RowPipelineMixin:
                     max_hops=max_hops,
                     to_fixed_point=bool(edge_op.to_fixed_point),
                     avoid_immediate_backtrack=sem.is_undirected and shortest_path_mode,
+                    order_varlen_cudf=engine == Engine.CUDF,
+                    edge_order_stride=len(base_edges_frame) if base_edges_frame is not None else len(step_pairs),
                     hop_column=edge_op.label_node_hops,
                     trail_cols=trail_cols,
                     ident_col=ident_col,

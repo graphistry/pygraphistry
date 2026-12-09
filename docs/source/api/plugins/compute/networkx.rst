@@ -12,7 +12,7 @@ curated NetworkX algorithm subset as GFQL local Cypher ``CALL graphistry.nx.*``:
 ``connected_components``, ``strongly_connected_components``, ``core_number``,
 ``hits``, ``edge_betweenness_centrality``, and ``k_core``.
 
-Install with ``pygraphistry[networkx]`` or ``pygraphistry[networkx-scipy]``.
+Install with ``graphistry[networkx]`` or ``graphistry[networkx-scipy]``.
 For an executable notebook walkthrough, see :doc:`/demos/demos_databases_apis/networkx/networkx`.
 
 Node algorithm example:
