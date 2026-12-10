@@ -1,4 +1,5 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 from collections import Counter
 import hashlib
@@ -35,7 +36,7 @@ def _point_rows_off():
     "polars",
     pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
+        not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
 ])
 def engine(request):
     if request.param != "pandas":
@@ -286,7 +287,7 @@ def _variable_length_cases():
                         not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))
                 if engine == "polars-gpu":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
+                        not POLARS_GPU_LANE, reason="requires actual polars-gpu"))
                 query_id = "zero-to-two" if "[*0..2]" in query else "one-to-three"
                 case_id = f"{route_context}-{engine}-{query_id}"
                 yield pytest.param(engine, route_context, query, marks=marks, id=case_id)

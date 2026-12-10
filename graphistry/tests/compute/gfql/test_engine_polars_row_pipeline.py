@@ -3,6 +3,7 @@ boundary-call dispatch (chain_polars splits traversal from trailing call() ops),
 ops (rows/limit/skip/distinct/drop_cols), host-bridged projection. Supported queries return an
 identical polars-typed table; not-yet-ported ops raise NotImplementedError, never silently
 diverge. See plans/gfql-polars-engine."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
@@ -131,7 +132,7 @@ def engine(request):
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     return request.param
 

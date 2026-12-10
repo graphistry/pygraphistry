@@ -3,6 +3,7 @@
 Row projections used to resolve the expression text as a column name first, so
 `RETURN 5 AS v` over a table with a column named `5` returned that column.
 """
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
@@ -17,7 +18,7 @@ ENGINES = [
     pytest.param(
         "polars-gpu",
         marks=pytest.mark.skipif(
-            os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+            not POLARS_GPU_LANE, reason="requires actual polars-gpu"
         ),
     ),
     pytest.param(

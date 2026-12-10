@@ -324,6 +324,9 @@ installed, and all explicit cuDF tests use the same opt-in rule. The audit also
 cross-checks this note against whether any workflow sets `TEST_CUDF`. Wiring a real
 GPU lane retires the note; deleting the note without wiring a lane fails the audit.
 The audit is static -- it checks the lane wiring, never that gated assertions hold.
+It also requires raw `TEST_POLARS_GPU` reads to use the shared lane helper. Test sessions
+hide `cudf_polars` unless that lane is enabled, then stop at startup if the GPU engine
+cannot execute a small probe.
 
 GPU CI can be manually triggered by core dev team members, once the lane is
 re-enabled:

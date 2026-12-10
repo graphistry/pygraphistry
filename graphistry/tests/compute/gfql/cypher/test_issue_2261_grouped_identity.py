@@ -1,4 +1,5 @@
 """Grouped whole-entity keys preserve row identity instead of collapsing to null."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 from collections import Counter
@@ -23,7 +24,7 @@ ENGINES = [
         marks=[
             pytest.mark.skipif(polars is None, reason="polars not installed"),
             pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1",
+                not POLARS_GPU_LANE,
                 reason="requires actual polars-gpu",
             ),
         ],

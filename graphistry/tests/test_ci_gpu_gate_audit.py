@@ -50,14 +50,23 @@ def test_audit_finds_executable_environment_reads_but_ignores_strings(tmp_path):
     assert [line.rsplit(":", 1)[-1] for line in reads] == ["4", "5", "6", "7", "9", "10", "12", "13", "15"]
 
 
-def test_repository_has_no_raw_reads_outside_the_shared_modules():
-    reads, errors = AUDIT.find_flag_reads(AUDIT.TESTS)  # type: ignore[attr-defined]
+def test_audit_finds_raw_polars_gpu_environment_reads(tmp_path):
+    sample = tmp_path / "test_sample.py"
+    sample.write_text('import os\nenabled = os.environ.get("TEST_POLARS_GPU") == "1"\n', encoding="utf-8")
+    reads, errors = AUDIT.find_flag_reads(tmp_path, "TEST_POLARS_GPU")  # type: ignore[attr-defined]
     assert errors == []
-    leaks = [
-        where for where in reads
-        if os.path.basename(where.split(":", 1)[0]) not in {"gpu_lanes.py", "conftest.py"}
-    ]
-    assert leaks == []
+    assert len(reads) == 1
+
+
+def test_repository_has_no_raw_reads_outside_the_shared_modules():
+    for flag in (AUDIT.FLAG, AUDIT.POLARS_GPU_FLAG):  # type: ignore[attr-defined]
+        reads, errors = AUDIT.find_flag_reads(AUDIT.TESTS, flag)  # type: ignore[attr-defined]
+        assert errors == []
+        leaks = [
+            where for where in reads
+            if os.path.basename(where.split(":", 1)[0]) not in {"gpu_lanes.py", "conftest.py"}
+        ]
+        assert leaks == []
 
 
 def test_the_repository_conftest_uses_the_central_rule():
@@ -81,14 +90,19 @@ def test_workflow_cross_check_stays_enabled(tmp_path, monkeypatch, capsys):
     tests.mkdir(parents=True)
     workflows.mkdir(parents=True)
     (tests / "gpu_lanes.py").write_text(
-        'CUDF_LANE = os.environ.get("TEST_CUDF") == "1"\n', encoding="utf-8"
+        'CUDF_LANE = os.environ.get("TEST_CUDF") == "1"\n'
+        'POLARS_GPU_LANE = os.environ.get("TEST_POLARS_GPU") == "1"\n', encoding="utf-8"
     )
     (tests / "conftest.py").write_text(
-        'from graphistry.tests.gpu_lanes import CUDF_LANE\n'
+        'from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE\n'
         'def _hide_cudf(modules=sys.modules):\n    modules["cudf"] = None\n'
+        'def _hide_cudf_polars(modules=sys.modules):\n    modules["cudf_polars"] = None\n'
         'if not CUDF_LANE:\n    _hide_cudf()\n'
+        'if not POLARS_GPU_LANE:\n    _hide_cudf_polars()\n'
         'def _check_cudf_runtime():\n    pass\n'
-        'def pytest_configure(config):\n    if CUDF_LANE:\n        _check_cudf_runtime()\n',
+        'def _polars_gpu_unusable_reason():\n    return None\n'
+        'def pytest_configure(config):\n    if CUDF_LANE:\n        _check_cudf_runtime()\n'
+        '    if POLARS_GPU_LANE:\n        _polars_gpu_unusable_reason()\n',
         encoding="utf-8",
     )
     develop = repo / "DEVELOP.md"
