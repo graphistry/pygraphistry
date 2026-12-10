@@ -66,7 +66,12 @@ def validate_networkit_options(
                 raise ValueError("NetworKit betweenness accepts one sampling argument; set k or nSamples, not both.")
             param_k = params.get("k", params.get("nSamples", k))
             param_normalized = params.get("normalized", normalized)
-            k, normalized = param_k, param_normalized
+            if param_k is None or (
+                isinstance(param_k, int) and not isinstance(param_k, bool)
+            ):
+                k = param_k
+            if isinstance(param_normalized, bool):
+                normalized = param_normalized
         if alg == "degree_centrality":
             param_normalized = params.get("normalized", normalized)
             out_degree = params.get("outDeg", True)

@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional, Tuple, Type
+from typing import Callable, Literal, Mapping, Optional, Sequence, Tuple, Type, Union
 
 import numpy as np
+import pandas as pd
+
+from graphistry.compute.typing import ArrowConvertibleSeries
+
+
+ParamDefault = Optional[Union[bool, int, float, str]]
+RowKind = Literal["node", "edge", "graph_only", "node_or_graph"]
+OutputType = Literal["int64", "float64"]
 
 
 @dataclass(frozen=True)
 class ParamSpec:
     name: str
     types: Tuple[Type[object], ...]
-    default: object = None
+    default: ParamDefault = None
     required: bool = False
     constraint: Optional[str] = None
     description: str = ""
@@ -25,9 +33,9 @@ class ParamSpec:
 class AlgorithmSpec:
     name: str
     handler_family: str
-    row_kind: str
+    row_kind: RowKind
     output_columns: Tuple[str, ...]
-    output_types: Tuple[str, ...]
+    output_types: Tuple[OutputType, ...]
     weight_meaning: Optional[str]
     directedness: str
     params: Mapping[str, ParamSpec]
@@ -38,7 +46,7 @@ class AlgorithmSpec:
 def _param(
     name: str,
     types: Tuple[Type[object], ...],
-    default: object,
+    default: ParamDefault,
     constraint: Optional[str] = None,
     description: str = "",
     required: bool = False,
@@ -383,6 +391,7 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
         {"count": _param("count", _int, 2, "count-plus-one-lt-n",
+                          type_error_message="NetworKit spectral_partitioner count must be a positive integer.",
                           constraint_source="NetworKit 11.3 community.pyx:2058 and algebraic.py:176; P0700 runtime receipt; see evidence/p0729-networkit-bounds.md"),
          "balances": _param("balances", _bool, True)},
     ),
@@ -441,6 +450,12 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
 
 
 CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n", "partition-labels-match-n"})
+CONTEXT_PRECONDITIONS: Mapping[str, Tuple[ConstraintPredicate, str]] = {
+    "count-plus-one-lt-n": (
+        lambda value: isinstance(value, int) and not isinstance(value, bool) and value > 0,
+        "a positive integer",
+    ),
+}
 
 
 def validate_spec_params(
@@ -478,14 +493,23 @@ def validate_spec_params(
                 raise ValueError(definition.type_error_message.format(value=value))
             raise ValueError(f"NetworKit {algorithm} {name} has an invalid type.")
         constraint = definition.constraint
-        if constraint is None or constraint in CONTEXT_CONSTRAINTS or value is None:
+        if constraint is None or value is None:
+            continue
+        if constraint in CONTEXT_CONSTRAINTS:
+            precondition = CONTEXT_PRECONDITIONS.get(constraint)
+            if precondition is not None and not precondition[0](value):
+                raise ValueError(f"NetworKit {algorithm} {name} must be {precondition[1]}.")
             continue
         predicate, message = CONSTRAINTS[constraint]
         if not predicate(value):
             raise ValueError(f"NetworKit {algorithm} {name} must be a {message}.")
 
 
-def validate_spec_graph(algorithm: str, directed: bool, weights: object) -> None:
+def validate_spec_graph(
+    algorithm: str,
+    directed: bool,
+    weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series, ArrowConvertibleSeries]],
+) -> None:
     """Validate graph-level constraints represented by the algorithm metadata."""
     spec = NETWORKIT_ALGORITHM_SPECS.get(algorithm)
     if spec is None:

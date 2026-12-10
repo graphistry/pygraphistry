@@ -197,7 +197,7 @@ and requires a source node ID.
      - Return harmonic node closeness, which remains defined for disconnected graphs. Edge weights are not supported.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
-     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value greater than or equal to 0. Results can vary with the NetworKit random seed.
+     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value in [0, 1). Results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
      - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling. ``epsilon`` and ``kappa`` must each be a positive finite number.
