@@ -60,6 +60,7 @@ def _gpu_membership_scan(
 
     column = pl.col(key)
     low, high = ids.min(), ids.max()
+    # cudf-polars declines Parquet `col.is_in([Series[key]])` from membership.is_in_ids.
     range_filter = column.is_between(
         pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
     )

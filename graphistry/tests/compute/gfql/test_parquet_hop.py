@@ -348,6 +348,9 @@ def test_polars_gpu_membership_expression_bisect(
     outcomes: dict[str, str] = {}
     plans: dict[str, str] = {}
     engine = pl.GPUEngine(raise_on_fail=True)
+    expected_declines = set(variants) - {
+        "cpu_node_lookup_membership_limit_rows_plus_one",
+    }
     for name, query in variants.items():
         try:
             plans[name] = query.explain()
@@ -355,14 +358,29 @@ def test_polars_gpu_membership_expression_bisect(
             outcomes[name] = f"ok rows={result.height}"
         except Exception as error:
             plans.setdefault(name, "explain failed")
-            cause = error.__cause__
-            detail = f"{type(error).__name__}: {error}"
-            if cause is not None:
-                detail += f"; cause={type(cause).__name__}: {cause}"
-            outcomes[name] = f"rejected sub-expression {name}: {detail}"
+            leaf = error
+            while getattr(leaf, "exceptions", None):
+                leaf = leaf.exceptions[0]
+            outcomes[name] = f"declined sub-expression {name}: {type(leaf).__name__}: {leaf}"
     print(f"polars-gpu exact CPU-expression bisect outcomes={outcomes} plans={plans}")
-    failures = {name: outcome for name, outcome in outcomes.items() if not outcome.startswith("ok")}
-    assert not failures, f"polars-gpu rejected exact CPU-shaped sub-expressions: {failures}; plans={plans}"
+    for name in expected_declines:
+        assert "is_in" in plans[name] and "Series" in plans[name], (
+            f"test no longer contains the imploded-Series membership node at {name}: "
+            f"{plans[name]}"
+        )
+        assert outcomes[name].startswith("declined"), (
+            f"expected the imploded membership literal to decline at {name}: "
+            f"{outcomes[name]}; plan={plans[name]}"
+        )
+        assert "Series cannot be converted to pylibcudf.Scalar" in outcomes[name], (
+            f"unexpected rejected node at {name}: {outcomes[name]}; plan={plans[name]}"
+        )
+    node_lookup = "cpu_node_lookup_membership_limit_rows_plus_one"
+    assert "is_in" in plans[node_lookup] and "Series" in plans[node_lookup]
+    assert outcomes[node_lookup].startswith("ok"), (
+        f"in-memory node lookup should accept the same membership expression: "
+        f"{outcomes[node_lookup]}; plan={plans[node_lookup]}"
+    )
     assert all(
         "Parquet SCAN" in plans[name]
         for name in variants if name != "cpu_node_lookup_membership_limit_rows_plus_one"
