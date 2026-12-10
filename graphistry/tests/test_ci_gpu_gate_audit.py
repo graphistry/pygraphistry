@@ -1,4 +1,4 @@
-"""Pins for the compare-to-"1" check of bin/ci/ci_gpu_gate_audit.py: what it must catch, and what it must not."""
+"""Pins the centralized cuDF lane audit in bin/ci/ci_gpu_gate_audit.py."""
 
 import importlib.util
 import os
@@ -9,13 +9,12 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AUDIT_PATH = os.path.join(REPO_ROOT, "bin", "ci", "ci_gpu_gate_audit.py")
 
-
 pytestmark = pytest.mark.skipif(
     not os.path.exists(AUDIT_PATH), reason="audit script is not shipped in the installed package"
 )
 
 
-def _load_audit() -> object:
+def _load_audit():
     spec = importlib.util.spec_from_file_location("ci_gpu_gate_audit", AUDIT_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -27,50 +26,81 @@ def _load_audit() -> object:
 AUDIT = _load_audit() if os.path.exists(AUDIT_PATH) else None
 
 
-def gate_sources(tmp_path, source: str) -> list:
-    (tmp_path / "test_sample.py").write_text("import os\nimport pytest\n\n" + source, encoding="utf-8")
-    gates, errors = AUDIT.collect_gates(tmp_path)  # type: ignore[attr-defined]
+def test_audit_finds_executable_environment_reads_but_ignores_strings(tmp_path):
+    (tmp_path / "test_sample.py").write_text(
+        '"""TEST_CUDF is mentioned in this docstring."""\n'
+        'MESSAGE = "os.environ.get(\\"TEST_CUDF\\")"\n'
+        'import os\n'
+        'enabled = os.environ.get("TEST_CUDF") == "1"\n'
+        'bracketed = os.environ["TEST_CUDF"]\n'
+        'present = "TEST_CUDF" in os.environ\n'
+        'dynamic = __import__("os").environ.get("TEST_CUDF")\n'
+        'from os import environ as process_env\n'
+        'aliased = process_env.get("TEST_CUDF")\n'
+        'read = os.getenv("TEST_CUDF")\n'
+        'from os import getenv as read_flag\n'
+        'alias_read = read_flag("TEST_CUDF")\n'
+        'dynamic_subscript = __import__("os").environ["TEST_CUDF"]\n'
+        'from os import environ as second_env\n'
+        'alias_subscript = second_env["TEST_CUDF"]\n',
+        encoding="utf-8",
+    )
+    reads, errors = AUDIT.find_flag_reads(tmp_path)  # type: ignore[attr-defined]
     assert errors == []
-    return [gate.source for gate in gates]
+    assert [line.rsplit(":", 1)[-1] for line in reads] == ["4", "5", "6", "7", "9", "10", "12", "13", "15"]
 
 
-@pytest.mark.parametrize("gate", [
-    '@pytest.mark.skipif("TEST_CUDF" not in os.environ, reason="cuDF lane: set TEST_CUDF=1")\ndef test_x():\n    pass\n',
-    '@pytest.mark.skipif("TEST_CUDF" not in __import__("os").environ, reason="cuDF lane: set TEST_CUDF=1")\ndef test_x():\n    pass\n',
-    'def test_x():\n    if not os.environ.get("TEST_CUDF"):\n        pytest.skip("TEST_CUDF is required for GPU tests")\n',
-])
-def test_a_presence_or_truthiness_gate_is_flagged(tmp_path, gate):
-    [source] = gate_sources(tmp_path, gate)
-    assert not AUDIT.compares_flag_to_one(source)  # type: ignore[attr-defined]
+def test_repository_has_no_raw_reads_outside_the_shared_modules():
+    reads, errors = AUDIT.find_flag_reads(AUDIT.TESTS)  # type: ignore[attr-defined]
+    assert errors == []
+    leaks = [
+        where for where in reads
+        if os.path.basename(where.split(":", 1)[0]) not in {"gpu_lanes.py", "conftest.py"}
+    ]
+    assert leaks == []
 
 
-@pytest.mark.parametrize("gate", [
-    '@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")\ndef test_x():\n    pass\n',
-    '@pytest.mark.skipif(os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")\ndef test_x():\n    pass\n',
-    '@pytest.mark.skipif(\n    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),\n    reason="cudf tests need TEST_CUDF=1",\n)\ndef test_x():\n    pass\n',
-    "def test_x():\n    if os.environ.get('TEST_CUDF') != '1':\n        pytest.skip('cudf tests need TEST_CUDF=1')\n",
-])
-def test_a_gate_that_requires_one_passes(tmp_path, gate):
-    [source] = gate_sources(tmp_path, gate)
-    assert AUDIT.compares_flag_to_one(source)  # type: ignore[attr-defined]
-
-
-def test_every_repository_gate_requires_one():
-    gates, _ = AUDIT.collect_gates(AUDIT.TESTS)  # type: ignore[attr-defined]
-    assert gates
-    loose = [gate.where() for gate in gates if not AUDIT.compares_flag_to_one(gate.source)]  # type: ignore[attr-defined]
-    assert loose == []
-
-
-def test_the_repository_conftest_carries_the_central_rule():
+def test_the_repository_conftest_uses_the_central_rule():
     assert AUDIT.central_rule_present(AUDIT.CONFTEST.read_text(encoding="utf-8"))  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize("conftest", [
     "",
-    'import os\nif os.environ.get("TEST_CUDF") != "1":\n    pass\n',
-    'import sys\nsys.modules["cudf"] = None\n',
-    'import os, sys\nif "TEST_CUDF" not in os.environ:\n    sys.modules["cudf"] = None\n',
+    'from graphistry.tests.gpu_lanes import CUDF_LANE\nif not CUDF_LANE: pass\n',
+    'from graphistry.tests.gpu_lanes import CUDF_LANE\ndef pytest_configure(config):\n    if CUDF_LANE: pass\n',
 ])
-def test_a_conftest_without_the_central_rule_is_flagged(conftest):
+def test_a_conftest_without_both_central_rules_is_flagged(conftest):
     assert not AUDIT.central_rule_present(conftest)  # type: ignore[attr-defined]
+
+
+def test_workflow_cross_check_stays_enabled(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    repo = tmp_path / "repo"
+    tests = repo / "graphistry" / "tests"
+    workflows = repo / ".github" / "workflows"
+    tests.mkdir(parents=True)
+    workflows.mkdir(parents=True)
+    (tests / "gpu_lanes.py").write_text(
+        'CUDF_LANE = os.environ.get("TEST_CUDF") == "1"\n', encoding="utf-8"
+    )
+    (tests / "conftest.py").write_text(
+        'from graphistry.tests.gpu_lanes import CUDF_LANE\n'
+        'def _hide_cudf(modules=sys.modules):\n    modules["cudf"] = None\n'
+        'if not CUDF_LANE:\n    _hide_cudf()\n'
+        'def _check_cudf_runtime():\n    pass\n'
+        'def pytest_configure(config):\n    if CUDF_LANE:\n        _check_cudf_runtime()\n',
+        encoding="utf-8",
+    )
+    develop = repo / "DEVELOP.md"
+    develop.write_text("no CI lane executes cuDF\n", encoding="utf-8")
+    monkeypatch.setattr(AUDIT, "REPO", repo)  # type: ignore[attr-defined]
+    monkeypatch.setattr(AUDIT, "TESTS", tests)  # type: ignore[attr-defined]
+    monkeypatch.setattr(AUDIT, "WORKFLOWS", workflows)  # type: ignore[attr-defined]
+    monkeypatch.setattr(AUDIT, "DEVELOP", develop)  # type: ignore[attr-defined]
+    monkeypatch.setattr(AUDIT, "CONFTEST", tests / "conftest.py")  # type: ignore[attr-defined]
+    monkeypatch.setattr(AUDIT, "HELPER", tests / "gpu_lanes.py")  # type: ignore[attr-defined]
+
+    assert AUDIT.main() == 0  # type: ignore[attr-defined]
+    (workflows / "ci.yml").write_text("env: TEST_CUDF=1\n", encoding="utf-8")
+    assert AUDIT.main() == 1  # type: ignore[attr-defined]
+    assert "remove the" in capsys.readouterr().err

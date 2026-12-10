@@ -1,4 +1,5 @@
 """Grouped whole-entity keys preserve row identity instead of collapsing to null."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 from collections import Counter
 
@@ -30,7 +31,7 @@ ENGINES = [
     pytest.param(
         "cudf",
         marks=pytest.mark.skipif(
-            os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"
+            not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"
         ),
     ),
 ]

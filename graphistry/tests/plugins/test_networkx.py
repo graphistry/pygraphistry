@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import math
 import os
 import sys
@@ -126,7 +127,7 @@ def test_compute_networkx_k_core_projects_graph_and_preserves_attrs():
     assert set(g2._edges["edge_attr"]) == {10, 20, 30}
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 def test_compute_networkx_cudf_input_restores_cudf_engine():
     cudf = pytest.importorskip("cudf")
     g = graphistry.edges(cudf.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d").materialize_nodes()

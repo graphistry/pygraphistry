@@ -24,9 +24,7 @@ import sys
 
 import pytest
 
-
-def _cudf_lane_on(environ=os.environ) -> bool:
-    return environ.get("TEST_CUDF") == "1"
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 
 def _hide_cudf(modules=sys.modules) -> None:
@@ -42,12 +40,12 @@ def _check_cudf_runtime() -> None:
         raise pytest.UsageError(f"TEST_CUDF=1 but cuDF cannot run here: {exc!r}") from exc
 
 
-if not _cudf_lane_on():
+if not CUDF_LANE:
     _hide_cudf()
 
 
 def pytest_configure(config):
-    if _cudf_lane_on():
+    if CUDF_LANE:
         _check_cudf_runtime()
 
 

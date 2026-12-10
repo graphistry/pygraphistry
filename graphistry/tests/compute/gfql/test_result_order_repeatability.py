@@ -1,4 +1,5 @@
 """Same-engine repeatability probes for GFQL row-producing operations."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
 import os
@@ -83,7 +84,7 @@ def _engine_available(engine):
     if engine == "pandas":
         return True
     if engine == "cudf":
-        return os.environ.get("TEST_CUDF") == "1"
+        return CUDF_LANE
     if engine in ("polars", "polars-gpu"):
         pytest.importorskip("polars")
         if engine == "polars":

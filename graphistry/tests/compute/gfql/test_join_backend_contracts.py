@@ -1,4 +1,5 @@
 """Join helper contracts at backend, multiplicity, and empty-input boundaries."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -14,7 +15,7 @@ def test_semijoin_keeps_left_duplicates_without_multiplying_by_right(backend, ke
     left = pd.DataFrame({"id": [2, 1, 2, 3], "payload": [20, 10, 21, 30]})
     right = pd.DataFrame({"key": pd.Series(key_values, dtype="int64")})
     if backend == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("TEST_CUDF=1 is required for GPU tests")
         cudf = pytest.importorskip("cudf")
         frame, keys = cudf.from_pandas(left), cudf.from_pandas(right)

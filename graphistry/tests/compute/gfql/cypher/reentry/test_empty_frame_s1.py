@@ -1,4 +1,5 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from typing import Any
@@ -39,7 +40,7 @@ def _dtypes(frame: Any) -> list[str]:
         "polars",
         "polars-lazy",
         pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_reentry_empty_frame_is_engine_native(engine: str) -> None:

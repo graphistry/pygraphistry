@@ -315,17 +315,15 @@ a cuDF-gated test can contradict the CPU contract, or rot outright, and stay gre
 on master indefinitely. Treat a GPU claim in a PR as unprotected until a GPU lane
 exists: re-run it yourself rather than trusting the last receipt.
 
-`bin/ci/ci_gpu_gate_audit.py` (lane `gpu-gate-audit`) keeps the size of that gap
-visible: it counts the cuDF gates, requires each to be attributable (a `reason=`
-naming `TEST_CUDF`, so `pytest -rs` names what was not run rather than reporting a
-bare `s`) and to actually read the flag from the environment, and cross-checks this note against
-whether any workflow sets `TEST_CUDF`. It also requires the central rule in
-`graphistry/tests/conftest.py`: unless `TEST_CUDF=1`, `cudf` is unimportable for the
-whole test session, so tests gated only by `pytest.importorskip("cudf")` skip even on
-a box with cuDF installed, and with `TEST_CUDF=1` the session stops at startup if cuDF
-cannot build a Series. Wiring a real GPU lane retires the note;
-deleting the note without wiring a lane fails the audit. The audit is static -- it
-proves the gates are well formed, never that the gated assertions hold.
+`bin/ci/ci_gpu_gate_audit.py` (lane `gpu-gate-audit`) keeps this gap visible. It
+requires all test modules to use the shared switches in
+`graphistry/tests/gpu_lanes.py`, with `graphistry/tests/conftest.py` hiding cuDF
+unless `TEST_CUDF=1` and stopping at startup if cuDF cannot build a Series. This
+means tests gated only by `pytest.importorskip("cudf")` skip even on a box with cuDF
+installed, and all explicit cuDF tests use the same opt-in rule. The audit also
+cross-checks this note against whether any workflow sets `TEST_CUDF`. Wiring a real
+GPU lane retires the note; deleting the note without wiring a lane fails the audit.
+The audit is static -- it checks the lane wiring, never that gated assertions hold.
 
 GPU CI can be manually triggered by core dev team members, once the lane is
 re-enabled:

@@ -1,4 +1,5 @@
 """Tests for GFQL policy hooks."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import pytest
 import pandas as pd
@@ -91,7 +92,7 @@ class TestPolicyHooks:
         assert out._node is not None, f"{ops_label}: node-id binding lost"
         assert None not in list(out._nodes.columns), f"{ops_label}: corrupt None column"
 
-    @pytest.mark.skipif(__import__("os").environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
+    @pytest.mark.skipif(not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
     @pytest.mark.parametrize("ops_label,ops", [
         ("node_only", [n()]),
         ("single_hop", [n(), e(), n()]),

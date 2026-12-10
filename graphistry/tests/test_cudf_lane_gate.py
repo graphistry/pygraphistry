@@ -2,10 +2,13 @@
 
 import importlib.util
 import os
+import subprocess
 import sys
 import types
 
 import pytest
+
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 CONFTEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conftest.py")
 
@@ -21,15 +24,21 @@ def _load_conftest() -> types.ModuleType:
 CONFTEST = _load_conftest()
 
 
-@pytest.mark.parametrize("environ, on", [
-    ({}, False),
-    ({"TEST_CUDF": "0"}, False),
-    ({"TEST_CUDF": ""}, False),
-    ({"TEST_CUDF": "true"}, False),
-    ({"TEST_CUDF": "1"}, True),
-])
-def test_only_test_cudf_1_turns_the_lane_on(environ, on):
-    assert CONFTEST._cudf_lane_on(environ) is on
+@pytest.mark.parametrize("value, on", [(None, False), ("0", False), ("", False), ("true", False), ("1", True)])
+def test_only_test_cudf_1_turns_the_lane_on(value, on):
+    environ = os.environ.copy()
+    if value is None:
+        environ.pop("TEST_CUDF", None)
+    else:
+        environ["TEST_CUDF"] = value
+    result = subprocess.run(
+        [sys.executable, "-c", "from graphistry.tests.gpu_lanes import CUDF_LANE; print(CUDF_LANE)"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environ,
+    )
+    assert result.stdout.strip() == str(on)
 
 
 def test_hiding_cudf_makes_it_unimportable():
@@ -38,7 +47,7 @@ def test_hiding_cudf_makes_it_unimportable():
     assert modules["cudf"] is None
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") == "1", reason="checks the lane-off session; TEST_CUDF=1 turns it on")
+@pytest.mark.skipif(CUDF_LANE, reason="checks the lane-off session; TEST_CUDF=1 turns it on")
 def test_lane_off_session_skips_and_refuses_cudf():
     assert sys.modules["cudf"] is None
     assert importlib.util.find_spec("cudf") is None
