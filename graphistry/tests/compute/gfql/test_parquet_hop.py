@@ -309,6 +309,24 @@ def _polars_gpu_probe_error() -> str | None:
 _POLARS_GPU_PROBE_ERROR = _polars_gpu_probe_error()
 
 
+def test_gpu_literal_parquet_membership_matches_cpu(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    _, edges = frames
+    path = tmp_path / "edges.parquet"
+    edges.write_parquet(path)
+    scan = pl.scan_parquet(path)
+    ids = pl.Series("src", [0, 3], dtype=pl.Int64)
+    cpu = scan.filter(hop_parquet._scan_membership("src", ids)).collect().sort("eid")
+    candidate = (
+        scan.filter(hop_parquet._scan_membership("src", ids, gpu_literal=True))
+        .collect().sort("eid")
+    )
+    assert_frame_equal(candidate, cpu)
+
+
 @pytest.mark.skipif(
     _POLARS_GPU_PROBE_ERROR is not None,
     reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
@@ -325,7 +343,11 @@ def test_polars_gpu_membership_expression_bisect(
     destinations = pl.Series("dst", [0, 1], dtype=pl.Int64)
     edge_ids = pl.Series("eid", [0, 1, 2], dtype=pl.Int64)
     cpu_frontier = hop_parquet._frontier_predicate("src", ids) & pl.col("dst").is_not_null()
-    variants = {
+    gpu_frontier = (
+        hop_parquet._scan_membership("src", ids, gpu_literal=True)
+        & pl.col("dst").is_not_null()
+    )
+    cpu_variants = {
         "cpu_scan_membership_src": edge_scan.filter(hop_parquet._scan_membership("src", ids)),
         "cpu_frontier_predicate_src": edge_scan.filter(hop_parquet._frontier_predicate("src", ids)),
         "cpu_frontier_predicate_and_dst_not_null": edge_scan.filter(cpu_frontier),
@@ -345,10 +367,35 @@ def test_polars_gpu_membership_expression_bisect(
             .filter(hop_parquet._scan_membership("dst", destinations)).limit(3)
         ),
     }
+    gpu_variants = {
+        "gpu_scan_membership_src": edge_scan.filter(
+            hop_parquet._scan_membership("src", ids, gpu_literal=True)
+        ),
+        "gpu_frontier_predicate_and_dst_not_null": edge_scan.filter(gpu_frontier),
+        "gpu_frontier_projection_limit_rows_plus_one": (
+            edge_scan.filter(gpu_frontier).select("src", "dst", "eid").limit(33)
+        ),
+        "gpu_node_lookup_membership_limit_rows_plus_one": (
+            node_scan.filter(
+                hop_parquet._scan_membership("id", ids.rename("id"), gpu_literal=True)
+            ).select("id").limit(3)
+        ),
+        "gpu_edge_rehydrate_membership_limit_rows_plus_one": (
+            edge_scan.filter(
+                hop_parquet._scan_membership("eid", edge_ids, gpu_literal=True)
+            ).select("eid").limit(4)
+        ),
+        "gpu_destination_membership_after_frontier_scan": (
+            edge_scan.filter(gpu_frontier).select("dst")
+            .filter(hop_parquet._scan_membership("dst", destinations, gpu_literal=True))
+            .limit(3)
+        ),
+    }
+    variants = {**cpu_variants, **gpu_variants}
     outcomes: dict[str, str] = {}
     plans: dict[str, str] = {}
     engine = pl.GPUEngine(raise_on_fail=True)
-    expected_declines = set(variants) - {
+    expected_declines = set(cpu_variants) - {
         "cpu_node_lookup_membership_limit_rows_plus_one",
     }
     for name, query in variants.items():
@@ -383,9 +430,19 @@ def test_polars_gpu_membership_expression_bisect(
     )
     assert all(
         "Parquet SCAN" in plans[name]
-        for name in variants if name != "cpu_node_lookup_membership_limit_rows_plus_one"
+        for name in variants
+        if name not in {
+            "cpu_node_lookup_membership_limit_rows_plus_one",
+            "gpu_node_lookup_membership_limit_rows_plus_one",
+        }
     )
     assert "SELECTION:" in plans["cpu_frontier_projection_limit_rows_plus_one"]
+    for name in gpu_variants:
+        assert outcomes[name].startswith("ok"), (
+            f"expression-literal GPU membership should execute at {name}: "
+            f"{outcomes[name]}; plan={plans[name]}"
+        )
+        assert "is_in" in plans[name], f"GPU pin lost is_in at {name}: {plans[name]}"
 
 
 @pytest.mark.skipif(

@@ -41,13 +41,16 @@ def _bounded_scan(
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
+def _scan_membership(
+    key: str, ids: "pl.Series", *, gpu_literal: bool = False,
+) -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.
     column = pl.col(key)
     low, high = ids.min(), ids.max()
-    return is_in_ids(column, ids) & column.is_between(
+    membership = column.is_in(pl.lit(ids).implode()) if gpu_literal else is_in_ids(column, ids)
+    return membership & column.is_between(
         pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
     )
 
@@ -55,17 +58,8 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
 def _gpu_membership_scan(
     scan: "pl.LazyFrame", key: str, ids: "pl.Series",
 ) -> "pl.LazyFrame":
-    """Filter a Parquet scan by range, then semi-join its bounded ID set."""
-    import polars as pl
-
-    column = pl.col(key)
-    low, high = ids.min(), ids.max()
-    # cudf-polars declines Parquet `col.is_in([Series[key]])` from membership.is_in_ids.
-    range_filter = column.is_between(
-        pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
-    )
-    id_frame = pl.DataFrame({key: ids}).lazy().unique(subset=[key])
-    return scan.filter(range_filter).join(id_frame, on=key, how="semi")
+    """Use an expression literal so cudf-polars can execute Parquet membership scans."""
+    return scan.filter(_scan_membership(key, ids, gpu_literal=True))
 
 
 # Keep one comparison per ID within the tested sparse frontier sizes.
