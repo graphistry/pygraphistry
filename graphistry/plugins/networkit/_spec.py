@@ -2,69 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Literal, Mapping, Optional, Sequence, Tuple, Type, Union
+from dataclasses import replace
+from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from graphistry.compute.typing import ArrowConvertibleSeries
-
-
-ParamDefault = Optional[Union[bool, int, float, str]]
-RowKind = Literal["node", "edge", "graph_only", "node_or_graph"]
-OutputType = Literal["int64", "float64"]
-
-
-@dataclass(frozen=True)
-class ParamSpec:
-    name: str
-    types: Tuple[Type[object], ...]
-    default: ParamDefault = None
-    required: bool = False
-    constraint: Optional[str] = None
-    description: str = ""
-    constraint_source: Optional[str] = None
-    required_when_options_supplied: bool = False
-    type_error_message: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class AlgorithmSpec:
-    name: str
-    handler_family: str
-    row_kind: RowKind
-    output_columns: Tuple[str, ...]
-    output_types: Tuple[OutputType, ...]
-    weight_meaning: Optional[str]
-    directedness: str
-    params: Mapping[str, ParamSpec]
-    weight_error_message: Optional[str] = None
-    allow_ignored_weights: bool = False
-
-
-def _param(
-    name: str,
-    types: Tuple[Type[object], ...],
-    default: ParamDefault,
-    constraint: Optional[str] = None,
-    description: str = "",
-    required: bool = False,
-    constraint_source: Optional[str] = None,
-    required_when_options_supplied: bool = False,
-    type_error_message: Optional[str] = None,
-) -> ParamSpec:
-    return ParamSpec(
-        name,
-        types,
-        default,
-        required,
-        constraint,
-        description,
-        constraint_source,
-        required_when_options_supplied,
-        type_error_message,
-    )
+from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
 
 
 _int = (int,)
@@ -78,14 +23,14 @@ _seed = (int, np.integer, str, list, tuple, np.ndarray)
 NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "pagerank": AlgorithmSpec(
         "pagerank", "centrality", "node", ("pagerank",), ("float64",), "strength", "directed-default",
-        {"weights": _param("weights", (object,), None, description="Edge weights supplied as strengths."),
-         "damping": _param("damping", _number, 0.85, "range-[0,1]"),
-         "tol": _param("tol", _number, 1e-9, "positive-finite"),
-         "max_iter": _param("max_iter", _int, None, "positive-int-or-none")},
+        {"weights": ParamSpec(name="weights", types=(object,), default=None, description="Edge weights supplied as strengths."),
+         "damping": ParamSpec(name="damping", types=_number, default=0.85, constraint="range-[0,1]"),
+         "tol": ParamSpec(name="tol", types=_number, default=1e-9, constraint="positive-finite"),
+         "max_iter": ParamSpec(name="max_iter", types=_int, default=None, constraint="positive-int-or-none")},
     ),
     "louvain": AlgorithmSpec(
         "louvain", "community", "node", ("louvain",), ("int64",), "strength", "undirected",
-        {"weights": _param("weights", (object,), None, description="Optional edge strengths.")},
+        {"weights": ParamSpec(name="weights", types=(object,), default=None, description="Optional edge strengths.")},
     ),
     "triangles": AlgorithmSpec(
         "triangles", "components", "node", ("triangles",), ("int64",), None, "undirected", {},
@@ -95,8 +40,8 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "degree_centrality": AlgorithmSpec(
         "degree_centrality", "centrality", "node", ("degree_centrality",), ("float64",), None, "directed-default",
-        {"normalized": _param("normalized", _bool, False),
-         "outDeg": _param("outDeg", _bool, True)},
+        {"normalized": ParamSpec(name="normalized", types=_bool, default=False),
+         "outDeg": ParamSpec(name="outDeg", types=_bool, default=True)},
     ),
     "core_number": AlgorithmSpec(
         "core_number", "components", "node", ("core_number",), ("int64",), None, "undirected", {},
@@ -106,94 +51,97 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "forest_centrality": AlgorithmSpec(
         "forest_centrality", "centrality", "node", ("forest_centrality",), ("float64",), None, "undirected",
-        {"eps": _param("eps", _number, 0.1, "positive-finite"),
-         "kappa": _param("kappa", _number, 0.3, "positive-finite")},
+        {"eps": ParamSpec(name="eps", types=_number, default=0.1, constraint="positive-finite"),
+         "kappa": ParamSpec(name="kappa", types=_number, default=0.3, constraint="positive-finite")},
     ),
     "cut_clustering": AlgorithmSpec(
         "cut_clustering", "community", "node", ("cut_clustering",), ("int64",), None, "undirected",
-        {"alpha": _param("alpha", _number, 0.5, "positive-finite")},
+        {"alpha": ParamSpec(name="alpha", types=_number, default=0.5, constraint="positive-finite")},
     ),
     "spanning_edge_centrality": AlgorithmSpec(
         "spanning_edge_centrality", "centrality", "edge", ("spanning_edge_centrality",), ("float64",), None, "undirected",
-        {"tol": _param("tol", _number, 0.1, "positive-finite")},
+        {"tol": ParamSpec(name="tol", types=_number, default=0.1, constraint="positive-finite")},
     ),
     "articulation_points": AlgorithmSpec(
         "articulation_points", "components", "node", ("articulation_points",), ("int64",), None, "undirected", {},
     ),
     "louvain_map_equation": AlgorithmSpec(
         "louvain_map_equation", "community", "node", ("louvain_map_equation",), ("int64",), "strength", "undirected",
-        {"weights": _param("weights", (object,), None, description="Optional edge strengths."),
-         "hierarchical": _param("hierarchical", _bool, False),
-         "maxIterations": _param("maxIterations", _int, 32, "positive-int"),
-         "parallelizationStrategy": _param("parallelizationStrategy", _str, "relaxmap", "map-equation-strategy")},
+        {"weights": ParamSpec(name="weights", types=(object,), default=None, description="Optional edge strengths."),
+         "hierarchical": ParamSpec(name="hierarchical", types=_bool, default=False),
+         "maxIterations": ParamSpec(name="maxIterations", types=_int, default=32, constraint="positive-int"),
+         "parallelizationStrategy": ParamSpec(name="parallelizationStrategy", types=_str, default="relaxmap", constraint="map-equation-strategy")},
     ),
     "spectral_coloring": AlgorithmSpec(
         "spectral_coloring", "components", "node", ("spectral_coloring",), ("int64",), None, "undirected", {},
     ),
     "approx_spanning_edge_centrality": AlgorithmSpec(
         "approx_spanning_edge_centrality", "centrality", "edge", ("approx_spanning_edge_centrality",), ("float64",), None, "undirected",
-        {"eps": _param("eps", _number, 0.1, "positive-finite")},
+        {"eps": ParamSpec(name="eps", types=_number, default=0.1, constraint="positive-finite")},
     ),
     "gedwalk": AlgorithmSpec(
         "gedwalk", "community", "node", ("gedwalk",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "positive-int"),
-         "epsilon": _param("epsilon", _number, 0.1, "positive-finite"),
-         "alpha": _param("alpha", _number, -1.0, "finite-number"),
-         "bs": _param("bs", _str, "geometric", "gedwalk-bound-strategy"),
-         "gs": _param("gs", _str, "lazy", "gedwalk-greedy-strategy"),
-         "spectralDelta": _param("spectralDelta", _number, 0.5, "range-(0,1)")},
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="positive-int"),
+         "epsilon": ParamSpec(name="epsilon", types=_number, default=0.1, constraint="positive-finite"),
+         "alpha": ParamSpec(name="alpha", types=_number, default=-1.0, constraint="finite-number"),
+         "bs": ParamSpec(name="bs", types=_str, default="geometric", constraint="gedwalk-bound-strategy"),
+         "gs": ParamSpec(name="gs", types=_str, default="lazy", constraint="gedwalk-greedy-strategy"),
+         "spectralDelta": ParamSpec(name="spectralDelta", types=_number, default=0.5, constraint="range-(0,1)")},
     ),
     "approximate_pagerank": AlgorithmSpec(
         "approximate_pagerank", "community", "node", ("approximate_pagerank",), ("float64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "alpha": _param("alpha", _number, 0.98, "range-[0,1)"),
-         "epsilon": _param("epsilon", _number, 1e-4, "positive-finite")},
+         "alpha": ParamSpec(name="alpha", types=_number, default=0.98, constraint="range-[0,1)"),
+         "epsilon": ParamSpec(name="epsilon", types=_number, default=1e-4, constraint="positive-finite")},
+        default_directed=True,
     ),
     "clique_detect": AlgorithmSpec(
         "clique_detect", "community", "node", ("clique_detect",), ("int64",), "strength", "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
+        unweighted_input=True,
     ),
     "gce": AlgorithmSpec(
         "gce", "community", "node", ("gce",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "Q": _param("Q", _str, "M", "gce-quality")},
+         "Q": ParamSpec(name="Q", types=_str, default="M", constraint="gce-quality")},
     ),
     "lfm_local": AlgorithmSpec(
         "lfm_local", "community", "node", ("lfm_local",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "alpha": _param("alpha", _number, 1.0, "positive-finite")},
+         "alpha": ParamSpec(name="alpha", types=_number, default=1.0, constraint="positive-finite")},
     ),
     "local_t": AlgorithmSpec(
         "local_t", "community", "node", ("local_t",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
     ),
     "closeness": AlgorithmSpec(
         "closeness", "centrality", "node", ("closeness",), ("float64",), None, "either",
-        {"normalized": _param("normalized", _bool, False),
-         "variant": _param("variant", _str, "generalized")},
+        {"normalized": ParamSpec(name="normalized", types=_bool, default=False),
+         "variant": ParamSpec(name="variant", types=_str, default="generalized")},
     ),
     "harmonic_closeness": AlgorithmSpec(
         "harmonic_closeness", "centrality", "node", ("harmonic_closeness",), ("float64",), None, "either",
-        {"normalized": _param("normalized", _bool, False)},
+        {"normalized": ParamSpec(name="normalized", types=_bool, default=False)},
+        default_directed=False,
     ),
     "bfs": AlgorithmSpec(
         "bfs", "centrality", "node", ("bfs",), ("float64",), None, "either",
-        {"source": _param(
-            "source",
-            (int, np.integer, str),
-            None,
+        {"source": ParamSpec(
+            name="source",
+            types=(int, np.integer, str),
+            default=None,
             required=True,
             type_error_message="NetworKit bfs source {value} is not in the graph.",
         )},
     ),
     "reverse_bfs": AlgorithmSpec(
         "reverse_bfs", "centrality", "node", ("reverse_bfs",), ("float64",), None, "either",
-        {"source": _param("source", (int, np.integer, str), None, required=True)},
+        {"source": ParamSpec(name="source", types=(int, np.integer, str), default=None, required=True)},
         allow_ignored_weights=True,
     ),
     "reachable_nodes": AlgorithmSpec(
@@ -230,171 +178,202 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "topological_sort": AlgorithmSpec(
         "topological_sort", "distance", "node", ("topological_sort",), ("int64",), None, "directed-default", {},
+        unweighted_input=False,
     ),
     "dijkstra": AlgorithmSpec(
         "dijkstra", "distance", "node", ("dijkstra",), ("float64",), "distance", "directed-default",
-        {"source": _param("source", (int, np.integer, str), None, required=True),
-         "weights": _param("weights", (object,), None, description="Edge distances supplied through the shared weight input.")},
+        {"source": ParamSpec(name="source", types=(int, np.integer, str), default=None, required=True),
+         "weights": ParamSpec(name="weights", types=(object,), default=None, description="Edge distances supplied through the shared weight input.")},
     ),
     "local_tightness_expansion": AlgorithmSpec(
         "local_tightness_expansion", "community", "node", ("local_tightness_expansion",), ("int64",), "strength", "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "alpha": _param("alpha", _number, 1.0, "positive-finite")},
+         "alpha": ParamSpec(name="alpha", types=_number, default=1.0, constraint="positive-finite")},
+        unweighted_input=True,
     ),
     "page_rank_nibble": AlgorithmSpec(
         "page_rank_nibble", "community", "node", ("page_rank_nibble",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "alpha": _param("alpha", _number, 0.15, "range-(0,1)"),
-         "epsilon": _param("epsilon", _number, 1e-4, "positive-finite")},
+         "alpha": ParamSpec(name="alpha", types=_number, default=0.15, constraint="range-(0,1)"),
+         "epsilon": ParamSpec(name="epsilon", types=_number, default=1e-4, constraint="positive-finite")},
     ),
     "tce": AlgorithmSpec(
         "tce", "community", "node", ("tce",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
-         "refine": _param("refine", _bool, True),
-         "useJaccard": _param("useJaccard", _bool, False)},
+         "refine": ParamSpec(name="refine", types=_bool, default=True),
+         "useJaccard": ParamSpec(name="useJaccard", types=_bool, default=False)},
     ),
     "two_phase_l": AlgorithmSpec(
         "two_phase_l", "community", "node", ("two_phase_l",), ("int64",), None, "undirected",
-        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+        {"seed": ParamSpec(name="seed", types=_seed, default=None, constraint="non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
     ),
     "eigenvector_centrality": AlgorithmSpec(
         "eigenvector_centrality", "centrality", "node", ("eigenvector_centrality",), ("float64",), None, "either",
-        {"tol": _param("tol", _number, 1e-9, "positive-finite")},
+        {"tol": ParamSpec(name="tol", types=_number, default=1e-9, constraint="positive-finite")},
     ),
     "katz_centrality": AlgorithmSpec(
         "katz_centrality", "centrality", "node", ("katz_centrality",), ("float64",), None, "either",
-        {"alpha": _param("alpha", _number, 0, "non-negative-finite"),
-         "beta": _param("beta", _number, 0.1, "finite-number"),
-         "tol": _param("tol", _number, 1e-8, "positive-finite")},
+        {"alpha": ParamSpec(name="alpha", types=_number, default=0, constraint="non-negative-finite"),
+         "beta": ParamSpec(name="beta", types=_number, default=0.1, constraint="finite-number"),
+         "tol": ParamSpec(name="tol", types=_number, default=1e-8, constraint="positive-finite")},
     ),
     "label_propagation": AlgorithmSpec(
         "label_propagation", "community", "node", ("label_propagation",), ("int64",), None, "undirected",
-        {"maxIterations": _param("maxIterations", (int, type(None)), None, "positive-int-or-none"),
-         "updateThreshold": _param("updateThreshold", (int, type(None)), None, "non-negative-int-or-none")},
+        {"maxIterations": ParamSpec(name="maxIterations", types=(int, type(None)), default=None, constraint="positive-int-or-none"),
+         "updateThreshold": ParamSpec(name="updateThreshold", types=(int, type(None)), default=None, constraint="non-negative-int-or-none")},
     ),
     "laplacian_centrality": AlgorithmSpec(
         "laplacian_centrality", "centrality", "node", ("laplacian_centrality",), ("float64",), None, "undirected",
-        {"normalized": _param("normalized", _bool, False)},
+        {"normalized": ParamSpec(name="normalized", types=_bool, default=False)},
         weight_error_message="does not support edge weights; pass weights=None.",
     ),
     "parallel_leiden": AlgorithmSpec(
         "parallel_leiden", "community", "node", ("parallel_leiden",), ("int64",), "strength", "undirected",
-        {"randomize": _param("randomize", _bool, False),
-         "iterations": _param("iterations", _int, 3, "positive-int"),
-         "gamma": _param("gamma", _number, 1.0, "non-negative-finite"),
-         "weights": _param("weights", (object,), None, description="Optional edge strengths.")},
+        {"randomize": ParamSpec(name="randomize", types=_bool, default=False),
+         "iterations": ParamSpec(name="iterations", types=_int, default=3, constraint="positive-int"),
+         "gamma": ParamSpec(name="gamma", types=_number, default=1.0, constraint="non-negative-finite"),
+         "weights": ParamSpec(name="weights", types=(object,), default=None, description="Optional edge strengths.")},
     ),
     "approx_electrical_closeness": AlgorithmSpec(
         "approx_electrical_closeness", "centrality", "node", ("approx_electrical_closeness",), ("float64",), None, "undirected",
-        {"epsilon": _param("epsilon", _number, 0.1, "positive-finite"),
-         "kappa": _param("kappa", _number, 0.3, "positive-finite")},
+        {"epsilon": ParamSpec(name="epsilon", types=_number, default=0.1, constraint="positive-finite"),
+         "kappa": ParamSpec(name="kappa", types=_number, default=0.3, constraint="positive-finite")},
     ),
     "approx_betweenness": AlgorithmSpec(
         "approx_betweenness", "centrality", "node", ("approx_betweenness",), ("float64",), None, "undirected",
-        {"epsilon": _param("epsilon", _number, 0.01, "range-(0,1)"),
-         "delta": _param("delta", _number, 0.1, "range-(0,1)"),
-         "universalConstant": _param("universalConstant", _number, 1.0, "positive-finite")},
+        {"epsilon": ParamSpec(name="epsilon", types=_number, default=0.01, constraint="range-(0,1)"),
+         "delta": ParamSpec(name="delta", types=_number, default=0.1, constraint="range-(0,1)"),
+         "universalConstant": ParamSpec(name="universalConstant", types=_number, default=1.0, constraint="positive-finite")},
     ),
     "k_path_centrality": AlgorithmSpec(
         "k_path_centrality", "centrality", "node", ("k_path_centrality",), ("float64",), None, "either",
-        {"alpha": _param("alpha", _number, 0.2, "range-[-0.5,0.5]"),
-         "k": _param("k", _int, 0, "non-negative-int")},
+        {"alpha": ParamSpec(name="alpha", types=_number, default=0.2, constraint="range-[-0.5,0.5]"),
+         "k": ParamSpec(name="k", types=_int, default=0, constraint="non-negative-int")},
     ),
     "kadabra_betweenness": AlgorithmSpec(
         "kadabra_betweenness", "centrality", "node", ("kadabra_betweenness",), ("float64",), None, "undirected",
-        {"err": _param("err", _number, 0.01, "range-(0,1)"),
-         "delta": _param("delta", _number, 0.1, "range-(0,1)"),
-         "deterministic": _param("deterministic", _bool, False),
-         "k": _param("k", _int, 0, "zero-int"),
-         "unionSample": _param("unionSample", _int, 0, "non-negative-int"),
-         "startFactor": _param("startFactor", _int, 100, "positive-int")},
+        {"err": ParamSpec(name="err", types=_number, default=0.01, constraint="range-(0,1)"),
+         "delta": ParamSpec(name="delta", types=_number, default=0.1, constraint="range-(0,1)"),
+         "deterministic": ParamSpec(name="deterministic", types=_bool, default=False),
+         "k": ParamSpec(name="k", types=_int, default=0, constraint="zero-int"),
+         "unionSample": ParamSpec(name="unionSample", types=_int, default=0, constraint="non-negative-int"),
+         "startFactor": ParamSpec(name="startFactor", types=_int, default=100, constraint="positive-int")},
     ),
     "local_partition_coverage": AlgorithmSpec(
         "local_partition_coverage", "centrality", "node", ("local_partition_coverage",), ("float64",), None, "either",
-        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+        {"partition": ParamSpec(name="partition", types=(list, tuple), default=None, constraint="partition-labels-match-n", required=True,
                               constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_centrality.py:184-188`" )},
     ),
     "permanence_centrality": AlgorithmSpec(
         "permanence_centrality", "centrality", "node", ("permanence_centrality",), ("float64",), None, "undirected",
-        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+        {"partition": ParamSpec(name="partition", types=(list, tuple), default=None, constraint="partition-labels-match-n", required=True,
                               constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_community.py:76-84`" )},
     ),
     "stable_partition_nodes": AlgorithmSpec(
         "stable_partition_nodes", "community", "node", ("stable_partition_nodes",), ("int64",), None, "undirected",
-        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+        {"partition": ParamSpec(name="partition", types=(list, tuple), default=None, constraint="partition-labels-match-n", required=True,
                               constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_community.py:86-98`" )},
     ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
-        {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
-         "k": _param("k", _int, None, "positive-int", "Sample count; None computes exact scores."),
-         "nSamples": _param("nSamples", _int, None, "positive-int", "Alias for k."),
-         "normalized": _param("normalized", _bool, False, description="Normalize scores.")},
+        {"weights": ParamSpec(name="weights", types=(object,), default=None, description="Edge weights supplied through the shared weight input."),
+         "k": ParamSpec(name="k", types=_int, default=None, constraint="positive-int", description="Sample count; None computes exact scores."),
+         "nSamples": ParamSpec(name="nSamples", types=_int, default=None, constraint="positive-int", description="Alias for k."),
+         "normalized": ParamSpec(name="normalized", types=_bool, default=False, description="Normalize scores.")},
     ),
     "estimate_betweenness": AlgorithmSpec(
         "estimate_betweenness", "centrality", "node", ("estimate_betweenness",), ("float64",), None, "directed-default",
-        {"nSamples": _param("nSamples", _int, 100, "positive-int", "Number of sampled sources.",
+        {"nSamples": ParamSpec(name="nSamples", types=_int, default=100, constraint="positive-int", description="Number of sampled sources.",
                              required_when_options_supplied=True),
-         "normalized": _param("normalized", _bool, False),
-         "parallel": _param("parallel", _bool, False)},
+         "normalized": ParamSpec(name="normalized", types=_bool, default=False),
+         "parallel": ParamSpec(name="parallel", types=_bool, default=False)},
+        unweighted_input=False,
     ),
     "approx_closeness": AlgorithmSpec(
         "approx_closeness", "centrality", "node", ("approx_closeness",), ("float64",), None, "undirected",
-        {"nSamples": _param("nSamples", _int, 64, "positive-int"),
-         "epsilon": _param("epsilon", _number, 0.1, "range-[0,1)"),
-         "normalized": _param("normalized", _bool, False)},
+        {"nSamples": ParamSpec(name="nSamples", types=_int, default=64, constraint="positive-int"),
+         "epsilon": ParamSpec(name="epsilon", types=_number, default=0.1, constraint="range-[0,1)"),
+         "normalized": ParamSpec(name="normalized", types=_bool, default=False)},
     ),
     "approx_group_betweenness": AlgorithmSpec(
         "approx_group_betweenness", "community", "node", ("approx_group_betweenness",), ("int64",), None, "undirected",
-        {"groupSize": _param("groupSize", _int, 1, "le-n-minus-1",
+        {"groupSize": ParamSpec(name="groupSize", types=_int, default=1, constraint="le-n-minus-1",
                                constraint_source="NetworKit 11.3 ApproxGroupBetweenness.cpp:25-29; see evidence/p0729-networkit-bounds.md"),
-         "epsilon": _param("epsilon", _number, 0.1, "positive-finite")},
+         "epsilon": ParamSpec(name="epsilon", types=_number, default=0.1, constraint="positive-finite")},
     ),
     "group_degree": AlgorithmSpec(
         "group_degree", "community", "node", ("group_degree",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n",
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="le-n",
                       constraint_source="NetworKit 11.3 GroupDegree.cpp:12-16; see evidence/p0729-networkit-bounds.md"),
-         "countGroupNodes": _param("countGroupNodes", _bool, True)},
+         "countGroupNodes": ParamSpec(name="countGroupNodes", types=_bool, default=True)},
     ),
     "group_harmonic_closeness": AlgorithmSpec(
         "group_harmonic_closeness", "community", "node", ("group_harmonic_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n-minus-1",
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="le-n-minus-1",
                       constraint_source="NetworKit 11.3 GroupHarmonicCloseness.cpp:106-107; see evidence/p0729-networkit-bounds.md")},
     ),
     "group_closeness": AlgorithmSpec(
         "group_closeness", "community", "node", ("group_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n",
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="le-n",
                       constraint_source="NetworKit 11.3 GroupCloseness.cpp:22-25; see evidence/p0729-networkit-bounds.md"),
-         "H": _param("H", _int, 0, "non-negative-int")},
+         "H": ParamSpec(name="H", types=_int, default=0, constraint="non-negative-int")},
     ),
     "group_closeness_local_swaps": AlgorithmSpec(
         "group_closeness_local_swaps", "community", "node", ("group_closeness_local_swaps",), ("int64",), None, "undirected",
-        {"group": _param("group", _group, None, "non-empty-group", required=True),
-         "maxSwaps": _param("maxSwaps", _int, 0, "non-negative-int")},
+        {"group": ParamSpec(name="group", types=_group, default=None, constraint="non-empty-group", required=True),
+         "maxSwaps": ParamSpec(name="maxSwaps", types=_int, default=0, constraint="non-negative-int")},
     ),
     "top_closeness": AlgorithmSpec(
         "top_closeness", "community", "node", ("top_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "le-n",
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="le-n",
                       constraint_source="Graphistry adapter contract: evidence/p0729-networkit-bounds.md, TopCloseness.cpp:24-37"),
-         "first_heu": _param("first_heu", _bool, True), "sec_heu": _param("sec_heu", _bool, True)},
+         "first_heu": ParamSpec(name="first_heu", types=_bool, default=True), "sec_heu": ParamSpec(name="sec_heu", types=_bool, default=True)},
     ),
     "top_harmonic_closeness": AlgorithmSpec(
         "top_harmonic_closeness", "community", "node", ("top_harmonic_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "le-n",
+        {"k": ParamSpec(name="k", types=_int, default=1, constraint="le-n",
                       constraint_source="NetworKit 11.3 TopHarmonicCloseness.cpp:24-27; see evidence/p0729-networkit-bounds.md"),
-         "useNBbound": _param("useNBbound", _bool, False)},
+         "useNBbound": ParamSpec(name="useNBbound", types=_bool, default=False)},
     ),
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
-        {"count": _param("count", _int, 2, "count-plus-one-lt-n",
+        {"count": ParamSpec(name="count", types=_int, default=2, constraint="count-plus-one-lt-n",
                           type_error_message="NetworKit spectral_partitioner count must be a positive integer.",
                           constraint_source="NetworKit 11.3 community.pyx:2058 and algebraic.py:176; P0700 runtime receipt; see evidence/p0729-networkit-bounds.md"),
-         "balances": _param("balances", _bool, True)},
+         "balances": ParamSpec(name="balances", types=_bool, default=True)},
     ),
+}
+
+_NATIVE_EXECUTIONS = {
+    "louvain": (("community", "PLM"), ("getPartition", "getVector"), ()),
+    "louvain_map_equation": (
+        ("community", "LouvainMapEquation"), ("getPartition", "getVector"),
+        (("hierarchical", "hierarchical"), ("maxIterations", "maxIterations"),
+         ("parallelizationStrategy", "parallelizationStrategy")),
+    ),
+    "parallel_leiden": (
+        ("community", "ParallelLeiden"), ("getPartition", "getVector"),
+        (("randomize", "randomize"), ("iterations", "iterations"), ("gamma", "gamma")),
+    ),
+    "connected_components": (("components", "ConnectedComponents"), ("getPartition", "getVector"), ()),
+    "parallel_connected_components": (("components", "ParallelConnectedComponents"), ("getPartition", "getVector"), ()),
+    "weakly_connected_components": (("components", "WeaklyConnectedComponents"), ("getPartition", "getVector"), ()),
+    "strongly_connected_components": (("components", "StronglyConnectedComponents"), ("getPartition", "getVector"), ()),
+    "local_clustering_coefficient": (("centrality", "LocalClusteringCoefficient"), ("scores",), ()),
+    "local_square_clustering_coefficient": (("centrality", "LocalSquareClusteringCoefficient"), ("scores",), ()),
+}
+NETWORKIT_ALGORITHM_SPECS = {
+    name: replace(
+        spec,
+        native=_NATIVE_EXECUTIONS[name][0],
+        native_result=_NATIVE_EXECUTIONS[name][1],
+        native_params=_NATIVE_EXECUTIONS[name][2],
+    ) if name in _NATIVE_EXECUTIONS else spec
+    for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
 }
 
 

@@ -597,17 +597,10 @@ GRAPHBLAS_ALGORITHM_SPECS = {
 GRAPH_ALGORITHMS = {name for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items() if spec.row_kind == "graph_only"}
 EDGE_ALGORITHMS = {name for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items() if spec.row_kind == "edge"}
 NODE_ALGORITHMS = set(GRAPHBLAS_ALGORITHM_SPECS) - GRAPH_ALGORITHMS - EDGE_ALGORITHMS
-NODE_FLOAT_OUTPUTS = {
-    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
-    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("float64",)
-}
-NODE_BOOL_OUTPUTS = {
-    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
-    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("bool",)
-}
-NODE_INT_OUTPUTS = {
-    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
-    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("int64",)
+NODE_OUTPUTS = {
+    name: (spec.output_types[0], spec.output_columns[0])
+    for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "node" and spec.handler_family == "algorithm" and len(spec.output_types) == 1
 }
 PAIR_INT_OUTPUTS = {
     name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()

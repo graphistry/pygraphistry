@@ -43,3 +43,8 @@ class AlgorithmSpec:
     unsupported_params_before_validation: bool = False
     weight_error_message: Optional[str] = None
     allow_ignored_weights: bool = False
+    default_directed: Optional[bool] = None
+    unweighted_input: Optional[bool] = None
+    native: Optional[Tuple[str, ...]] = None
+    native_params: Tuple[Tuple[str, str], ...] = ()
+    native_result: Tuple[str, ...] = ()

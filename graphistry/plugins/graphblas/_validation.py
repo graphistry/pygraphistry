@@ -113,8 +113,12 @@ def validate_graphblas_param_specs(
         value = options[name]
         type_error_message = declaration.type_error_message or constraint_error_message
         if type_error_message is not None or constraint_error_message is not None:
+            rejects_bool = bool not in declaration.types and any(
+                value_type in (int, float, np.integer, np.floating)
+                for value_type in declaration.types
+            )
             if not isinstance(value, declaration.types) or (
-                bool not in declaration.types and isinstance(value, (bool, np.bool_))
+                rejects_bool and isinstance(value, (bool, np.bool_))
             ):
                 message = type_error_message or constraint_error_message
                 if message is not None:

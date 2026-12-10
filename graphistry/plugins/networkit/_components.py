@@ -29,19 +29,7 @@ def run_networkit_components(
     normalized: bool,
 ) -> Optional[Sequence[object]]:
     nk = _networkit()
-    if alg == "connected_components":
-        values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "parallel_connected_components":
-        values = nk.components.ParallelConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "weakly_connected_components":
-        values = nk.components.WeaklyConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "strongly_connected_components":
-        values = nk.components.StronglyConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "core_number":
+    if alg == "core_number":
         values = [int(value) for value in nk.centrality.CoreDecomposition(graph).run().scores()]
         return values
     elif alg == "independent_set":
