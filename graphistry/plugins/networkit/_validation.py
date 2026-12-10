@@ -10,6 +10,7 @@ import pandas as pd
 from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.plugins.networkit._options import OptionValue, _option_bool, _option_float, _option_int
 from graphistry.plugins.networkit._validation_specific import validate_networkit_algorithm_options
+from graphistry.plugins.networkit._spec import validate_spec_params
 from graphistry.plugins.networkit._registry import (
     NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS,
     NETWORKIT_PARAM_ALLOWLISTS,
@@ -98,6 +99,7 @@ def validate_networkit_options(
             ):
                 raise ValueError("NetworKit eigenvector centrality tol must be positive and finite.")
             tol = float(param_tol)
+    validate_spec_params(alg, params)
     validate_networkit_algorithm_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )

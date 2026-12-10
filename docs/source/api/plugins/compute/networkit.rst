@@ -208,7 +208,7 @@ and requires a source node ID.
      - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=False``
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
-     - ``nSamples`` (required), ``normalized=False``, ``parallel=False``
+     - ``nSamples=100``, ``normalized=False``, ``parallel=False``
      - Return sampled node betweenness from NetworKit's estimator; it has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
