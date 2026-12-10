@@ -29,5 +29,6 @@ class AlgorithmSpec:
     weight_meaning: Optional[str]
     directedness: str
     params: Mapping[str, ParamSpec]
+    graph_constraints: Tuple[str, ...] = ()
     weight_error_message: Optional[str] = None
     allow_ignored_weights: bool = False

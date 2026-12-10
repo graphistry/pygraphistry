@@ -54,3 +54,19 @@ def test_graphblas_specs_record_adapter_parameter_contracts(algorithm, parameter
     spec = GRAPHBLAS_ALGORITHM_SPECS[algorithm].params[parameter]
     assert spec.default == default
     assert spec.constraint == constraint
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "constraint"),
+    [
+        ("triangles", "directed-false"),
+        ("triangles", "weights-none"),
+        ("betweenness_centrality", "weights-positive-finite"),
+        ("jaccard", "candidate-pairs-valid-and-at-most-1000000"),
+        ("google_matrix", "output-pairs-at-most-1000000"),
+        ("k_truss", "k-integer-at-least-2"),
+        ("inter_community_edges", "partition-disjoint-known-nodes-covers-graph"),
+    ],
+)
+def test_graphblas_specs_record_graph_level_constraints(algorithm, constraint):
+    assert constraint in GRAPHBLAS_ALGORITHM_SPECS[algorithm].graph_constraints

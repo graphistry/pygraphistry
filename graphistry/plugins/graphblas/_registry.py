@@ -173,6 +173,55 @@ PARAMETERS = {
     },
 }
 
+# Graph and option interactions kept as metadata while the adapter preserves
+# the existing validation order and error wording.
+GRAPH_CONSTRAINTS = {
+    "pagerank": ("weights-finite-nonnegative",),
+    "eigenvector_centrality": ("weights-finite-nonnegative",),
+    "katz_centrality": ("weights-finite-nonnegative",),
+    "betweenness_centrality": ("weights-positive-finite", "endpoints-falsey"),
+    "floyd_warshall": ("weights-finite-nonnegative", "output-pairs-at-most-1000000"),
+    "google_matrix": ("weights-finite-nonnegative", "output-pairs-at-most-1000000"),
+    "personalized_pagerank": ("personalization-known-nodes-finite-nonnegative-positive-sum",),
+    "triangles": ("directed-false", "weights-none"),
+    "bfs_layers": ("weights-none",),
+    "node_connected_component": ("directed-false", "weights-none"),
+    "connected_components": ("directed-false", "weights-none"),
+    "common_neighbors": ("directed-false", "weights-none"),
+    "jaccard": ("directed-false", "weights-none", "candidate-pairs-valid-and-at-most-1000000"),
+    "core_number": ("directed-false", "weights-none"),
+    "square_clustering": ("directed-false", "weights-none"),
+    "total_triangles": ("directed-false", "weights-none"),
+    "lowest_common_ancestor": ("directed-true", "weights-none", "dag"),
+    "single_source_shortest_path_length": ("weights-none",),
+    "single_target_shortest_path_length": ("weights-none",),
+    "descendants_at_distance": ("weights-none",),
+    "all_pairs_shortest_path_length": ("weights-none", "output-pairs-at-most-1000000"),
+    "all_pairs_bellman_ford_path_length": ("params-weight-unsupported-use-weights-argument", "output-pairs-at-most-1000000"),
+    "floyd_warshall_predecessor_and_distance": ("params-unsupported", "output-pairs-at-most-1000000", "out-col-unsupported"),
+    "modularity_matrix": ("directed-false",),
+    "directed_modularity_matrix": ("directed-true",),
+    "bethe_hessian_matrix": ("directed-false", "weights-none"),
+    "tournament_matrix": ("directed-true", "weights-none", "tournament-graph", "output-pairs-at-most-1000000"),
+    "hits": ("weights-none", "out-col-unsupported"),
+    "edge_boundary": ("weights-none", "is-weighted-falsey", "node-collections-known"),
+    "node_boundary": ("weights-none", "node-collections-known"),
+    "cut_size": ("node-sets-known", "weighted-flag-matches-weights-argument"),
+    "volume": ("node-set-known", "weighted-flag-matches-weights-argument"),
+    "normalized_cut_size": ("node-sets-known", "weights-none"),
+    "conductance": ("node-sets-known", "weights-none"),
+    "edge_expansion": ("node-sets-known", "weights-none"),
+    "mixing_expansion": ("node-sets-known", "weights-none"),
+    "node_expansion": ("node-set-known", "weights-none"),
+    "boundary_expansion": ("node-set-known", "weights-none"),
+    "inter_community_edges": ("partition-disjoint-known-nodes-covers-graph",),
+    "intra_community_edges": ("partition-disjoint-known-nodes-covers-graph",),
+    "k_truss": ("directed-false", "weights-none", "k-integer-at-least-2", "out-col-unsupported"),
+    "complement": ("weights-none", "output-pairs-at-most-1000000"),
+    "reverse": ("weights-none",),
+    "ego_graph": ("weighted-mode-selected-by-weights-argument",),
+}
+
 # Each row is the reviewed output contract formerly spread across category maps.
 # The adapter keeps its existing checks; these records make the metadata inspectable.
 _ROWS = (
@@ -264,6 +313,7 @@ GRAPHBLAS_ALGORITHM_SPECS = {
         weight_meaning=weight,
         directedness=directedness,
         params=PARAMETERS.get(name, {}),
+        graph_constraints=GRAPH_CONSTRAINTS.get(name, ()),
     )
     for name, kind, handler, columns, types, weight, directedness in _ROWS
 }
