@@ -61,7 +61,7 @@ PARAMETERS = {
         "node2": _param("node2", (object,), required=True),
     },
     "all_pairs_shortest_path_length": {
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none; output-limited-to-1000000-pairs"),
     },
     "all_pairs_bellman_ford_path_length": {
         "weight": _param("weight", (object,), constraint="unsupported-use-weights-argument"),
@@ -102,6 +102,7 @@ PARAMETERS = {
     "cut_size": {
         "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
         "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+        "is_weighted": _param("is_weighted", (bool, type(None)), None, "must-match-weights-argument"),
     },
     "volume": {
         "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
@@ -132,6 +133,7 @@ PARAMETERS = {
     "edge_boundary": {
         "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
         "nbunch2": _param("nbunch2", (list, tuple, set, type(None)), None, "known-node-ids"),
+        "is_weighted": _param("is_weighted", (bool,), False, "must-be-false"),
     },
     "node_boundary": {
         "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
@@ -142,6 +144,24 @@ PARAMETERS = {
         "center": _param("center", (object,), required=True, constraint="known-node-id"),
         "radius": _param("radius", (int, float), 1, "non-negative-number"),
         "distance": _param("distance", (str, type(None)), None, "use-weights-argument"),
+    },
+    "bellman_ford_path_length": {
+        "source": _param("source", (object,), required=True, constraint="known-node-id"),
+        "target": _param("target", (object,), required=True, constraint="known-node-id"),
+    },
+    "has_path": {
+        "source": _param("source", (object,), required=True, constraint="known-node-id"),
+        "target": _param("target", (object,), required=True, constraint="known-node-id"),
+    },
+    "is_isolate": {
+        "n": _param("n", (object,), required=True, constraint="known-node-id"),
+    },
+    "is_k_regular": {
+        "k": _param("k", (int,), required=True, constraint="non-negative-int"),
+    },
+    "mutual_weight": {
+        "u": _param("u", (object,), constraint="known-node-id-or-zero-if-unknown"),
+        "v": _param("v", (object,), constraint="known-node-id-or-zero-if-unknown"),
     },
     "bethe_hessian_matrix": {
         "r": _param("r", (int, float, type(None)), None, "finite-number-or-none"),
