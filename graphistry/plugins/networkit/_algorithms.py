@@ -10,7 +10,7 @@ from graphistry.plugins.networkit._centrality import run_networkit_centrality
 from graphistry.plugins.networkit._community import run_networkit_community
 from graphistry.plugins.networkit._components import run_networkit_components
 from graphistry.plugins.networkit._distance import run_networkit_distance
-from graphistry.plugins.networkit._conversion import _networkit
+from graphistry.plugins.networkit import _centrality, _community, _components
 from graphistry.plugins.networkit._spec import NETWORKIT_ALGORITHM_SPECS
 
 
@@ -27,7 +27,14 @@ def _run_native_spec(
     spec = NETWORKIT_ALGORITHM_SPECS[alg]
     if spec.native is None:
         return None
-    native: object = _networkit()
+    native_loader = {
+        "centrality": _centrality._networkit,
+        "community": _community._networkit,
+        "components": _components._networkit,
+    }.get(spec.handler_family)
+    if native_loader is None:
+        return None
+    native: object = native_loader()
     for name in spec.native:
         native = getattr(native, name)  # hygiene-ok: dynamic-attr -- native module paths are declared in AlgorithmSpec.
     options = params or {}
