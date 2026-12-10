@@ -44,7 +44,7 @@ def test_graphblas_specs_match_registry_output_contract(algorithm):
     [
         ("pagerank", "damping", 0.85, "range-[0,1]"),
         ("pagerank", "max_iter", 100, "positive-int"),
-        ("betweenness_centrality", "endpoints", False, "must-be-false"),
+        ("betweenness_centrality", "endpoints", False, "must-be-falsey"),
         ("descendants_at_distance", "distance", None, "non-negative-int"),
         ("google_matrix", "alpha", 0.85, "finite-range-[0,1]"),
         ("k_truss", "k", None, "int-at-least-2"),

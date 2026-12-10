@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Dict, Literal, Optional, Tuple, Type
 
+import numpy as np
+
 from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
 
 
@@ -32,7 +34,7 @@ PARAMETERS = {
     },
     "betweenness_centrality": {
         "normalized": _param("normalized", (bool,), True),
-        "endpoints": _param("endpoints", (bool,), False, "must-be-false"),
+        "endpoints": _param("endpoints", (object,), False, "must-be-falsey"),
     },
     "descendants_at_distance": {
         "distance": _param("distance", (int,), required=True, constraint="non-negative-int"),
@@ -73,7 +75,7 @@ PARAMETERS = {
         "permutation": _param("permutation", (object,), constraint="unsupported"),
     },
     "google_matrix": {
-        "alpha": _param("alpha", (int, float), 0.85, "finite-range-[0,1]"),
+        "alpha": _param("alpha", (int, float, np.integer, np.floating), 0.85, "finite-range-[0,1]"),
         "personalization": _param("personalization", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
         "dangling": _param("dangling", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
         "nodelist": _param("nodelist", (object,), constraint="unsupported"),
@@ -133,7 +135,7 @@ PARAMETERS = {
     "edge_boundary": {
         "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
         "nbunch2": _param("nbunch2", (list, tuple, set, type(None)), None, "known-node-ids"),
-        "is_weighted": _param("is_weighted", (bool,), False, "must-be-false"),
+        "is_weighted": _param("is_weighted", (object,), False, "must-be-falsey"),
     },
     "node_boundary": {
         "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
@@ -164,7 +166,7 @@ PARAMETERS = {
         "v": _param("v", (object,), constraint="known-node-id-or-zero-if-unknown"),
     },
     "bethe_hessian_matrix": {
-        "r": _param("r", (int, float, type(None)), None, "finite-number-or-none"),
+        "r": _param("r", (object,), constraint="forwarded-to-GraphBLAS-Algorithms"),
     },
     "k_truss": {
         "k": _param("k", (int,), required=True, constraint="int-at-least-2"),
