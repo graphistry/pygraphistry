@@ -758,8 +758,8 @@ def test_prune_isolated_graph_shape_all_engines():
 
 def test_exists_native_and_boundary_pins_polars():
     """Wave-1 T1/T2/T4 pins: (a) EXISTS stays NATIVE on polars — parity-or-NIE alone
-    would let a silent NIE regression pass; (b) multi-alias correlation DECLINES on
-    polars (pair bindings inexpressible in the key-set route) while pandas answers;
+    would let a silent NIE regression pass; (b) multi-alias correlation is NATIVE on
+    polars too (pair bindings joined on the key tuples) and agrees with pandas;
     (c) self-alias EXISTS { (n)--(n) } never non-NIE crashes (chain's duplicate-alias
     guard is caught into a decline)."""
     g = _graph(4)
@@ -770,7 +770,7 @@ def test_exists_native_and_boundary_pins_polars():
         assert _run(g, q, "polars")[0] == "ok", f"EXISTS must stay NATIVE on polars: {q}"
     q_multi = "MATCH (a)-->(b) WHERE EXISTS { (a)-->(b) } RETURN a.id AS id"
     assert _run(g, q_multi, "pandas")[0] == "ok"
-    assert _run(g, q_multi, "polars")[0] == "nie",         "multi-alias correlation must decline on polars (not crash or diverge)"
+    assert _run(g, q_multi, "polars")[0] == "ok", "multi-alias correlation must stay NATIVE on polars"
     _assert_invariant(g, q_multi, "exists-multi-alias")
     _assert_invariant(g, "MATCH (n) WHERE EXISTS { (n)--(n) } RETURN n.id AS id", "exists-self-alias")
 

@@ -1,5 +1,6 @@
 """Entry guards for circle_layout: edge-only graphs, missing positions, duplicate
 bounding_box partition keys, null partition keys (#1968)."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -109,7 +110,7 @@ def test_bounding_box_without_extent_columns_raises_value_error() -> None:
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1")
 @pytest.mark.parametrize('partitioned', [False, True])
 def test_cudf_positions_match_pandas(partitioned: bool) -> None:
@@ -139,7 +140,7 @@ def test_cudf_positions_match_pandas(partitioned: bool) -> None:
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1")
 def test_cudf_duplicate_bounding_box_partition_keys_raise_value_error() -> None:
     import cudf
@@ -161,7 +162,7 @@ def test_cudf_duplicate_bounding_box_partition_keys_raise_value_error() -> None:
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1")
 def test_cudf_duplicate_bounding_box_partition_keys_of_mixed_sortability_still_name_the_keys() -> None:
     import cudf
@@ -183,7 +184,7 @@ def test_cudf_duplicate_bounding_box_partition_keys_of_mixed_sortability_still_n
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1")
 def test_cudf_edge_only_graph_materializes_nodes() -> None:
     import cudf
@@ -195,7 +196,7 @@ def test_cudf_edge_only_graph_materializes_nodes() -> None:
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1")
 def test_cudf_null_partition_key_names_the_partition_column() -> None:
     import cudf

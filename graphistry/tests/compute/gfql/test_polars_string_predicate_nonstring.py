@@ -3,6 +3,7 @@
 Categorical and numeric columns must not be stringified or raise a type error; every row
 is excluded from WHERE because its predicate result is null.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import pandas as pd
 import pytest
 
@@ -22,7 +23,7 @@ except Exception:  # pragma: no cover
     _HAS_CUDF = False
 
 _ENGINES = ["pandas"] + (["polars"] if _HAS_POLARS else []) + (
-    ["cudf"] if _HAS_CUDF and __import__("os").environ.get("TEST_CUDF") == "1" else []
+    ["cudf"] if _HAS_CUDF and CUDF_LANE else []
 )
 
 _N = pd.DataFrame({

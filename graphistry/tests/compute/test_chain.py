@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 from typing import Callable, List, Sequence, Tuple
 
@@ -379,7 +380,7 @@ def test_chain_simple_cudf_pd():
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_chain_simple_cudf():
@@ -406,7 +407,7 @@ def test_chain_kv_cudf_pd():
     assert len(g_edges._edges) == 1
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_chain_kv_cudf():
@@ -433,7 +434,7 @@ def test_chain_pred_cudf_pd():
     assert len(g_edges._edges) == 1
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_chain_pred_cudf():
@@ -648,7 +649,7 @@ def _cudf_at_least_26() -> bool:
 
 
 def _cudf_or_skip():
-    if not (os.environ.get("TEST_CUDF") == "1"):
+    if not (CUDF_LANE):
         pytest.skip("cuDF lane: set TEST_CUDF=1 (e.g. on dgx-spark)")
     return pytest.importorskip("cudf")
 
