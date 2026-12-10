@@ -22,6 +22,7 @@ def _param(
     type_error_message: Optional[str] = None,
     constraint_error_message: Optional[str] = None,
     required_error_message: Optional[str] = None,
+    validation_phase: Optional[str] = None,
 ) -> ParamSpec:
     return ParamSpec(
         name=name,
@@ -33,6 +34,7 @@ def _param(
         type_error_message=type_error_message,
         constraint_error_message=constraint_error_message,
         required_error_message=required_error_message,
+        validation_phase=validation_phase,
     )
 
 
@@ -41,18 +43,25 @@ PARAMETERS = {
         "damping": _param(
             "damping", (int, float), 0.85, "range-[0,1]",
             type_error_message="GraphBLAS PageRank damping must be a non-bool number; pass a value from 0 through 1.",
+            constraint_error_message="GraphBLAS PageRank damping must be between 0 and 1; pass a value in that range.",
+            validation_phase="call",
         ),
         "max_iter": _param(
             "max_iter", (int,), 100, "positive-int",
             type_error_message="GraphBLAS PageRank max_iter must be an integer; pass a positive iteration count.",
+            constraint_error_message="GraphBLAS PageRank max_iter must be a positive integer; increase it or use the default.",
+            validation_phase="call",
         ),
         "tol": _param(
             "tol", (int, float), 1e-6, "positive-finite",
             type_error_message="GraphBLAS PageRank tol must be a non-bool number; pass a positive finite tolerance.",
+            constraint_error_message="GraphBLAS PageRank tol must be positive and finite; pass a finite value greater than zero.",
+            validation_phase="call",
         ),
         "weights": _param(
             "weights", (str, list, tuple, np.ndarray, pd.Series, type(None)), None,
             type_error_message="GraphBLAS PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank.",
+            validation_phase="call",
         ),
     },
     "personalized_pagerank": {
@@ -62,10 +71,12 @@ PARAMETERS = {
         "endpoints": _param(
             "endpoints", (object,), False, "must-be-falsey",
             constraint_error_message="GraphBLAS betweenness_centrality does not support params.endpoints=True.",
+            validation_phase="betweenness",
         ),
         "normalized": _param(
             "normalized", (bool,), True,
             type_error_message="GraphBLAS betweenness_centrality params.normalized must be a bool.",
+            validation_phase="betweenness",
         ),
     },
     "descendants_at_distance": {
@@ -74,19 +85,20 @@ PARAMETERS = {
             type_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
             constraint_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
             required_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
+            validation_phase="post-node-ids",
         ),
     },
     "single_source_shortest_path_length": {
-        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_shortest_path_length requires params.source."),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_source_shortest_path_length requires params.cutoff >= 0 or None."),
+        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_shortest_path_length requires params.source.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_source_shortest_path_length requires params.cutoff >= 0 or None.", validation_phase="post-node-ids"),
     },
     "single_target_shortest_path_length": {
-        "target": _param("target", (object,), required=True, required_error_message="GraphBLAS single_target_shortest_path_length requires params.target."),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_target_shortest_path_length requires params.cutoff >= 0 or None."),
+        "target": _param("target", (object,), required=True, required_error_message="GraphBLAS single_target_shortest_path_length requires params.target.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_target_shortest_path_length requires params.cutoff >= 0 or None.", validation_phase="post-node-ids"),
     },
     "single_source_bellman_ford_path_length": {
-        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_bellman_ford_path_length requires params.source."),
-        "cutoff": _param("cutoff", (int, float, np.integer, np.floating, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None."),
+        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_bellman_ford_path_length requires params.source.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, float, np.integer, np.floating, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None.", validation_phase="post-node-ids"),
     },
     "bfs_layers": {
         "sources": _param("sources", (object,), required=True, constraint="known-node-id-or-node-collection"),
@@ -96,33 +108,73 @@ PARAMETERS = {
         "target": _param("target", (object,), required=True),
     },
     "lowest_common_ancestor": {
-        "node1": _param("node1", (object,), required=True),
-        "node2": _param("node2", (object,), required=True),
+        "node1": _param(
+            "node1",
+            (object,),
+            required=True,
+            required_error_message="GraphBLAS lowest_common_ancestor requires params.node1 and params.node2.",
+            validation_phase="post-node-ids",
+        ),
+        "node2": _param(
+            "node2",
+            (object,),
+            required=True,
+            required_error_message="GraphBLAS lowest_common_ancestor requires params.node1 and params.node2.",
+            validation_phase="post-node-ids",
+        ),
     },
     "all_pairs_shortest_path_length": {
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none; output-limited-to-1000000-pairs"),
+        "cutoff": _param(
+            "cutoff",
+            (int, type(None)),
+            None,
+            "non-negative-int-or-none; output-limited-to-1000000-pairs",
+            constraint_error_message="GraphBLAS all_pairs_shortest_path_length requires params.cutoff >= 0 or None.",
+            validation_phase="post-node-ids",
+        ),
     },
     "all_pairs_bellman_ford_path_length": {
-        "weight": _param("weight", (object,), constraint="unsupported-use-weights-argument"),
+        "weight": _param(
+            "weight",
+            (object,),
+            constraint="unsupported-use-weights-argument",
+            constraint_error_message="GraphBLAS all_pairs_bellman_ford_path_length uses the Graphistry weights argument; params.weight is unsupported.",
+            validation_phase="post-node-ids",
+        ),
     },
     "floyd_warshall": {
-        "permutation": _param("permutation", (object,), constraint="unsupported"),
+        "permutation": _param(
+            "permutation",
+            (object,),
+            constraint="unsupported",
+            constraint_error_message="GraphBLAS floyd_warshall does not expose params.permutation.",
+            validation_phase="post-node-ids",
+        ),
     },
     "floyd_warshall_predecessor_and_distance": {
-        "permutation": _param("permutation", (object,), constraint="unsupported"),
+        "permutation": _param(
+            "permutation",
+            (object,),
+            constraint="unsupported",
+            constraint_error_message="GraphBLAS floyd_warshall_predecessor_and_distance accepts no params.",
+            validation_phase="floyd-predecessor",
+        ),
     },
     "google_matrix": {
         "nodelist": _param(
             "nodelist", (object,), constraint="unsupported",
             constraint_error_message="GraphBLAS google_matrix does not accept params.nodelist or params.name.",
+            validation_phase="google",
         ),
         "name": _param(
             "name", (object,), constraint="unsupported",
             constraint_error_message="GraphBLAS google_matrix does not accept params.nodelist or params.name.",
+            validation_phase="google",
         ),
         "alpha": _param(
             "alpha", (int, float, np.integer, np.floating), 0.85, "finite-range-[0,1]",
             constraint_error_message="GraphBLAS google_matrix alpha must be finite and between 0 and 1.",
+            validation_phase="google",
         ),
         "personalization": _param("personalization", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
         "dangling": _param("dangling", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
@@ -136,7 +188,14 @@ PARAMETERS = {
         "ebunch": _param("ebunch", (list, tuple), required=True, constraint="distinct-known-node-pairs-max-1000000"),
     },
     "is_simple_path": {
-        "nodes": _param("nodes", (list, tuple), required=True),
+        "nodes": _param(
+            "nodes",
+            (list, tuple),
+            required=True,
+            type_error_message="GraphBLAS is_simple_path requires params.nodes as a list or tuple.",
+            required_error_message="GraphBLAS is_simple_path requires params.nodes as a list or tuple.",
+            validation_phase="post-node-ids",
+        ),
     },
     "is_dominating_set": {
         "nbunch": _param("nbunch", (list, tuple, set), required=True, constraint="known-node-ids"),
@@ -236,9 +295,10 @@ GRAPH_CONSTRAINTS = {
     "common_neighbors": ("directed-false", "weights-none"),
     "jaccard": ("directed-false", "weights-none", "candidate-pairs-valid-and-at-most-1000000"),
     "core_number": ("directed-false", "weights-none"),
+    "is_dominating_set": ("directed-false",),
     "square_clustering": ("directed-false", "weights-none"),
     "total_triangles": ("directed-false", "weights-none"),
-    "lowest_common_ancestor": ("directed-true", "weights-none", "dag"),
+    "lowest_common_ancestor": ("weights-none", "directed-true", "dag"),
     "single_source_shortest_path_length": ("weights-none",),
     "single_target_shortest_path_length": ("weights-none",),
     "descendants_at_distance": ("weights-none",),
@@ -296,6 +356,53 @@ GRAPH_CONSTRAINT_MESSAGES = {
     "complement": {"weights-none": "GraphBLAS complement does not accept weights.", "output-pairs-at-most-1000000": "GraphBLAS complement is limited to at most 1,000,000 output pairs."},
     "reverse": {"weights-none": "GraphBLAS reverse does not accept weights."},
     "k_truss": {"directed-false": "GraphBLAS k_truss requires directed=False.", "weights-none": "GraphBLAS k_truss is unweighted and does not accept weights."},
+    "is_dominating_set": {"directed-false": "GraphBLAS is_dominating_set requires directed=False."},
+}
+
+GRAPH_CONSTRAINT_PHASES = {
+    "pagerank": {"weights-finite-nonnegative": "call"},
+    "triangles": {"directed-false": "call", "weights-none": "call"},
+    "modularity_matrix": {"directed-false": "matrix"},
+    "directed_modularity_matrix": {"directed-true": "matrix"},
+    "bethe_hessian_matrix": {"directed-false": "matrix", "weights-none": "matrix"},
+    "edge_boundary": {"weights-none": "boundary"},
+    "node_boundary": {"weights-none": "boundary"},
+    "connected_components": {"directed-false": "execute", "weights-none": "execute"},
+    "k_truss": {"directed-false": "execute", "weights-none": "execute"},
+    "complement": {"weights-none": "execute"},
+    "reverse": {"weights-none": "execute"},
+}
+
+PARAMETER_ALLOWLISTS = {
+    "all_pairs_shortest_path_length": {
+        "allowed": ("cutoff",),
+        "message": "unsupported GraphBLAS all_pairs_shortest_path_length parameters: {params}.",
+        "phase": "post-node-ids",
+    },
+    "all_pairs_bellman_ford_path_length": {
+        "allowed": ("weight",),
+        "message": "GraphBLAS all_pairs_bellman_ford_path_length accepts only the weight parameter; got {params}.",
+        "phase": "post-node-ids",
+        "before_validation": True,
+    },
+    "floyd_warshall": {
+        "allowed": ("permutation",),
+        "message": "unsupported GraphBLAS floyd_warshall parameters: {params}.",
+        "phase": "post-node-ids",
+        "before_validation": True,
+    },
+    "floyd_warshall_predecessor_and_distance": {
+        "allowed": (),
+        "message": "GraphBLAS floyd_warshall_predecessor_and_distance accepts no params.",
+        "phase": "floyd-predecessor",
+        "before_validation": True,
+    },
+    "betweenness_centrality": {
+        "allowed": ("normalized", "endpoints"),
+        "message": "unsupported GraphBLAS betweenness_centrality parameters: {params}.",
+        "phase": "betweenness",
+        "before_validation": True,
+    },
 }
 
 RUNTIME_NAMES = {"personalized_pagerank": "pagerank"}
@@ -410,6 +517,20 @@ GRAPHBLAS_ALGORITHM_SPECS = {
             ),
         ))),
         graph_constraint_messages=GRAPH_CONSTRAINT_MESSAGES.get(name, {}),
+        graph_constraint_phases={
+            constraint: GRAPH_CONSTRAINT_PHASES.get(name, {}).get(constraint, "post-node-ids")
+            for constraint in GRAPH_CONSTRAINTS.get(name, ())
+        },
+        allowed_params=(PARAMETER_ALLOWLISTS[name]["allowed"] if name in PARAMETER_ALLOWLISTS else None),
+        unsupported_params_error_message=(
+            PARAMETER_ALLOWLISTS[name]["message"] if name in PARAMETER_ALLOWLISTS else None
+        ),
+        unsupported_params_phase=(
+            PARAMETER_ALLOWLISTS[name]["phase"] if name in PARAMETER_ALLOWLISTS else None
+        ),
+        unsupported_params_before_validation=(
+            PARAMETER_ALLOWLISTS[name].get("before_validation", False) if name in PARAMETER_ALLOWLISTS else False
+        ),
     )
     for name, kind, handler, columns, types, weight, directedness in _ROWS
 }

@@ -13,7 +13,10 @@ from graphistry.utils._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, _zip_equal, guard_output_columns
 from graphistry.plugins.graphblas._conversion import _to_graphblas_with_data
-from graphistry.plugins.graphblas._validation import validate_graphblas_algorithm_spec
+from graphistry.plugins.graphblas._validation import (
+    validate_graphblas_algorithm_spec,
+    validate_graphblas_graph_constraints,
+)
 from graphistry.plugins.graphblas._registry import (
     GRAPHBLAS_ALGORITHM_SPECS,
     GRAPH_ALGORITHMS,
@@ -365,8 +368,12 @@ def run_graphblas_algorithm(
         if alg in {"complement", "reverse"}:
             if out_col is not None:
                 raise ValueError(f"GraphBLAS {alg} returns a graph and does not accept out_col.")
-            if weights is not None:
-                raise ValueError(f"GraphBLAS {alg} does not accept weights.")
+            validate_graphblas_graph_constraints(
+                GRAPHBLAS_ALGORITHM_SPECS[alg],
+                phase="execute",
+                directed=directed,
+                weights=weights,
+            )
             if alg == "complement":
                 node_count = len(data.row_vids)
                 possible_pairs = node_count * (node_count - 1)
@@ -383,10 +390,12 @@ def run_graphblas_algorithm(
             return _graph_from_matrix(data, result.matrix, directed=bool(directed))
         if out_col is not None:
             raise ValueError(f"GraphBLAS {alg} returns a graph and does not accept out_col.")
-        if directed:
-            raise ValueError("GraphBLAS k_truss requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS k_truss is unweighted and does not accept weights.")
+        validate_graphblas_graph_constraints(
+            GRAPHBLAS_ALGORITHM_SPECS[alg],
+            phase="execute",
+            directed=directed,
+            weights=weights,
+        )
         k = options.pop("k", None)
         if not isinstance(k, int) or isinstance(k, bool) or k < 2:
             raise ValueError("GraphBLAS k_truss requires integer params.k >= 2.")
@@ -449,10 +458,12 @@ def run_graphblas_algorithm(
         return data.graph.nodes(assign_columns(nodes, values), data.graph._node)
     if alg in NODE_INT_OUTPUTS:
         if alg == "connected_components":
-            if directed:
-                raise ValueError("GraphBLAS connected_components requires directed=False.")
-            if weights is not None:
-                raise ValueError("GraphBLAS connected_components is unweighted and does not accept weights.")
+            validate_graphblas_graph_constraints(
+                GRAPHBLAS_ALGORITHM_SPECS[alg],
+                phase="execute",
+                directed=directed,
+                weights=weights,
+            )
             values = np.full(len(data.row_vids), -1, dtype=np.int64)
             label = 0
             for seed in range(len(data.row_vids)):

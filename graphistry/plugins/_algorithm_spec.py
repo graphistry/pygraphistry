@@ -19,6 +19,7 @@ class ParamSpec:
     type_error_message: Optional[str] = None
     constraint_error_message: Optional[str] = None
     required_error_message: Optional[str] = None
+    validation_phase: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -35,5 +36,10 @@ class AlgorithmSpec:
     custom_adapter: bool = False
     graph_constraints: Tuple[str, ...] = ()
     graph_constraint_messages: Optional[Mapping[str, str]] = None
+    graph_constraint_phases: Optional[Mapping[str, str]] = None
+    allowed_params: Optional[Tuple[str, ...]] = None
+    unsupported_params_error_message: Optional[str] = None
+    unsupported_params_phase: Optional[str] = None
+    unsupported_params_before_validation: bool = False
     weight_error_message: Optional[str] = None
     allow_ignored_weights: bool = False

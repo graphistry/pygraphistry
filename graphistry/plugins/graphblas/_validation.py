@@ -36,18 +36,45 @@ def _parameter_constraint_valid(name: Optional[str], value: Any) -> bool:
             and bool(np.isfinite(value))
             and 0 <= value <= 1
         )
+    if name == "range-[0,1]":
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and 0 <= value <= 1
+        )
+    if name == "positive-int":
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
     if name == "must-be-falsey":
         return not bool(value)
     if name == "unsupported":
+        return False
+    if name == "unsupported-use-weights-argument":
         return False
     return True
 
 
 def validate_graphblas_param_specs(
-    spec: AlgorithmSpec, options: Mapping[str, Any]
+    spec: AlgorithmSpec,
+    options: Mapping[str, Any],
+    *,
+    phase: Optional[str] = None,
 ) -> None:
     """Apply declared required, type, and simple scalar constraints."""
+    def check_allowlist() -> None:
+        if spec.unsupported_params_phase != phase or spec.unsupported_params_error_message is None:
+            return
+        allowed = set(spec.allowed_params or ())
+        unsupported = set(options) - allowed
+        if unsupported:
+            raise ValueError(
+                spec.unsupported_params_error_message.format(params=sorted(unsupported))
+            )
+
+    if spec.unsupported_params_before_validation:
+        check_allowlist()
     for name, declaration in spec.params.items():
+        if declaration.validation_phase != phase:
+            continue
         present = name in options
         if not present:
             if declaration.required and declaration.required_error_message is not None:
@@ -66,6 +93,39 @@ def validate_graphblas_param_specs(
             primary_constraint = constraint.split(";", 1)[0].strip()
             if not _parameter_constraint_valid(primary_constraint, value):
                 raise ValueError(declaration.constraint_error_message)
+    if not spec.unsupported_params_before_validation:
+        check_allowlist()
+
+
+def validate_graphblas_graph_constraints(
+    spec: AlgorithmSpec,
+    *,
+    phase: str,
+    directed: bool,
+    weights: Any,
+) -> None:
+    """Apply simple directedness and weight rules declared by the spec."""
+    messages = spec.graph_constraint_messages or {}
+    phases = spec.graph_constraint_phases or {}
+    for constraint in spec.graph_constraints:
+        if phases.get(constraint) != phase:
+            continue
+        if constraint == "directed-false" and directed:
+            message = messages.get(
+                constraint, f"GraphBLAS {spec.name} requires directed=False."
+            )
+            raise ValueError(message)
+        if constraint == "directed-true" and not directed:
+            message = messages.get(
+                constraint, f"GraphBLAS {spec.name} requires directed=True."
+            )
+            raise ValueError(message)
+        if constraint == "weights-none" and weights is not None:
+            message = messages.get(
+                constraint,
+                f"GraphBLAS {spec.name} is unweighted and does not accept weights.",
+            )
+            raise ValueError(message)
 
 
 def validate_graphblas_call_spec(
@@ -107,14 +167,11 @@ def validate_graphblas_call_spec(
                 f"unsupported GraphBLAS parameters: {sorted(unsupported)}; remove them or use damping, max_iter, tol, and weights for PageRank."
             )
         values = {"damping": damping, "max_iter": max_iter, "tol": tol, "weights": weights}
-        for name, declaration in param_specs.items():
-            value = params.get(name, values[name])
-            if name == "weights":
-                if value is not None and not isinstance(value, declaration.types):
-                    raise ValueError(declaration.type_error_message)
-            elif not isinstance(value, declaration.types) or isinstance(value, bool):
-                raise ValueError(declaration.type_error_message)
-            values[name] = value
+        for name in param_specs:
+            values[name] = params.get(name, values[name])
+        validate_graphblas_param_specs(
+            GRAPHBLAS_ALGORITHM_SPECS["pagerank"], values, phase="call"
+        )
         damping = float(values["damping"])
         max_iter = values["max_iter"]
         tol = float(values["tol"])
@@ -128,21 +185,9 @@ def validate_graphblas_call_spec(
         raise ValueError("GraphBLAS out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
-    if alg == "pagerank":
-        if "range-[0,1]" in (spec.params["damping"].constraint or "") and (
-            not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1
-        ):
-            raise ValueError("GraphBLAS PageRank damping must be between 0 and 1; pass a value in that range.")
-        if "positive-int" in (spec.params["max_iter"].constraint or "") and (
-            not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0
-        ):
-            raise ValueError("GraphBLAS PageRank max_iter must be a positive integer; increase it or use the default.")
-        if "positive-finite" in (spec.params["tol"].constraint or "") and (
-            not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0
-        ):
-            raise ValueError("GraphBLAS PageRank tol must be positive and finite; pass a finite value greater than zero.")
-    if alg == "triangles" and "directed-false" in spec.graph_constraints and directed:
-        raise ValueError("GraphBLAS triangles require directed=False; pass directed=False for undirected triangle counts.")
+    validate_graphblas_graph_constraints(
+        spec, phase="call", directed=directed, weights=weights
+    )
     return False, directed, weights, {}, damping, max_iter, tol
 
 
@@ -186,12 +231,9 @@ def validate_graphblas_algorithm_spec(
                 pass
             else:
                 raise ValueError(f"GraphBLAS {alg} does not accept params in this adapter.")
-        if alg in {"modularity_matrix", "bethe_hessian_matrix"} and directed:
-            raise ValueError(f"GraphBLAS {alg} requires directed=False.")
-        if alg == "directed_modularity_matrix" and not directed:
-            raise ValueError("GraphBLAS directed_modularity_matrix requires directed=True.")
-        if alg == "bethe_hessian_matrix" and weights is not None:
-            raise ValueError("GraphBLAS bethe_hessian_matrix does not accept edge weights.")
+        validate_graphblas_graph_constraints(
+            spec, phase="matrix", directed=directed, weights=weights
+        )
     if alg in {"inter_community_edges", "intra_community_edges"}:
         partition = options.get("partition")
         if not isinstance(partition, (list, tuple)):
@@ -229,9 +271,11 @@ def validate_graphblas_algorithm_spec(
                 continue
             raise ValueError(f"GraphBLAS {alg} {key} node {value!r} is not in the graph.")
         options[key] = int(node_index.get_loc(value))
+    validate_graphblas_graph_constraints(
+        spec, phase="post-node-ids", directed=directed, weights=weights
+    )
+    validate_graphblas_param_specs(spec, options, phase="post-node-ids")
     if alg == "bfs_layers":
-        if weights is not None:
-            raise ValueError("GraphBLAS bfs_layers is unweighted and does not accept weights.")
         sources = options.get("sources")
         if isinstance(sources, (list, tuple, set)):
             unknown_sources = set(sources) - set(node_index)
@@ -258,8 +302,10 @@ def validate_graphblas_algorithm_spec(
         "node_expansion",
         "boundary_expansion",
     }:
-        if alg in {"edge_boundary", "node_boundary"} and weights is not None:
-            raise ValueError(f"GraphBLAS {alg} does not accept edge weights.")
+        if alg in {"edge_boundary", "node_boundary"}:
+            validate_graphblas_graph_constraints(
+                spec, phase="boundary", directed=directed, weights=weights
+            )
         if alg == "edge_boundary" and options.get("is_weighted", False):
             raise ValueError("GraphBLAS edge_boundary does not expose weighted boundaries.")
         if alg in {
@@ -333,15 +379,11 @@ def validate_graphblas_algorithm_spec(
             )
     if alg == "is_simple_path":
         path = options.get("nodes")
-        if not isinstance(path, (list, tuple)):
-            raise ValueError("GraphBLAS is_simple_path requires params.nodes as a list or tuple.")
         if any(node not in node_index for node in path):
             precomputed_result = False
         else:
             options["nodes"] = [int(node_index.get_loc(node)) for node in path]
     if alg == "is_dominating_set":
-        if directed:
-            raise ValueError("GraphBLAS is_dominating_set requires directed=False.")
         nbunch = options.get("nbunch")
         if not isinstance(nbunch, (list, tuple, set)):
             raise ValueError("GraphBLAS is_dominating_set requires params.nbunch as a node collection.")
@@ -353,10 +395,6 @@ def validate_graphblas_algorithm_spec(
         dense_nodes = [int(node_index.get_loc(node)) for node in nbunch]
         options["nbunch"] = graph.set_to_vector(dense_nodes)
     if alg == "common_neighbors":
-        if directed:
-            raise ValueError("GraphBLAS common_neighbors requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS common_neighbors is unweighted and does not accept weights.")
         if set(options) != {"u", "v"}:
             raise ValueError("GraphBLAS common_neighbors requires params.u and params.v.")
         neighbor_sets: list[set[int]] = [set() for _ in data.row_vids]
@@ -369,10 +407,6 @@ def validate_graphblas_algorithm_spec(
             values[list(shared)] = True
         precomputed_result = values
     if alg == "jaccard":
-        if directed:
-            raise ValueError("GraphBLAS jaccard requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS jaccard is unweighted and does not accept weights.")
         ebunch = options.get("ebunch")
         if not isinstance(ebunch, (list, tuple)):
             raise ValueError("GraphBLAS jaccard requires params.ebunch as a collection of node-ID pairs.")
@@ -398,78 +432,19 @@ def validate_graphblas_algorithm_spec(
             union = neighbor_sets[source] | neighbor_sets[target]
             scores.append(len(neighbor_sets[source] & neighbor_sets[target]) / len(union) if union else 0.0)
         precomputed_result = scores
-    if alg == "core_number":
-        if directed:
-            raise ValueError("GraphBLAS core_number requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS core_number is unweighted and does not accept weights.")
-    if alg == "descendants_at_distance":
-        if weights is not None:
-            raise ValueError("GraphBLAS descendants_at_distance is unweighted and does not accept weights.")
-        validate_graphblas_param_specs(spec, options)
-    if alg == "single_source_shortest_path_length":
-        if weights is not None:
-            raise ValueError("GraphBLAS single_source_shortest_path_length is unweighted and does not accept weights.")
-        validate_graphblas_param_specs(spec, options)
-    if alg == "single_target_shortest_path_length":
-        if weights is not None:
-            raise ValueError("GraphBLAS single_target_shortest_path_length is unweighted and does not accept weights.")
-        validate_graphblas_param_specs(spec, options)
-    if alg == "single_source_bellman_ford_path_length":
-        validate_graphblas_param_specs(spec, options)
-    if alg == "lowest_common_ancestor":
-        if weights is not None:
-            raise ValueError("GraphBLAS lowest_common_ancestor is unweighted and does not accept weights.")
-        if directed is False:
-            raise ValueError("GraphBLAS lowest_common_ancestor requires directed=True on a DAG.")
-        if "node1" not in options or "node2" not in options:
-            raise ValueError("GraphBLAS lowest_common_ancestor requires params.node1 and params.node2.")
-    if alg == "all_pairs_shortest_path_length":
-        if weights is not None:
-            raise ValueError("GraphBLAS all_pairs_shortest_path_length is unweighted and does not accept weights.")
-        cutoff = options.get("cutoff")
-        if cutoff is not None and (not isinstance(cutoff, int) or isinstance(cutoff, bool) or cutoff < 0):
-            raise ValueError("GraphBLAS all_pairs_shortest_path_length requires params.cutoff >= 0 or None.")
-        unsupported = set(options) - {"cutoff"}
-        if unsupported:
-            raise ValueError(f"unsupported GraphBLAS all_pairs_shortest_path_length parameters: {sorted(unsupported)}.")
-        node_count = len(data.row_vids)
-        if node_count * node_count > 1_000_000:
-            raise ValueError("GraphBLAS all_pairs_shortest_path_length is limited to at most 1,000,000 node pairs.")
     if alg == "all_pairs_bellman_ford_path_length":
-        unsupported = set(options) - {"weight"}
-        if unsupported:
-            raise ValueError(
-                f"GraphBLAS all_pairs_bellman_ford_path_length accepts only the weight parameter; got {sorted(unsupported)}."
-            )
-        if "weight" in options:
-            raise ValueError(
-                "GraphBLAS all_pairs_bellman_ford_path_length uses the Graphistry weights argument; "
-                "params.weight is unsupported."
-            )
         if len(data.row_vids) ** 2 > 1_000_000:
             raise ValueError("GraphBLAS all_pairs_bellman_ford_path_length is limited to 1,000,000 output pairs.")
-    if alg == "floyd_warshall":
-        unsupported = set(options) - {"permutation"}
-        if unsupported:
-            raise ValueError(f"unsupported GraphBLAS floyd_warshall parameters: {sorted(unsupported)}.")
-        if "permutation" in options:
-            raise ValueError("GraphBLAS floyd_warshall does not expose params.permutation.")
-        node_count = len(data.row_vids)
-        if node_count * node_count > 1_000_000:
-            raise ValueError("GraphBLAS floyd_warshall is limited to at most 1,000,000 output pairs.")
     if alg == "floyd_warshall_predecessor_and_distance":
         if out_col is not None:
             raise ValueError("GraphBLAS floyd_warshall_predecessor_and_distance returns multiple columns and rejects out_col.")
-        unsupported = set(options) - {"permutation"}
-        if unsupported or "permutation" in options:
-            raise ValueError("GraphBLAS floyd_warshall_predecessor_and_distance accepts no params.")
+        validate_graphblas_param_specs(spec, options, phase="floyd-predecessor")
         if len(data.row_vids) ** 2 > 1_000_000:
             raise ValueError("GraphBLAS floyd_warshall_predecessor_and_distance is limited to 1,000,000 output pairs.")
     if alg == "google_matrix":
         if len(data.row_vids) ** 2 > 1_000_000:
             raise ValueError("GraphBLAS google_matrix is limited to at most 1,000,000 output pairs.")
-        validate_graphblas_param_specs(spec, options)
+        validate_graphblas_param_specs(spec, options, phase="google")
         alpha = options.get("alpha", 0.85)
         options["alpha"] = float(alpha)
         gb = _graphblas()
@@ -496,37 +471,10 @@ def validate_graphblas_algorithm_spec(
                 size=len(data.row_vids),
                 dtype=gb.dtypes.FP64,
             )
-    if alg == "tournament_matrix":
-        if not directed:
-            raise ValueError("GraphBLAS tournament_matrix requires directed=True.")
-        if weights is not None:
-            raise ValueError("GraphBLAS tournament_matrix does not accept edge weights.")
-        if len(data.row_vids) ** 2 > 1_000_000:
-            raise ValueError("GraphBLAS tournament_matrix is limited to at most 1,000,000 output pairs.")
     if alg == "adjacency_matrix":
         options["is_weighted"] = weights is not None
     if alg == "betweenness_centrality":
-        unsupported = set(options) - {"normalized", "endpoints"}
-        if unsupported:
-            raise ValueError(f"unsupported GraphBLAS betweenness_centrality parameters: {sorted(unsupported)}.")
-        validate_graphblas_param_specs(spec, options)
-    if alg == "all_pairs_bellman_ford_path_length":
-        algorithm = None
-    if alg == "square_clustering":
-        if directed:
-            raise ValueError("GraphBLAS square_clustering requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS square_clustering is unweighted and does not accept weights.")
-    if alg == "total_triangles":
-        if directed:
-            raise ValueError("GraphBLAS total_triangles requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS total_triangles is unweighted and does not accept weights.")
-    if alg == "node_connected_component":
-        if directed:
-            raise ValueError("GraphBLAS node_connected_component requires directed=False.")
-        if weights is not None:
-            raise ValueError("GraphBLAS node_connected_component is unweighted and does not accept weights.")
+        validate_graphblas_param_specs(spec, options, phase="betweenness")
     if alg == "personalized_pagerank":
         personalization = options.get("personalization")
         if not isinstance(personalization, Mapping) or not personalization:
