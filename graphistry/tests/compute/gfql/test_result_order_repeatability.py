@@ -191,7 +191,7 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
     order_column, positions = _gfql_order_spec(
         pd.DataFrame({"__ordinal": [0]}), "__ordinal", [0, 1]
     )
-    assert order_column == "__ordinal_"
+    assert order_column == "__ordinal_x"
     assert positions == [0, 1]
     assert _gfql_order_spec(frame, "__ordinal", None) == (None, None)
     from graphistry.Engine import Engine
