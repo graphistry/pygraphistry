@@ -6,6 +6,7 @@ was missing. Pins: the general path keeps int64 on a closed graph on every eager
 to an id absent from the node frame is dropped by the closure gate (no backfill, dtypes intact);
 duplicate node-id rows still collapse.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -22,7 +23,7 @@ DANGLING_EDGES = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 7]})
 
 def _frames(engine, nodes, edges):
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF lane runs with TEST_CUDF=1")
         cudf = pytest.importorskip("cudf")
         return cudf.from_pandas(nodes), cudf.from_pandas(edges)

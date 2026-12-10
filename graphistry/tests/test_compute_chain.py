@@ -896,16 +896,8 @@ class TestChainBindingsTable(NoAuthTestCase):
     def _mk_graph(self, nodes_df, edges_df):
         return CGFull().nodes(nodes_df, "id").edges(edges_df, "s", "d")
 
-    def _require_cudf_runtime(self):
-        cudf = pytest.importorskip("cudf")
-        try:
-            cudf.Series([1])
-        except Exception as exc:
-            pytest.skip(f"cudf installed but runtime unavailable: {exc}")
-        return cudf
-
     def _mk_cudf_graph(self, nodes_df, edges_df):
-        cudf = self._require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         return CGFull().nodes(cudf.from_pandas(nodes_df), "id").edges(cudf.from_pandas(edges_df), "s", "d")
 
     def _to_binding_ops(self, match_ops):
@@ -1379,7 +1371,7 @@ class TestChainBindingsTable(NoAuthTestCase):
 
     def test_issue_1411_join_apply_projects_joined_message_rows_on_cudf(self):
         """#1411: row joins should keep direct GFQL projection engine-polymorphic."""
-        cudf = self._require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         from cudf.testing import assert_frame_equal
 
         g = self._mk_cudf_graph(

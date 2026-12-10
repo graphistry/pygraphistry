@@ -5,6 +5,7 @@ pandas/cuDF/polars, so both branches of each are exercised here. Polars cases ar
 skipped where polars is not installed (the pandas-only CI lanes); the polars lane
 (``bin/test-polars.sh``) runs this file with polars present.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import pandas as pd
 import pytest
 import os
@@ -41,7 +42,7 @@ except ImportError:
     _HAS_CUDF = False
 
 cudf_only = pytest.mark.skipif(
-    not _HAS_CUDF or os.environ.get("TEST_CUDF") != "1",
+    not _HAS_CUDF or not CUDF_LANE,
     reason="requires cudf and TEST_CUDF=1",
 )
 
