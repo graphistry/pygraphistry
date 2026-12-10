@@ -98,23 +98,20 @@ PARAMETERS = {
     "descendants_at_distance": {
         "distance": _param(
             "distance", (int,), required=True, constraint="non-negative-int",
-            type_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
-            constraint_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
-            required_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
             validation_phase="post-node-ids",
         ),
     },
     "single_source_shortest_path_length": {
         "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_shortest_path_length requires params.source.", validation_phase="post-node-ids"),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_source_shortest_path_length requires params.cutoff >= 0 or None.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", validation_phase="post-node-ids"),
     },
     "single_target_shortest_path_length": {
         "target": _param("target", (object,), required=True, required_error_message="GraphBLAS single_target_shortest_path_length requires params.target.", validation_phase="post-node-ids"),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_target_shortest_path_length requires params.cutoff >= 0 or None.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", validation_phase="post-node-ids"),
     },
     "single_source_bellman_ford_path_length": {
         "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_bellman_ford_path_length requires params.source.", validation_phase="post-node-ids"),
-        "cutoff": _param("cutoff", (int, float, np.integer, np.floating, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None.", validation_phase="post-node-ids"),
+        "cutoff": _param("cutoff", (int, float, np.integer, np.floating, type(None)), None, "finite-number-or-none", validation_phase="post-node-ids"),
     },
     "bfs_layers": {
         "sources": _param("sources", (object,), required=True, constraint="known-node-id-or-node-collection"),
@@ -145,7 +142,6 @@ PARAMETERS = {
             (int, type(None)),
             None,
             "non-negative-int-or-none; output-limited-to-1000000-pairs",
-            constraint_error_message="GraphBLAS all_pairs_shortest_path_length requires params.cutoff >= 0 or None.",
             validation_phase="post-node-ids",
         ),
     },
@@ -283,8 +279,8 @@ PARAMETERS = {
         "k": _param("k", (int,), required=True, constraint="non-negative-int"),
     },
     "mutual_weight": {
-        "u": _param("u", (object,), constraint="known-node-id-or-zero-if-unknown"),
-        "v": _param("v", (object,), constraint="known-node-id-or-zero-if-unknown"),
+        "u": _param("u", (object,), required=True, constraint="known-node-id-or-zero-if-unknown"),
+        "v": _param("v", (object,), required=True, constraint="known-node-id-or-zero-if-unknown"),
     },
     "bethe_hessian_matrix": {
         "r": _param("r", (object,), constraint="forwarded-to-GraphBLAS-Algorithms"),

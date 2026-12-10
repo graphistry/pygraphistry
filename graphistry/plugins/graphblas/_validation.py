@@ -8,7 +8,7 @@ from typing import Any, Mapping, Optional
 import numpy as np
 import pandas as pd
 
-from graphistry.plugins._algorithm_spec import AlgorithmSpec
+from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
 from graphistry.plugins.graphblas._conversion import _graphblas
 from graphistry.plugins.graphblas._registry import GRAPHBLAS_ALGORITHM_SPECS
@@ -45,6 +45,13 @@ def _parameter_constraint_valid(name: Optional[str], value: GraphBLASRuntimeValu
             and not isinstance(value, bool)
             and 0 <= value <= 1
         )
+    if name == "positive-finite":
+        return (
+            isinstance(value, (int, float, np.integer, np.floating))
+            and not isinstance(value, (bool, np.bool_))
+            and bool(np.isfinite(value))
+            and value > 0
+        )
     if name == "positive-int":
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
     if name == "must-be-falsey":
@@ -54,6 +61,19 @@ def _parameter_constraint_valid(name: Optional[str], value: GraphBLASRuntimeValu
     if name == "unsupported-use-weights-argument":
         return False
     return True
+
+
+def _param_constraint_error_message(
+    spec: AlgorithmSpec, declaration: ParamSpec
+) -> Optional[str]:
+    constraint = (declaration.constraint or "").split(";", 1)[0].strip()
+    if constraint == "non-negative-int":
+        return f"GraphBLAS {spec.name} requires params.{declaration.name} >= 0."
+    if constraint == "non-negative-int-or-none":
+        return f"GraphBLAS {spec.name} requires params.{declaration.name} >= 0 or None."
+    if constraint == "finite-number-or-none":
+        return f"GraphBLAS {spec.name} requires a finite numeric {declaration.name} or None."
+    return None
 
 
 def validate_graphblas_param_specs(
@@ -78,24 +98,32 @@ def validate_graphblas_param_specs(
     for name, declaration in spec.params.items():
         if declaration.validation_phase != phase:
             continue
+        constraint_error_message = (
+            declaration.constraint_error_message
+            or _param_constraint_error_message(spec, declaration)
+        )
         present = name in options
         if not present:
-            if declaration.required and declaration.required_error_message is not None:
-                raise ValueError(declaration.required_error_message)
+            required_error_message = (
+                declaration.required_error_message or constraint_error_message
+            )
+            if declaration.required and required_error_message is not None:
+                raise ValueError(required_error_message)
             continue
         value = options[name]
-        if declaration.type_error_message is not None or declaration.constraint_error_message is not None:
+        type_error_message = declaration.type_error_message or constraint_error_message
+        if type_error_message is not None or constraint_error_message is not None:
             if not isinstance(value, declaration.types) or (
                 bool not in declaration.types and isinstance(value, (bool, np.bool_))
             ):
-                message = declaration.type_error_message or declaration.constraint_error_message
+                message = type_error_message or constraint_error_message
                 if message is not None:
                     raise ValueError(message)
         constraint = declaration.constraint
-        if constraint is not None and declaration.constraint_error_message is not None:
+        if constraint is not None and constraint_error_message is not None:
             primary_constraint = constraint.split(";", 1)[0].strip()
             if not _parameter_constraint_valid(primary_constraint, value):
-                raise ValueError(declaration.constraint_error_message)
+                raise ValueError(constraint_error_message)
     if not spec.unsupported_params_before_validation:
         check_allowlist()
 
