@@ -1790,6 +1790,9 @@ def test_graphblas_reciprocity_and_mutual_weight_match_networkx_and_cypher():
     assert float(overall._nodes.loc[0, "overall_reciprocity"]) == pytest.approx(nx.overall_reciprocity(reference))
     mutual = graph.compute_graphblas("mutual_weight", directed=True, weights="weight", params={"u": "a", "v": "b"})
     assert float(mutual._nodes.loc[0, "mutual_weight"]) == pytest.approx(5.0)
+    with pytest.raises(ValueError) as missing_mutual_parameter:
+        graph.compute_graphblas("mutual_weight", directed=True, weights="weight", params={"v": "b"})
+    assert str(missing_mutual_parameter.value) == "GraphBLAS mutual_weight requires params.u and params.v."
     missing_mutual = graph.compute_graphblas(
         "mutual_weight", directed=True, weights="weight", params={"u": "missing", "v": "b"}
     )

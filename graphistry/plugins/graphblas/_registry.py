@@ -279,8 +279,18 @@ PARAMETERS = {
         "k": _param("k", (int,), required=True, constraint="non-negative-int"),
     },
     "mutual_weight": {
-        "u": _param("u", (object,), required=True, constraint="known-node-id-or-zero-if-unknown"),
-        "v": _param("v", (object,), required=True, constraint="known-node-id-or-zero-if-unknown"),
+        "u": _param(
+            "u", (object,), required=True,
+            constraint="known-node-id-or-zero-if-unknown",
+            required_error_message="GraphBLAS mutual_weight requires params.u and params.v.",
+            validation_phase="post-node-ids",
+        ),
+        "v": _param(
+            "v", (object,), required=True,
+            constraint="known-node-id-or-zero-if-unknown",
+            required_error_message="GraphBLAS mutual_weight requires params.u and params.v.",
+            validation_phase="post-node-ids",
+        ),
     },
     "bethe_hessian_matrix": {
         "r": _param("r", (object,), constraint="forwarded-to-GraphBLAS-Algorithms"),
