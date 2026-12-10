@@ -1,9 +1,7 @@
 """Same-engine repeatability probes for GFQL row-producing operations."""
-from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 import hashlib
-import os
 
 import numpy as np
 import pandas as pd
@@ -233,52 +231,128 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
     assert len(set(semi_digests)) == 1
 
 
-def test_cpu_optional_match_order_helpers_handle_collisions_and_take_order():
-    """Optional-match scratch ordinals share their dataframe operations with CPU frames."""
-    from graphistry.compute.gfql_unified import (
-        _gfql_add_optional_order_columns,
-        _gfql_optional_match_merge,
-        _gfql_take_optional_match_order,
+def test_cpu_position_join_helpers_order_mask_and_null_extend():
+    """Position-map helpers preserve ordering, nullable dtypes and reserved names."""
+    import graphistry.compute.gfql.cudf_compat as cudf_compat
+    from graphistry.compute.gfql.row.order_helpers import (
+        assemble_optional_gather,
+        join_key_columns,
+        match_mask_from_positions,
+        safe_optional_gather_positions,
+    )
+    from graphistry.compute.gfql.row.pipeline import (
+        _gfql_assign_match_mask,
+        _gfql_filter_rows_by_match_mask,
     )
 
-    left = pd.DataFrame(
+    assert cudf_compat.__name__ == "graphistry.compute.gfql.cudf_compat"
+    safe_positions, unmatched = safe_optional_gather_positions(
+        np.asarray([1, -1, 0]), 2, where=np.where, logical_or=np.logical_or
+    )
+    assert safe_positions.tolist() == [1, 2, 0]
+    assert unmatched.tolist() == [False, True, False]
+
+    matched = match_mask_from_positions(
+        4,
+        np.asarray([0, 2]),
+        zeros=np.zeros,
+        put=np.put,
+        bool_dtype=np.bool_,
+    )
+    assert matched.tolist() == [True, False, True, False]
+    mask_frame = pd.DataFrame({"value": [10, 20, 30, 40]})
+    assert _gfql_filter_rows_by_match_mask(mask_frame, matched)["value"].tolist() == [20, 40]
+    assert _gfql_assign_match_mask(mask_frame, "matched", matched)["matched"].tolist() == [
+        True,
+        False,
+        True,
+        False,
+    ]
+
+    key = "__gfql_optional_left_order__"
+    left = pd.DataFrame({key: [1, 2, 3], "left_value": ["a", "b", "c"]})
+    optional = pd.DataFrame(
         {
-            "__gfql_optional_left_order__": [-1, -1],
-            "__gfql_optional_right_order__": [-1, -1],
-            "left": [10, 20],
+            key: [1, 3],
+            "score": pd.Series([11, 33], dtype="Int64"),
+            "__gfql_optional_right_order__": ["first", "third"],
         }
     )
-    right = pd.DataFrame({"right": ["a", "b"]})
-    left, right, left_order, right_order = _gfql_add_optional_order_columns(
-        left, right, [0, 1], [0, 1]
+    left_keys, right_keys = join_key_columns(left, optional, [key])
+    assert left_keys[key].tolist() == [1, 2, 3]
+    assert right_keys[key].tolist() == [1, 3]
+    result = assemble_optional_gather(
+        left,
+        optional,
+        list(optional.columns),
+        [key],
+        np.asarray([0, 1, 2]),
+        np.asarray([0, -1, 1]),
+        where=np.where,
+        logical_or=np.logical_or,
+        concat=pd.concat,
     )
-    assert left_order == "__gfql_optional_left_order___x"
-    assert right_order == "__gfql_optional_right_order___x"
-    assert left[left_order].tolist() == [0, 1]
-    assert right[right_order].tolist() == [0, 1]
+    assert result[key].tolist() == [1, 2, 3]
+    assert result["left_value"].tolist() == ["a", "b", "c"]
+    assert str(result["score"].dtype) == "Int64"
+    assert result["score"].isna().sum() == 1
+    assert result["score"].fillna(-1).tolist() == [11, -1, 33]
+    reserved_values = result["__gfql_optional_right_order__"].tolist()
+    assert reserved_values[0] == "first"
+    assert pd.isna(reserved_values[1])
+    assert reserved_values[2] == "third"
+    no_payload = assemble_optional_gather(
+        left,
+        optional[[key]],
+        [key],
+        [key],
+        np.asarray([0, 1, 2]),
+        np.asarray([0, -1, 1]),
+        where=np.where,
+        logical_or=np.logical_or,
+        concat=pd.concat,
+    )
+    pd.testing.assert_frame_equal(no_payload, left)
 
-    joined = pd.DataFrame({left_order: [1, 0], "key": [2, 1]})
-    optional_rows = pd.DataFrame(
-        {right_order: [1, 0, 0], "key": [2, 1, 2], "value": ["y", "z", "x"]}
+
+def test_pandas_optional_match_order_keeps_duplicate_rows_and_reserved_names():
+    """CPU OPTIONAL MATCH keeps left/right row order without clobbering payload names."""
+    nodes = pd.DataFrame(
+        {
+            "id": [10, 20, 30],
+            "__gfql_optional_left_order__": [-1, -1, -1],
+            "__gfql_optional_right_order__": [-1, -1, -1],
+        }
     )
-    digests = []
-    ordered = None
-    for _ in range(8):
-        merged = _gfql_optional_match_merge(
-            joined,
-            optional_rows,
-            ["key", right_order, "value"],
-            ["key"],
-            right_order,
-        )
-        ordered = _gfql_take_optional_match_order(
-            merged, left_order, right_order, [2, 0, 1]
-        )
-        digests.append(_digest(ordered, pandas_frame=True)[0])
-    assert len(set(digests)) == 1
-    assert ordered is not None
-    assert ordered["value"].tolist() == ["z", "x", "y"]
-    assert list(ordered.columns) == ["key", "value"]
+    edges = pd.DataFrame(
+        {
+            "src": [10, 10],
+            "dst": [30, 20],
+            "seq": [2, 1],
+            "__gfql_optional_right_order__": [-1, -1],
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) "
+        "RETURN a.id AS a, a.__gfql_optional_left_order__ AS left_order, "
+        "r.__gfql_optional_right_order__ AS right_order, r.seq AS seq, b.id AS b"
+    )
+    expected = pd.DataFrame(
+        {
+            "a": [10, 10, 20, 30],
+            "left_order": [-1, -1, -1, -1],
+            "right_order": [-1, -1, None, None],
+            "seq": [2, 1, None, None],
+            "b": [30, 20, None, None],
+        }
+    )
+
+    results = [graph.gfql(query, engine="pandas")._nodes for _ in range(8)]
+    assert all(_digest(result, pandas_frame=True) == _digest(results[0], pandas_frame=True) for result in results)
+    pd.testing.assert_frame_equal(
+        results[0].reset_index(drop=True), expected, check_dtype=False
+    )
 
 
 @pytest.mark.parametrize(
