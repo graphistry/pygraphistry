@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from typing import List
 import math, os, numpy as np, pandas as pd, pytest, warnings
 from graphistry.compute import ComputeMixin
@@ -7,7 +8,7 @@ from graphistry.plotter import PlotterBase
 from graphistry.tests.common import NoAuthTestCase
 
 
-test_cudf = "TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"
+test_cudf = CUDF_LANE
 
 class LG(LayoutsMixin):
     def __init__(self, *args, **kwargs):
@@ -368,7 +369,7 @@ class Test_time_ring(NoAuthTestCase):
         assert labels == [MAX_R_DEFAULT - i * w for i in range(len(labels))]
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_ring_cudf(self):
         import cudf

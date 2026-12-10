@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -20,7 +21,7 @@ except Exception:  # pragma: no cover
     _HAS_POLARS = False
 
 _ENGINES = ["pandas"]
-if _HAS_CUDF and os.environ.get("TEST_CUDF") == "1":
+if _HAS_CUDF and CUDF_LANE:
     _ENGINES.append("cudf")
 if _HAS_POLARS:
     _ENGINES.append("polars")

@@ -1,4 +1,5 @@
 """Repeated cuDF row-order pins across variable-length shapes and route controls."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
 import json
@@ -13,7 +14,7 @@ from graphistry.tests.compute.gfql.routes.switch import ROUTES, _targets, routes
 
 
 CUDF_ONLY = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF") != "1", reason="cuDF tests need TEST_CUDF=1"
+    not CUDF_LANE, reason="cuDF tests need TEST_CUDF=1"
 )
 
 
@@ -162,7 +163,7 @@ def test_variable_length_order_repeats_within_each_engine(engine, shape):
                 # failures after this probe are not treated as capability skips.
                 pytest.skip("Polars in-memory GPU executor unavailable")
     elif engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF tests need TEST_CUDF=1")
         pytest.importorskip("cudf")
 

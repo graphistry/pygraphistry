@@ -3,6 +3,7 @@
 Row projections used to resolve the expression text as a column name first, so
 `RETURN 5 AS v` over a table with a column named `5` returned that column.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -21,7 +22,7 @@ ENGINES = [
     ),
     pytest.param(
         "cudf",
-        marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"),
+        marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"),
     ),
 ]
 

@@ -1,4 +1,5 @@
 """String predicates over categorical strings, mixed object columns and regex predicates (#2335 review)."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -14,7 +15,7 @@ from graphistry.compute.predicates.str import contains, endswith, fullmatch, mat
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")

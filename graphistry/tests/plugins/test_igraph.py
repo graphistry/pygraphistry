@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import pyarrow as pa
 
 import graphistry, logging, os, pandas as pd, pytest, warnings
@@ -1350,7 +1351,7 @@ def test_compute_igraph_node_algorithm_rejects_binding_output_collision(out_col)
         graph.compute_igraph("betweenness", out_col=out_col)
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1")
 def test_compute_igraph_and_layout_roundtrip_real_cudf_frames():
     import cudf
 

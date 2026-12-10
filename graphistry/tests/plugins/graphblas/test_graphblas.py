@@ -1,4 +1,5 @@
 """Tests for the optional GraphBLAS graph plugin."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import builtins
 import importlib.util
@@ -1622,7 +1623,7 @@ def test_graphblas_triangle_counts_preserve_polars_node_output():
     assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_graphblas_triangle_counts_preserve_cudf_node_output():
     cudf = pytest.importorskip("cudf")
     pytest.importorskip("graphblas")
@@ -2061,7 +2062,7 @@ def test_compute_graphblas_keeps_polars_frames_native():
     pd.testing.assert_series_equal(actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_graphblas_supports_cudf_frames():
     pytest.importorskip("graphblas")
     cudf = pytest.importorskip("cudf")
@@ -2081,7 +2082,7 @@ def test_compute_graphblas_supports_cudf_frames():
     assert triangles._nodes["triangles"].sum() == 3
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_graphblas_supports_polars_gpu_frames():
     pytest.importorskip("graphblas")
     pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")

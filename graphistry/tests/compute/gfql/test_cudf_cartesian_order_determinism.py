@@ -1,4 +1,5 @@
 """Repeat-run pins for cuDF disconnected-pattern Cartesian bindings."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
 import os
@@ -11,7 +12,7 @@ import graphistry
 
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF") != "1", reason="cuDF tests need TEST_CUDF=1"
+    not CUDF_LANE, reason="cuDF tests need TEST_CUDF=1"
 )
 
 

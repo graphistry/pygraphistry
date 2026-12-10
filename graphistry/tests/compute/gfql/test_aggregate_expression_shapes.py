@@ -1,4 +1,5 @@
 """Exact native aggregate operand and global-row identities."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pytest
@@ -68,7 +69,7 @@ def test_gpu_collection_aggregate_filters_shadowed_aliases_on_cpu(monkeypatch):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1")),
 ])
 @pytest.mark.parametrize("rows", [0, 3])
@@ -276,7 +277,7 @@ def test_gpu_multiple_aggregate_dtype_boundaries(monkeypatch, request, device, k
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU")),
 ])
 @pytest.mark.parametrize("size", [0, 3])
@@ -344,7 +345,7 @@ def test_direct_runtime_rejects_zero_output_grouping(engine, empty, prefixes):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual GPU")),
 ])
 @pytest.mark.parametrize("empty", [False, True])

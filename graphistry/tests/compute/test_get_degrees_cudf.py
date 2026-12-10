@@ -6,6 +6,7 @@ particularly after schema-changing operations like UMAP and hypergraph.
 
 Related issues: #778
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 import pytest
@@ -14,7 +15,7 @@ import graphistry
 
 # Skip GPU tests if TEST_CUDF not set
 skip_gpu = pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1"
 )
 

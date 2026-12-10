@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from typing import List
 import math, os, numpy as np, pandas as pd, pytest, warnings
 from graphistry.compute import ComputeMixin
@@ -7,7 +8,7 @@ from graphistry.plotter import PlotterBase
 from graphistry.tests.common import NoAuthTestCase
 
 
-test_cudf = "TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"
+test_cudf = CUDF_LANE
 
 class LG(LayoutsMixin):
     def __init__(self, *args, **kwargs):
@@ -137,7 +138,7 @@ class Test_categorical_ring(NoAuthTestCase):
         labels = [row['label'] for row in out._complex_encodings['node_encodings']['default']['pointAxisEncoding']['rows']]
         assert labels == ['alpha', ','.join(cats[1:])]
 
-    @pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+    @pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
     def test_partial_order_cudf_first_appearance_and_not_mutated(self):
         import cudf
         cats = ['alpha'] + [f'v{i}' for i in range(12)]
@@ -155,7 +156,7 @@ class Test_categorical_ring(NoAuthTestCase):
         assert labels == cats
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_ring_cudf(self):
         import cudf

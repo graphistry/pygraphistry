@@ -1,4 +1,5 @@
 """Explicit whole-entity provenance preserves the row contract across engines."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 import pandas as pd
 import pytest
@@ -8,7 +9,7 @@ from graphistry.Engine import Engine, df_to_engine
 
 ENGINES = [
     "pandas", "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1")),
 ]
 

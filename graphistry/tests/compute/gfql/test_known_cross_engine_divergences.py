@@ -6,6 +6,7 @@ malformed -- dangling edge endpoints, duplicate node ids. They are pinned
 executable so (a) the release notes can point at exactly what diverges, and
 (b) the fix PR flips a strict xfail instead of rediscovering the shape.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -256,7 +257,7 @@ _OM_AGG_ORACLE = [
 ]
 
 _needs_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 
 @pytest.mark.parametrize("engine", [

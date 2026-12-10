@@ -10,6 +10,7 @@ zero; `%` is the truncated remainder carrying the sign of the DIVIDEND; an integ
 zero divisor is an error). Cross-engine agreement is NOT used as an oracle -- pandas,
 polars and cudf have been wrong together before on this stack.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import importlib.util
 import math
 import os
@@ -58,7 +59,7 @@ ENGINES = [
     pytest.param(
         "cudf",
         marks=pytest.mark.skipif(
-            not HAS_CUDF or os.environ.get("TEST_CUDF") != "1",
+            not HAS_CUDF or not CUDF_LANE,
             reason="cudf tests need TEST_CUDF=1 (e.g. dgx-spark)",
         ),
     ),

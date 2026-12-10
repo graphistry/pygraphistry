@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 import pandas as pd
 import pytest
@@ -346,7 +347,7 @@ class TestObjectStringEqualityPolish(object):
             assert mixed_filter.full_mask().tolist() == [True, False, False, False]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 class TestCudfObjectStringEqualityCallSites(object):
 
     @staticmethod

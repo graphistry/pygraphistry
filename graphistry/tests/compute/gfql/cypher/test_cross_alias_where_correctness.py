@@ -1,4 +1,5 @@
 """Cross-alias filtering must preserve operands, physical edges and empty schemas."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -13,7 +14,7 @@ from graphistry.compute.gfql.same_path_types import col, compare
 
 @pytest.fixture(params=["pandas", "cudf", "polars"])
 def frame_engine(request):
-    if request.param == "cudf" and os.environ.get("TEST_CUDF") != "1":
+    if request.param == "cudf" and not CUDF_LANE:
         pytest.skip("cuDF coverage requires TEST_CUDF=1")
     if request.param != "pandas":
         pytest.importorskip(request.param)
