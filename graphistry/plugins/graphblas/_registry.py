@@ -370,6 +370,8 @@ GRAPH_CONSTRAINT_MESSAGES = {
     "square_clustering": {"directed-false": "GraphBLAS square_clustering requires directed=False.", "weights-none": "GraphBLAS square_clustering is unweighted and does not accept weights."},
     "total_triangles": {"directed-false": "GraphBLAS total_triangles requires directed=False.", "weights-none": "GraphBLAS total_triangles is unweighted and does not accept weights."},
     "lowest_common_ancestor": {"directed-true": "GraphBLAS lowest_common_ancestor requires directed=True on a DAG.", "weights-none": "GraphBLAS lowest_common_ancestor is unweighted and does not accept weights."},
+    "edge_boundary": {"weights-none": "GraphBLAS edge_boundary does not accept edge weights."},
+    "node_boundary": {"weights-none": "GraphBLAS node_boundary does not accept edge weights."},
     "normalized_cut_size": {"weights-none": "GraphBLAS normalized_cut_size does not accept edge weights."},
     "conductance": {"weights-none": "GraphBLAS conductance does not accept edge weights."},
     "edge_expansion": {"weights-none": "GraphBLAS edge_expansion does not accept edge weights."},
