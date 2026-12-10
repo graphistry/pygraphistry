@@ -526,12 +526,24 @@ Local Cypher supports row-returning calls and graph-preserving ``.write()`` call
 
    CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
    CALL graphistry.graphblas.personalized_pagerank({params: {personalization: {a: 1.0}}})
    YIELD nodeId, personalized_pagerank RETURN nodeId, personalized_pagerank
+
+.. code-block:: cypher
+
    CALL graphistry.graphblas.is_simple_path({params: {nodes: ['a', 'b']}})
    YIELD nodeId, is_simple_path RETURN nodeId, is_simple_path
+
+.. code-block:: cypher
+
    CALL graphistry.graphblas.mutual_weight({weights: 'weight', params: {u: 'a', v: 'b'}})
    YIELD nodeId, mutual_weight RETURN nodeId, mutual_weight
+
+.. code-block:: cypher
+
    CALL graphistry.graphblas.triangles.write({directed: false})
 
 compute_igraph
@@ -684,6 +696,9 @@ The same options work through local Cypher. Bare procedures return node rows;
 
    CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
    YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
    CALL graphistry.scipy.pagerank.write({out_col: 'score'})
 
 get_degrees
