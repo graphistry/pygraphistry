@@ -115,6 +115,15 @@ class GenerateLockfilesProfileTests(unittest.TestCase):
     def test_polars_floor_profile_passes_dynamic_override(self) -> None:
         env = self.env.copy()
         captured_override = self.root / "captured-polars-floor.txt"
+        reader = REPO_ROOT / "bin" / "ci" / "read_polars_floor.py"
+        parsed_floor = subprocess.run(
+            [sys.executable, str(reader), str(REPO_ROOT / "setup.py")],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(parsed_floor.returncode, 0, msg=parsed_floor.stdout)
         env["OUTPUT_DIR"] = str(self.root / "floor-profile")
         env["PROFILES"] = "test-polars-floor"
         env["VERSIONS"] = "3.12"
@@ -129,7 +138,7 @@ class GenerateLockfilesProfileTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, msg=result.stdout)
-        self.assertEqual(captured_override.read_text(encoding="utf-8"), "polars==1.29.0\n")
+        self.assertEqual(captured_override.read_text(encoding="utf-8"), f"polars=={parsed_floor.stdout.strip()}\n")
 
 
 if __name__ == "__main__":

@@ -2142,8 +2142,8 @@ jobs:
 
   test-polars-floor:
     needs: [changes, generate-lockfiles]
-    # Prep lane for the planned Polars floor raise in #2492; intentionally not in ci-required yet.
-    if: ${{ (needs.changes.outputs.python == 'true' || needs.changes.outputs.infra == 'true' || needs.changes.outputs.gfql == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+    # Enable on PRs and add to ci-required in the floor-raise PR (#2492, #2610).
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
