@@ -20,7 +20,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- **One helper names GFQL row-order scratch columns** (#2595, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
+- **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
 
