@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Callable, Protocol, Sequence, Tuple, Type
 
-import numpy as np
-
 from graphistry.compute.typing import ArrayLike, DataFrameT
 
 
@@ -27,14 +25,6 @@ class _Put(Protocol):
     def __call__(
         self, target: ArrayLike, indices: ArrayLike, values: bool
     ) -> None: ...
-
-
-def order_join_positions(
-    left_positions: np.ndarray, right_positions: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Order join maps by left row, then right row (including the unmatched sentinel)."""
-    order = np.lexsort((right_positions, left_positions))
-    return left_positions[order], right_positions[order]
 
 
 def safe_optional_gather_positions(

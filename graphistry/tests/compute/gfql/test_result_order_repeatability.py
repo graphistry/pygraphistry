@@ -238,7 +238,6 @@ def test_cpu_position_join_helpers_order_mask_and_null_extend():
         assemble_optional_gather,
         join_key_columns,
         match_mask_from_positions,
-        order_join_positions,
         safe_optional_gather_positions,
     )
     from graphistry.compute.gfql.row.pipeline import (
@@ -247,16 +246,11 @@ def test_cpu_position_join_helpers_order_mask_and_null_extend():
     )
 
     assert cudf_compat.__name__ == "graphistry.compute.gfql.cudf_compat"
-    left_positions, right_positions = order_join_positions(
-        np.asarray([2, 0, 1]), np.asarray([1, -1, 0])
-    )
-    assert left_positions.tolist() == [0, 1, 2]
-    assert right_positions.tolist() == [-1, 0, 1]
     safe_positions, unmatched = safe_optional_gather_positions(
-        right_positions, 2, where=np.where, logical_or=np.logical_or
+        np.asarray([1, -1, 0]), 2, where=np.where, logical_or=np.logical_or
     )
-    assert safe_positions.tolist() == [2, 0, 1]
-    assert unmatched.tolist() == [True, False, False]
+    assert safe_positions.tolist() == [1, 2, 0]
+    assert unmatched.tolist() == [False, True, False]
 
     matched = match_mask_from_positions(
         4,

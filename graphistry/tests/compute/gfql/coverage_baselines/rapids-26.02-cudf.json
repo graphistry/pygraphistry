@@ -45,7 +45,6 @@
     "graphistry/compute/gfql/row/entity_text.py": 16.26,
     "graphistry/compute/gfql/row/frame_ops.py": 62.4,
     "graphistry/compute/gfql/row/order_expr.py": 81.08,
-    "graphistry/compute/gfql/row/order_helpers.py": 100.0,
     "graphistry/compute/gfql/row/ordering.py": 77.93,
     "graphistry/compute/gfql/row/pipeline.py": 54.9,
     "graphistry/compute/gfql/temporal/__init__.py": 100.0,
