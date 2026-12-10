@@ -20,6 +20,8 @@ def _param(
     required: bool = False,
     description: str = "",
     type_error_message: Optional[str] = None,
+    constraint_error_message: Optional[str] = None,
+    required_error_message: Optional[str] = None,
 ) -> ParamSpec:
     return ParamSpec(
         name=name,
@@ -29,6 +31,8 @@ def _param(
         constraint=constraint,
         description=description,
         type_error_message=type_error_message,
+        constraint_error_message=constraint_error_message,
+        required_error_message=required_error_message,
     )
 
 
@@ -59,19 +63,24 @@ PARAMETERS = {
         "endpoints": _param("endpoints", (object,), False, "must-be-falsey"),
     },
     "descendants_at_distance": {
-        "distance": _param("distance", (int,), required=True, constraint="non-negative-int"),
+        "distance": _param(
+            "distance", (int,), required=True, constraint="non-negative-int",
+            type_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
+            constraint_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
+            required_error_message="GraphBLAS descendants_at_distance requires params.distance >= 0.",
+        ),
     },
     "single_source_shortest_path_length": {
-        "source": _param("source", (object,), required=True),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_shortest_path_length requires params.source."),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_source_shortest_path_length requires params.cutoff >= 0 or None."),
     },
     "single_target_shortest_path_length": {
-        "target": _param("target", (object,), required=True),
-        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+        "target": _param("target", (object,), required=True, required_error_message="GraphBLAS single_target_shortest_path_length requires params.target."),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none", constraint_error_message="GraphBLAS single_target_shortest_path_length requires params.cutoff >= 0 or None."),
     },
     "single_source_bellman_ford_path_length": {
-        "source": _param("source", (object,), required=True),
-        "cutoff": _param("cutoff", (int, float, type(None)), None, "finite-number-or-none"),
+        "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_bellman_ford_path_length requires params.source."),
+        "cutoff": _param("cutoff", (int, float, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None."),
     },
     "bfs_layers": {
         "sources": _param("sources", (object,), required=True, constraint="known-node-id-or-node-collection"),
@@ -244,6 +253,46 @@ GRAPH_CONSTRAINTS = {
     "ego_graph": ("weighted-mode-selected-by-weights-argument",),
 }
 
+GRAPH_CONSTRAINT_MESSAGES = {
+    "pagerank": {"weights-finite-nonnegative": "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."},
+    "personalized_pagerank": {"personalization-known-nodes-finite-nonnegative-positive-sum": "GraphBLAS personalized_pagerank requires a non-empty params.personalization mapping."},
+    "eigenvector_centrality": {"weights-finite-nonnegative": "GraphBLAS eigenvector_centrality requires finite non-negative edge weights."},
+    "katz_centrality": {"weights-finite-nonnegative": "GraphBLAS katz_centrality requires finite non-negative edge weights."},
+    "betweenness_centrality": {"weights-positive-finite": "GraphBLAS betweenness_centrality requires positive finite weights."},
+    "triangles": {"directed-false": "GraphBLAS triangles require directed=False; pass directed=False for undirected triangle counts.", "weights-none": "GraphBLAS triangles do not accept PageRank parameters or weights; remove those arguments, or call pagerank for weighted/damped computation."},
+    "bfs_layers": {"weights-none": "GraphBLAS bfs_layers does not accept edge weights."},
+    "connected_components": {"directed-false": "GraphBLAS connected_components requires directed=False.", "weights-none": "GraphBLAS connected_components is unweighted and does not accept weights."},
+    "node_connected_component": {"directed-false": "GraphBLAS node_connected_component requires directed=False.", "weights-none": "GraphBLAS node_connected_component is unweighted and does not accept weights."},
+    "common_neighbors": {"directed-false": "GraphBLAS common_neighbors requires directed=False.", "weights-none": "GraphBLAS common_neighbors is unweighted and does not accept weights."},
+    "jaccard": {"directed-false": "GraphBLAS jaccard requires directed=False.", "weights-none": "GraphBLAS jaccard is unweighted and does not accept weights."},
+    "core_number": {"directed-false": "GraphBLAS core_number requires directed=False.", "weights-none": "GraphBLAS core_number is unweighted and does not accept weights."},
+    "square_clustering": {"directed-false": "GraphBLAS square_clustering requires directed=False.", "weights-none": "GraphBLAS square_clustering is unweighted and does not accept weights."},
+    "total_triangles": {"directed-false": "GraphBLAS total_triangles requires directed=False.", "weights-none": "GraphBLAS total_triangles is unweighted and does not accept weights."},
+    "lowest_common_ancestor": {"directed-true": "GraphBLAS lowest_common_ancestor requires directed=True on a DAG.", "weights-none": "GraphBLAS lowest_common_ancestor is unweighted and does not accept weights."},
+    "modularity_matrix": {"directed-false": "GraphBLAS modularity_matrix requires directed=False."},
+    "directed_modularity_matrix": {"directed-true": "GraphBLAS directed_modularity_matrix requires directed=True."},
+    "bethe_hessian_matrix": {"directed-false": "GraphBLAS bethe_hessian_matrix requires directed=False.", "weights-none": "GraphBLAS bethe_hessian_matrix does not accept edge weights."},
+    "tournament_matrix": {"directed-true": "GraphBLAS tournament_matrix requires directed=True.", "weights-none": "GraphBLAS tournament_matrix does not accept edge weights.", "output-pairs-at-most-1000000": "GraphBLAS tournament_matrix is limited to at most 1,000,000 output pairs."},
+    "all_pairs_shortest_path_length": {"weights-none": "GraphBLAS all_pairs_shortest_path_length is unweighted and does not accept weights.", "output-pairs-at-most-1000000": "GraphBLAS all_pairs_shortest_path_length is limited to at most 1,000,000 node pairs."},
+    "all_pairs_bellman_ford_path_length": {"output-pairs-at-most-1000000": "GraphBLAS all_pairs_bellman_ford_path_length is limited to 1,000,000 output pairs."},
+    "floyd_warshall": {"output-pairs-at-most-1000000": "GraphBLAS floyd_warshall is limited to at most 1,000,000 output pairs."},
+    "floyd_warshall_predecessor_and_distance": {"output-pairs-at-most-1000000": "GraphBLAS floyd_warshall_predecessor_and_distance is limited to 1,000,000 output pairs."},
+    "google_matrix": {"output-pairs-at-most-1000000": "GraphBLAS google_matrix is limited to at most 1,000,000 output pairs."},
+    "complement": {"weights-none": "GraphBLAS complement does not accept weights.", "output-pairs-at-most-1000000": "GraphBLAS complement is limited to at most 1,000,000 output pairs."},
+    "reverse": {"weights-none": "GraphBLAS reverse does not accept weights."},
+    "k_truss": {"directed-false": "GraphBLAS k_truss requires directed=False.", "weights-none": "GraphBLAS k_truss is unweighted and does not accept weights."},
+}
+
+RUNTIME_NAMES = {"personalized_pagerank": "pagerank"}
+CUSTOM_ADAPTERS = frozenset({
+    "connected_components",
+    "common_neighbors",
+    "jaccard",
+    "core_number",
+    "betweenness_centrality",
+    "all_pairs_bellman_ford_path_length",
+})
+
 # Each row is the reviewed output contract formerly spread across category maps.
 # The adapter keeps its existing checks; these records make the metadata inspectable.
 _ROWS = (
@@ -335,6 +384,8 @@ GRAPHBLAS_ALGORITHM_SPECS = {
         weight_meaning=weight,
         directedness=directedness,
         params=PARAMETERS.get(name, {}),
+        runtime_name=RUNTIME_NAMES.get(name),
+        custom_adapter=name in CUSTOM_ADAPTERS,
         graph_constraints=tuple(dict.fromkeys((
             *GRAPH_CONSTRAINTS.get(name, ()),
             *(
@@ -343,6 +394,7 @@ GRAPHBLAS_ALGORITHM_SPECS = {
                 else ()
             ),
         ))),
+        graph_constraint_messages=GRAPH_CONSTRAINT_MESSAGES.get(name, {}),
     )
     for name, kind, handler, columns, types, weight, directedness in _ROWS
 }

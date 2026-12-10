@@ -11,10 +11,7 @@ import pandas as pd
 from graphistry.plugins._algorithm_spec import AlgorithmSpec
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
 from graphistry.plugins.graphblas._conversion import _graphblas
-from graphistry.plugins.graphblas._registry import (
-    GRAPHBLAS_ALGORITHM_SPECS,
-    PAIR_FLOAT_OUTPUTS,
-)
+from graphistry.plugins.graphblas._registry import GRAPHBLAS_ALGORITHM_SPECS
 
 
 def validate_graphblas_call_spec(
@@ -115,11 +112,13 @@ def validate_graphblas_algorithm_spec(
     precomputed_result: Any = None
     if (
         "output-pairs-at-most-1000000" in spec.graph_constraints
-        and alg != "jaccard"
-        and alg in PAIR_FLOAT_OUTPUTS
         and len(data.row_vids) ** 2 > 1_000_000
     ):
-        raise ValueError(f"GraphBLAS {alg} is limited to at most 1,000,000 output pairs.")
+        message = (spec.graph_constraint_messages or {}).get(
+            "output-pairs-at-most-1000000",
+            f"GraphBLAS {alg} is limited to at most 1,000,000 output pairs.",
+        )
+        raise ValueError(message)
     if alg in {
         "adjacency_matrix",
         "laplacian_matrix",
@@ -170,7 +169,8 @@ def validate_graphblas_algorithm_spec(
         if value is None and key == "default":
             continue
         if value not in node_index:
-            if alg == "mutual_weight":
+            declaration = spec.params.get(key)
+            if declaration is not None and declaration.constraint == "known-node-id-or-zero-if-unknown":
                 precomputed_result = 0.0
                 continue
             raise ValueError(f"GraphBLAS {alg} {key} node {value!r} is not in the graph.")
@@ -190,16 +190,8 @@ def validate_graphblas_algorithm_spec(
             options["sources"] = int(node_index.get_loc(sources))
         else:
             raise ValueError("GraphBLAS bfs_layers requires params.sources as a node ID or node collection.")
-    algorithm_name = "pagerank" if alg == "personalized_pagerank" else alg
-    custom_algorithms = {
-        "connected_components",
-        "common_neighbors",
-        "jaccard",
-        "core_number",
-        "betweenness_centrality",
-        "all_pairs_bellman_ford_path_length",
-    }
-    algorithm = None if alg in custom_algorithms else getattr(ga, algorithm_name)  # hygiene-ok: dynamic-attr -- algorithm_name is selected from the validated GraphBLAS registry.
+    algorithm_name = spec.runtime_name or alg
+    algorithm = None if spec.custom_adapter else getattr(ga, algorithm_name)  # hygiene-ok: dynamic-attr -- algorithm_name is selected from the validated GraphBLAS registry.
     if alg in {
         "edge_boundary",
         "node_boundary",

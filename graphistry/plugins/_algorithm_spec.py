@@ -17,6 +17,8 @@ class ParamSpec:
     constraint_source: Optional[str] = None
     required_when_options_supplied: bool = False
     type_error_message: Optional[str] = None
+    constraint_error_message: Optional[str] = None
+    required_error_message: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,9 @@ class AlgorithmSpec:
     weight_meaning: Optional[str]
     directedness: str
     params: Mapping[str, ParamSpec]
+    runtime_name: Optional[str] = None
+    custom_adapter: bool = False
     graph_constraints: Tuple[str, ...] = ()
+    graph_constraint_messages: Optional[Mapping[str, str]] = None
     weight_error_message: Optional[str] = None
     allow_ignored_weights: bool = False
