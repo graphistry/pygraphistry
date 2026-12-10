@@ -90,6 +90,7 @@ from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
+    RowPipelineMixin,
     _RowPipelineAdapter,
     _gfql_add_order_column,
     _gfql_sort_by_order,
@@ -110,14 +111,6 @@ from graphistry.otel import otel_traced, otel_detail_enabled
 logger = setup_logger(__name__)
 
 
-def _gfql_fresh_optional_order_col(base: str, *frames: DataFrameT) -> str:
-    """Choose a scratch ordinal name absent from every participating frame."""
-    column = base
-    while any(column in frame.columns for frame in frames):
-        column += "_"
-    return column
-
-
 def _gfql_add_optional_order_columns(
     left: DataFrameT,
     right: DataFrameT,
@@ -125,12 +118,9 @@ def _gfql_add_optional_order_columns(
     right_positions: Sequence[int],
 ) -> Tuple[DataFrameT, DataFrameT, str, str]:
     """Attach collision-safe row ordinals using engine-neutral dataframe operations."""
-    left_order_col = _gfql_fresh_optional_order_col(
-        "__gfql_optional_left_order__", left, right
-    )
-    right_order_col = _gfql_fresh_optional_order_col(
-        "__gfql_optional_right_order__", left, right
-    )
+    taken = set(left.columns) | set(right.columns)
+    left_order_col = RowPipelineMixin._gfql_fresh_col_name(taken, "__gfql_optional_left_order__")
+    right_order_col = RowPipelineMixin._gfql_fresh_col_name(taken, "__gfql_optional_right_order__")
     left = _gfql_add_order_column(left, left_order_col, left_positions)
     right = _gfql_add_order_column(right, right_order_col, right_positions)
     return left, right, left_order_col, right_order_col

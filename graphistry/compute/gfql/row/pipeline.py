@@ -158,24 +158,18 @@ def _gfql_order_spec(
     """Choose a collision-safe scratch ordinal name when positions are supplied."""
     if positions is None:
         return None, None
-    column = base_column
-    while column in frame.columns:
-        column += "_"
-    return column, positions
+    return RowPipelineMixin._gfql_fresh_col_name(frame.columns, base_column), positions
 
 
 def _gfql_cudf_positions(
     frame: DataFrameT, engine: Engine
-) -> Optional[Sequence[int]]:
+) -> Optional["cupy.ndarray"]:
     """Create GPU row positions only for cuDF; CPU callers retain the shared path."""
     if engine != Engine.CUDF:
         return None
     import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    positions: Sequence[int] = cupy.arange(
-        len(frame), dtype=cupy.int64
-    )  # pragma: no cover - cuDF-only; exercised on GPU lanes
-    return positions
+    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
 
 def _gfql_positional_cartesian_parts(
@@ -242,6 +236,7 @@ def _gfql_semi_apply_rows(
 CypherNumericKind = Literal["int", "float"]
 
 if TYPE_CHECKING:
+    import cupy
     from graphistry.Plottable import Plottable
     from graphistry.compute.typing import DataFrameT
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff

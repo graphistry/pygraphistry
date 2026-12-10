@@ -192,7 +192,7 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
     order_column, positions = _gfql_order_spec(
         pd.DataFrame({"__ordinal": [0]}), "__ordinal", [0, 1]
     )
-    assert order_column == "__ordinal_"
+    assert order_column == "__ordinal_x"
     assert positions == [0, 1]
     assert _gfql_order_spec(frame, "__ordinal", None) == (None, None)
     from graphistry.Engine import Engine
@@ -251,8 +251,8 @@ def test_cpu_optional_match_order_helpers_handle_collisions_and_take_order():
     left, right, left_order, right_order = _gfql_add_optional_order_columns(
         left, right, [0, 1], [0, 1]
     )
-    assert left_order == "__gfql_optional_left_order___"
-    assert right_order == "__gfql_optional_right_order___"
+    assert left_order == "__gfql_optional_left_order___x"
+    assert right_order == "__gfql_optional_right_order___x"
     assert left[left_order].tolist() == [0, 1]
     assert right[right_order].tolist() == [0, 1]
 
