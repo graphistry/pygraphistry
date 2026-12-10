@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars categorical indexes**: estimate categorical cardinality from physical codes so the sketch remains bounded and works on Polars versions that do not sketch categorical series directly (#2492).
+
 ### Added
 
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.

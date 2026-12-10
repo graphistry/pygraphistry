@@ -686,7 +686,8 @@ def build_category_index(
     _, backend = array_namespace(engine)
     # Everything near the cap is still decided by the exact pass below.
     try:
-        if int(series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
+        sketch_series = series.to_physical() if dtype == pl.Categorical else series
+        if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
             return None
     except (AttributeError, TypeError, ValueError):
         pass

@@ -534,6 +534,30 @@ def test_string_like_dtypes_code_or_decline_as_declared(dtype, indexable):
         assert index.codes[row] == index.value_codes[value]
 
 
+def test_categorical_sketch_uses_physical_codes_and_matches_pandas(monkeypatch):
+    """Categorical cardinality sketches use physical codes on old and current Polars."""
+    observed_dtypes = []
+    original = pl.Series.approx_n_unique
+
+    def observe_dtype(series):
+        observed_dtypes.append(series.dtype)
+        return original(series)
+
+    monkeypatch.setattr(pl.Series, "approx_n_unique", observe_dtype)
+    values = ["x", "y", "x", None, "z"]
+    frame = pl.DataFrame({"c": pl.Series(values, dtype=pl.Categorical)})
+
+    index = _codes(frame, "c")
+
+    assert index is not None
+    assert observed_dtypes == [frame.get_column("c").to_physical().dtype]
+    pandas_values = pd.Series(values, dtype="object")
+    expected = {value: code for code, value in enumerate(sorted(pandas_values.dropna().unique()))}
+    assert index.value_codes == expected
+    assert list(index.codes) == [expected[value] if value is not None else len(expected)
+                                 for value in values]
+
+
 @engagement_pin
 @pytest.mark.parametrize("end_filter,expect_rows", [
     ({"kind": "msg"}, 2),
