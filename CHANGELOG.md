@@ -18,6 +18,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Python 3.8** (#2524, #2530): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
 
+### Changed
+
+- **One helper names GFQL row-order scratch columns** (#2595, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
+
 ### Fixed
 
 - **Polars `EXISTS` correlated on two pattern variables** (#2578, #2585, thanks @Leeyuno0419): `MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[r]->(b) } RETURN a.id AS a, b.id AS b` and its `NOT EXISTS` / `WHERE NOT (b)-[]->(a)` forms raised `NotImplementedError` for `semi_apply_mark` / `anti_semi_apply` on `engine="polars"` and `"polars-gpu"`. The native Polars engine now builds the inner bindings with the native bindings-row builder and joins their distinct key tuples onto the outer rows with an order-preserving join, so it returns the pandas rows and multiplicity in the outer row order. An inner `WHERE a <> b` on that shape still declines. The tests compare pandas, Polars, cuDF and polars-gpu with pandas for rows and order, over two-alias, three-variable, property-map, undirected, `AND`/`OR`, self-loop, `count(*)` and empty-outer shapes.
