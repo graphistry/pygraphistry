@@ -11,7 +11,45 @@ from graphistry.plugins.networkit._spec import (
     CONTEXT_CONSTRAINTS,
     NETWORKIT_ALGORITHM_SPECS,
     validate_spec_context,
+    validate_spec_params,
 )
+
+
+BOUNDARY_VALUES = {
+    "count-plus-one-lt-n": (1, 2),
+    "finite-number": (0.0, float("inf")),
+    "gce-quality": ("M", "invalid"),
+    "gedwalk-bound-strategy": ("no", "invalid"),
+    "gedwalk-greedy-strategy": ("lazy", "invalid"),
+    "le-n": (3, 4),
+    "le-n-minus-1": (2, 3),
+    "map-equation-strategy": ("relaxmap", "invalid"),
+    "non-empty-group": ([0], []),
+    "non-empty-seed": (0, []),
+    "non-negative-finite": (0.0, -0.1),
+    "non-negative-int": (0, -1),
+    "non-negative-int-or-none": (0, -1),
+    "partition-labels-match-n": ([0, 1, 1], [0, 1]),
+    "positive-finite": (1.0, 0.0),
+    "positive-int": (1, 0),
+    "positive-int-or-none": (1, 0),
+    "range-(0,1)": (0.5, 0.0),
+    "range-[-0.5,0.5]": (-0.5, -0.5001),
+    "range-[0,1)": (0.0, 1.0),
+    "range-[0,1]": (1.0, 1.1),
+    "zero-int": (0, 1),
+}
+
+
+def _spec_constraint_cases():
+    cases = []
+    for algorithm, spec in NETWORKIT_ALGORITHM_SPECS.items():
+        for name, definition in spec.params.items():
+            if definition.constraint is None:
+                continue
+            valid, invalid = BOUNDARY_VALUES[definition.constraint]
+            cases.append((algorithm, name, definition.constraint, valid, invalid))
+    return cases
 
 
 def test_networkit_specs_match_runtime_metadata_and_options_docs():
@@ -55,27 +93,31 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
 
 
 @pytest.mark.parametrize(
-    ("algorithm", "parameter", "valid", "invalid"),
-    [
-        ("approx_group_betweenness", "groupSize", 2, 3),
-        ("group_degree", "k", 3, 4),
-        ("group_harmonic_closeness", "k", 2, 3),
-        ("group_closeness", "k", 3, 4),
-        ("top_closeness", "k", 3, 4),
-        ("top_harmonic_closeness", "k", 3, 4),
-        ("spectral_partitioner", "count", 1, 2),
-    ],
+    ("algorithm", "parameter", "constraint", "valid", "invalid"),
+    _spec_constraint_cases(),
 )
-def test_networkit_spec_context_constraints_on_three_node_graph(
-    algorithm, parameter, valid, invalid
+def test_networkit_spec_constraint_boundaries_on_three_node_graph(
+    algorithm, parameter, constraint, valid, invalid
 ):
-    three_node_graph_node_count = 3
-    validate_spec_context(algorithm, {parameter: valid}, three_node_graph_node_count)
-    if algorithm == "spectral_partitioner":
-        with pytest.raises(ValueError, match="count \\+ 1 less than node count"):
-            validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
-    else:
-        with pytest.raises(ValueError):
-            validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
-    with pytest.raises(ValueError):
-        validate_spec_context(algorithm, {parameter: 0}, three_node_graph_node_count)
+    node_count = 3
+    spec = NETWORKIT_ALGORITHM_SPECS[algorithm]
+    params = {
+        name: definition.default
+        for name, definition in spec.params.items()
+        if not definition.required
+    }
+    for name, definition in spec.params.items():
+        if definition.required:
+            params[name] = [0, 1, 1] if name == "partition" else [0] if name == "group" else 0
+        if definition.constraint in CONTEXT_CONSTRAINTS:
+            params[name] = BOUNDARY_VALUES[definition.constraint][0]
+
+    params[parameter] = valid
+    validate_spec_params(algorithm, params)
+    validate_spec_context(algorithm, params, node_count)
+
+    params[parameter] = invalid
+    message = re.escape(CONSTRAINTS[constraint][1])
+    with pytest.raises(ValueError, match=message):
+        validate_spec_params(algorithm, params)
+        validate_spec_context(algorithm, params, node_count)
