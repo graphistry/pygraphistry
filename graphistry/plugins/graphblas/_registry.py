@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Dict, Literal, Optional, Tuple, Type
+from typing import Dict, Literal, Optional, Tuple, Type, TypedDict, Union
 
 import numpy as np
 import pandas as pd
@@ -11,10 +11,20 @@ import pandas as pd
 from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
 
 
+ParamDefault = Optional[Union[bool, int, float, str]]
+
+
+class ParameterAllowlist(TypedDict):
+    allowed: Tuple[str, ...]
+    message: str
+    phase: str
+    before_validation: bool
+
+
 def _param(
     name: str,
     types: Tuple[Type[object], ...],
-    default: object = None,
+    default: ParamDefault = None,
     constraint: Optional[str] = None,
     *,
     required: bool = False,
@@ -278,8 +288,6 @@ PARAMETERS = {
     },
 }
 
-# Graph and option interactions kept as metadata while the adapter preserves
-# the existing validation order and error wording.
 GRAPH_CONSTRAINTS = {
     "pagerank": ("weights-finite-nonnegative",),
     "eigenvector_centrality": ("weights-finite-nonnegative",),
@@ -373,11 +381,12 @@ GRAPH_CONSTRAINT_PHASES = {
     "reverse": {"weights-none": "execute"},
 }
 
-PARAMETER_ALLOWLISTS = {
+PARAMETER_ALLOWLISTS: Dict[str, ParameterAllowlist] = {
     "all_pairs_shortest_path_length": {
         "allowed": ("cutoff",),
         "message": "unsupported GraphBLAS all_pairs_shortest_path_length parameters: {params}.",
         "phase": "post-node-ids",
+        "before_validation": False,
     },
     "all_pairs_bellman_ford_path_length": {
         "allowed": ("weight",),
@@ -415,8 +424,6 @@ CUSTOM_ADAPTERS = frozenset({
     "all_pairs_bellman_ford_path_length",
 })
 
-# Each row is the reviewed output contract formerly spread across category maps.
-# The adapter keeps its existing checks; these records make the metadata inspectable.
 _ROWS = (
     ('pagerank', 'node', 'algorithm', ('pagerank',), ('float64',), 'edge-weight', 'directed-default'),
     ('triangles', 'node', 'algorithm', ('triangles',), ('int64',), None, 'undirected-default'),

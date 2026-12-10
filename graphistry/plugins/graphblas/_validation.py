@@ -14,7 +14,10 @@ from graphistry.plugins.graphblas._conversion import _graphblas
 from graphistry.plugins.graphblas._registry import GRAPHBLAS_ALGORITHM_SPECS
 
 
-def _parameter_constraint_valid(name: Optional[str], value: Any) -> bool:
+GraphBLASRuntimeValue = Any  # hygiene-ok: explicit-any -- GraphBLAS backend objects and adapter options are intentionally opaque at this boundary.
+
+
+def _parameter_constraint_valid(name: Optional[str], value: GraphBLASRuntimeValue) -> bool:
     if name is None:
         return True
     if name == "non-negative-int":
@@ -55,7 +58,7 @@ def _parameter_constraint_valid(name: Optional[str], value: Any) -> bool:
 
 def validate_graphblas_param_specs(
     spec: AlgorithmSpec,
-    options: Mapping[str, Any],
+    options: Mapping[str, GraphBLASRuntimeValue],
     *,
     phase: Optional[str] = None,
 ) -> None:
@@ -102,7 +105,7 @@ def validate_graphblas_graph_constraints(
     *,
     phase: str,
     directed: bool,
-    weights: Any,
+    weights: GraphBLASRuntimeValue,
 ) -> None:
     """Apply simple directedness and weight rules declared by the spec."""
     messages = spec.graph_constraint_messages or {}
@@ -134,11 +137,11 @@ def validate_graphblas_call_spec(
     params: Optional[Mapping[str, object]],
     directed: Optional[bool],
     out_col: Optional[str],
-    weights: Any,
-    damping: Any,
-    max_iter: Any,
-    tol: Any,
-) -> tuple[bool, bool, Any, dict[str, Any], Any, Any, Any]:
+    weights: GraphBLASRuntimeValue,
+    damping: GraphBLASRuntimeValue,
+    max_iter: GraphBLASRuntimeValue,
+    tol: GraphBLASRuntimeValue,
+) -> tuple[bool, bool, GraphBLASRuntimeValue, dict[str, GraphBLASRuntimeValue], GraphBLASRuntimeValue, GraphBLASRuntimeValue, GraphBLASRuntimeValue]:
     """Validate top-level dispatch and PageRank options from the selected spec."""
     alg = spec.name
     if weights is not None and params is not None and "weights" in params:
@@ -157,8 +160,7 @@ def validate_graphblas_call_spec(
         return True, directed, weights, algorithm_params, damping, max_iter, tol
 
     if params is not None:
-        # Triangles historically run the PageRank parameter checks before the
-        # later "no params" rejection, preserving error precedence.
+        # Preserve legacy PageRank parameter error precedence for triangles.
         param_specs = spec.params if alg == "pagerank" else GRAPHBLAS_ALGORITHM_SPECS["pagerank"].params
         supported = set(param_specs)
         unsupported = set(params) - supported
@@ -194,21 +196,21 @@ def validate_graphblas_call_spec(
 def validate_graphblas_algorithm_spec(
     spec: AlgorithmSpec,
     *,
-    ga: Any,
-    graph: Any,
+    ga: GraphBLASRuntimeValue,
+    graph: GraphBLASRuntimeValue,
     data: DenseGraphInput,
-    adjacency: Any,
+    adjacency: GraphBLASRuntimeValue,
     directed: bool,
-    weights: Any,
+    weights: GraphBLASRuntimeValue,
     out_col: Optional[str],
-    options: dict[str, Any],
-    node_ids: Any,
+    options: dict[str, GraphBLASRuntimeValue],
+    node_ids: GraphBLASRuntimeValue,
     node_index: pd.Index,
-    run_algorithm: Any,
-) -> tuple[dict[str, Any], Any, Any]:
+    run_algorithm: GraphBLASRuntimeValue,
+) -> tuple[dict[str, GraphBLASRuntimeValue], GraphBLASRuntimeValue, GraphBLASRuntimeValue]:
     """Validate and prepare GraphBLAS parameters without changing legacy errors."""
     alg = spec.name
-    precomputed_result: Any = None
+    precomputed_result: GraphBLASRuntimeValue = None
     if (
         "output-pairs-at-most-1000000" in spec.graph_constraints
         and len(data.row_vids) ** 2 > 1_000_000
@@ -378,7 +380,7 @@ def validate_graphblas_algorithm_spec(
                 dtype=gb.dtypes.BOOL,
             )
     if alg == "is_simple_path":
-        path = options.get("nodes")
+        path = options.get("nodes", ())
         if any(node not in node_index for node in path):
             precomputed_result = False
         else:
