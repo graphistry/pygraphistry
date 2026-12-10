@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
@@ -25,7 +26,7 @@ if _HAS_CUDF and CUDF_LANE:
     _ENGINES.append("cudf")
 if _HAS_POLARS:
     _ENGINES.append("polars")
-if _HAS_CUDF and os.environ.get("TEST_POLARS_GPU") == "1":
+if _HAS_CUDF and POLARS_GPU_LANE:
     _ENGINES.append("polars-gpu")
 
 

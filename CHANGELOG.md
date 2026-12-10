@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **polars-gpu test cases require `TEST_POLARS_GPU=1`** (#2600, #2602, thanks @Leeyuno0419): `graphistry/tests/conftest.py` makes `cudf_polars` unimportable for the session unless `TEST_POLARS_GPU=1`, so a run where `cudf_polars` is installed but not requested skips or declines the `engine="polars-gpu"` cases as a machine without it does. Before, modules that hard-code a `polars-gpu` parameter ran it anyway; with a RAPIDS 25.02 `cudf_polars`, which has no `in-memory` executor, they failed with `Unknown executor 'in-memory'`. With `TEST_POLARS_GPU=1`, one collect runs at startup on the GPU engine GFQL builds (`gpu_executor()`); failure raises `pytest.UsageError` rather than skipping the lane.
 - **Lockfile generator fixes** (#2543): `bin/generate-lockfiles.sh` runs in strict mode, validates `COOLDOWN_DAYS`/`EXCLUDE_NEWER`, restores the previous lockfile if a run fails, and the `test-umap` profile no longer passes a flag the script rejected. Refreshing the committed lockfiles stays a maintainer task for now.
 - **CI: changed-line coverage counts the Graphviz lane** (#2499, #2594, thanks @Leeyuno0419): the py3.12 `test-graphviz` cell runs under coverage and uploads `graphviz-coverage-py3.12`, and `changed-line-coverage` adds that data to `coverage combine` when the lane ran, so lines in `graphistry/plugins/graphviz.py` that only the pygraphviz tests execute no longer count as uncovered. `bin/test-graphviz.sh` now passes its arguments to pytest, as its header says.
 - **CI: changed-line coverage counts the full AI lane** (#2599): the py3.12 `test-full-ai` cell runs under coverage and uploads `ai-coverage-py3.12`, and `changed-line-coverage` adds it when the lane succeeds. The gate now waits for `test-full-ai` when it runs, so PRs such as #2599 are measured on the lines the AI tests exercise.
@@ -17,6 +18,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Deprecated
 
 - **Python 3.8** (#2524, #2530): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
+
+### Changed
+
+- **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
 
@@ -81,6 +86,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Contributing guide: English as the shared working language** (#2596): `CONTRIBUTING.md`, the pull request template, `AGENTS.md` and the agent `contribute` skill now ask for English as the shared working language for issues and pull requests; machine translation is fine.
 - **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
 
 - **RAPIDS version guidance for GFQL on cuDF**: the install guide now states that RAPIDS 25.04 or newer is recommended and that 25.02 is supported with known issues. It names the cuDF 25.02 process abort on a map or list value holding `null`/`NaN` (for example `RETURN {k: null}`), fixed upstream by rapidsai/cudf#18117 in 25.04, and that the `polars-gpu` engine is unavailable on 25.02 (#2167).
