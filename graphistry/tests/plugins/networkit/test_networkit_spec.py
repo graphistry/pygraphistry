@@ -79,6 +79,8 @@ def _documented_constraint_matches(row, constraint_text):
     variants = {constraint_text}
     if "value in" in constraint_text:
         variants.add(constraint_text.replace("value in", "values in"))
+    if "public node IDs" in constraint_text:
+        variants.add(constraint_text.replace("public node IDs", "original public Graphistry node IDs"))
     return any(variant in row for variant in variants)
 
 
