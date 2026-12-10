@@ -23,6 +23,14 @@ def _contains_flag(node: ast.AST) -> bool:
     return any(isinstance(n, ast.Constant) and n.value == FLAG for n in ast.walk(node))
 
 
+def _literal_value(node: ast.AST):
+    # Python 3.8 wraps subscript expressions in ast.Index and represents
+    # None as ast.NameConstant; newer versions expose the literal directly.
+    while hasattr(ast, "Index") and isinstance(node, ast.Index):
+        node = node.value
+    return getattr(node, "value", object())
+
+
 def _display_path(path: Path, root: Path) -> str:
     try:
         return str(path.relative_to(REPO))
@@ -124,12 +132,10 @@ def central_rule_present(conftest: str) -> bool:
                 isinstance(target, ast.Subscript)
                 and isinstance(target.value, ast.Name)
                 and target.value.id == "modules"
-                and isinstance(target.slice, ast.Constant)
-                and target.slice.value == "cudf"
+                and _literal_value(target.slice) == "cudf"
                 for target in child.targets
             )
-            and isinstance(child.value, ast.Constant)
-            and child.value.value is None
+            and _literal_value(child.value) is None
             for child in node.body
         )
         for node in tree.body
