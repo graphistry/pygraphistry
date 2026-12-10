@@ -1,187 +1,334 @@
-"""Static GraphBLAS algorithm catalog and result-column contract."""
+"""GraphBLAS algorithms and their output and parameter contracts."""
 
-from typing import Dict, Literal, Optional, Tuple
+from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Dict, Literal, Optional, Tuple, Type
+
+from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
+
+
+def _param(
+    name: str,
+    types: Tuple[Type[object], ...],
+    default: object = None,
+    constraint: Optional[str] = None,
+    *,
+    required: bool = False,
+    description: str = "",
+) -> ParamSpec:
+    return ParamSpec(name=name, types=types, default=default, required=required, constraint=constraint, description=description)
+
+
+PARAMETERS = {
+    "pagerank": {
+        "damping": _param("damping", (int, float), 0.85, "range-[0,1]"),
+        "max_iter": _param("max_iter", (int,), 100, "positive-int"),
+        "tol": _param("tol", (int, float), 1e-6, "positive-finite"),
+        "weights": _param("weights", (object,), None),
+    },
+    "personalized_pagerank": {
+        "personalization": _param("personalization", (Mapping,), required=True, constraint="known-node-positive-finite-mapping"),
+    },
+    "betweenness_centrality": {
+        "normalized": _param("normalized", (bool,), True),
+        "endpoints": _param("endpoints", (bool,), False, "must-be-false"),
+    },
+    "descendants_at_distance": {
+        "distance": _param("distance", (int,), required=True, constraint="non-negative-int"),
+    },
+    "single_source_shortest_path_length": {
+        "source": _param("source", (object,), required=True),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+    },
+    "single_target_shortest_path_length": {
+        "target": _param("target", (object,), required=True),
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+    },
+    "single_source_bellman_ford_path_length": {
+        "source": _param("source", (object,), required=True),
+        "cutoff": _param("cutoff", (int, float, type(None)), None, "finite-number-or-none"),
+    },
+    "bfs_layers": {
+        "sources": _param("sources", (object,), required=True, constraint="known-node-id-or-node-collection"),
+    },
+    "bellman_ford_path": {
+        "source": _param("source", (object,), required=True),
+        "target": _param("target", (object,), required=True),
+    },
+    "lowest_common_ancestor": {
+        "node1": _param("node1", (object,), required=True),
+        "node2": _param("node2", (object,), required=True),
+    },
+    "all_pairs_shortest_path_length": {
+        "cutoff": _param("cutoff", (int, type(None)), None, "non-negative-int-or-none"),
+    },
+    "all_pairs_bellman_ford_path_length": {
+        "weight": _param("weight", (object,), constraint="unsupported-use-weights-argument"),
+    },
+    "floyd_warshall": {
+        "permutation": _param("permutation", (object,), constraint="unsupported"),
+    },
+    "floyd_warshall_predecessor_and_distance": {
+        "permutation": _param("permutation", (object,), constraint="unsupported"),
+    },
+    "google_matrix": {
+        "alpha": _param("alpha", (int, float), 0.85, "finite-range-[0,1]"),
+        "personalization": _param("personalization", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
+        "dangling": _param("dangling", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
+        "nodelist": _param("nodelist", (object,), constraint="unsupported"),
+        "name": _param("name", (object,), constraint="unsupported"),
+    },
+    "tournament_matrix": {},
+    "common_neighbors": {
+        "u": _param("u", (object,), required=True),
+        "v": _param("v", (object,), required=True),
+    },
+    "jaccard": {
+        "ebunch": _param("ebunch", (list, tuple), required=True, constraint="distinct-known-node-pairs-max-1000000"),
+    },
+    "is_simple_path": {
+        "nodes": _param("nodes", (list, tuple), required=True),
+    },
+    "is_dominating_set": {
+        "nbunch": _param("nbunch", (list, tuple, set), required=True, constraint="known-node-ids"),
+    },
+    "inter_community_edges": {
+        "partition": _param("partition", (list, tuple), required=True, constraint="disjoint-known-node-partition"),
+    },
+    "intra_community_edges": {
+        "partition": _param("partition", (list, tuple), required=True, constraint="disjoint-known-node-partition"),
+    },
+    "cut_size": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "volume": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "weighted": _param("weighted", (bool, type(None)), None, "must-match-weights-argument"),
+    },
+    "normalized_cut_size": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "conductance": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "edge_expansion": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "mixing_expansion": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "T": _param("T", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "node_expansion": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+    },
+    "boundary_expansion": {
+        "S": _param("S", (list, tuple, set), required=True, constraint="known-node-ids"),
+    },
+    "edge_boundary": {
+        "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "nbunch2": _param("nbunch2", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "node_boundary": {
+        "nbunch1": _param("nbunch1", (list, tuple, set), required=True, constraint="known-node-ids"),
+        "nbunch2": _param("nbunch2", (list, tuple, set, type(None)), None, "known-node-ids"),
+        "mask": _param("mask", (list, tuple, set, type(None)), None, "known-node-ids"),
+    },
+    "ego_graph": {
+        "center": _param("center", (object,), required=True, constraint="known-node-id"),
+        "radius": _param("radius", (int, float), 1, "non-negative-number"),
+        "distance": _param("distance", (str, type(None)), None, "use-weights-argument"),
+    },
+    "bethe_hessian_matrix": {
+        "r": _param("r", (int, float, type(None)), None, "finite-number-or-none"),
+    },
+    "k_truss": {
+        "k": _param("k", (int,), required=True, constraint="int-at-least-2"),
+    },
+}
+
+# Each row is the reviewed output contract formerly spread across category maps.
+# The adapter keeps its existing checks; these records make the metadata inspectable.
+_ROWS = (
+    ('pagerank', 'node', 'algorithm', ('pagerank',), ('float64',), 'edge-weight', 'directed-default'),
+    ('triangles', 'node', 'algorithm', ('triangles',), ('int64',), None, 'undirected-default'),
+    ('personalized_pagerank', 'node', 'algorithm', ('personalized_pagerank',), ('float64',), 'edge-weight', 'directed-default'),
+    ('degree_centrality', 'node', 'algorithm', ('degree_centrality',), ('float64',), None, 'directed-default'),
+    ('in_degree_centrality', 'node', 'algorithm', ('in_degree_centrality',), ('float64',), None, 'directed-default'),
+    ('out_degree_centrality', 'node', 'algorithm', ('out_degree_centrality',), ('float64',), None, 'directed-default'),
+    ('eigenvector_centrality', 'node', 'algorithm', ('eigenvector_centrality',), ('float64',), 'edge-weight', 'directed-default'),
+    ('katz_centrality', 'node', 'algorithm', ('katz_centrality',), ('float64',), 'edge-weight', 'directed-default'),
+    ('betweenness_centrality', 'node', 'algorithm', ('betweenness_centrality',), ('float64',), 'edge-weight', 'directed-default'),
+    ('clustering', 'node', 'algorithm', ('clustering',), ('float64',), None, 'undirected-default'),
+    ('square_clustering', 'node', 'algorithm', ('square_clustering',), ('float64',), None, 'undirected-default'),
+    ('reciprocity', 'node', 'algorithm', ('reciprocity',), ('float64',), None, 'directed-default'),
+    ('single_source_bellman_ford_path_length', 'node', 'algorithm', ('single_source_bellman_ford_path_length',), ('float64',), 'edge-weight', 'directed-default'),
+    ('ancestors', 'node', 'algorithm', ('ancestors',), ('bool',), None, 'directed-default'),
+    ('descendants', 'node', 'algorithm', ('descendants',), ('bool',), None, 'directed-default'),
+    ('descendants_at_distance', 'node', 'algorithm', ('descendants_at_distance',), ('bool',), None, 'directed-default'),
+    ('node_connected_component', 'node', 'algorithm', ('node_connected_component',), ('bool',), None, 'undirected-default'),
+    ('isolates', 'node', 'algorithm', ('isolates',), ('bool',), None, 'directed-default'),
+    ('lowest_common_ancestor', 'node', 'algorithm', ('lowest_common_ancestor',), ('bool',), None, 'directed-default'),
+    ('node_boundary', 'node', 'algorithm', ('node_boundary',), ('bool',), None, 'directed-default'),
+    ('common_neighbors', 'node', 'algorithm', ('common_neighbors',), ('bool',), None, 'undirected-default'),
+    ('connected_components', 'node', 'algorithm', ('connected_components',), ('int64',), None, 'undirected-default'),
+    ('bfs_layers', 'node', 'algorithm', ('bfs_layers',), ('int64',), None, 'directed-default'),
+    ('single_source_shortest_path_length', 'node', 'algorithm', ('single_source_shortest_path_length',), ('int64',), None, 'directed-default'),
+    ('single_target_shortest_path_length', 'node', 'algorithm', ('single_target_shortest_path_length',), ('int64',), None, 'directed-default'),
+    ('bellman_ford_path', 'node', 'algorithm', ('bellman_ford_path',), ('int64',), None, 'directed-default'),
+    ('core_number', 'node', 'algorithm', ('core_number',), ('int64',), None, 'undirected-default'),
+    ('hits', 'node', 'node_multi', ('hubs', 'authorities'), ('float64', 'float64'), None, 'directed-default'),
+    ('all_pairs_shortest_path_length', 'edge', 'algorithm', ('all_pairs_shortest_path_length',), ('int64',), None, 'directed-default'),
+    ('jaccard', 'edge', 'algorithm', ('jaccard',), ('float64',), None, 'undirected-default'),
+    ('floyd_warshall', 'edge', 'algorithm', ('floyd_warshall',), ('float64',), 'edge-weight', 'directed-default'),
+    ('all_pairs_bellman_ford_path_length', 'edge', 'algorithm', ('all_pairs_bellman_ford_path_length',), ('float64',), 'edge-weight', 'directed-default'),
+    ('google_matrix', 'edge', 'algorithm', ('google_matrix',), ('float64',), None, 'directed-default'),
+    ('tournament_matrix', 'edge', 'algorithm', ('tournament_matrix',), ('float64',), None, 'directed-default'),
+    ('adjacency_matrix', 'edge', 'algorithm', ('adjacency_matrix',), ('float64',), 'edge-weight', 'undirected-default'),
+    ('laplacian_matrix', 'edge', 'algorithm', ('laplacian_matrix',), ('float64',), 'edge-weight', 'undirected-default'),
+    ('normalized_laplacian_matrix', 'edge', 'algorithm', ('normalized_laplacian_matrix',), ('float64',), 'edge-weight', 'undirected-default'),
+    ('modularity_matrix', 'edge', 'algorithm', ('modularity_matrix',), ('float64',), None, 'undirected-default'),
+    ('directed_modularity_matrix', 'edge', 'algorithm', ('directed_modularity_matrix',), ('float64',), None, 'directed-default'),
+    ('bethe_hessian_matrix', 'edge', 'algorithm', ('bethe_hessian_matrix',), ('float64',), None, 'undirected-default'),
+    ('floyd_warshall_predecessor_and_distance', 'edge', 'edge_multi', ('predecessor_index', 'distance'), ('int64', 'float64'), None, 'directed-default'),
+    ('average_clustering', 'node', 'scalar_float', ('average_clustering',), ('float64',), None, 'undirected-default'),
+    ('transitivity', 'node', 'scalar_float', ('transitivity',), ('float64',), None, 'undirected-default'),
+    ('s_metric', 'node', 'scalar_float', ('s_metric',), ('float64',), None, 'directed-default'),
+    ('efficiency', 'node', 'scalar_float', ('efficiency',), ('float64',), None, 'directed-default'),
+    ('overall_reciprocity', 'node', 'scalar_float', ('overall_reciprocity',), ('float64',), None, 'directed-default'),
+    ('mutual_weight', 'node', 'scalar_float', ('mutual_weight',), ('float64',), 'edge-weight', 'directed-default'),
+    ('bellman_ford_path_length', 'node', 'scalar_float', ('bellman_ford_path_length',), ('float64',), 'edge-weight', 'directed-default'),
+    ('cut_size', 'node', 'scalar_float', ('cut_size',), ('float64',), None, 'undirected-default'),
+    ('volume', 'node', 'scalar_float', ('volume',), ('float64',), None, 'undirected-default'),
+    ('normalized_cut_size', 'node', 'scalar_float', ('normalized_cut_size',), ('float64',), None, 'undirected-default'),
+    ('conductance', 'node', 'scalar_float', ('conductance',), ('float64',), None, 'undirected-default'),
+    ('edge_expansion', 'node', 'scalar_float', ('edge_expansion',), ('float64',), None, 'undirected-default'),
+    ('mixing_expansion', 'node', 'scalar_float', ('mixing_expansion',), ('float64',), None, 'undirected-default'),
+    ('node_expansion', 'node', 'scalar_float', ('node_expansion',), ('float64',), None, 'undirected-default'),
+    ('boundary_expansion', 'node', 'scalar_float', ('boundary_expansion',), ('float64',), None, 'undirected-default'),
+    ('total_triangles', 'node', 'scalar_int', ('total_triangles',), ('int64',), None, 'undirected-default'),
+    ('number_of_isolates', 'node', 'scalar_int', ('number_of_isolates',), ('int64',), None, 'directed-default'),
+    ('inter_community_edges', 'node', 'scalar_int', ('inter_community_edges',), ('int64',), None, 'directed-default'),
+    ('intra_community_edges', 'node', 'scalar_int', ('intra_community_edges',), ('int64',), None, 'directed-default'),
+    ('is_simple_path', 'node', 'scalar_bool', ('is_simple_path',), ('bool',), None, 'directed-default'),
+    ('has_path', 'node', 'scalar_bool', ('has_path',), ('bool',), None, 'directed-default'),
+    ('is_isolate', 'node', 'scalar_bool', ('is_isolate',), ('bool',), None, 'directed-default'),
+    ('is_dominating_set', 'node', 'scalar_bool', ('is_dominating_set',), ('bool',), None, 'undirected-default'),
+    ('is_connected', 'node', 'scalar_bool', ('is_connected',), ('bool',), None, 'undirected-default'),
+    ('is_weakly_connected', 'node', 'scalar_bool', ('is_weakly_connected',), ('bool',), None, 'directed-default'),
+    ('is_regular', 'node', 'scalar_bool', ('is_regular',), ('bool',), None, 'directed-default'),
+    ('is_k_regular', 'node', 'scalar_bool', ('is_k_regular',), ('bool',), None, 'directed-default'),
+    ('is_tournament', 'node', 'scalar_bool', ('is_tournament',), ('bool',), None, 'directed-default'),
+    ('is_triad', 'node', 'scalar_bool', ('is_triad',), ('bool',), None, 'directed-default'),
+    ('negative_edge_cycle', 'node', 'scalar_bool', ('negative_edge_cycle',), ('bool',), 'edge-weight', 'directed-default'),
+    ('ego_graph', 'graph_only', 'algorithm', (), (), 'edge-weight', 'directed-default'),
+    ('k_truss', 'graph_only', 'algorithm', (), (), None, 'undirected-default'),
+    ('edge_boundary', 'edge', 'algorithm', (), (), None, 'directed-default'),
+    ('complement', 'graph_only', 'algorithm', (), (), None, 'directed-default'),
+    ('reverse', 'graph_only', 'algorithm', (), (), None, 'directed-default'),
+)
+
+GRAPHBLAS_ALGORITHM_SPECS = {
+    name: AlgorithmSpec(
+        name=name,
+        handler_family=handler,
+        row_kind="graph_only" if kind == "graph_only" else ("scalar" if handler.startswith("scalar_") else kind),
+        output_columns=columns,
+        output_types=types,
+        weight_meaning=weight,
+        directedness=directedness,
+        params=PARAMETERS.get(name, {}),
+    )
+    for name, kind, handler, columns, types, weight, directedness in _ROWS
+}
+
+GRAPH_ALGORITHMS = {name for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items() if spec.row_kind == "graph_only"}
+EDGE_ALGORITHMS = {name for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items() if spec.row_kind == "edge"}
+NODE_ALGORITHMS = set(GRAPHBLAS_ALGORITHM_SPECS) - GRAPH_ALGORITHMS - EDGE_ALGORITHMS
 NODE_FLOAT_OUTPUTS = {
-    "personalized_pagerank": "personalized_pagerank",
-    "degree_centrality": "degree_centrality",
-    "in_degree_centrality": "in_degree_centrality",
-    "out_degree_centrality": "out_degree_centrality",
-    "eigenvector_centrality": "eigenvector_centrality",
-    "katz_centrality": "katz_centrality",
-    "betweenness_centrality": "betweenness_centrality",
-    "clustering": "clustering",
-    "square_clustering": "square_clustering",
-    "reciprocity": "reciprocity",
-    "single_source_bellman_ford_path_length": "single_source_bellman_ford_path_length",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("float64",)
 }
 NODE_BOOL_OUTPUTS = {
-    "ancestors": "ancestors",
-    "descendants": "descendants",
-    "descendants_at_distance": "descendants_at_distance",
-    "node_connected_component": "node_connected_component",
-    "isolates": "isolates",
-    "lowest_common_ancestor": "lowest_common_ancestor",
-    "node_boundary": "node_boundary",
-    "common_neighbors": "common_neighbors",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("bool",)
 }
 NODE_INT_OUTPUTS = {
-    "connected_components": "connected_components",
-    "bfs_layers": "bfs_layers",
-    "single_source_shortest_path_length": "single_source_shortest_path_length",
-    "single_target_shortest_path_length": "single_target_shortest_path_length",
-    "bellman_ford_path": "bellman_ford_path",
-    "core_number": "core_number",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "node" and spec.handler_family == "algorithm" and spec.output_types == ("int64",)
 }
-NODE_MULTI_OUTPUTS = {"hits": ("hubs", "authorities")}
-PAIR_INT_OUTPUTS = {"all_pairs_shortest_path_length": "all_pairs_shortest_path_length"}
+PAIR_INT_OUTPUTS = {
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "edge" and spec.handler_family == "algorithm" and spec.output_types == ("int64",)
+}
 PAIR_FLOAT_OUTPUTS = {
-    "jaccard": "jaccard",
-    "floyd_warshall": "floyd_warshall",
-    "all_pairs_bellman_ford_path_length": "all_pairs_bellman_ford_path_length",
-    "google_matrix": "google_matrix",
-    "tournament_matrix": "tournament_matrix",
-    "adjacency_matrix": "adjacency_matrix",
-    "laplacian_matrix": "laplacian_matrix",
-    "normalized_laplacian_matrix": "normalized_laplacian_matrix",
-    "modularity_matrix": "modularity_matrix",
-    "directed_modularity_matrix": "directed_modularity_matrix",
-    "bethe_hessian_matrix": "bethe_hessian_matrix",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.row_kind == "edge" and spec.handler_family == "algorithm" and spec.output_types == ("float64",)
 }
-PAIR_MULTI_OUTPUTS = {"floyd_warshall_predecessor_and_distance": ("predecessor_index", "distance")}
+NODE_MULTI_OUTPUTS = {
+    name: spec.output_columns for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.handler_family == "node_multi"
+}
+PAIR_MULTI_OUTPUTS = {
+    name: spec.output_columns for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.handler_family == "edge_multi"
+}
 SCALAR_FLOAT_OUTPUTS = {
-    "average_clustering": "average_clustering",
-    "transitivity": "transitivity",
-    "s_metric": "s_metric",
-    "efficiency": "efficiency",
-    "overall_reciprocity": "overall_reciprocity",
-    "mutual_weight": "mutual_weight",
-    "bellman_ford_path_length": "bellman_ford_path_length",
-    "cut_size": "cut_size",
-    "volume": "volume",
-    "normalized_cut_size": "normalized_cut_size",
-    "conductance": "conductance",
-    "edge_expansion": "edge_expansion",
-    "mixing_expansion": "mixing_expansion",
-    "node_expansion": "node_expansion",
-    "boundary_expansion": "boundary_expansion",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.handler_family == "scalar_float"
 }
 SCALAR_INT_OUTPUTS = {
-    "total_triangles": "total_triangles",
-    "number_of_isolates": "number_of_isolates",
-    "inter_community_edges": "inter_community_edges",
-    "intra_community_edges": "intra_community_edges",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.handler_family == "scalar_int"
 }
 SCALAR_BOOL_OUTPUTS = {
-    "is_simple_path": "is_simple_path",
-    "has_path": "has_path",
-    "is_isolate": "is_isolate",
-    "is_dominating_set": "is_dominating_set",
-    "is_connected": "is_connected",
-    "is_weakly_connected": "is_weakly_connected",
-    "is_regular": "is_regular",
-    "is_k_regular": "is_k_regular",
-    "is_tournament": "is_tournament",
-    "is_triad": "is_triad",
-    "negative_edge_cycle": "negative_edge_cycle",
+    name: spec.output_columns[0] for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.handler_family == "scalar_bool"
 }
-GRAPH_ALGORITHMS = {"k_truss", "complement", "reverse", "edge_boundary", "ego_graph"}
-UNDIRECTED_DEFAULT_ALGORITHMS = {
-    "triangles",
-    "total_triangles",
-    "node_connected_component",
-    "connected_components",
-    "common_neighbors",
-    "jaccard",
-    "core_number",
-    "clustering",
-    "square_clustering",
-    "average_clustering",
-    "transitivity",
-    "cut_size",
-    "volume",
-    "normalized_cut_size",
-    "conductance",
-    "edge_expansion",
-    "mixing_expansion",
-    "node_expansion",
-    "boundary_expansion",
-    "adjacency_matrix",
-    "laplacian_matrix",
-    "normalized_laplacian_matrix",
-    "modularity_matrix",
-    "bethe_hessian_matrix",
-    "is_connected",
-    "is_dominating_set",
-    "k_truss",
-}
-
 ALGORITHM_COLUMNS = {
-    "pagerank": "pagerank",
-    "triangles": "triangles",
-    **NODE_FLOAT_OUTPUTS,
-    **NODE_BOOL_OUTPUTS,
-    **NODE_INT_OUTPUTS,
-    **{algorithm: "" for algorithm in NODE_MULTI_OUTPUTS},
-    **PAIR_INT_OUTPUTS,
-    **PAIR_FLOAT_OUTPUTS,
-    **{algorithm: "" for algorithm in PAIR_MULTI_OUTPUTS},
-    **SCALAR_FLOAT_OUTPUTS,
-    **SCALAR_INT_OUTPUTS,
-    **SCALAR_BOOL_OUTPUTS,
-    "ego_graph": "",
-    "k_truss": "",
-    "edge_boundary": "",
-    "complement": "",
-    "reverse": "",
+    name: (spec.output_columns[0] if len(spec.output_columns) == 1 else "")
+    for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
 }
-COMPUTE_ALGS = tuple(ALGORITHM_COLUMNS)
-
-EDGE_ALGORITHMS = set(PAIR_INT_OUTPUTS) | set(PAIR_FLOAT_OUTPUTS) | set(PAIR_MULTI_OUTPUTS)
-NODE_ALGORITHMS = set(ALGORITHM_COLUMNS) - GRAPH_ALGORITHMS - EDGE_ALGORITHMS
-
+COMPUTE_ALGS = tuple(GRAPHBLAS_ALGORITHM_SPECS)
+UNDIRECTED_DEFAULT_ALGORITHMS = {
+    name for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.directedness == "undirected-default"
+}
 ALGORITHM_OUTPUT_TYPES = {
-    **{algorithm: "float64" for algorithm in NODE_FLOAT_OUTPUTS},
-    **{algorithm: "bool" for algorithm in NODE_BOOL_OUTPUTS},
-    **{algorithm: "int64" for algorithm in NODE_INT_OUTPUTS},
-    **{algorithm: "float64" for algorithm in NODE_MULTI_OUTPUTS},
-    **{algorithm: "int64" for algorithm in PAIR_INT_OUTPUTS},
-    **{algorithm: "float64" for algorithm in PAIR_FLOAT_OUTPUTS},
-    "floyd_warshall_predecessor_and_distance": "multi",
-    **{algorithm: "float64" for algorithm in SCALAR_FLOAT_OUTPUTS},
-    **{algorithm: "int64" for algorithm in SCALAR_INT_OUTPUTS},
-    **{algorithm: "bool" for algorithm in SCALAR_BOOL_OUTPUTS},
-    "pagerank": "float64",
-    "triangles": "int64",
+    name: (spec.output_types[0] if len(spec.output_types) == 1 else "multi")
+    for name, spec in GRAPHBLAS_ALGORITHM_SPECS.items()
+    if spec.output_types
 }
+for _name, _spec in GRAPHBLAS_ALGORITHM_SPECS.items():
+    if _spec.handler_family == "node_multi":
+        ALGORITHM_OUTPUT_TYPES[_name] = "float64"
 
 
 def algorithm_result_kind(algorithm: str) -> Literal["edge", "graph_only", "node"]:
-    if algorithm not in ALGORITHM_COLUMNS:
+    spec = GRAPHBLAS_ALGORITHM_SPECS.get(algorithm)
+    if spec is None:
         raise KeyError(f"Unknown GraphBLAS algorithm: {algorithm}")
-    if algorithm == "edge_boundary":
-        return "edge"
-    if algorithm in GRAPH_ALGORITHMS:
-        return "graph_only"
-    if algorithm in EDGE_ALGORITHMS:
-        return "edge"
+    if spec.row_kind in {"graph_only", "edge"}:
+        return spec.row_kind  # type: ignore[return-value]
     return "node"
 
 
 def algorithm_output_columns(algorithm: str, out_col: Optional[str] = None) -> Tuple[str, ...]:
     """Return result value columns, honoring the single-column output override."""
-    if algorithm_result_kind(algorithm) == "graph_only" or algorithm == "edge_boundary":
+    algorithm_result_kind(algorithm)
+    spec = GRAPHBLAS_ALGORITHM_SPECS[algorithm]
+    if spec.row_kind == "graph_only" or algorithm == "edge_boundary":
         return ()
-    if algorithm in NODE_MULTI_OUTPUTS:
+    if len(spec.output_columns) > 1:
         if out_col is not None:
             raise ValueError(f"{algorithm} produces multiple columns and rejects out_col")
-        return NODE_MULTI_OUTPUTS[algorithm]
-    if algorithm in PAIR_MULTI_OUTPUTS:
-        if out_col is not None:
-            raise ValueError(f"{algorithm} produces multiple columns and rejects out_col")
-        return PAIR_MULTI_OUTPUTS[algorithm]
-    default = ALGORITHM_COLUMNS[algorithm]
-    return (out_col or default or algorithm,)
+        return spec.output_columns
+    default = spec.output_columns[0] if spec.output_columns else algorithm
+    return (out_col or default,)
 
 
 def algorithm_schema_columns(
@@ -204,12 +351,10 @@ def algorithm_column_types(algorithm: str, out_col: Optional[str] = None) -> Dic
     columns = algorithm_output_columns(algorithm, out_col)
     if not columns:
         return {}
+    spec = GRAPHBLAS_ALGORITHM_SPECS[algorithm]
+    types = {column: kind for column, kind in zip(columns, spec.output_types)}
     if algorithm in NODE_MULTI_OUTPUTS:
-        return {column: "float64" for column in columns}
-    if algorithm in PAIR_MULTI_OUTPUTS:
-        return {columns[0]: "int64", columns[1]: "float64"}
-    output_type = ALGORITHM_OUTPUT_TYPES[algorithm]
-    types = {column: output_type for column in columns}
+        types = {column: "float64" for column in columns}
     if algorithm in SCALAR_FLOAT_OUTPUTS or algorithm in SCALAR_INT_OUTPUTS or algorithm in SCALAR_BOOL_OUTPUTS:
         types["__graph_metric__"] = "string"
     return types
