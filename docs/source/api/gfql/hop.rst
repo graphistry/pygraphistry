@@ -76,12 +76,11 @@ Calls without ``limits`` use ordinary GFQL. This lets callers choose the
 ordinary route when the full graph fits in memory. An explicitly opted-in
 query never retries eagerly after a decline.
 
-The CPU Parquet route uses the version-stable membership helper. The GPU
-route uses an expression-literal membership candidate,
-``col.is_in(pl.lit(ids).implode())``, alongside the same range predicate.
-Earlier cudf-polars builds declined the eager-Series form
-``col.is_in([Series])``; the expression-literal form still requires validation
-on the target GPU stack. Other unsupported plan nodes raise; use the CPU
+The CPU Parquet route uses the version-stable membership helper. On the tested
+Polars 1.44.2 / cudf-polars 26.10.02 stack, the GPU route uses
+``col.is_in(pl.lit(ids).implode())`` alongside the same range predicate. The
+eager List-Series form ``col.is_in([Series])`` declines on that stack and is
+pinned by the GPU tests. Other unsupported plan nodes raise; use the CPU
 Polars route when a GPU query declines.
 
 Resource checks
