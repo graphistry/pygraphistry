@@ -319,32 +319,55 @@ def test_polars_gpu_membership_expression_bisect(
     _, edges = frames
     path = tmp_path / "edges.parquet"
     edges.write_parquet(path)
-    scan = pl.scan_parquet(path)
+    edge_scan = pl.scan_parquet(path)
+    node_scan = pl.LazyFrame({"id": pl.Series("id", [0, 1, 2], dtype=pl.Int64)})
     ids = pl.Series("src", [0, 1], dtype=pl.Int64)
-    column = pl.col("src")
-    range_only = column.is_between(pl.lit(0, dtype=pl.Int64), pl.lit(1, dtype=pl.Int64))
+    destinations = pl.Series("dst", [0, 1], dtype=pl.Int64)
+    edge_ids = pl.Series("eid", [0, 1, 2], dtype=pl.Int64)
+    cpu_frontier = hop_parquet._frontier_predicate("src", ids) & pl.col("dst").is_not_null()
     variants = {
-        "is_in_series": column.is_in(ids) & range_only,
-        "is_in_list": column.is_in(ids.to_list()) & range_only,
-        "is_between_only": range_only,
+        "cpu_scan_membership_src": edge_scan.filter(hop_parquet._scan_membership("src", ids)),
+        "cpu_frontier_predicate_src": edge_scan.filter(hop_parquet._frontier_predicate("src", ids)),
+        "cpu_frontier_predicate_and_dst_not_null": edge_scan.filter(cpu_frontier),
+        "cpu_frontier_projection_limit_rows_plus_one": (
+            edge_scan.filter(cpu_frontier).select("src", "dst", "eid").limit(33)
+        ),
+        "cpu_node_lookup_membership_limit_rows_plus_one": (
+            node_scan.filter(hop_parquet._scan_membership("id", ids.rename("id")))
+            .select("id").limit(3)
+        ),
+        "cpu_edge_rehydrate_membership_limit_rows_plus_one": (
+            edge_scan.filter(hop_parquet._scan_membership("eid", edge_ids))
+            .select("eid").limit(4)
+        ),
+        "cpu_destination_membership_after_frontier_scan": (
+            edge_scan.filter(cpu_frontier).select("dst")
+            .filter(hop_parquet._scan_membership("dst", destinations)).limit(3)
+        ),
     }
     outcomes: dict[str, str] = {}
     plans: dict[str, str] = {}
     engine = pl.GPUEngine(raise_on_fail=True)
-    for name, expression in variants.items():
+    for name, query in variants.items():
         try:
-            query = scan.filter(expression)
             plans[name] = query.explain()
             result = query.collect(engine=engine)
             outcomes[name] = f"ok rows={result.height}"
         except Exception as error:
             plans.setdefault(name, "explain failed")
-            outcomes[name] = f"{type(error).__name__}: {error}"
-    print(f"polars-gpu membership bisect outcomes={outcomes} plans={plans}")
-    assert outcomes["is_between_only"].startswith("ok"), outcomes
-    assert "Parquet SCAN" in plans["is_between_only"]
-    assert "SELECTION:" in plans["is_between_only"]
-    assert "is_between" in plans["is_between_only"]
+            cause = error.__cause__
+            detail = f"{type(error).__name__}: {error}"
+            if cause is not None:
+                detail += f"; cause={type(cause).__name__}: {cause}"
+            outcomes[name] = f"rejected sub-expression {name}: {detail}"
+    print(f"polars-gpu exact CPU-expression bisect outcomes={outcomes} plans={plans}")
+    failures = {name: outcome for name, outcome in outcomes.items() if not outcome.startswith("ok")}
+    assert not failures, f"polars-gpu rejected exact CPU-shaped sub-expressions: {failures}; plans={plans}"
+    assert all(
+        "Parquet SCAN" in plans[name]
+        for name in variants if name != "cpu_node_lookup_membership_limit_rows_plus_one"
+    )
+    assert "SELECTION:" in plans["cpu_frontier_projection_limit_rows_plus_one"]
 
 
 @pytest.mark.skipif(
