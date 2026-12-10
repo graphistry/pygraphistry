@@ -21,7 +21,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- **The `polars` extra now requires `polars>=1.35.1`** (#2492, thanks @Leeyuno0419): the GFQL Polars lane had 31 failures on the declared floor, 1.29.0, which CI does not run. A per-release run of those 31 tests on `develop` (Python 3.12, CPU) fails all 31 on 1.29.0, 1.30.0 and 1.31.0, 14 on 1.32.0, and 11 on 1.32.3, 1.33.1 and 1.34.0 (the categorical `approx_n_unique` sketch and the categorical node projection). It passes all 31 on 1.35.1, 1.35.2, the last patch of each minor from 1.36 to 1.44, and 2.2.0. 1.35.0 can't be installed: its `polars-runtime-32` was never published. Python 3.9 still gets a supported Polars, up to 1.36.1.
+- **The `polars` extra now requires `polars>=1.35.1`** (#2492, #2610, thanks @Leeyuno0419): the GFQL Polars lane had 31 failures on the declared floor, 1.29.0, which CI does not run. A per-release run of those 31 tests on `develop` (Python 3.12, CPU) fails all 31 on 1.29.0, 1.30.0 and 1.31.0, 14 on 1.32.0, and 11 on 1.32.3, 1.33.1 and 1.34.0 (the categorical `approx_n_unique` sketch and the categorical node projection). It passes all 31 on 1.35.1, 1.35.2, the last patch of each minor from 1.36 to 1.44, and 2.2.0. 1.35.0 can't be installed: its `polars-runtime-32` was never published. Python 3.9 still gets a supported Polars, up to 1.36.1.
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
