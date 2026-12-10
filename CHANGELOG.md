@@ -101,6 +101,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied group of public Graphistry node IDs on undirected unweighted input.
 - **NetworKit group local swaps**: expose bounded local-swap refinement for caller-supplied public Graphistry node IDs on undirected unweighted input.
 - **NetworKit group local search**: expose iteration-bounded refinement for caller-supplied public Graphistry node IDs on connected undirected unweighted input.
+- **Context-aware PageRank dispatch**: add a `compute_pagerank()` facade that selects an installed CPU backend for pandas/Polars frames, uses cuGraph for GPU frames, and accepts an explicit backend override.
 
 - **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
 
@@ -204,6 +205,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **NetworKit unweighted betweenness**: treat parallel edges as one unit-cost connection.
 - **NetworKit weighted betweenness**: preserve parallel edges as separate paths, matching igraph on NetworKit 11.3.
 - **NetworKit empty graphs**: return empty result columns with the algorithm's declared dtype.
+- **GFQL procedure writes with a `nodeId` column**: preserve user data when returning computed node values.
 
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
