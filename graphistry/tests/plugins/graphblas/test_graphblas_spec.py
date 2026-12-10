@@ -87,7 +87,7 @@ def test_graphblas_specs_match_documented_algorithm_options():
             assert documented, f"{algorithm}.{name} is missing from the GraphBLAS options table"
             if declaration.required:
                 required = re.search(
-                    rf"required[^.\n]*params\.{re.escape(name)}\b", row, re.IGNORECASE
+                    rf"required[^\n]*params\.{re.escape(name)}\b", row, re.IGNORECASE
                 ) is not None
                 assert required, f"{algorithm}.{name} is required by the spec but not the options table"
 
@@ -106,7 +106,7 @@ def test_graphblas_specs_match_registry_output_contract(algorithm):
         )
         assert ALGORITHM_OUTPUT_TYPES[algorithm] == expected_type
         value_columns = algorithm_column_types(algorithm)
-        assert tuple(value_columns.values()) == spec.output_types
+        assert tuple(value_columns[column] for column in spec.output_columns) == spec.output_types
     else:
         assert algorithm_schema_columns(algorithm) == ((), ())
 

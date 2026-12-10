@@ -348,7 +348,7 @@ def run_graphblas_algorithm(
         node_index=node_index,
         run_algorithm=_run_algorithm,
     )
-    if alg in GRAPH_ALGORITHMS:
+    if alg in GRAPH_ALGORITHMS or alg == "edge_boundary":
         if alg == "ego_graph":
             if out_col is not None:
                 raise ValueError("GraphBLAS ego_graph returns a graph and does not accept out_col.")
