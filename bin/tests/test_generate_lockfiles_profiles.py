@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,7 @@ class GenerateLockfilesProfileTests(unittest.TestCase):
             "shift 2\n"
             'output=""\n'
             "while (($#)); do\n"
+            '  if [[ "$1" == --override && -n "${UV_OVERRIDE_CAPTURE:-}" ]]; then cat "$2" > "$UV_OVERRIDE_CAPTURE"; fi\n'
             '  if [[ "$1" == -o ]]; then output="$2"; shift 2; else shift; fi\n'
             "done\n"
             '[[ -n "$output" ]] || exit 65\n'
@@ -67,8 +69,9 @@ class GenerateLockfilesProfileTests(unittest.TestCase):
         )
 
     def test_each_declared_profile_and_default_profile_set_succeeds(self) -> None:
-        self.assertEqual(len(PROFILE_DEFS), 21, "update expected profile count when PROFILE_DEFS changes")
+        self.assertEqual(len(PROFILE_DEFS), 22, "update expected profile count when PROFILE_DEFS changes")
         self.assertIn("test-cpu-graph-plugins", PROFILE_DEFS)
+        self.assertIn("test-polars-floor", PROFILE_DEFS)
         self.assertIn("test-umap", PROFILE_DEFS)
         for profile in PROFILE_DEFS:
             with self.subTest(profile=profile):
@@ -82,6 +85,51 @@ class GenerateLockfilesProfileTests(unittest.TestCase):
                 list(default_output.glob(f"{profile}-py*.lock")),
                 msg=f"default profile run skipped {profile}:\n{result.stdout}",
             )
+
+    def test_polars_floor_reader_tracks_setup_and_fails_closed(self) -> None:
+        reader = REPO_ROOT / "bin" / "ci" / "read_polars_floor.py"
+        valid_setup = self.root / "valid-setup.py"
+        valid_setup.write_text("base_extras_light = {'polars': ['polars>=1.29']}\n", encoding="utf-8")
+        valid = subprocess.run(
+            [sys.executable, str(reader), str(valid_setup)],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(valid.returncode, 0, msg=valid.stdout)
+        self.assertEqual(valid.stdout.strip(), "1.29.0")
+
+        invalid_setup = self.root / "invalid-setup.py"
+        invalid_setup.write_text("base_extras_light = {'polars': ['polars>=1.29', 'polars>=1.35']}\n", encoding="utf-8")
+        invalid = subprocess.run(
+            [sys.executable, str(reader), str(invalid_setup)],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("expected one literal 'polars>=VERSION' requirement", invalid.stdout)
+
+    def test_polars_floor_profile_passes_dynamic_override(self) -> None:
+        env = self.env.copy()
+        captured_override = self.root / "captured-polars-floor.txt"
+        env["OUTPUT_DIR"] = str(self.root / "floor-profile")
+        env["PROFILES"] = "test-polars-floor"
+        env["VERSIONS"] = "3.12"
+        env["UV_OVERRIDE_CAPTURE"] = str(captured_override)
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            cwd=REPO_ROOT,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stdout)
+        self.assertEqual(captured_override.read_text(encoding="utf-8"), "polars==1.29.0\n")
 
 
 if __name__ == "__main__":

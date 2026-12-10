@@ -76,6 +76,11 @@ printf '%s\n' 'pandas>=3.0.0' > "$TMP_DIR/pandas-latest.txt"
 printf '%s\n' 'networkx==2.5' 'scipy==1.5.4' > "$TMP_DIR/networkx-lower.txt"
 printf '%s\n' 'networkx<4' 'scipy<2' > "$TMP_DIR/networkx-upper.txt"
 printf '%s\n' 'sentence-transformers<5.4.0' > "$TMP_DIR/sentence-transformers-compat.txt"
+POLARS_FLOOR="$(python3 "$SCRIPT_DIR/ci/read_polars_floor.py" "$REPO_ROOT/setup.py")" || {
+    echo "failed to read the declared Polars floor from setup.py" >&2
+    exit 2
+}
+printf 'polars==%s\n' "$POLARS_FLOOR" > "$TMP_DIR/polars-floor.txt"
 
 # Profile format: name:extras:min_python:max_python:extra_flags:source
 PROFILE_DEFS=(
@@ -91,6 +96,7 @@ PROFILE_DEFS=(
     "test-networkx-policy-lower-scipy:test,networkx-scipy:3.8:3.8:networkx-lower:"
     "test-networkx-policy-upper-scipy:test,networkx-scipy:3.12:3.12:networkx-upper:"
     "test-polars:test,polars,igraph:3.9:::"
+    "test-polars-floor:test,polars,igraph:3.12:3.12:polars-floor:"
     "test-cpu-graph-plugins::3.12:3.12::requirements/test-cpu-graph-plugins-py3.12.in"
     "test-graphviz:test,pygraphviz:3.8:::"
     "test-umap:test,testai,umap-learn:3.9::no-emit-torch:"
@@ -157,6 +163,7 @@ for profile_def in "${PROFILE_DEFS[@]}"; do
                 networkx-lower) EXTRA_FLAGS+=(--constraint "$TMP_DIR/networkx-lower.txt") ;;
                 networkx-upper) EXTRA_FLAGS+=(--constraint "$TMP_DIR/networkx-upper.txt") ;;
                 sentence-transformers-compat) EXTRA_FLAGS+=(--constraint "$TMP_DIR/sentence-transformers-compat.txt") ;;
+                polars-floor) EXTRA_FLAGS+=(--override "$TMP_DIR/polars-floor.txt") ;;
                 no-emit-torch) EXTRA_FLAGS+=(--no-emit-package torch) ;;
                 *) echo "unknown extra flag code for ${name}: ${flag_code}" >&2; exit 2 ;;
             esac

@@ -597,7 +597,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: requirements/*.lock
-        key: lockfiles-cd${{ inputs.cooldown_days || '6' }}-${{ hashFiles('requirements/uv.lock', 'setup.py', 'pyproject.toml', 'requirements/*.txt', 'requirements/*.in', 'bin/generate-lockfiles.sh') }}
+        key: lockfiles-cd${{ inputs.cooldown_days || '6' }}-${{ hashFiles('requirements/uv.lock', 'setup.py', 'pyproject.toml', 'requirements/*.txt', 'requirements/*.in', 'bin/generate-lockfiles.sh', 'bin/ci/read_polars_floor.py') }}
     - name: Install uv
       if: steps.lockfile-cache.outputs.cache-hit != 'true'
       run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock  # pinned version; bump periodically
@@ -2139,6 +2139,44 @@ jobs:
         name: polars-coverage-py3.12
         path: build/polars-coverage/
         retention-days: 14
+
+  test-polars-floor:
+    needs: [changes, generate-lockfiles]
+    # Prep lane for the planned Polars floor raise in #2492; intentionally not in ci-required yet.
+    if: ${{ (needs.changes.outputs.python == 'true' || needs.changes.outputs.infra == 'true' || needs.changes.outputs.gfql == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        lfs: true
+        persist-credentials: false
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+    - name: Install Polars floor dependencies
+      run: |
+        set -euo pipefail
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
+        uv pip install --require-hashes -r requirements/test-polars-floor-py3.12.lock
+        uv pip install -e . --no-deps
+    - name: Verify declared floor and run Polars suite
+      run: |
+        set -euo pipefail
+        source pygraphistry/bin/activate
+        expected="$(python bin/ci/read_polars_floor.py setup.py)"
+        actual="$(python -c 'from importlib.metadata import version; print(version("polars"))')"
+        echo "Declared Polars floor: ${expected}; installed: ${actual}"
+        [[ "$actual" == "$expected" ]] || { echo "::error::floor lockfile installed polars ${actual}, expected ${expected}"; exit 1; }
+        ./bin/test-polars.sh
 
   test-core-umap:
     needs: [changes, test-minimal-python, test-gfql-core, generate-lockfiles]
