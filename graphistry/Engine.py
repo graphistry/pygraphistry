@@ -1169,10 +1169,10 @@ def null_column(df: "DataFrameT", name: str, *, dtype_from: str) -> "DataFrameT"
         return df.with_columns(pl.lit(None, dtype=source_dtype).alias(name))
 
     source = df[dtype_from]
-    if is_cudf_series(source):
-        import cudf
-
-        nulls = cudf.Series(None, index=df.index, dtype=source.dtype)
+    if is_cudf_series(source):  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        # DGX-gated by test_null_column_cudf_preserves_dtypes_and_other_columns.
+        nulls = source.copy(deep=True)
+        nulls[:] = None
     else:
         nulls = pd.Series([None] * len(df), index=df.index, dtype=object)
     return df.assign(**{name: nulls})
