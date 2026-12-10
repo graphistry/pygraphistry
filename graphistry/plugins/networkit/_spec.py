@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Optional, Tuple, Type
+from typing import Callable, Mapping, Optional, Tuple, Type
 
 import numpy as np
 
@@ -50,8 +50,9 @@ _group = (list, tuple, np.ndarray)
 NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
-        {"k": _param("k", _int, None, "positive-int-or-none", "Sample count; None computes exact scores."),
-         "nSamples": _param("nSamples", _int, None, "positive-int-or-none", "Alias for k."),
+        {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
+         "k": _param("k", _int, None, "le-n-minus-1", "Sample count; None computes exact scores."),
+         "nSamples": _param("nSamples", _int, None, "le-n-minus-1", "Alias for k."),
          "normalized": _param("normalized", _bool, False, description="Normalize scores.")},
     ),
     "estimate_betweenness": AlgorithmSpec(
@@ -73,16 +74,16 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "group_degree": AlgorithmSpec(
         "group_degree", "community", "node", ("group_degree",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "positive-int"),
+        {"k": _param("k", _int, 1, "le-n"),
          "countGroupNodes": _param("countGroupNodes", _bool, True)},
     ),
     "group_harmonic_closeness": AlgorithmSpec(
         "group_harmonic_closeness", "community", "node", ("group_harmonic_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "positive-int")},
+        {"k": _param("k", _int, 1, "le-n")},
     ),
     "group_closeness": AlgorithmSpec(
         "group_closeness", "community", "node", ("group_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "positive-int"), "H": _param("H", _int, 0, "non-negative-int")},
+        {"k": _param("k", _int, 1, "le-n"), "H": _param("H", _int, 0, "non-negative-int")},
     ),
     "group_closeness_local_swaps": AlgorithmSpec(
         "group_closeness_local_swaps", "community", "node", ("group_closeness_local_swaps",), ("int64",), None, "undirected",
@@ -91,19 +92,37 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "top_closeness": AlgorithmSpec(
         "top_closeness", "community", "node", ("top_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "positive-int"),
+        {"k": _param("k", _int, 1, "le-n"),
          "first_heu": _param("first_heu", _bool, True), "sec_heu": _param("sec_heu", _bool, True)},
     ),
     "top_harmonic_closeness": AlgorithmSpec(
         "top_harmonic_closeness", "community", "node", ("top_harmonic_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "positive-int"),
+        {"k": _param("k", _int, 1, "le-n"),
          "useNBbound": _param("useNBbound", _bool, False)},
     ),
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
-        {"count": _param("count", _int, 2, "positive-int"), "balances": _param("balances", _bool, True)},
+        {"count": _param("count", _int, 2, "count-plus-one-lt-n"), "balances": _param("balances", _bool, True)},
     ),
 }
+
+
+ConstraintPredicate = Callable[[object], bool]
+ContextConstraintPredicate = Callable[[object, int], bool]
+CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
+    "positive-int": (lambda value: value > 0, "positive integer"),
+    "positive-int-or-none": (lambda value: value is None or value > 0, "positive integer or None"),
+    "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
+    "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
+    "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
+    "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
+    "le-n-minus-1": (lambda value, n: value <= n - 1, "at most n - 1"),
+    "le-n": (lambda value, n: value <= n, "at most n"),
+    "count-plus-one-lt-n": (lambda value, n: value + 1 < n, "count + 1 less than node count"),
+}
+
+
+CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n"})
 
 
 def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]]) -> None:
@@ -126,15 +145,37 @@ def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]])
         ):
             raise ValueError(f"NetworKit {algorithm} {name} has an invalid type.")
         constraint = definition.constraint
-        if constraint == "positive-int" and value <= 0:
-            raise ValueError(f"NetworKit {algorithm} {name} must be a positive integer.")
-        if constraint == "positive-int-or-none" and value is not None and value <= 0:
-            raise ValueError(f"NetworKit {algorithm} {name} must be positive or None.")
-        if constraint == "non-negative-int" and value < 0:
-            raise ValueError(f"NetworKit {algorithm} {name} must be non-negative.")
-        if constraint == "positive-finite" and (value <= 0 or value != value or value in (float("inf"), float("-inf"))):
-            raise ValueError(f"NetworKit {algorithm} {name} must be positive and finite.")
-        if constraint == "range-[0,1)" and (value < 0 or value >= 1):
-            raise ValueError(f"NetworKit {algorithm} {name} must be in [0, 1).")
-        if constraint == "non-empty-group" and len(value) == 0:
-            raise ValueError(f"NetworKit {algorithm} {name} must be non-empty.")
+        if constraint is None or constraint in CONTEXT_CONSTRAINTS or value is None:
+            continue
+        predicate, message = CONSTRAINTS[constraint]
+        if not predicate(value):
+            raise ValueError(f"NetworKit {algorithm} {name} must be a {message}.")
+
+
+def validate_spec_context(
+    algorithm: str,
+    params: Optional[Mapping[str, object]],
+    node_count: int,
+    *,
+    top_level_k: Optional[int] = None,
+) -> None:
+    """Validate constraints that need the converted graph's node count."""
+    spec = NETWORKIT_ALGORITHM_SPECS.get(algorithm)
+    if spec is None:
+        return
+    values = dict(params or {})
+    if algorithm == "betweenness" and top_level_k is not None:
+        values.setdefault("k", top_level_k)
+    if algorithm == "betweenness" and "k" not in values and "nSamples" in values:
+        values["k"] = values["nSamples"]
+    for name, definition in spec.params.items():
+        if definition.constraint not in CONTEXT_CONSTRAINTS:
+            continue
+        value = values.get(name, definition.default)
+        if value is None:
+            continue
+        predicate, message = CONSTRAINTS[definition.constraint]
+        if not predicate(value, node_count):
+            raise ValueError(
+                f"NetworKit {algorithm} {name} must be {message} for a graph with {node_count} nodes."
+            )

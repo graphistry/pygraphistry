@@ -21,6 +21,7 @@ from graphistry.plugins._cpu_graph_substrate import (
 
 from graphistry.plugins.networkit._algorithms import compute_networkit_values
 from graphistry.plugins.networkit._validation import validate_networkit_options
+from graphistry.plugins.networkit._spec import validate_spec_context
 
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
@@ -141,6 +142,7 @@ def compute_networkit(
         ),
         prepared_data=prepared,
     )
+    validate_spec_context(alg, params, graph.numberOfNodes(), top_level_k=k)
     if alg in {"spanning_edge_centrality", "approx_spanning_edge_centrality"}:
         graph.indexEdges()
         tolerance_option = "tol" if alg == "spanning_edge_centrality" else "eps"

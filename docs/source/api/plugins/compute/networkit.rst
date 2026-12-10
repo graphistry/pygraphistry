@@ -103,8 +103,8 @@ and requires a source node ID.
      - ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
      - PageRank damping, convergence tolerance, and optional iteration limit.
    * - ``betweenness``
-     - ``k=None``, ``normalized=False``
-     - Exact betweenness when ``k`` is omitted. Set ``k`` or ``nSamples`` for sampled betweenness.
+     - ``weights=None``, ``k=None``, ``nSamples=None``, ``normalized=False``
+     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; the count must be at most n - 1.
    * - ``louvain``
      - ``directed=False``
      - Detect communities with NetworKit PLM on an undirected graph.
@@ -197,7 +197,7 @@ and requires a source node ID.
      - Return harmonic node closeness, which remains defined for disconnected graphs.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
-     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
+     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer; ``epsilon`` must be a finite value in [0, 1). Results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
      - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling.
@@ -209,7 +209,7 @@ and requires a source node ID.
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
      - ``nSamples=100``, ``normalized=False``, ``parallel=False``
-     - Return sampled node betweenness from NetworKit's estimator; it has no theoretical approximation guarantee.
+     - Return sampled node betweenness from NetworKit's estimator; ``nSamples`` must be a positive integer. It has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
      - Count same-community neighbors for each node. ``labels`` must contain one non-negative integer per dense node ID, in the deterministic node order used by the adapter.
@@ -218,25 +218,25 @@ and requires a source node ID.
      - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
    * - ``approx_group_betweenness``
      - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
-     - Return a node membership column for NetworKit's approximate maximum group-betweenness set.
+     - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be a positive integer; ``epsilon`` must be a positive finite number.
    * - ``group_degree``
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
-     - Return node membership for the maximum group-degree set. ``countGroupNodes`` controls whether members count in the score.
+     - Return node membership for the maximum group-degree set. ``k`` must be a positive integer and at most n; ``countGroupNodes`` controls whether members count in the score.
    * - ``group_harmonic_closeness``
      - ``k=1``, ``directed=False``
-     - Return node membership for NetworKit's group-harmonic-closeness selection.
+     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be a positive integer and at most n.
    * - ``group_closeness``
      - ``k=1``, ``H=0``, ``directed=False``
-     - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
+     - Return node membership for NetworKit's group-closeness selection. ``k`` must be a positive integer and at most n; ``H`` must be a non-negative integer. Set a positive ``H`` to truncate BFS work.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``, ``directed=False``
-     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
+     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` is a non-empty sequence of original public Graphistry node IDs; ``maxSwaps`` must be a non-negative integer.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
-     - Return node membership for the exact top-k closeness set on an unweighted graph.
+     - Return node membership for the exact top-k closeness set on an unweighted graph. ``k`` must be a positive integer and at most n.
    * - ``top_harmonic_closeness``
      - ``k=1``, ``useNBbound=False``
-     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph.
+     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph. ``k`` must be a positive integer and at most n.
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.
@@ -263,7 +263,7 @@ and requires a source node ID.
      - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
-     - Assign each node to one of the requested spectral partitions. Partition labels are arbitrary integers.
+     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
    * - ``dijkstra``
      - Required ``params.source: Hashable``; optional ``weights: WeightInput``
      - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.

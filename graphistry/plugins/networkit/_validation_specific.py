@@ -23,26 +23,7 @@ def validate_networkit_algorithm_options(
     normalized: bool,
     params: Optional[Mapping[str, OptionValue]],
 ) -> None:
-    if alg == "estimate_betweenness":
-        options = params or {}
-        default_samples = 100
-        if _option_int(options, "nSamples", default_samples) <= 0:
-            raise ValueError("NetworKit estimate_betweenness nSamples must be a positive integer.")
-        if not isinstance(options.get("normalized", False), bool):
-            raise ValueError("NetworKit estimate_betweenness normalized must be a bool.")
-        if not isinstance(options.get("parallel", False), bool):
-            raise ValueError("NetworKit estimate_betweenness parallel must be a bool.")
     if alg == "approx_closeness":
-        options = params or {}
-        n_samples = options.get("nSamples", 64)
-        epsilon = options.get("epsilon", 0.1)
-        param_normalized = options.get("normalized", normalized)
-        if not isinstance(n_samples, int) or isinstance(n_samples, bool) or n_samples <= 0:
-            raise ValueError("NetworKit approx_closeness nSamples must be a positive integer.")
-        if not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool) or not np.isfinite(epsilon) or not 0 <= epsilon < 1:
-            raise ValueError("NetworKit approx_closeness epsilon must be finite and in [0, 1).")
-        if not isinstance(param_normalized, bool):
-            raise ValueError("NetworKit approx_closeness normalized must be a bool.")
         if weights is not None:
             raise ValueError("NetworKit approx_closeness is unweighted; pass weights=None.")
     if alg == "estimate_betweenness" and weights is not None:
@@ -181,13 +162,6 @@ def validate_networkit_algorithm_options(
         if weights is not None:
             raise ValueError("NetworKit permanence_centrality is unweighted; pass weights=None.")
     if alg == "approx_group_betweenness":
-        options = params or {}
-        group_size = options.get("groupSize", 1)
-        epsilon = options.get("epsilon", 0.1)
-        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
-            raise ValueError("NetworKit approx_group_betweenness groupSize must be a positive integer.")
-        if not isinstance(epsilon, (int, float)) or isinstance(epsilon, bool) or not np.isfinite(epsilon) or epsilon <= 0:
-            raise ValueError("NetworKit approx_group_betweenness epsilon must be positive and finite.")
         if directed:
             raise ValueError("NetworKit approx_group_betweenness requires directed=False.")
         if weights is not None:
@@ -274,61 +248,25 @@ def validate_networkit_algorithm_options(
             _option_bool(options, "refine", True)
             _option_bool(options, "useJaccard", False)
     if alg == "group_degree":
-        options = params or {}
-        group_size = options.get("k", 1)
-        count_group_nodes = options.get("countGroupNodes", True)
-        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
-            raise ValueError("NetworKit group_degree k must be a positive integer.")
-        if not isinstance(count_group_nodes, bool):
-            raise ValueError("NetworKit group_degree countGroupNodes must be a bool.")
         if directed:
             raise ValueError("NetworKit group_degree requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit group_degree is unweighted; pass weights=None.")
     if alg == "group_harmonic_closeness":
-        group_size = (params or {}).get("k", 1)
-        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
-            raise ValueError("NetworKit group_harmonic_closeness k must be a positive integer.")
         if weights is not None:
             raise ValueError("NetworKit group_harmonic_closeness is unweighted; pass weights=None.")
     if alg == "group_closeness":
-        options = params or {}
-        group_size = _option_int(options, "k", 1)
-        horizon = _option_int(options, "H", 0)
-        if group_size <= 0:
-            raise ValueError("NetworKit group_closeness k must be a positive integer.")
-        if horizon < 0:
-            raise ValueError("NetworKit group_closeness H must be a non-negative integer.")
         if weights is not None:
             raise ValueError("NetworKit group_closeness is unweighted; pass weights=None.")
     if alg == "group_closeness_local_swaps":
-        options = params or {}
-        initial_group = options.get("group")
-        if not isinstance(initial_group, (list, tuple, np.ndarray)) or len(initial_group) == 0:
-            raise ValueError("NetworKit group_closeness_local_swaps requires a non-empty params.group of public node IDs.")
-        if _option_int(options, "maxSwaps", 0) < 0:
-            raise ValueError("NetworKit group_closeness_local_swaps maxSwaps must be non-negative.")
         if directed:
             raise ValueError("NetworKit group_closeness_local_swaps requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit group_closeness_local_swaps is unweighted; pass weights=None.")
     if alg == "top_closeness":
-        options = params or {}
-        group_size = options.get("k", 1)
-        for name in ("first_heu", "sec_heu"):
-            if not isinstance(options.get(name, True), bool):
-                raise ValueError(f"NetworKit top_closeness {name} must be a bool.")
-        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
-            raise ValueError("NetworKit top_closeness k must be a positive integer.")
         if weights is not None:
             raise ValueError("NetworKit top_closeness is unweighted; pass weights=None.")
     if alg == "top_harmonic_closeness":
-        options = params or {}
-        group_size = options.get("k", 1)
-        if not isinstance(options.get("useNBbound", False), bool):
-            raise ValueError("NetworKit top_harmonic_closeness useNBbound must be a bool.")
-        if not isinstance(group_size, int) or isinstance(group_size, bool) or group_size <= 0:
-            raise ValueError("NetworKit top_harmonic_closeness k must be a positive integer.")
         if weights is not None:
             raise ValueError("NetworKit top_harmonic_closeness is unweighted; pass weights=None.")
     if alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"} and weights is not None:
@@ -349,13 +287,6 @@ def validate_networkit_algorithm_options(
         if weights is not None:
             raise ValueError("NetworKit k_path_centrality is unweighted; pass weights=None.")
     if alg == "spectral_partitioner":
-        options = params or {}
-        count = options.get("count", 2)
-        balances = options.get("balances", True)
-        if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
-            raise ValueError("NetworKit spectral_partitioner count must be a positive integer.")
-        if not isinstance(balances, bool):
-            raise ValueError("NetworKit spectral_partitioner balances must be a bool.")
         if directed:
             raise ValueError("NetworKit spectral_partitioner requires directed=False.")
         if weights is not None:
