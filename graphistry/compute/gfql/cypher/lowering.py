@@ -6204,13 +6204,19 @@ def _variable_length_relationship_aliases(
     return out
 
 
-def _named_path_aliases(query: CypherQuery) -> Set[str]:
+def _named_path_aliases(query: CypherQuery, *, variable_length_only: bool = False) -> Set[str]:
     out: Set[str] = set()
     for clause in query.matches + query.reentry_matches:
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
         pattern_kinds = _match_pattern_alias_kinds(clause)
-        for alias, kind in zip(pattern_aliases, pattern_kinds):
-            if alias is not None and kind == "pattern":
+        for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
+            if alias is None or kind != "pattern":
+                continue
+            if not variable_length_only or any(
+                isinstance(element, RelationshipPattern)
+                and _is_variable_length_relationship_pattern(element)
+                for element in pattern
+            ):
                 out.add(alias)
     return out
 
@@ -6363,6 +6369,8 @@ def _reject_named_path_alias_references(
     named_path_aliases = _named_path_aliases(query) - _reentry_carried_aliases(query)
     if not named_path_aliases:
         return
+    # A fixed-length path carried bare through WITH is left to the WITH lowering.
+    bare_carry_allowed = named_path_aliases - _named_path_aliases(query, variable_length_only=True)
 
     alias_targets = {
         alias: cast(ASTObject, ASTNode(name=alias))
@@ -6370,6 +6378,8 @@ def _reject_named_path_alias_references(
     }
 
     def _check_expr(expr_text: str, *, field: str, line: int, column: int) -> None:
+        if field == "with" and expr_text.strip() in bare_carry_allowed:
+            return
         if not (_expr_match_aliases(
             expr_text,
             alias_targets=alias_targets,

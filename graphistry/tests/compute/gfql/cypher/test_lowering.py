@@ -7781,6 +7781,7 @@ def test_string_cypher_failfast_rejects_variable_length_named_path_alias_referen
         "MATCH p = (a)-[r]->(b) RETURN nodes(p) AS ns",
         "MATCH p = (a)-[r]->(b) WHERE length(p) = 1 RETURN b.id AS id",
         "MATCH (a) OPTIONAL MATCH p = (a)-[r]->(b) RETURN count(p) AS c",
+        "MATCH p = (a)-[r]->(b) WITH p, a RETURN count(p) AS c",
     ],
 )
 def test_string_cypher_failfast_rejects_fixed_length_named_path_alias_references(
