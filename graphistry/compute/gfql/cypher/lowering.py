@@ -6204,23 +6204,24 @@ def _variable_length_relationship_aliases(
     return out
 
 
-def _variable_length_path_aliases(query: CypherQuery) -> Set[str]:
+def _named_path_aliases(query: CypherQuery) -> Set[str]:
     out: Set[str] = set()
     for clause in query.matches + query.reentry_matches:
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
         pattern_kinds = _match_pattern_alias_kinds(clause)
-        for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
-            if alias is None:
-                continue
-            if kind != "pattern":
-                continue
-            if any(
-                isinstance(element, RelationshipPattern)
-                and _is_variable_length_relationship_pattern(element)
-                for element in pattern
-            ):
+        for alias, kind in zip(pattern_aliases, pattern_kinds):
+            if alias is not None and kind == "pattern":
                 out.add(alias)
     return out
+
+
+def _reentry_carried_aliases(query: CypherQuery) -> Set[str]:
+    if not query.reentry_matches or not query.with_stages:
+        return set()
+    from graphistry.compute.gfql.cypher.reentry.lowering_support import _is_bare_carry_with_item
+
+    names = (_is_bare_carry_with_item(item) for item in query.with_stages[0].clause.items)
+    return {name for name in names if name is not None}
 
 
 def _shortest_path_empty_result_seed_df(
@@ -6353,18 +6354,19 @@ def _check_query_projection_exprs(
                 )
 
 
-def _reject_variable_length_path_alias_references(
+def _reject_named_path_alias_references(
     query: CypherQuery,
     *,
     params: Optional[Mapping[str, Any]],
 ) -> None:
-    variable_length_path_aliases = _variable_length_path_aliases(query)
-    if not variable_length_path_aliases:
+    # Re-entry compilation rejects carried path aliases with a more specific message.
+    named_path_aliases = _named_path_aliases(query) - _reentry_carried_aliases(query)
+    if not named_path_aliases:
         return
 
     alias_targets = {
         alias: cast(ASTObject, ASTNode(name=alias))
-        for alias in variable_length_path_aliases
+        for alias in named_path_aliases
     }
 
     def _check_expr(expr_text: str, *, field: str, line: int, column: int) -> None:
@@ -6375,10 +6377,10 @@ def _reject_variable_length_path_alias_references(
             field=field,
             line=line,
             column=column,
-        ) & variable_length_path_aliases):
+        ) & named_path_aliases):
             return
         raise _unsupported(
-            "Cypher variable-length named path aliases cannot yet be projected or used in row expressions in the local compiler",
+            "Cypher named path aliases cannot yet be projected or used in row expressions in the local compiler",
             field=field,
             value=expr_text,
             line=line,
@@ -6778,7 +6780,7 @@ def lower_match_query(
     normalizer = ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
     _reject_unsupported_where_expr_forms(query)
-    _reject_variable_length_path_alias_references(query, params=params)
+    _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
     merged_match = _merged_match_clause(query)
     if merged_match is None:
@@ -9515,7 +9517,7 @@ def compile_cypher_query(
 
     normalizer = ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
-    _reject_variable_length_path_alias_references(query, params=params)
+    _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
 
     # Re-bind after normalization so scope and semantic metadata reflect the

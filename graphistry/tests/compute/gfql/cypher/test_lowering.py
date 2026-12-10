@@ -7771,6 +7771,30 @@ def test_string_cypher_failfast_rejects_variable_length_named_path_alias_referen
     assert "named path aliases" in exc_info.value.message
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH p = (a)-[r]->(b) RETURN count(p) AS c",
+        "MATCH p = (a)-[r]->(b) RETURN count(DISTINCT p) AS c",
+        "MATCH p = (a)-[r]->(b) RETURN collect(p) AS paths",
+        "MATCH p = (a)-[r]->(b) RETURN length(p) AS n",
+        "MATCH p = (a)-[r]->(b) RETURN nodes(p) AS ns",
+        "MATCH p = (a)-[r]->(b) WHERE length(p) = 1 RETURN b.id AS id",
+        "MATCH (a) OPTIONAL MATCH p = (a)-[r]->(b) RETURN count(p) AS c",
+    ],
+)
+def test_string_cypher_failfast_rejects_fixed_length_named_path_alias_references(
+    query: str,
+) -> None:
+    graph = _mk_empty_graph()
+
+    with pytest.raises(GFQLValidationError) as exc_info:
+        graph.gfql(query)
+
+    assert exc_info.value.code == ErrorCode.E108
+    assert "named path aliases" in exc_info.value.message
+
+
 def test_string_cypher_supports_unused_named_path_alias_for_endpoint_projection() -> None:
     graph = _mk_graph(
         pd.DataFrame({"id": ["a", "b", "c"]}),
