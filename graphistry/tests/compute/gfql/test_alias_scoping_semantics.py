@@ -342,6 +342,7 @@ def test_alias_named_like_a_different_column_is_unaffected(engine: str) -> None:
     [
         "pandas",
         "polars",
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
         pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
@@ -358,9 +359,11 @@ def test_disconnected_alias_missing_property_slot_is_all_null(engine: str) -> No
         engine=engine,
     )._nodes
     assert out is not None
+    if engine == "polars-gpu" and isinstance(out, pl.LazyFrame):
+        out = out.collect()
     assert len(out) == 4
 
-    if engine == "polars":
+    if engine in {"polars", "polars-gpu"}:
         assert out.schema["missing"] == pl.Boolean
         assert out["missing"].is_null().all()
     elif engine == "cudf":

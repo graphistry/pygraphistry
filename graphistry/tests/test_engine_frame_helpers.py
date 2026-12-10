@@ -142,13 +142,16 @@ def test_assign_constant_columns_pandas_and_empty() -> None:
     assert same is df
 
 
-def test_null_column_pandas_preserves_object_none_sentinel() -> None:
-    df = pd.DataFrame({"bools": [True, False], "ints": [1, 2], "text": ["a", "b"]})
-    out = null_column(df, "missing", dtype_from="bools")
+@pytest.mark.parametrize("dtype_name", _NULL_COLUMN_CASES)
+def test_null_column_pandas_preserves_object_none_sentinel(dtype_name: str) -> None:
+    df = _null_column_pandas_source(dtype_name)
+    out = null_column(df, "missing", dtype_from="source")
     assert out["missing"].dtype == object
     assert out["missing"].isna().all()
     assert all(value is None for value in out["missing"])
-    assert out.drop(columns="missing").equals(df)
+    assert out.index.equals(df.index)
+    assert out["keep"].equals(df["keep"])
+    assert out["source"].equals(df["source"])
 
 
 def test_drop_columns_pandas() -> None:
