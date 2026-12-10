@@ -276,9 +276,12 @@ and requires a source node ID.
    * - ``parallel_connected_components``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return int64 component labels for connected components in an undirected graph.
-   * - ``local_clustering_coefficient``, ``local_square_clustering_coefficient``
+   * - ``local_clustering_coefficient``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return float64 per-node clustering scores on a simple undirected graph.
+   * - ``local_square_clustering_coefficient``
+     - No algorithm-specific parameters; ``directed=False`` by default
+     - Return float64 per-node square-clustering scores on a simple undirected graph.
    * - ``sfigality``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return each node's float64 sfigality score.

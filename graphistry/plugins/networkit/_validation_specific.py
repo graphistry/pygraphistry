@@ -241,19 +241,11 @@ def validate_networkit_algorithm_options(
         raise ValueError("NetworKit parallel_leiden requires directed=False; pass an undirected graph.")
     if alg == "label_propagation" and directed:
         raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
-    if alg in {"parallel_connected_components", "local_clustering_coefficient"} and directed:
-        raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
-    if alg in {"weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
+    if alg in {"eigenvector_centrality", "katz_centrality", "label_propagation", "laplacian_centrality"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
     if alg == "dijkstra" and (params is None or "source" not in params):
         raise ValueError("NetworKit dijkstra requires params.source to name a node in the graph.")
-    if alg == "topological_sort" and weights is not None:
-        raise ValueError("NetworKit topological_sort does not use edge weights; pass weights=None.")
-    if alg == "sfigality" and directed:
-        raise ValueError("NetworKit sfigality requires directed=False; pass an undirected graph.")
     if alg == "laplacian_centrality" and directed:
         raise ValueError("NetworKit laplacian_centrality requires directed=False; pass an undirected graph.")
     if alg == "laplacian_centrality" and not isinstance(normalized, bool):
         raise ValueError("NetworKit laplacian_centrality normalized must be a bool; pass True or False.")
-    if alg == "local_square_clustering_coefficient" and directed:
-        raise ValueError("NetworKit local_square_clustering_coefficient requires directed=False; pass an undirected graph.")

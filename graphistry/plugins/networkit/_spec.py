@@ -177,6 +177,27 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "independent_set": AlgorithmSpec(
         "independent_set", "community", "node", ("independent_set",), ("int64",), None, "undirected", {},
     ),
+    "weakly_connected_components": AlgorithmSpec(
+        "weakly_connected_components", "components", "node", ("weakly_connected_components",), ("int64",), None, "directed-default", {},
+    ),
+    "strongly_connected_components": AlgorithmSpec(
+        "strongly_connected_components", "components", "node", ("strongly_connected_components",), ("int64",), None, "directed-default", {},
+    ),
+    "parallel_connected_components": AlgorithmSpec(
+        "parallel_connected_components", "components", "node", ("parallel_connected_components",), ("int64",), None, "undirected", {},
+    ),
+    "local_clustering_coefficient": AlgorithmSpec(
+        "local_clustering_coefficient", "centrality", "node", ("local_clustering_coefficient",), ("float64",), None, "undirected", {},
+    ),
+    "local_square_clustering_coefficient": AlgorithmSpec(
+        "local_square_clustering_coefficient", "centrality", "node", ("local_square_clustering_coefficient",), ("float64",), None, "undirected", {},
+    ),
+    "sfigality": AlgorithmSpec(
+        "sfigality", "centrality", "node", ("sfigality",), ("float64",), None, "undirected", {},
+    ),
+    "topological_sort": AlgorithmSpec(
+        "topological_sort", "distance", "node", ("topological_sort",), ("int64",), None, "directed-default", {},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
