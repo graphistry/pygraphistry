@@ -437,12 +437,12 @@ def test_rehydration_rejects_a_missing_selected_identity(
 
     def rehydrate(
         source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-        limits: HopLimits, deadline: float,
+        limits: HopLimits, deadline: float, scalar_ids: bool = False,
     ) -> "pl.DataFrame":
         # Reopen the new snapshot so stale reader metadata cannot mask the identity check.
         if key == "eid":
             source = pl.scan_parquet(changed_edges)
-        return original_rehydrate(source, schema, key, ids, limits, deadline)
+        return original_rehydrate(source, schema, key, ids, limits, deadline, scalar_ids)
 
     monkeypatch.setattr(hop_parquet, "_rehydrate", rehydrate)
     with pytest.raises(ValueError, match="stable, unique identities"):
@@ -502,3 +502,61 @@ def test_sparse_frontier_clustered_multi_row_group_parity(tmp_path: Path, n_seed
     expected = _graph(nodes, edges).hop(starts, hops=1, engine="polars")
     assert_frame_equal(actual._nodes.sort("id"), expected._nodes.sort("id"))
     assert_frame_equal(actual._edges.sort("eid"), expected._edges.sort("eid"))
+
+
+@pytest.mark.parametrize("dtype,base", [
+    ("Int32", -100), ("UInt32", 2**31 + 7), ("Int64", -(2**54)), ("UInt64", 2**63 + 7),
+])
+@pytest.mark.parametrize("layout", ["disjoint", "overlap", "no-stats"])
+def test_sparse_relationship_return_uses_typed_scalar(tmp_path, monkeypatch, dtype, base, layout):
+    import polars as pl
+    import pyarrow.parquet as pq
+    from polars.testing import assert_frame_equal
+    import graphistry
+    from graphistry.compute.gfql.hop_limits import HopLimitError, HopLimits
+
+    # Node and relationship identities deliberately share a name and type.
+    type_ = {"Int32": pl.Int32, "UInt32": pl.UInt32, "Int64": pl.Int64, "UInt64": pl.UInt64}[dtype]
+    nodes = pl.DataFrame({"id": pl.Series([base+1,base,base+2], dtype=type_), "value": [17, None, 41]})
+    ids = [base+10, base+11, base+20, base+21, base+30, base+31]
+    if layout == "overlap":
+        ids = [base+10, base+30, base+11, base+31, base+20, base+21]
+    edges = pl.DataFrame({"src": pl.Series([base,None,base+2,base+2,base,base+2], dtype=type_),
+                          "dst": pl.Series([base+1,None,base,base,base+1,base], dtype=type_),
+                          "id": pl.Series(ids, dtype=type_), "value": [18.5,None,2.,3.,float("nan"),1.]})
+    nfile, efile = tmp_path/"nodes.parquet", tmp_path/"edges.parquet"
+    pq.write_table(nodes.to_arrow(), nfile)
+    def write_edges(table):
+        pq.write_table(table.to_arrow(), efile, row_group_size=2, write_statistics=layout != "no-stats")
+    write_edges(edges)
+    def graph_from_files():
+        return graphistry.nodes(pl.scan_parquet(nfile), "id").edges(pl.scan_parquet(efile), "src", "dst", "id")
+
+    graph = graph_from_files()
+    starts = nodes.select("id").slice(1, 1)
+    literals = []
+    original_lit = pl.lit
+
+    def observe(value, *args, **kwargs):
+        if isinstance(value, list) and kwargs.get("dtype") == pl.List(type_):
+            literals.append(value)
+        return original_lit(value, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "lit", observe)
+    out = graph.hop(starts, hops=1, limits=HopLimits())
+    assert_frame_equal(out._edges, edges[[0,4]].with_columns(pl.col("value").fill_nan(None)))
+    assert_frame_equal(out._nodes, nodes[:2])
+    if pl.__version__ == "2.1.0":
+        assert len(literals) == 1 and sorted(literals[0]) == sorted([ids[0], ids[4]])
+    else:
+        assert not literals
+    size = out._edges.estimated_size() + out._nodes.estimated_size()
+    literals.clear()
+    assert_frame_equal(graph.hop(starts, hops=1, limits=HopLimits(max_result_bytes=size))._edges, out._edges)
+    assert not literals
+    with pytest.raises(HopLimitError, match="max_result_bytes"):
+        graph.hop(starts, hops=1, limits=HopLimits(max_result_bytes=size-1))
+    # The extra relationship never enters the frontier but shares a returned identity.
+    write_edges(edges.with_columns(pl.Series("id", [ids[0],ids[1],ids[0],*ids[3:]], dtype=type_)))
+    with pytest.raises((ValueError, HopLimitError), match="rehydrat|identit"):
+        graph_from_files().hop(starts, hops=1, limits=HopLimits())

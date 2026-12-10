@@ -135,15 +135,35 @@ def _visit(
     return visited, edge_ids
 
 
+def _use_scalar_edge_ids(
+    nodes: "pl.Schema", edges: "pl.Schema", node_count: int, edge_count: int, budget: int,
+) -> bool:
+    import polars as pl
+
+    # Polars 2.2 can already prune the ordinary imploded Series.
+    if pl.__version__ != "2.1.0" or not 1 < edge_count <= _MAX_SPARSE_FRONTIER:
+        return False
+    # Budget for 16 data bytes and one validity byte per cell regardless of reader chunk boundaries.
+    cells = node_count * len(nodes) + edge_count * len(edges)
+    return 17 * cells <= budget and all(
+        dtype.is_integer() or dtype.is_float() or dtype == pl.Boolean
+        for schema in (nodes, edges) for dtype in schema.dtypes()
+    )
+
+
 def _rehydrate(
     source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-    limits: HopLimits, deadline: float,
+    limits: HopLimits, deadline: float, scalar_ids: bool = False,
 ) -> "pl.DataFrame":
     import polars as pl
 
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
-    result = _bounded_scan(source.filter(_scan_membership(key, ids)), len(ids), "rehydration rows", limits, deadline)
+    if scalar_ids and not pl.col(key).meta.has_multiple_outputs():
+        predicate = pl.col(key).is_in(pl.lit(ids.to_list(), dtype=pl.List(ids.dtype)))
+    else:
+        predicate = _scan_membership(key, ids)
+    result = _bounded_scan(source.filter(predicate), len(ids), "rehydration rows", limits, deadline)
     if result.height != len(ids) or result[key].n_unique() != len(ids):
         raise ValueError(f"Parquet hop requires stable, unique identities in {key!r}")
     cleaned = _pl_nan_to_null(result)
@@ -201,7 +221,8 @@ def _hop_parquet_in_scope(
     node_ids, edge_ids = _visit(
         nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(), hops, limits, deadline,
     )
-    out_edges = _rehydrate(edges, edge_schema, edge, edge_ids, limits, deadline)
+    scalar_ids = _use_scalar_edge_ids(node_schema, edge_schema, len(node_ids), len(edge_ids), limits.max_result_bytes)
+    out_edges = _rehydrate(edges, edge_schema, edge, edge_ids, limits, deadline, scalar_ids)
     edge_bytes = out_edges.estimated_size()
     if edge_bytes > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in edge rehydration")

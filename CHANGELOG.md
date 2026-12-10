@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- Bounded CPU Parquet hop on Polars 2.1.0 can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.
+
 ### Added
 
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.

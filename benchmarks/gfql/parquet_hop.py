@@ -16,6 +16,8 @@ from time import perf_counter
 from typing import Callable, TypeVar
 from unittest.mock import patch
 
+from typing_extensions import ParamSpec
+
 import graphistry
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.index import gfql_index_edges
@@ -29,6 +31,7 @@ def proc_io() -> dict[str, int]:
 
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 
 def measure(fn: Callable[[], _T]) -> tuple[_T, dict[str, float | int]]:
@@ -175,18 +178,19 @@ def _bounded_query(
 ) -> Callable[[], tuple[pl.DataFrame, pl.DataFrame, float]]:
     from graphistry.compute.gfql.lazy.engine.polars import hop_parquet
 
-    rehydrate_fn = hop_parquet._rehydrate
     rehydrate_seconds = 0.
 
-    def timed_rehydrate(
-        source: pl.LazyFrame, schema: pl.Schema, key: str, ids: pl.Series,
-        limits: HopLimits, deadline: float,
-    ) -> pl.DataFrame:
-        nonlocal rehydrate_seconds
-        start = perf_counter()
-        result = rehydrate_fn(source, schema, key, ids, limits, deadline)
-        rehydrate_seconds += perf_counter() - start
-        return result
+    def time_rehydration(fn: Callable[_P, pl.DataFrame]) -> Callable[_P, pl.DataFrame]:
+        def timed(*args: _P.args, **kwargs: _P.kwargs) -> pl.DataFrame:
+            nonlocal rehydrate_seconds
+            start = perf_counter()
+            result = fn(*args, **kwargs)
+            rehydrate_seconds += perf_counter() - start
+            return result
+
+        return timed
+
+    timed_rehydrate = time_rehydration(hop_parquet._rehydrate)
 
     def run() -> tuple[pl.DataFrame, pl.DataFrame, float]:
         nonlocal rehydrate_seconds
