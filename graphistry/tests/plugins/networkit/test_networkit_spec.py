@@ -37,8 +37,9 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
                 assert re.search(rf"``{re.escape(param_name)}``\s+\(required\)", row)
             else:
                 default = re.escape(str(param.default))
-                direct_default = rf"``{re.escape(param_name)}={default}``"
-                params_default = rf"['\"]{re.escape(param_name)}['\"]:\s*{default}"
+                quoted_default = rf"['\"]?{default}['\"]?" if isinstance(param.default, str) else default
+                direct_default = rf"``{re.escape(param_name)}={quoted_default}``"
+                params_default = rf"['\"]{re.escape(param_name)}['\"]:\s*{quoted_default}"
                 assert re.search(direct_default, row) or re.search(params_default, row), (
                     f"{name}.{param_name} default is absent from the NetworKit options table"
                 )

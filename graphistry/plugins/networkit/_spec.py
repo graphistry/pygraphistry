@@ -46,7 +46,9 @@ def _param(
 _int = (int,)
 _number = (int, float)
 _bool = (bool,)
+_str = (str,)
 _group = (list, tuple, np.ndarray)
+_seed = (int, np.integer, str, list, tuple, np.ndarray)
 
 
 NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
@@ -90,6 +92,61 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "spanning_edge_centrality": AlgorithmSpec(
         "spanning_edge_centrality", "centrality", "edge", ("spanning_edge_centrality",), ("float64",), None, "undirected",
         {"tol": _param("tol", _number, 0.1, "positive-finite")},
+    ),
+    "articulation_points": AlgorithmSpec(
+        "articulation_points", "components", "node", ("articulation_points",), ("int64",), None, "undirected", {},
+    ),
+    "louvain_map_equation": AlgorithmSpec(
+        "louvain_map_equation", "community", "node", ("louvain_map_equation",), ("int64",), "strength", "undirected",
+        {"weights": _param("weights", (object,), None, description="Optional edge strengths."),
+         "hierarchical": _param("hierarchical", _bool, False),
+         "maxIterations": _param("maxIterations", _int, 32, "positive-int"),
+         "parallelizationStrategy": _param("parallelizationStrategy", _str, "relaxmap", "map-equation-strategy")},
+    ),
+    "spectral_coloring": AlgorithmSpec(
+        "spectral_coloring", "components", "node", ("spectral_coloring",), ("int64",), None, "undirected", {},
+    ),
+    "approx_spanning_edge_centrality": AlgorithmSpec(
+        "approx_spanning_edge_centrality", "centrality", "edge", ("approx_spanning_edge_centrality",), ("float64",), None, "undirected",
+        {"eps": _param("eps", _number, 0.1, "positive-finite")},
+    ),
+    "gedwalk": AlgorithmSpec(
+        "gedwalk", "community", "node", ("gedwalk",), ("int64",), None, "undirected",
+        {"k": _param("k", _int, 1, "positive-int"),
+         "epsilon": _param("epsilon", _number, 0.1, "positive-finite"),
+         "alpha": _param("alpha", _number, -1.0, "finite-number"),
+         "bs": _param("bs", _str, "geometric", "gedwalk-bound-strategy"),
+         "gs": _param("gs", _str, "lazy", "gedwalk-greedy-strategy"),
+         "spectralDelta": _param("spectralDelta", _number, 0.5, "range-(0,1)")},
+    ),
+    "approximate_pagerank": AlgorithmSpec(
+        "approximate_pagerank", "community", "node", ("approximate_pagerank",), ("float64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "alpha": _param("alpha", _number, 0.98, "range-[0,1)"),
+         "epsilon": _param("epsilon", _number, 1e-4, "positive-finite")},
+    ),
+    "clique_detect": AlgorithmSpec(
+        "clique_detect", "community", "node", ("clique_detect",), ("int64",), "strength", "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
+    ),
+    "gce": AlgorithmSpec(
+        "gce", "community", "node", ("gce",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "Q": _param("Q", _str, "M", "gce-quality")},
+    ),
+    "lfm_local": AlgorithmSpec(
+        "lfm_local", "community", "node", ("lfm_local",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "alpha": _param("alpha", _number, 1.0, "positive-finite")},
+    ),
+    "local_t": AlgorithmSpec(
+        "local_t", "community", "node", ("local_t",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
     ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
@@ -166,10 +223,29 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "positive-int-or-none": (lambda value: value is None or value > 0, "positive integer or None"),
     "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
+    "finite-number": (lambda value: np.isfinite(value), "finite number"),
+    "range-(0,1)": (lambda value: np.isfinite(value) and 0 < value < 1, "finite value in (0, 1)"),
     "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
     "range-[0,1]": (lambda value: np.isfinite(value) and 0 <= value <= 1, "finite value in [0, 1]"),
     "non-negative-finite": (lambda value: np.isfinite(value) and value >= 0, "finite value greater than or equal to 0"),
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
+    "non-empty-seed": (
+        lambda value: not isinstance(value, (list, tuple, np.ndarray)) or len(value) > 0,
+        "a public node ID or non-empty sequence of public node IDs",
+    ),
+    "map-equation-strategy": (
+        lambda value: value in {"relaxmap", "synchronous", "none"},
+        "one of 'relaxmap', 'synchronous', or 'none'",
+    ),
+    "gedwalk-bound-strategy": (
+        lambda value: value in {"no", "spectral", "geometric", "adaptive_geometric"},
+        "one of 'no', 'spectral', 'geometric', or 'adaptive_geometric'",
+    ),
+    "gedwalk-greedy-strategy": (
+        lambda value: value in {"lazy", "stochastic"},
+        "one of 'lazy' or 'stochastic'",
+    ),
+    "gce-quality": (lambda value: value in {"M", "L"}, "'M' or 'L'"),
     "le-n-minus-1": (lambda value, n: 1 <= value <= n - 1, "in [1, n - 1]"),
     "le-n": (lambda value, n: 1 <= value <= n, "in [1, n]"),
     "count-plus-one-lt-n": (

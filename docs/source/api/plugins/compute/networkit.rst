@@ -148,32 +148,32 @@ and requires a source node ID.
      - ``directed=False``
      - Return an int64 node indicator for articulation points, derived from biconnected components.
    * - ``louvain_map_equation``
-     - ``directed=False``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
-     - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths.
+     - ``directed=False``, ``weights=None``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
+     - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths. ``maxIterations`` must be a positive integer and ``parallelizationStrategy`` must be one of 'relaxmap', 'synchronous', or 'none'.
    * - ``spectral_coloring``
      - ``directed=False``
      - Return int64 node color IDs from NetworKit's spectral coloring; self-loops are rejected.
    * - ``approx_spanning_edge_centrality``
-     - ``directed=False``, ``params={"eps": value}``
-     - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator.
+     - ``directed=False``, ``params={"eps": 0.1}``
+     - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator; ``eps`` must be a positive finite number.
    * - ``gedwalk``
      - ``directed=False``, ``k=1``, ``epsilon=0.1``, ``alpha=-1.0``, ``bs='geometric'``, ``gs='lazy'``, ``spectralDelta=0.5``
-     - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``bs`` accepts ``no``, ``spectral``, ``geometric``, or ``adaptive_geometric``; ``gs`` accepts ``lazy`` or ``stochastic``.
+     - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``k`` must be a positive integer, ``epsilon`` a positive finite number, ``alpha`` finite, and ``spectralDelta`` a finite value in (0, 1). ``bs`` must be one of 'no', 'spectral', 'geometric', or 'adaptive_geometric'; ``gs`` must be one of 'lazy' or 'stochastic'.
    * - ``approximate_pagerank``
      - ``params={"seed": public_node_id_or_ids, "alpha": 0.98, "epsilon": 0.0001}``
-     - Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted. ``alpha`` must be a finite value in [0, 1), and ``epsilon`` must be a positive finite number.
    * - ``clique_detect``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for the largest clique in the seed neighborhood. NetworKit supports weighted graphs; the adapter requires one seed.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for the largest clique in the seed neighborhood. NetworKit supports weighted graphs; the adapter requires one seed.
    * - ``gce``
      - ``directed=False``, ``params={"seed": public_node_id, "Q": "M"}``
-     - Return node membership for a seed-centered GCE community; this algorithm requires unweighted input and ``Q`` equal to ``M`` or ``L``.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for a seed-centered GCE community; this algorithm requires unweighted input and ``Q`` must be exactly 'M' or 'L'.
    * - ``lfm_local``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
-     - Return node membership for one local LFM community on unweighted input.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one local LFM community on unweighted input; ``alpha`` must be a positive finite number.
    * - ``local_t``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for one community expanded by NetworKit's T measure.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one community expanded by NetworKit's T measure.
    * - ``local_tightness_expansion``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
      - Return node membership for one LTE community. NetworKit supports weighted graphs; the adapter requires one seed.

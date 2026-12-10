@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from graphistry.compute.typing import ArrowConvertibleSeries
-from graphistry.plugins.networkit._options import OptionValue, _option_bool, _option_float, _option_int
+from graphistry.plugins.networkit._options import OptionValue, _option_bool, _option_float
 
 
 def validate_networkit_algorithm_options(
@@ -39,35 +39,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit approx_electrical_closeness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_electrical_closeness is unweighted; pass weights=None.")
-    if alg == "approx_spanning_edge_centrality":
-        if directed:
-            raise ValueError("NetworKit approx_spanning_edge_centrality requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit approx_spanning_edge_centrality is unweighted; pass weights=None.")
-        tolerance = _option_float(params or {}, "eps", 0.1)
-        if not np.isfinite(tolerance) or tolerance <= 0:
-            raise ValueError("NetworKit approx_spanning_edge_centrality eps must be positive and finite.")
-    if alg == "articulation_points":
-        if directed:
-            raise ValueError("NetworKit articulation_points requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit articulation_points is unweighted; pass weights=None.")
-    if alg == "louvain_map_equation":
-        options = params or {}
-        if not isinstance(options.get("hierarchical", False), bool):
-            raise ValueError("NetworKit louvain_map_equation hierarchical must be a bool.")
-        if _option_int(options, "maxIterations", 32) <= 0:
-            raise ValueError("NetworKit louvain_map_equation maxIterations must be positive.")
-        strategy = options.get("parallelizationStrategy", "relaxmap")
-        if not isinstance(strategy, str) or strategy not in {"relaxmap", "synchronous", "none"}:
-            raise ValueError(
-                "NetworKit louvain_map_equation parallelizationStrategy must be 'relaxmap', 'synchronous', or 'none'."
-            )
-    if alg == "spectral_coloring":
-        if directed:
-            raise ValueError("NetworKit spectral_coloring requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit spectral_coloring is unweighted; pass weights=None.")
     if alg == "approx_betweenness":
         options = params or {}
         epsilon = options.get("epsilon", 0.01)
@@ -146,54 +117,7 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit approx_group_betweenness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_group_betweenness is unweighted; pass weights=None.")
-    if alg == "gedwalk":
-        options = params or {}
-        group_size = _option_int(options, "k", 1)
-        epsilon = _option_float(options, "epsilon", 0.1)
-        alpha = _option_float(options, "alpha", -1.0)
-        spectral_delta = _option_float(options, "spectralDelta", 0.5)
-        if group_size <= 0:
-            raise ValueError("NetworKit gedwalk k must be a positive integer.")
-        if not np.isfinite(epsilon) or epsilon <= 0:
-            raise ValueError("NetworKit gedwalk epsilon must be positive and finite.")
-        if not np.isfinite(alpha):
-            raise ValueError("NetworKit gedwalk alpha must be finite.")
-        if not np.isfinite(spectral_delta) or not 0 < spectral_delta < 1:
-            raise ValueError("NetworKit gedwalk spectralDelta must be finite and between 0 and 1.")
-        bound_strategy = options.get("bs", "geometric")
-        greedy_strategy = options.get("gs", "lazy")
-        if not isinstance(bound_strategy, str) or bound_strategy not in {"no", "spectral", "geometric", "adaptive_geometric"}:
-            raise ValueError("NetworKit gedwalk bs must be no, spectral, geometric, or adaptive_geometric.")
-        if not isinstance(greedy_strategy, str) or greedy_strategy not in {"lazy", "stochastic"}:
-            raise ValueError("NetworKit gedwalk gs must be lazy or stochastic.")
-        if directed:
-            raise ValueError("NetworKit gedwalk requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit gedwalk is unweighted; pass weights=None.")
-    if alg == "approximate_pagerank":
-        options = params or {}
-        seed_value = options.get("seed")
-        seed_values: list[object]
-        if isinstance(seed_value, (int, np.integer)) and not isinstance(seed_value, (bool, np.bool_)):
-            seed_values = [seed_value]
-        elif isinstance(seed_value, str):
-            seed_values = [seed_value]
-        elif isinstance(seed_value, (list, tuple, np.ndarray)):
-            seed_values = list(seed_value)
-        else:
-            raise ValueError("NetworKit approximate_pagerank requires params.seed as a public node ID or non-empty sequence of public node IDs.")
-        if not seed_values:
-            raise ValueError("NetworKit approximate_pagerank requires at least one public seed node ID.")
-        alpha = _option_float(options, "alpha", 0.98)
-        epsilon = _option_float(options, "epsilon", 1e-4)
-        if not np.isfinite(alpha) or not 0 < alpha < 1:
-            raise ValueError("NetworKit approximate_pagerank alpha must be finite and between 0 and 1.")
-        if not np.isfinite(epsilon) or epsilon <= 0:
-            raise ValueError("NetworKit approximate_pagerank epsilon must be positive and finite.")
-        if weights is not None:
-            raise ValueError("NetworKit approximate_pagerank is unweighted; pass weights=None.")
     selective_community_algorithms = {
-        "clique_detect", "gce", "lfm_local", "local_t",
         "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l",
     }
     if alg in selective_community_algorithms:
@@ -207,13 +131,9 @@ def validate_networkit_algorithm_options(
             raise ValueError(f"NetworKit {alg} requires params.seed as a public node ID or non-empty sequence of public node IDs.")
         if directed:
             raise ValueError(f"NetworKit {alg} requires directed=False.")
-        if alg in {"gce", "lfm_local", "local_t", "page_rank_nibble", "tce", "two_phase_l"} and weights is not None:
+        if alg in {"page_rank_nibble", "tce", "two_phase_l"} and weights is not None:
             raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
-        if alg == "gce":
-            quality = options.get("Q", "M")
-            if not isinstance(quality, str) or quality not in {"M", "L"}:
-                raise ValueError("NetworKit gce Q must be 'M' or 'L'.")
-        if alg in {"lfm_local", "local_tightness_expansion"}:
+        if alg == "local_tightness_expansion":
             alpha = _option_float(options, "alpha", 1.0)
             if not np.isfinite(alpha) or alpha <= 0:
                 raise ValueError(f"NetworKit {alg} alpha must be positive and finite.")
