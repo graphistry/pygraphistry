@@ -52,6 +52,10 @@ NOT_POLARS_GATED: Dict[str, str] = {
     "graphistry/tests/test_compute_filter_by_dict.py": (
         "pandas oracle only; the sentence naming polars is a docstring cross-reference"
     ),
+    "graphistry/tests/test_ci_gpu_gate_audit.py": (
+        "static AST audit of environment-switch policy only; it imports no Polars runtime "
+        "and exercises no Polars engine"
+    ),
     "graphistry/tests/compute/gfql/cypher/test_expr_const_fold.py": (
         "engine-free: parse -> fold -> render text assertions only, no frame is ever built; "
         "the cross-engine half of that pass lives in test_const_fold_engine_parity.py, which "

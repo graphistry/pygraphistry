@@ -1,6 +1,7 @@
 """#1949: temporal membership filters obey the same typed coercion as equality."""
 
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 import datetime
@@ -295,7 +296,7 @@ def test_pandas_unparseable_membership_fails_typed(column):
 
 
 @pytest.mark.skipif(
-    cudf is None or os.environ.get("TEST_CUDF") != "1",
+    cudf is None or not CUDF_LANE,
     reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)",
 )
 def test_cudf_aware_datetime_membership_matches_typed_instant():

@@ -1,4 +1,5 @@
 """Tests for policy accept/deny behavior."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import pytest
 import pandas as pd
@@ -14,7 +15,7 @@ from graphistry.embed_utils import check_cudf
 
 # Check for cudf availability
 has_cudf, _ = check_cudf()
-is_test_cudf = has_cudf and os.environ.get("TEST_CUDF", "0") == "1"
+is_test_cudf = has_cudf and CUDF_LANE
 
 
 class TestPolicyBehavior:

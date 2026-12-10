@@ -18,6 +18,8 @@ without that filter, so its carried set is persons 0 and 1 and its aggregate ans
 The Polars pins cover the same positive projection-carry rows as pandas. cuDF controls
 remain in the parameterized matrix and run only on GPU-capable hosts.
 """
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 from typing import Any, List
 
@@ -139,8 +141,8 @@ def _rows(engine: str, query: str) -> List[dict]:
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_grouped_count_restricts_to_carried_rows(engine: str) -> None:
@@ -155,8 +157,8 @@ def test_projection_carry_grouped_count_restricts_to_carried_rows(engine: str) -
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_null_scalar_survives_the_carry(engine: str) -> None:
@@ -173,8 +175,8 @@ def test_projection_carry_null_scalar_survives_the_carry(engine: str) -> None:
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_row_form_control(engine: str) -> None:
@@ -197,8 +199,8 @@ def test_projection_carry_row_form_control(engine: str) -> None:
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_seed_width(engine: str, scenario: str, expected: List[dict]) -> None:
@@ -223,8 +225,8 @@ def test_projection_carry_seed_width(engine: str, scenario: str, expected: List[
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_bare_carry_connected_join_restricts_to_carried_rows(engine: str) -> None:
@@ -238,8 +240,8 @@ def test_bare_carry_connected_join_restricts_to_carried_rows(engine: str) -> Non
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_connected_join_restricts_to_carried_rows(engine: str) -> None:
@@ -253,8 +255,8 @@ def test_projection_carry_connected_join_restricts_to_carried_rows(engine: str) 
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_two_hop_count_after_carry_restricts_to_carried_rows(engine: str) -> None:
@@ -268,8 +270,8 @@ def test_two_hop_count_after_carry_restricts_to_carried_rows(engine: str) -> Non
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_projection_carry_survives_repeated_reentry(engine: str) -> None:
@@ -291,8 +293,8 @@ def test_projection_carry_survives_repeated_reentry(engine: str) -> None:
     [
         "pandas",
         "polars",
-        pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 def test_reentry_shapes_use_the_general_fallback_pipeline(query: str, engine: str) -> None:

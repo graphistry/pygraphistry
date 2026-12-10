@@ -1563,7 +1563,7 @@ jobs:
     # PR hygiene only: combine coverage collected by existing CPU test jobs and
     # gate executable package lines touched by this PR. Historical uncovered
     # lines outside the diff are intentionally ignored.
-    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins]
+    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins, test-graphviz, test-full-ai]
     if: ${{ always() && github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1620,6 +1620,20 @@ jobs:
         path: build/changed-line-coverage/artifacts/cpu-plugins
         merge-multiple: true
 
+    - name: Download optional Graphviz coverage
+      if: ${{ needs.test-graphviz.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/graphviz
+
+    - name: Download optional full AI coverage
+      if: ${{ needs.test-full-ai.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/ai
+
     - name: Changed-line coverage gate
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1635,6 +1649,12 @@ jobs:
         )
         if [[ -f build/changed-line-coverage/artifacts/cpu-plugins/.coverage ]]; then
           coverage_inputs+=(build/changed-line-coverage/artifacts/cpu-plugins/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/graphviz/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/graphviz/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/ai/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/ai/.coverage)
         fi
         python -m coverage combine "${coverage_inputs[@]}"
         python bin/ci/changed_line_coverage.py \
@@ -1912,7 +1932,23 @@ jobs:
     - name: Graphviz tests
       run: |
         source pygraphistry/bin/activate
-        ./bin/test-graphviz.sh
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          # One cell reports coverage, so changed-line-coverage sees plugin lines only this lane runs (#2499)
+          mkdir -p build/graphviz-coverage
+          COVERAGE_FILE=build/graphviz-coverage/.coverage ./bin/test-graphviz.sh --cov=graphistry/plugins --cov-report=
+        else
+          ./bin/test-graphviz.sh
+        fi
+
+    - name: Upload Graphviz coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/graphviz-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   gfql-route-manifest:
     # One normal Polars-enabled pass records which tests actually call each route.
@@ -2312,12 +2348,29 @@ jobs:
     - name: Full AI tests (rich featurize)
       run: |
         source pygraphistry/bin/activate
-        python -B -m pytest -vv -n auto \
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          mkdir -p build/ai-coverage
+          export COVERAGE_FILE=build/ai-coverage/.coverage
+          cov_args=(--cov=graphistry --cov-report=)
+        else
+          cov_args=()
+        fi
+        python -B -m pytest -vv -n auto "${cov_args[@]}" \
           --durations=50 \
           graphistry/tests/test_compute_cluster.py \
           graphistry/tests/test_feature_utils.py \
           graphistry/tests/test_text_utils.py \
           graphistry/tests/test_umap_utils.py
+
+    - name: Upload full AI coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/ai-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   test-dgl-cpu:
     needs: [changes, test-minimal-python]

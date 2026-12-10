@@ -1,4 +1,5 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 import warnings
@@ -158,7 +159,7 @@ def test_row_entity_props_format_sparse_label_columns_and_type_text() -> None:
         pytest.param(
             "cudf",
             marks=pytest.mark.skipif(
-                not (os.environ.get("TEST_CUDF") == "1"),
+                not (CUDF_LANE),
                 reason="cudf tests need TEST_CUDF=1",
             ),
             id="cudf",

@@ -9,6 +9,7 @@ Everything here is written to FAIL if the leak comes back: the assertions compar
 a re-used graph against the SAME query run on a pristine one, and pin the absolute counts so a
 fix that merely makes both sides equally wrong is caught too.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -181,7 +182,7 @@ def test_nested_reentry_binds_incoming_edges_as_one_bag(engine):
 
 
 @pytest.mark.skipif(
-    os.environ.get("TEST_CUDF") != "1",
+    not CUDF_LANE,
     reason="requires TEST_CUDF=1 and a CUDA device",
 )
 def test_nested_reentry_binds_incoming_edges_as_one_bag_cudf():
