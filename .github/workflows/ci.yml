@@ -381,6 +381,11 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
+          '^graphistry/plugins/' \
+          '^graphistry/compute/gfql/cypher/procedures/' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -435,6 +440,9 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -2559,6 +2567,46 @@ jobs:
       run: |
         cd docs && ./ci.sh
 
+  test-cpu-backend-doc-examples:
+    needs: [changes, generate-lockfiles]
+    if: ${{ needs.changes.outputs.docs_test == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install --require-hashes -r requirements/test-cpu-graph-plugins-py3.12.lock
+
+    - name: Execute CPU backend documentation examples
+      run: |
+        source pygraphistry/bin/activate
+        python -B docs/test_cpu_backend_examples.py --pages igraph scipy graphblas networkit guide
+
   
   test-readme:
     needs: [changes]
@@ -2622,6 +2670,7 @@ jobs:
       - test-cpu-graph-plugins
       - docs-latex-unicode-guard
       - test-docs
+      - test-cpu-backend-doc-examples
       - test-readme
     runs-on: ubuntu-24.04
     timeout-minutes: 2

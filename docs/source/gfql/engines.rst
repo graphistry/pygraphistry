@@ -386,3 +386,28 @@ See also
 - :ref:`gfql-adjacency-index` — queries that start from known nodes
 - :doc:`/api/gfql/index` — GFQL API reference
 - :doc:`remote` — run GFQL on a remote GPU
+
+CPU graph algorithms
+--------------------
+
+For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
+
+Selecting a PageRank backend
+----------------------------
+
+The dataframe ``engine`` and the algorithm ``backend`` are separate choices.
+``compute_pagerank(backend='auto')`` uses cuGraph for ``cudf`` and
+``polars-gpu`` engines. CPU frames prefer GraphBLAS, then SciPy, NetworKit, and
+igraph, choosing the first installed library. Set ``backend`` explicitly when
+you want a particular solver.
+
+.. code-block:: python
+
+   g.compute_pagerank(engine='polars', backend='auto')
+   g.compute_pagerank(engine='cudf', backend='cugraph')
+
+Local Cypher uses the same selection options:
+
+.. code-block:: cypher
+
+   CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})

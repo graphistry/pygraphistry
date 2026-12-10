@@ -22,6 +22,7 @@ Conditional
    :members:
    :undoc-members:
    :inherited-members:
+   :exclude-members: available_backends
    :show-inheritance:
 
 Filter by Dictionary
