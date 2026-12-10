@@ -30,6 +30,7 @@ from graphistry.plugins.networkit._registry import (
 from graphistry.plugins.networkit._conversion import (
     _networkit,
     _networkit_graph,
+    to_networkit,
 )
 
 if TYPE_CHECKING:
