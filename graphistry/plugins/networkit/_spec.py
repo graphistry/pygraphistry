@@ -116,9 +116,12 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
     "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
-    "le-n-minus-1": (lambda value, n: value <= n - 1, "at most n - 1"),
-    "le-n": (lambda value, n: value <= n, "at most n"),
-    "count-plus-one-lt-n": (lambda value, n: value + 1 < n, "count + 1 less than node count"),
+    "le-n-minus-1": (lambda value, n: 1 <= value <= n - 1, "in [1, n - 1]"),
+    "le-n": (lambda value, n: 1 <= value <= n, "in [1, n]"),
+    "count-plus-one-lt-n": (
+        lambda value, n: value > 0 and value + 1 < n,
+        "a positive integer with count + 1 less than node count",
+    ),
 }
 
 

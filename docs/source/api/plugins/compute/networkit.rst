@@ -104,7 +104,7 @@ and requires a source node ID.
      - PageRank damping, convergence tolerance, and optional iteration limit.
    * - ``betweenness``
      - ``weights=None``, ``k=None``, ``nSamples=None``, ``normalized=False``
-     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; the count must be at most n - 1.
+     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; the count must be in [1, n - 1].
    * - ``louvain``
      - ``directed=False``
      - Detect communities with NetworKit PLM on an undirected graph.
@@ -221,22 +221,22 @@ and requires a source node ID.
      - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be a positive integer; ``epsilon`` must be a positive finite number.
    * - ``group_degree``
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
-     - Return node membership for the maximum group-degree set. ``k`` must be a positive integer and at most n; ``countGroupNodes`` controls whether members count in the score.
+     - Return node membership for the maximum group-degree set. ``k`` must be in [1, n]; ``countGroupNodes`` controls whether members count in the score.
    * - ``group_harmonic_closeness``
      - ``k=1``, ``directed=False``
-     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be a positive integer and at most n.
+     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be in [1, n].
    * - ``group_closeness``
      - ``k=1``, ``H=0``, ``directed=False``
-     - Return node membership for NetworKit's group-closeness selection. ``k`` must be a positive integer and at most n; ``H`` must be a non-negative integer. Set a positive ``H`` to truncate BFS work.
+     - Return node membership for NetworKit's group-closeness selection. ``k`` must be in [1, n]; ``H`` must be a non-negative integer. Set a positive ``H`` to truncate BFS work.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``, ``directed=False``
      - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` is a non-empty sequence of original public Graphistry node IDs; ``maxSwaps`` must be a non-negative integer.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
-     - Return node membership for the exact top-k closeness set on an unweighted graph. ``k`` must be a positive integer and at most n.
+     - Return node membership for the exact top-k closeness set on an unweighted graph. ``k`` must be in [1, n].
    * - ``top_harmonic_closeness``
      - ``k=1``, ``useNBbound=False``
-     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph. ``k`` must be a positive integer and at most n.
+     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph. ``k`` must be in [1, n].
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
      - Return leading-eigenvector scores normalized to unit length.

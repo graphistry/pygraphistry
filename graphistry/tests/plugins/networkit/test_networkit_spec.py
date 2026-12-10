@@ -65,3 +65,5 @@ def test_networkit_spec_context_constraints_on_three_node_graph(
     validate_spec_context(algorithm, {parameter: valid}, three_node_graph_node_count)
     with pytest.raises(ValueError):
         validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
+    with pytest.raises(ValueError):
+        validate_spec_context(algorithm, {parameter: 0}, three_node_graph_node_count)
