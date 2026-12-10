@@ -52,6 +52,29 @@ def _spec_constraint_cases():
     return cases
 
 
+def _documented_default_matches(row, param_name, default):
+    if isinstance(default, (int, float)) and not isinstance(default, bool):
+        candidates = []
+        direct = re.search(rf"``{re.escape(param_name)}=([^`]+)``", row)
+        params = re.search(rf"['\"]{re.escape(param_name)}['\"]:\s*([^, }}]+)", row)
+        if direct:
+            candidates.append(direct.group(1))
+        if params:
+            candidates.append(params.group(1))
+        for candidate in candidates:
+            try:
+                if float(candidate) == float(default):
+                    return True
+            except ValueError:
+                pass
+        return False
+    default_text = re.escape(str(default))
+    quoted_default = rf"['\"]?{default_text}['\"]?" if isinstance(default, str) else default_text
+    direct_default = rf"``{re.escape(param_name)}={quoted_default}``"
+    params_default = rf"['\"]{re.escape(param_name)}['\"]:\s*{quoted_default}"
+    return re.search(direct_default, row) is not None or re.search(params_default, row) is not None
+
+
 def test_networkit_specs_match_runtime_metadata_and_options_docs():
     docs_path = Path(__file__).parents[4] / "docs/source/api/plugins/compute/networkit.rst"
     docs = docs_path.read_text(encoding="utf-8")
@@ -74,11 +97,7 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
             if param.required:
                 assert re.search(rf"``{re.escape(param_name)}``\s+\(required\)", row)
             else:
-                default = re.escape(str(param.default))
-                quoted_default = rf"['\"]?{default}['\"]?" if isinstance(param.default, str) else default
-                direct_default = rf"``{re.escape(param_name)}={quoted_default}``"
-                params_default = rf"['\"]{re.escape(param_name)}['\"]:\s*{quoted_default}"
-                assert re.search(direct_default, row) or re.search(params_default, row), (
+                assert _documented_default_matches(row, param_name, param.default), (
                     f"{name}.{param_name} default is absent from the NetworKit options table"
                 )
             if param.constraint is not None:

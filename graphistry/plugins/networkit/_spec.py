@@ -17,6 +17,8 @@ class ParamSpec:
     constraint: Optional[str] = None
     description: str = ""
     constraint_source: Optional[str] = None
+    required_when_options_supplied: bool = False
+    type_error_message: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,8 @@ class AlgorithmSpec:
     weight_meaning: Optional[str]
     directedness: str
     params: Mapping[str, ParamSpec]
+    weight_error_message: Optional[str] = None
+    allow_ignored_weights: bool = False
 
 
 def _param(
@@ -39,8 +43,20 @@ def _param(
     description: str = "",
     required: bool = False,
     constraint_source: Optional[str] = None,
+    required_when_options_supplied: bool = False,
+    type_error_message: Optional[str] = None,
 ) -> ParamSpec:
-    return ParamSpec(name, types, default, required, constraint, description, constraint_source)
+    return ParamSpec(
+        name,
+        types,
+        default,
+        required,
+        constraint,
+        description,
+        constraint_source,
+        required_when_options_supplied,
+        type_error_message,
+    )
 
 
 _int = (int,)
@@ -159,11 +175,18 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "bfs": AlgorithmSpec(
         "bfs", "centrality", "node", ("bfs",), ("float64",), None, "either",
-        {"source": _param("source", (int, np.integer, str), None, required=True)},
+        {"source": _param(
+            "source",
+            (int, np.integer, str),
+            None,
+            required=True,
+            type_error_message="NetworKit bfs source {value} is not in the graph.",
+        )},
     ),
     "reverse_bfs": AlgorithmSpec(
         "reverse_bfs", "centrality", "node", ("reverse_bfs",), ("float64",), None, "either",
         {"source": _param("source", (int, np.integer, str), None, required=True)},
+        allow_ignored_weights=True,
     ),
     "reachable_nodes": AlgorithmSpec(
         "reachable_nodes", "components", "node", ("reachable_nodes",), ("int64",), None, "either", {},
@@ -191,9 +214,11 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "local_square_clustering_coefficient": AlgorithmSpec(
         "local_square_clustering_coefficient", "centrality", "node", ("local_square_clustering_coefficient",), ("float64",), None, "undirected", {},
+        weight_error_message="does not support edge weights; pass weights=None.",
     ),
     "sfigality": AlgorithmSpec(
         "sfigality", "centrality", "node", ("sfigality",), ("float64",), None, "undirected", {},
+        weight_error_message="does not support edge weights; pass weights=None.",
     ),
     "topological_sort": AlgorithmSpec(
         "topological_sort", "distance", "node", ("topological_sort",), ("int64",), None, "directed-default", {},
@@ -246,6 +271,7 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "laplacian_centrality": AlgorithmSpec(
         "laplacian_centrality", "centrality", "node", ("laplacian_centrality",), ("float64",), None, "undirected",
         {"normalized": _param("normalized", _bool, False)},
+        weight_error_message="does not support edge weights; pass weights=None.",
     ),
     "parallel_leiden": AlgorithmSpec(
         "parallel_leiden", "community", "node", ("parallel_leiden",), ("int64",), "strength", "undirected",
@@ -303,14 +329,15 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "estimate_betweenness": AlgorithmSpec(
         "estimate_betweenness", "centrality", "node", ("estimate_betweenness",), ("float64",), None, "directed-default",
-        {"nSamples": _param("nSamples", _int, 100, "positive-int", "Number of sampled sources."),
+        {"nSamples": _param("nSamples", _int, 100, "positive-int", "Number of sampled sources.",
+                             required_when_options_supplied=True),
          "normalized": _param("normalized", _bool, False),
          "parallel": _param("parallel", _bool, False)},
     ),
     "approx_closeness": AlgorithmSpec(
         "approx_closeness", "centrality", "node", ("approx_closeness",), ("float64",), None, "undirected",
         {"nSamples": _param("nSamples", _int, 64, "positive-int"),
-         "epsilon": _param("epsilon", _number, 0.1, "non-negative-finite"),
+         "epsilon": _param("epsilon", _number, 0.1, "range-[0,1)"),
          "normalized": _param("normalized", _bool, False)},
     ),
     "approx_group_betweenness": AlgorithmSpec(
@@ -429,11 +456,19 @@ def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]])
         value = values.get(name, definition.default)
         if name not in values and definition.required:
             raise ValueError(f"NetworKit {algorithm} requires params.{name}.")
+        if (
+            name not in values
+            and definition.required_when_options_supplied
+            and params is not None
+        ):
+            raise ValueError(f"NetworKit {algorithm} requires params.{name} when params is supplied.")
         if value is None and not definition.required:
             continue
         if not isinstance(value, definition.types) or (
             bool not in definition.types and isinstance(value, bool)
         ):
+            if definition.type_error_message is not None:
+                raise ValueError(definition.type_error_message.format(value=value))
             raise ValueError(f"NetworKit {algorithm} {name} has an invalid type.")
         constraint = definition.constraint
         if constraint is None or constraint in CONTEXT_CONSTRAINTS or value is None:
@@ -448,7 +483,7 @@ def validate_spec_graph(algorithm: str, directed: bool, weights: object) -> None
     spec = NETWORKIT_ALGORITHM_SPECS.get(algorithm)
     if spec is None:
         return
-    unweighted = spec.weight_meaning is None
+    unweighted = spec.weight_meaning is None and not spec.allow_ignored_weights
     if not isinstance(directed, bool):
         return
     if spec.directedness == "undirected" and directed and unweighted and weights is not None:
@@ -456,7 +491,8 @@ def validate_spec_graph(algorithm: str, directed: bool, weights: object) -> None
     if spec.directedness == "undirected" and directed:
         raise ValueError(f"NetworKit {algorithm} requires directed=False.")
     if unweighted and weights is not None:
-        raise ValueError(f"NetworKit {algorithm} is unweighted; pass weights=None.")
+        message = spec.weight_error_message or "is unweighted; pass weights=None."
+        raise ValueError(f"NetworKit {algorithm} {message}")
 
 
 def validate_spec_context(
