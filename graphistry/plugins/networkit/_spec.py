@@ -443,12 +443,19 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
 CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n", "partition-labels-match-n"})
 
 
-def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]]) -> None:
+def validate_spec_params(
+    algorithm: str,
+    params: Optional[Mapping[str, object]],
+    *,
+    options_supplied: Optional[bool] = None,
+) -> None:
     """Validate plain parameter metadata for the migrated algorithm slice."""
     spec = NETWORKIT_ALGORITHM_SPECS.get(algorithm)
     if spec is None:
         return
     values = params or {}
+    if options_supplied is None:
+        options_supplied = params is not None
     unknown = set(values) - set(spec.params)
     if unknown:
         raise ValueError(f"unsupported NetworKit parameters for {algorithm}: {sorted(unknown)}")
@@ -459,7 +466,7 @@ def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]])
         if (
             name not in values
             and definition.required_when_options_supplied
-            and params is not None
+            and options_supplied
         ):
             raise ValueError(f"NetworKit {algorithm} requires params.{name} when params is supplied.")
         if value is None and not definition.required:

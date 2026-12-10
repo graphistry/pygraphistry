@@ -106,7 +106,7 @@ def validate_networkit_options(
         spec_params.setdefault("k", k)
     if alg == "degree_centrality":
         spec_params.setdefault("normalized", normalized)
-    validate_spec_params(alg, spec_params)
+    validate_spec_params(alg, spec_params, options_supplied=params is not None)
     validate_spec_graph(alg, directed, weights)
     validate_networkit_algorithm_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params

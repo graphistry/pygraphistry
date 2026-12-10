@@ -75,6 +75,13 @@ def _documented_default_matches(row, param_name, default):
     return re.search(direct_default, row) is not None or re.search(params_default, row) is not None
 
 
+def _documented_constraint_matches(row, constraint_text):
+    variants = {constraint_text}
+    if "value in" in constraint_text:
+        variants.add(constraint_text.replace("value in", "values in"))
+    return any(variant in row for variant in variants)
+
+
 def test_networkit_specs_match_runtime_metadata_and_options_docs():
     docs_path = Path(__file__).parents[4] / "docs/source/api/plugins/compute/networkit.rst"
     docs = docs_path.read_text(encoding="utf-8")
@@ -109,13 +116,19 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
                 )
             if param.constraint is not None:
                 constraint_text = CONSTRAINTS[param.constraint][1]
-                assert constraint_text in row, (
+                assert _documented_constraint_matches(row, constraint_text), (
                     f"{name}.{param_name} constraint is absent from the NetworKit options table"
                 )
             if param.constraint in CONTEXT_CONSTRAINTS:
                 assert param.constraint_source, (
                     f"{name}.{param_name} context constraint has no source citation"
                 )
+
+
+def test_estimate_betweenness_n_samples_default_tracks_params_presence():
+    validate_spec_params("estimate_betweenness", {"nSamples": 100}, options_supplied=False)
+    with pytest.raises(ValueError, match=r"requires params\.nSamples when params is supplied"):
+        validate_spec_params("estimate_betweenness", {}, options_supplied=True)
 
 
 @pytest.mark.parametrize(
