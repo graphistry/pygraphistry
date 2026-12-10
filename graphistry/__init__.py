@@ -132,6 +132,7 @@ from graphistry.compute import (
 )
 
 from graphistry.Engine import Engine
+from graphistry.plugins.backends import available_backends as backends
 
 from graphistry.schema import (
     EdgeTopology,
