@@ -434,18 +434,11 @@ def validate_graphblas_algorithm_spec(
             union = neighbor_sets[source] | neighbor_sets[target]
             scores.append(len(neighbor_sets[source] & neighbor_sets[target]) / len(union) if union else 0.0)
         precomputed_result = scores
-    if alg == "all_pairs_bellman_ford_path_length":
-        if len(data.row_vids) ** 2 > 1_000_000:
-            raise ValueError("GraphBLAS all_pairs_bellman_ford_path_length is limited to 1,000,000 output pairs.")
     if alg == "floyd_warshall_predecessor_and_distance":
         if out_col is not None:
             raise ValueError("GraphBLAS floyd_warshall_predecessor_and_distance returns multiple columns and rejects out_col.")
         validate_graphblas_param_specs(spec, options, phase="floyd-predecessor")
-        if len(data.row_vids) ** 2 > 1_000_000:
-            raise ValueError("GraphBLAS floyd_warshall_predecessor_and_distance is limited to 1,000,000 output pairs.")
     if alg == "google_matrix":
-        if len(data.row_vids) ** 2 > 1_000_000:
-            raise ValueError("GraphBLAS google_matrix is limited to at most 1,000,000 output pairs.")
         validate_graphblas_param_specs(spec, options, phase="google")
         alpha = options.get("alpha", 0.85)
         options["alpha"] = float(alpha)
