@@ -2172,7 +2172,7 @@ jobs:
         uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
         uv pip install -e . --no-deps
         python -m pip uninstall -y polars polars-runtime-32
-        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps polars==1.29.0
+        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-floor-py3.12.lock
         python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
 
     - name: Full GFQL Polars floor lane
