@@ -208,8 +208,8 @@ and requires a source node ID.
      - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``params={"k": 0, "unionSample": 0, "startFactor": 100}``, ``directed=False``
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. ``err`` and ``delta`` must each be finite values in (0, 1); ``k`` must be exactly 0; ``unionSample`` a non-negative integer; ``startFactor`` a positive integer. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
-     - ``nSamples=100``, ``normalized=False``, ``parallel=False``
-     - Return sampled node betweenness from NetworKit's estimator; ``nSamples`` must be a positive integer. It has no theoretical approximation guarantee.
+     - ``normalized=False``, ``parallel=False``
+     - Return sampled node betweenness from NetworKit's estimator. ``nSamples`` is required when ``params`` is supplied and defaults to 100 when ``params`` is omitted; it must be a positive integer. This estimator has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
      - ``partition`` (required). Count same-community neighbors for each node. Partition must contain non-negative integer labels with one label per dense graph node, in the deterministic node order used by the adapter.

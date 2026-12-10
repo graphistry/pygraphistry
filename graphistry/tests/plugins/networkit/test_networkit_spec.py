@@ -94,8 +94,15 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
             assert re.search(rf"\b{re.escape(param_name)}\b", row), (
                 f"{name}.{param_name} is absent from the NetworKit options table"
             )
+            if name == "estimate_betweenness" and param_name == "nSamples":
+                assert (
+                    "required when ``params`` is supplied and defaults to 100 "
+                    "when ``params`` is omitted"
+                ) in row
             if param.required:
                 assert re.search(rf"``{re.escape(param_name)}``\s+\(required\)", row)
+            elif name == "estimate_betweenness" and param_name == "nSamples":
+                continue
             else:
                 assert _documented_default_matches(row, param_name, param.default), (
                     f"{name}.{param_name} default is absent from the NetworKit options table"
