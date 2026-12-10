@@ -12,10 +12,8 @@ from graphistry.Engine import assign_columns
 from graphistry.compute.typing import ArrowConvertibleSeries
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
-    DenseGraphInput,
     guard_output_columns,
     prepare_dense_graph_input,
-    validate_nonnegative_finite_weights,
     _zip_equal,
 )
 
@@ -25,18 +23,13 @@ from graphistry.plugins.networkit._spec import validate_spec_context
 
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
-    NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS,
-    NETWORKIT_PARAM_ALLOWLISTS,
     NETWORKIT_REGISTRY,
     NETWORKIT_SIMPLE_ALGORITHMS,
     NETWORKIT_UNWEIGHTED_ALGORITHMS,
-    compute_algs,
 )
 from graphistry.plugins.networkit._conversion import (
     _networkit,
     _networkit_graph,
-    resolve_networkit_node_ids,
-    to_networkit,
 )
 
 if TYPE_CHECKING:
@@ -44,13 +37,7 @@ if TYPE_CHECKING:
     GraphSeries = Union[SeriesT, ArrowConvertibleSeries]
 
 from graphistry.plugins.networkit._options import (
-    OptionValue,
-    _option_bool,
     _option_float,
-    _option_group_node_ids,
-    _option_int,
-    _option_optional_int,
-    _option_seed_node_ids,
 )
 
 def compute_networkit(

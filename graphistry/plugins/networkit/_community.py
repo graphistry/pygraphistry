@@ -5,7 +5,7 @@ from typing import Mapping, Optional, Protocol, Sequence
 import numpy as np
 
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
-from graphistry.plugins.networkit._conversion import _networkit, resolve_networkit_node_ids
+from graphistry.plugins.networkit._conversion import _networkit
 from graphistry.plugins.networkit._options import (
     OptionValue,
     _option_bool,
