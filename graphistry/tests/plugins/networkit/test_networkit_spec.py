@@ -17,6 +17,7 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
         runtime = NETWORKIT_REGISTRY[name]
         assert spec.name == name
         assert spec.row_kind == runtime.row_kind
+        assert spec.output_columns == (name,)
         assert spec.output_types == (runtime.value_type,)
         assert set(spec.params) == NETWORKIT_PARAM_ALLOWLISTS[name]
         row = next((candidate for candidate in rows if f"* - ``{name}``" in candidate), None)
