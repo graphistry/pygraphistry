@@ -16,6 +16,7 @@ class ParamSpec:
     required: bool = False
     constraint: Optional[str] = None
     description: str = ""
+    constraint_source: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -37,8 +38,9 @@ def _param(
     constraint: Optional[str] = None,
     description: str = "",
     required: bool = False,
+    constraint_source: Optional[str] = None,
 ) -> ParamSpec:
-    return ParamSpec(name, types, default, required, constraint, description)
+    return ParamSpec(name, types, default, required, constraint, description, constraint_source)
 
 
 _int = (int,)
@@ -48,6 +50,47 @@ _group = (list, tuple, np.ndarray)
 
 
 NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
+    "pagerank": AlgorithmSpec(
+        "pagerank", "centrality", "node", ("pagerank",), ("float64",), "strength", "directed-default",
+        {"weights": _param("weights", (object,), None, description="Edge weights supplied as strengths."),
+         "damping": _param("damping", _number, 0.85, "range-[0,1]"),
+         "tol": _param("tol", _number, 1e-9, "positive-finite"),
+         "max_iter": _param("max_iter", _int, None, "positive-int-or-none")},
+    ),
+    "louvain": AlgorithmSpec(
+        "louvain", "community", "node", ("louvain",), ("int64",), "strength", "undirected",
+        {"weights": _param("weights", (object,), None, description="Optional edge strengths.")},
+    ),
+    "triangles": AlgorithmSpec(
+        "triangles", "components", "node", ("triangles",), ("int64",), None, "undirected", {},
+    ),
+    "connected_components": AlgorithmSpec(
+        "connected_components", "components", "node", ("connected_components",), ("int64",), None, "undirected", {},
+    ),
+    "degree_centrality": AlgorithmSpec(
+        "degree_centrality", "centrality", "node", ("degree_centrality",), ("float64",), None, "directed-default",
+        {"normalized": _param("normalized", _bool, False),
+         "outDeg": _param("outDeg", _bool, True)},
+    ),
+    "core_number": AlgorithmSpec(
+        "core_number", "components", "node", ("core_number",), ("int64",), None, "undirected", {},
+    ),
+    "normalized_core_number": AlgorithmSpec(
+        "normalized_core_number", "components", "node", ("normalized_core_number",), ("float64",), None, "undirected", {},
+    ),
+    "forest_centrality": AlgorithmSpec(
+        "forest_centrality", "centrality", "node", ("forest_centrality",), ("float64",), None, "undirected",
+        {"eps": _param("eps", _number, 0.1, "positive-finite"),
+         "kappa": _param("kappa", _number, 0.3, "positive-finite")},
+    ),
+    "cut_clustering": AlgorithmSpec(
+        "cut_clustering", "community", "node", ("cut_clustering",), ("int64",), None, "undirected",
+        {"alpha": _param("alpha", _number, 0.5, "positive-finite")},
+    ),
+    "spanning_edge_centrality": AlgorithmSpec(
+        "spanning_edge_centrality", "centrality", "edge", ("spanning_edge_centrality",), ("float64",), None, "undirected",
+        {"tol": _param("tol", _number, 0.1, "positive-finite")},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
@@ -69,21 +112,26 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "approx_group_betweenness": AlgorithmSpec(
         "approx_group_betweenness", "community", "node", ("approx_group_betweenness",), ("int64",), None, "undirected",
-        {"groupSize": _param("groupSize", _int, 1, "le-n-minus-1"),
+        {"groupSize": _param("groupSize", _int, 1, "le-n-minus-1",
+                               constraint_source="NetworKit 11.3 ApproxGroupBetweenness.cpp:25-29; see evidence/p0729-networkit-bounds.md"),
          "epsilon": _param("epsilon", _number, 0.1, "positive-finite")},
     ),
     "group_degree": AlgorithmSpec(
         "group_degree", "community", "node", ("group_degree",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n"),
+        {"k": _param("k", _int, 1, "le-n",
+                      constraint_source="NetworKit 11.3 GroupDegree.cpp:12-16; see evidence/p0729-networkit-bounds.md"),
          "countGroupNodes": _param("countGroupNodes", _bool, True)},
     ),
     "group_harmonic_closeness": AlgorithmSpec(
         "group_harmonic_closeness", "community", "node", ("group_harmonic_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n-minus-1")},
+        {"k": _param("k", _int, 1, "le-n-minus-1",
+                      constraint_source="NetworKit 11.3 GroupHarmonicCloseness.cpp:106-107; see evidence/p0729-networkit-bounds.md")},
     ),
     "group_closeness": AlgorithmSpec(
         "group_closeness", "community", "node", ("group_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n"), "H": _param("H", _int, 0, "non-negative-int")},
+        {"k": _param("k", _int, 1, "le-n",
+                      constraint_source="NetworKit 11.3 GroupCloseness.cpp:22-25; see evidence/p0729-networkit-bounds.md"),
+         "H": _param("H", _int, 0, "non-negative-int")},
     ),
     "group_closeness_local_swaps": AlgorithmSpec(
         "group_closeness_local_swaps", "community", "node", ("group_closeness_local_swaps",), ("int64",), None, "undirected",
@@ -92,17 +140,21 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "top_closeness": AlgorithmSpec(
         "top_closeness", "community", "node", ("top_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "le-n"),
+        {"k": _param("k", _int, 1, "le-n",
+                      constraint_source="Graphistry adapter contract: evidence/p0729-networkit-bounds.md, TopCloseness.cpp:24-37"),
          "first_heu": _param("first_heu", _bool, True), "sec_heu": _param("sec_heu", _bool, True)},
     ),
     "top_harmonic_closeness": AlgorithmSpec(
         "top_harmonic_closeness", "community", "node", ("top_harmonic_closeness",), ("int64",), None, "either",
-        {"k": _param("k", _int, 1, "le-n"),
+        {"k": _param("k", _int, 1, "le-n",
+                      constraint_source="NetworKit 11.3 TopHarmonicCloseness.cpp:24-27; see evidence/p0729-networkit-bounds.md"),
          "useNBbound": _param("useNBbound", _bool, False)},
     ),
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
-        {"count": _param("count", _int, 2, "count-plus-one-lt-n"), "balances": _param("balances", _bool, True)},
+        {"count": _param("count", _int, 2, "count-plus-one-lt-n",
+                          constraint_source="NetworKit 11.3 community.pyx:2058 and algebraic.py:176; P0700 runtime receipt; see evidence/p0729-networkit-bounds.md"),
+         "balances": _param("balances", _bool, True)},
     ),
 }
 
@@ -115,6 +167,7 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
     "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
+    "range-[0,1]": (lambda value: np.isfinite(value) and 0 <= value <= 1, "finite value in [0, 1]"),
     "non-negative-finite": (lambda value: np.isfinite(value) and value >= 0, "finite value greater than or equal to 0"),
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
     "le-n-minus-1": (lambda value, n: 1 <= value <= n - 1, "in [1, n - 1]"),
@@ -154,6 +207,22 @@ def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]])
         predicate, message = CONSTRAINTS[constraint]
         if not predicate(value):
             raise ValueError(f"NetworKit {algorithm} {name} must be a {message}.")
+
+
+def validate_spec_graph(algorithm: str, directed: bool, weights: object) -> None:
+    """Validate graph-level constraints represented by the algorithm metadata."""
+    spec = NETWORKIT_ALGORITHM_SPECS.get(algorithm)
+    if spec is None:
+        return
+    unweighted = spec.weight_meaning is None
+    if not isinstance(directed, bool):
+        return
+    if spec.directedness == "undirected" and directed and unweighted and weights is not None:
+        raise ValueError(f"NetworKit {algorithm} requires directed=False and weights=None.")
+    if spec.directedness == "undirected" and directed:
+        raise ValueError(f"NetworKit {algorithm} requires directed=False.")
+    if unweighted and weights is not None:
+        raise ValueError(f"NetworKit {algorithm} is unweighted; pass weights=None.")
 
 
 def validate_spec_context(

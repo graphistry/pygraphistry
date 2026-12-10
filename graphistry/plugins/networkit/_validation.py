@@ -8,9 +8,9 @@ import numpy as np
 import pandas as pd
 
 from graphistry.compute.typing import ArrowConvertibleSeries
-from graphistry.plugins.networkit._options import OptionValue, _option_bool, _option_float, _option_int
+from graphistry.plugins.networkit._options import OptionValue
 from graphistry.plugins.networkit._validation_specific import validate_networkit_algorithm_options
-from graphistry.plugins.networkit._spec import validate_spec_params
+from graphistry.plugins.networkit._spec import validate_spec_graph, validate_spec_params
 from graphistry.plugins.networkit._registry import (
     NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS,
     NETWORKIT_PARAM_ALLOWLISTS,
@@ -96,11 +96,18 @@ def validate_networkit_options(
                 raise ValueError("NetworKit eigenvector centrality tol must be positive and finite.")
             tol = float(param_tol)
     spec_params = dict(params or {})
+    if alg == "pagerank":
+        spec_params.setdefault("damping", damping)
+        spec_params.setdefault("tol", tol)
+        spec_params.setdefault("max_iter", max_iter)
     if alg in {"betweenness", "approx_closeness"}:
         spec_params.setdefault("normalized", normalized)
     if alg == "betweenness" and k is not None:
         spec_params.setdefault("k", k)
+    if alg == "degree_centrality":
+        spec_params.setdefault("normalized", normalized)
     validate_spec_params(alg, spec_params)
+    validate_spec_graph(alg, directed, weights)
     validate_networkit_algorithm_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )

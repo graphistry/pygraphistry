@@ -8,6 +8,7 @@ import pytest
 from graphistry.plugins.networkit._registry import NETWORKIT_PARAM_ALLOWLISTS, NETWORKIT_REGISTRY
 from graphistry.plugins.networkit._spec import (
     CONSTRAINTS,
+    CONTEXT_CONSTRAINTS,
     NETWORKIT_ALGORITHM_SPECS,
     validate_spec_context,
 )
@@ -36,13 +37,19 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
                 assert re.search(rf"``{re.escape(param_name)}``\s+\(required\)", row)
             else:
                 default = re.escape(str(param.default))
-                assert re.search(rf"``{re.escape(param_name)}={default}``", row), (
+                direct_default = rf"``{re.escape(param_name)}={default}``"
+                params_default = rf"['\"]{re.escape(param_name)}['\"]:\s*{default}"
+                assert re.search(direct_default, row) or re.search(params_default, row), (
                     f"{name}.{param_name} default is absent from the NetworKit options table"
                 )
             if param.constraint is not None:
                 constraint_text = CONSTRAINTS[param.constraint][1]
                 assert constraint_text in row, (
                     f"{name}.{param_name} constraint is absent from the NetworKit options table"
+                )
+            if param.constraint in CONTEXT_CONSTRAINTS:
+                assert param.constraint_source, (
+                    f"{name}.{param_name} context constraint has no source citation"
                 )
 
 

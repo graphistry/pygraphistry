@@ -100,14 +100,14 @@ and requires a source node ID.
      - Parameters
      - Description
    * - ``pagerank``
-     - ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
-     - PageRank damping, convergence tolerance, and optional iteration limit.
+     - ``weights=None``, ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
+     - PageRank edge strengths, damping is a finite value in [0, 1], ``tol`` is a positive finite number, and ``max_iter`` is a positive integer or None.
    * - ``betweenness``
      - ``weights=None``, ``k=None``, ``nSamples=None``, ``normalized=False``
      - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; a supplied count must be a positive integer.
    * - ``louvain``
-     - ``directed=False``
-     - Detect communities with NetworKit PLM on an undirected graph.
+     - ``weights=None``, ``directed=False``
+     - Detect communities with NetworKit PLM on an undirected graph; optional edge weights are strengths.
    * - ``parallel_leiden``
      - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``directed=False``
      - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers.
@@ -137,13 +137,13 @@ and requires a source node ID.
      - Return each node's k-core number divided by the graph's maximum degree.
    * - ``forest_centrality``
      - ``directed=False``, ``eps=0.1``, ``kappa=0.3``
-     - Return approximate forest-closeness scores for the original nodes. The adapter adds and removes the synthetic root required by NetworKit.
+     - Return approximate forest-closeness scores for the original nodes; ``eps`` and ``kappa`` must each be a positive finite number. The adapter adds and removes the synthetic root required by NetworKit.
    * - ``cut_clustering``
-     - ``directed=False``, ``params={"alpha": value}``
-     - Return node community labels from NetworKit's cut-clustering algorithm.
+     - ``directed=False``, ``params={"alpha": 0.5}``
+     - Return node community labels from NetworKit's cut-clustering algorithm; ``alpha`` must be a positive finite number.
    * - ``spanning_edge_centrality``
-     - ``directed=False``, ``params={"tol": value}``
-     - Return approximate spanning-tree centrality scores on edges; duplicate input edges share a score and self-loops receive zero.
+     - ``directed=False``, ``params={"tol": 0.1}``
+     - Return approximate spanning-tree centrality scores on edges; ``tol`` must be a positive finite number, duplicate input edges share a score, and self-loops receive zero.
    * - ``articulation_points``
      - ``directed=False``
      - Return an int64 node indicator for articulation points, derived from biconnected components.

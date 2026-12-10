@@ -39,34 +39,14 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit approx_electrical_closeness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_electrical_closeness is unweighted; pass weights=None.")
-    if alg == "forest_centrality":
-        options = params or {}
-        eps = options.get("eps", 0.1)
-        kappa = options.get("kappa", 0.3)
-        for name, value in (("eps", eps), ("kappa", kappa)):
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or value <= 0:
-                raise ValueError(f"NetworKit forest_centrality {name} must be positive and finite.")
+    if alg == "approx_spanning_edge_centrality":
         if directed:
-            raise ValueError("NetworKit forest_centrality requires directed=False.")
+            raise ValueError("NetworKit approx_spanning_edge_centrality requires directed=False.")
         if weights is not None:
-            raise ValueError("NetworKit forest_centrality is unweighted; pass weights=None.")
-    if alg == "cut_clustering":
-        alpha = (params or {}).get("alpha")
-        if not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or alpha <= 0:
-            raise ValueError("NetworKit cut_clustering alpha must be positive and finite.")
-        if directed:
-            raise ValueError("NetworKit cut_clustering requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit cut_clustering is unweighted; pass weights=None.")
-    if alg in {"spanning_edge_centrality", "approx_spanning_edge_centrality"}:
-        if directed:
-            raise ValueError(f"NetworKit {alg} requires directed=False.")
-        if weights is not None:
-            raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
-        tolerance_option = "tol" if alg == "spanning_edge_centrality" else "eps"
-        tolerance = _option_float(params or {}, tolerance_option, 0.1)
+            raise ValueError("NetworKit approx_spanning_edge_centrality is unweighted; pass weights=None.")
+        tolerance = _option_float(params or {}, "eps", 0.1)
         if not np.isfinite(tolerance) or tolerance <= 0:
-            raise ValueError(f"NetworKit {alg} {tolerance_option} must be positive and finite.")
+            raise ValueError("NetworKit approx_spanning_edge_centrality eps must be positive and finite.")
     if alg == "articulation_points":
         if directed:
             raise ValueError("NetworKit articulation_points requires directed=False.")
@@ -339,36 +319,19 @@ def validate_networkit_algorithm_options(
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
         raise ValueError("NetworKit directed must be a bool; pass True or False.")
-    if alg == "pagerank":
-        if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1:
-            raise ValueError("NetworKit PageRank damping must be between 0 and 1; pass a value in that range.")
-        if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0:
-            raise ValueError("NetworKit PageRank tol must be positive and finite; pass a finite value greater than zero.")
-        if max_iter is not None and (not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0):
-            raise ValueError("NetworKit PageRank max_iter must be a positive integer or None; pass a positive count or None.")
     if alg == "betweenness":
         if k is not None and (not isinstance(k, int) or isinstance(k, bool) or k <= 0):
             raise ValueError("NetworKit betweenness k must be a positive integer; increase it or omit it for exact betweenness.")
         if not isinstance(normalized, bool):
             raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
-    if alg == "degree_centrality" and not isinstance(normalized, bool):
-        raise ValueError("NetworKit degree_centrality normalized must be a bool; pass True or False.")
-    if alg == "triangles" and (directed or weights is not None):
-        raise ValueError("NetworKit triangles require directed=False and weights=None; use undirected unweighted input or choose a different algorithm.")
-    if alg == "louvain" and directed:
-        raise ValueError("NetworKit Louvain requires directed=False; pass directed=False for community detection.")
     if alg == "parallel_leiden" and directed:
         raise ValueError("NetworKit parallel_leiden requires directed=False; pass an undirected graph.")
     if alg == "label_propagation" and directed:
         raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
     if alg in {"parallel_connected_components", "local_clustering_coefficient"} and directed:
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
-    if alg == "connected_components" and directed:
-        raise ValueError("NetworKit connected_components requires directed=False; use an undirected graph.")
-    if alg in {"connected_components", "degree_centrality", "core_number", "normalized_core_number", "closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
+    if alg in {"closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
-    if alg in {"core_number", "normalized_core_number"} and directed:
-        raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
     if alg == "bfs" and (params is None or "source" not in params):
         raise ValueError("NetworKit bfs requires params.source to name a node in the graph.")
     if alg == "bfs" and weights is not None:
