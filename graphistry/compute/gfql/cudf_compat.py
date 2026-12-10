@@ -29,23 +29,23 @@ def cudf_left_join_sorted_positions(
     left_keys: DataFrameT, right_keys: DataFrameT
 ) -> Tuple[Any, Any]:  # hygiene-ok: explicit-any -- CuPy vectors lack a shared dataframe type.
     """Return libcudf left-join positions, sorted by left then right row."""
-    import cudf
-    import pylibcudf as plc
+    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    import pylibcudf as plc  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    left_table, _ = left_keys.to_pylibcudf()
-    right_table, _ = right_keys.to_pylibcudf()
-    left_map, right_map = plc.join.left_join(
+    left_table, _ = left_keys.to_pylibcudf()  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    right_table, _ = right_keys.to_pylibcudf()  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    left_map, right_map = plc.join.left_join(  # pragma: no cover - cuDF-only; exercised on GPU lanes
         left_table, right_table, plc.types.NullEquality.EQUAL
     )
-    maps = plc.Table([left_map, right_map])
-    ordered_maps = plc.sorting.sort_by_key(
+    maps = plc.Table([left_map, right_map])  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    ordered_maps = plc.sorting.sort_by_key(  # pragma: no cover - cuDF-only; exercised on GPU lanes
         maps,
         maps,
         [plc.types.Order.ASCENDING, plc.types.Order.ASCENDING],
         [plc.types.NullOrder.AFTER, plc.types.NullOrder.AFTER],
     )
-    left_map, right_map = ordered_maps.columns()
-    return (
+    left_map, right_map = ordered_maps.columns()  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    return (  # pragma: no cover - cuDF-only; exercised on GPU lanes
         cudf.Series.from_pylibcudf(left_map).to_cupy(),
         cudf.Series.from_pylibcudf(right_map).to_cupy(),
     )
@@ -55,15 +55,15 @@ def cudf_left_semi_join_positions(
     left_keys: DataFrameT, right_keys: DataFrameT
 ) -> Any:  # hygiene-ok: explicit-any -- CuPy vector lacks a shared dataframe type.
     """Return libcudf's matching left-row positions as a CuPy vector."""
-    import pylibcudf as plc
-    import cudf
+    import pylibcudf as plc  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    left_table, _ = left_keys.to_pylibcudf()
-    right_table, _ = right_keys.to_pylibcudf()
-    match_map = plc.join.left_semi_join(
+    left_table, _ = left_keys.to_pylibcudf()  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    right_table, _ = right_keys.to_pylibcudf()  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    match_map = plc.join.left_semi_join(  # pragma: no cover - cuDF-only; exercised on GPU lanes
         left_table, right_table, plc.types.NullEquality.EQUAL
     )
-    return cudf.Series.from_pylibcudf(match_map).to_cupy()
+    return cudf.Series.from_pylibcudf(match_map).to_cupy()  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
 
 @lru_cache(maxsize=1)

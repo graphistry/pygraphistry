@@ -232,6 +232,96 @@ def test_cpu_order_helpers_cover_shared_cudf_ordering_primitives():
     assert len(set(semi_digests)) == 1
 
 
+def test_cpu_position_join_helpers_order_mask_and_null_extend():
+    """Position-map helpers preserve ordering, nullable dtypes and reserved names."""
+    import graphistry.compute.gfql.cudf_compat as cudf_compat
+    from graphistry.compute.gfql.row.order_helpers import (
+        assemble_optional_gather,
+        join_key_columns,
+        match_mask_from_positions,
+        order_join_positions,
+        safe_optional_gather_positions,
+    )
+    from graphistry.compute.gfql.row.pipeline import (
+        _gfql_assign_match_mask,
+        _gfql_filter_rows_by_match_mask,
+    )
+
+    assert cudf_compat.__name__ == "graphistry.compute.gfql.cudf_compat"
+    left_positions, right_positions = order_join_positions(
+        np.asarray([2, 0, 1]), np.asarray([1, -1, 0])
+    )
+    assert left_positions.tolist() == [0, 1, 2]
+    assert right_positions.tolist() == [-1, 0, 1]
+    safe_positions, unmatched = safe_optional_gather_positions(
+        right_positions, 2, where=np.where, logical_or=np.logical_or
+    )
+    assert safe_positions.tolist() == [2, 0, 1]
+    assert unmatched.tolist() == [True, False, False]
+
+    matched = match_mask_from_positions(
+        4,
+        np.asarray([0, 2]),
+        zeros=np.zeros,
+        put=np.put,
+        bool_dtype=np.bool_,
+    )
+    assert matched.tolist() == [True, False, True, False]
+    mask_frame = pd.DataFrame({"value": [10, 20, 30, 40]})
+    assert _gfql_filter_rows_by_match_mask(mask_frame, matched)["value"].tolist() == [20, 40]
+    assert _gfql_assign_match_mask(mask_frame, "matched", matched)["matched"].tolist() == [
+        True,
+        False,
+        True,
+        False,
+    ]
+
+    key = "__gfql_optional_left_order__"
+    left = pd.DataFrame({key: [1, 2, 3], "left_value": ["a", "b", "c"]})
+    optional = pd.DataFrame(
+        {
+            key: [1, 3],
+            "score": pd.Series([11, 33], dtype="Int64"),
+            "__gfql_optional_right_order__": ["first", "third"],
+        }
+    )
+    left_keys, right_keys = join_key_columns(left, optional, [key])
+    assert left_keys[key].tolist() == [1, 2, 3]
+    assert right_keys[key].tolist() == [1, 3]
+    result = assemble_optional_gather(
+        left,
+        optional,
+        list(optional.columns),
+        [key],
+        np.asarray([0, 1, 2]),
+        np.asarray([0, -1, 1]),
+        where=np.where,
+        logical_or=np.logical_or,
+        concat=pd.concat,
+    )
+    assert result[key].tolist() == [1, 2, 3]
+    assert result["left_value"].tolist() == ["a", "b", "c"]
+    assert str(result["score"].dtype) == "Int64"
+    assert result["score"].isna().sum() == 1
+    assert result["score"].fillna(-1).tolist() == [11, -1, 33]
+    reserved_values = result["__gfql_optional_right_order__"].tolist()
+    assert reserved_values[0] == "first"
+    assert pd.isna(reserved_values[1])
+    assert reserved_values[2] == "third"
+    no_payload = assemble_optional_gather(
+        left,
+        optional[[key]],
+        [key],
+        [key],
+        np.asarray([0, 1, 2]),
+        np.asarray([0, -1, 1]),
+        where=np.where,
+        logical_or=np.logical_or,
+        concat=pd.concat,
+    )
+    pd.testing.assert_frame_equal(no_payload, left)
+
+
 def test_pandas_optional_match_order_keeps_duplicate_rows_and_reserved_names():
     """CPU OPTIONAL MATCH keeps left/right row order without clobbering payload names."""
     nodes = pd.DataFrame(

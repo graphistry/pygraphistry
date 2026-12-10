@@ -93,6 +93,7 @@ from graphistry.compute.gfql.row.pipeline import (
     _RowPipelineAdapter,
     is_row_pipeline_call,
 )
+from graphistry.compute.gfql.row.order_helpers import assemble_optional_gather
 from graphistry.compute.gfql.search_any import search_any_mask
 from graphistry.compute.typing import DataFrameT, FilterDict, SeriesT, NodeDtypes
 from graphistry.compute.util.generate_safe_column_name import (
@@ -115,31 +116,27 @@ def _gfql_cudf_optional_match_gather(
     join_columns: Sequence[str],
 ) -> DataFrameT:
     """Restore cuDF optional order by sorting narrow libcudf join maps."""
-    import cudf
-    import cupy
+    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
-    from graphistry.compute.gfql.cudf_compat import cudf_left_join_sorted_positions
+    from graphistry.compute.gfql.cudf_compat import (  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        cudf_left_join_sorted_positions,
+    )
 
-    left_positions, right_positions = cudf_left_join_sorted_positions(
+    left_positions, right_positions = cudf_left_join_sorted_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
         joined[list(join_columns)], optional_rows[list(join_columns)]
     )
-    unmatched = (right_positions < 0) | (right_positions >= len(optional_rows))
-    left_out = joined.take(left_positions).reset_index(drop=True)
-
-    payload_columns = [column for column in optional_columns if column not in join_columns]
-    if not payload_columns:
-        return left_out
-    right_payload = optional_rows[payload_columns].reset_index(drop=True)
-    null_payload = right_payload.iloc[:0].reindex([0]).reset_index(drop=True)
-    padded_payload = cudf.concat([right_payload, null_payload], ignore_index=True)
-    safe_right_positions = cupy.where(
-        unmatched, len(right_payload), right_positions
+    return assemble_optional_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        joined,
+        optional_rows,
+        optional_columns,
+        join_columns,
+        left_positions,
+        right_positions,
+        where=cupy.where,
+        logical_or=cupy.logical_or,
+        concat=cudf.concat,
     )
-    right_out = padded_payload.take(safe_right_positions).reset_index(drop=True)
-    right_out = right_out.astype(
-        {column: right_payload[column].dtype for column in payload_columns}
-    )
-    return cudf.concat([left_out, right_out], axis=1).reset_index(drop=True)
 
 
 def _is_duplicate_carried_rows_reentry_error(exc: GFQLValidationError) -> bool:
@@ -725,7 +722,7 @@ def _apply_connected_optional_match(
                     maintain_order="left_right",
                 )
             elif is_cudf_optional_match:
-                joined = _gfql_cudf_optional_match_gather(
+                joined = _gfql_cudf_optional_match_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
                     joined, opt_rows_df, opt_only_cols, join_cols
                 )
             else:
