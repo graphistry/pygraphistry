@@ -148,6 +148,35 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
         {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
     ),
+    "closeness": AlgorithmSpec(
+        "closeness", "centrality", "node", ("closeness",), ("float64",), None, "either",
+        {"normalized": _param("normalized", _bool, False),
+         "variant": _param("variant", _str, "generalized")},
+    ),
+    "harmonic_closeness": AlgorithmSpec(
+        "harmonic_closeness", "centrality", "node", ("harmonic_closeness",), ("float64",), None, "either",
+        {"normalized": _param("normalized", _bool, False)},
+    ),
+    "bfs": AlgorithmSpec(
+        "bfs", "centrality", "node", ("bfs",), ("float64",), None, "either",
+        {"source": _param("source", (int, np.integer, str), None, required=True)},
+    ),
+    "reverse_bfs": AlgorithmSpec(
+        "reverse_bfs", "centrality", "node", ("reverse_bfs",), ("float64",), None, "either",
+        {"source": _param("source", (int, np.integer, str), None, required=True)},
+    ),
+    "reachable_nodes": AlgorithmSpec(
+        "reachable_nodes", "components", "node", ("reachable_nodes",), ("int64",), None, "either", {},
+    ),
+    "reachable_nodes_lower_bound": AlgorithmSpec(
+        "reachable_nodes_lower_bound", "components", "node", ("reachable_nodes_lower_bound",), ("int64",), None, "either", {},
+    ),
+    "reachable_nodes_upper_bound": AlgorithmSpec(
+        "reachable_nodes_upper_bound", "components", "node", ("reachable_nodes_upper_bound",), ("int64",), None, "either", {},
+    ),
+    "independent_set": AlgorithmSpec(
+        "independent_set", "community", "node", ("independent_set",), ("int64",), None, "undirected", {},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),

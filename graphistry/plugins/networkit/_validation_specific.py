@@ -169,13 +169,6 @@ def validate_networkit_algorithm_options(
     if alg == "top_harmonic_closeness":
         if weights is not None:
             raise ValueError("NetworKit top_harmonic_closeness is unweighted; pass weights=None.")
-    if alg in {"reachable_nodes", "reachable_nodes_lower_bound", "reachable_nodes_upper_bound"} and weights is not None:
-        raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
-    if alg == "independent_set":
-        if directed:
-            raise ValueError("NetworKit independent_set requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit independent_set is unweighted; pass weights=None.")
     if alg == "k_path_centrality":
         options = params or {}
         alpha = options.get("alpha", 0.2)
@@ -191,10 +184,10 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit spectral_partitioner requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit spectral_partitioner is unweighted; pass weights=None.")
-    if alg in {"bfs", "reverse_bfs", "dijkstra"} and (
+    if alg == "dijkstra" and (
         params is None or "source" not in params
     ):
-        raise ValueError(f"NetworKit {alg} requires params.source with a public node ID.")
+        raise ValueError("NetworKit dijkstra requires params.source with a public node ID.")
     if alg == "eigenvector_centrality" and (
         not isinstance(tol, (int, float))
         or isinstance(tol, bool)
@@ -250,12 +243,8 @@ def validate_networkit_algorithm_options(
         raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
     if alg in {"parallel_connected_components", "local_clustering_coefficient"} and directed:
         raise ValueError(f"NetworKit {alg} requires directed=False; pass an undirected graph.")
-    if alg in {"closeness", "harmonic_closeness", "weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
+    if alg in {"weakly_connected_components", "strongly_connected_components", "eigenvector_centrality", "katz_centrality", "label_propagation", "parallel_connected_components", "local_clustering_coefficient", "sfigality", "laplacian_centrality", "local_square_clustering_coefficient"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
-    if alg == "bfs" and (params is None or "source" not in params):
-        raise ValueError("NetworKit bfs requires params.source to name a node in the graph.")
-    if alg == "bfs" and weights is not None:
-        raise ValueError("NetworKit bfs is unweighted; pass weights=None.")
     if alg == "dijkstra" and (params is None or "source" not in params):
         raise ValueError("NetworKit dijkstra requires params.source to name a node in the graph.")
     if alg == "topological_sort" and weights is not None:

@@ -191,10 +191,10 @@ and requires a source node ID.
      - Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
-     - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
+     - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs. Edge weights are not supported.
    * - ``harmonic_closeness``
      - ``normalized=False``, ``directed=False``
-     - Return harmonic node closeness, which remains defined for disconnected graphs.
+     - Return harmonic node closeness, which remains defined for disconnected graphs. Edge weights are not supported.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
      - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value greater than or equal to 0. Results can vary with the NetworKit random seed.
@@ -245,16 +245,19 @@ and requires a source node ID.
      - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``.
    * - ``bfs``
      - ``params={"source": node_id}``
-     - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
+     - ``source`` (required). Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
    * - ``reverse_bfs``
      - ``params={"source": node_id}``
-     - Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
+     - ``source`` (required). Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
    * - ``reachable_nodes``
      - none
      - Return the exact count of nodes reachable from each node, including the source node itself.
-   * - ``reachable_nodes_lower_bound`` / ``reachable_nodes_upper_bound``
+   * - ``reachable_nodes_lower_bound``
      - none
-     - Return NetworKit's per-node reachable-count lower or upper bound. Directed graphs use its approximation; undirected graphs have exact component counts.
+     - Return NetworKit's per-node reachable-count lower bound. Directed graphs use its approximation; undirected graphs have exact component counts.
+   * - ``reachable_nodes_upper_bound``
+     - none
+     - Return NetworKit's per-node reachable-count upper bound. Directed graphs use its approximation; undirected graphs have exact component counts.
    * - ``independent_set``
      - ``directed=False``
      - Return a maximal independent-set membership column (1 for selected nodes, 0 otherwise).
