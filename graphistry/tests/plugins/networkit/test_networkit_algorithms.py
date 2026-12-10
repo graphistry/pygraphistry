@@ -3,7 +3,6 @@
 import builtins
 import inspect
 import json
-import os
 import random
 import subprocess
 import sys
@@ -13,6 +12,8 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 
 @pytest.fixture(autouse=True)
@@ -1812,7 +1813,7 @@ def test_networkit_pagerank_matches_igraph_on_native_polars_frames():
         )
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 @pytest.mark.parametrize("algorithm", ["pagerank", "betweenness", "louvain", "triangles"])
 def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
     cudf = pytest.importorskip("cudf")
@@ -1845,7 +1846,7 @@ def test_networkit_algorithms_preserve_cudf_node_outputs(algorithm):
         assert actual.nunique() == 1
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_networkit_supports_polars_gpu_frames():
     pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")
     pytest.importorskip("cudf_polars", reason="polars-gpu requires cudf_polars")
@@ -2035,7 +2036,6 @@ def test_networkit_approx_closeness_rejects_invalid_options(options):
 
 def test_networkit_approx_electrical_closeness_matches_exact_diagonal():
     _require_networkit()
-    import graphistry
     import networkit as nk
     from graphistry.plugins import networkit as plugin
 
