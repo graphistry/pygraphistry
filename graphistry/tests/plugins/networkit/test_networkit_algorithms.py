@@ -1598,7 +1598,7 @@ def test_networkit_cypher_call_and_write(monkeypatch):
     assert k_path._nodes is not None and "k_path_centrality" in k_path._nodes.columns
     spectral = graph.gfql(
         "CALL graphistry.networkit.spectral_partitioner({directed: false, "
-        "params: {count: 2, balances: true}}) "
+        "params: {count: 1, balances: true}}) "
         "YIELD nodeId, spectral_partitioner RETURN nodeId, spectral_partitioner"
     )
     assert spectral._nodes is not None and "spectral_partitioner" in spectral._nodes.columns
@@ -2602,7 +2602,7 @@ def test_networkit_reverse_bfs_matches_networkx_on_directed_graph():
         pd.DataFrame({"id": [0, 1, 2, 3]}), "id"
     )
     actual = graph.compute_networkit(
-        "reverse_bfs", params={"source": 1}
+        "reverse_bfs", weights=[9.0, 8.0, 7.0], params={"source": 1}
     )._nodes.set_index("id")["reverse_bfs"]
     reference = nx.DiGraph(edges.itertuples(index=False, name=None))
     expected = nx.single_source_shortest_path_length(reference.reverse(copy=False), 1)

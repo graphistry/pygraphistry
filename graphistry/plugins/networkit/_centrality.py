@@ -6,15 +6,12 @@ from typing import Mapping, Optional, Protocol, Sequence
 import numpy as np
 
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
-from graphistry.plugins.networkit._conversion import _networkit, resolve_networkit_node_ids
+from graphistry.plugins.networkit._conversion import _networkit
 from graphistry.plugins.networkit._options import (
     OptionValue,
     _option_bool,
     _option_float,
-    _option_group_node_ids,
     _option_int,
-    _option_optional_int,
-    _option_seed_node_ids,
 )
 
 
@@ -54,7 +51,7 @@ def run_networkit_centrality(
     elif alg == "estimate_betweenness":
         options = params or {}
         normalized_estimate = _option_bool(options, "normalized", False)
-        default_samples = 100 if params is None else 0
+        default_samples = 100
         values = nk.centrality.EstimateBetweenness(
             graph,
             nSamples=_option_int(options, "nSamples", default_samples),
