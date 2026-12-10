@@ -43,7 +43,7 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.str import _str_ops_series
 from graphistry.compute.gfql.row.prefilter import AliasPrefilters
-from graphistry.compute.typing import DataFrameT, SeriesT
+from graphistry.compute.typing import ArrayLike, DataFrameT, SeriesT
 from graphistry.utils.json import JSONVal
 from graphistry.compute.gfql.row.order_expr import (
     extract_temporal_duration_sort_ast,
@@ -121,6 +121,10 @@ from graphistry.compute.gfql.row.ordering import (
     parse_stringified_list_series,
     validate_order_series_vector_safe,
 )
+from graphistry.compute.gfql.row.order_helpers import (
+    join_key_columns,
+    match_mask_from_positions,
+)
 from graphistry.compute.gfql.temporal.durations import (
     parse_duration_calendar_components,
     parse_temporal_sort_duration_components,
@@ -172,6 +176,43 @@ def _gfql_cudf_positions(
     return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only; exercised on GPU lanes
 
 
+def _gfql_cudf_left_semi_mask(
+    left: DataFrameT, right: DataFrameT, join_columns: Sequence[str]
+) -> ArrayLike:
+    """Build an input-order match mask from libcudf's left-semi row map."""
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+    from graphistry.compute.gfql.cudf_compat import (  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        cudf_left_semi_join_positions,
+    )
+
+    left_keys, right_keys = join_key_columns(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        left, right, join_columns
+    )
+    match_positions = cudf_left_semi_join_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        left_keys, right_keys
+    )
+    return match_mask_from_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        len(left),
+        match_positions,
+        zeros=cupy.zeros,
+        put=cupy.put,
+        bool_dtype=cupy.bool_,
+    )
+
+
+def _gfql_filter_rows_by_match_mask(frame: DataFrameT, matched: ArrayLike) -> DataFrameT:
+    """Filter rows through a backend boolean mask while preserving source rows."""
+    return frame.loc[~matched].copy()
+
+
+def _gfql_assign_match_mask(
+    frame: DataFrameT, output_column: str, matched: ArrayLike
+) -> DataFrameT:
+    """Attach a backend boolean match mask without changing source columns."""
+    return frame.copy().assign(**{output_column: matched})
+
+
 def _gfql_positional_cartesian_parts(
     left: DataFrameT,
     right: DataFrameT,
@@ -205,8 +246,15 @@ def _gfql_anti_semi_rows(
     positions: Optional[Sequence[int]] = None,
 ) -> DataFrameT:
     """Filter left rows without matches, restoring input order when requested."""
-    if order_column is not None and positions is not None:
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
         left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, right_keys, join_columns
+        )
+        return _gfql_filter_rows_by_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, matched
+        )
     merged = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
     kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
     if order_column is not None:
@@ -224,8 +272,15 @@ def _gfql_semi_apply_rows(
     positions: Optional[Sequence[int]] = None,
 ) -> DataFrameT:
     """Mark left rows with matches, restoring input order when requested."""
-    if order_column is not None and positions is not None:
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
         left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, right_keys, join_columns
+        )
+        return _gfql_assign_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, output_column, matched
+        )
     out = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
     if order_column is not None:
         out = _gfql_restore_order(out, order_column)
