@@ -1,4 +1,5 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 from dataclasses import fields as dataclass_fields
 from collections import Counter
@@ -111,7 +112,7 @@ def _mk_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGrap
 
 def _mk_engine_graph(engine: str, nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGraph:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes_df, edges_df)
     if engine == "polars":
         return _mk_polars_graph(nodes_df, edges_df)
@@ -126,13 +127,6 @@ def _mk_cudf_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTes
     )
 
 
-def _require_cudf_runtime() -> Any:
-    cudf = pytest.importorskip("cudf")
-    try:
-        _ = cudf.Series([1, 2, 3])
-    except Exception as exc:  # pragma: no cover - environment-dependent
-        pytest.skip(f"cudf installed but runtime is unavailable: {exc}")
-    return cudf
 
 
 def _skip_if_cudf_older_than(cudf: Any, major: int, minor: int, reason: str) -> None:
@@ -1504,7 +1498,7 @@ def test_issue_1490_distinct_and_grouping_use_bound_identity_not_user_id() -> No
 
 
 def test_issue_1490_custom_identity_user_id_property_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     nodes = pd.DataFrame(
         {
             "__node_id__": ["node-a", "node-b"],
@@ -1606,7 +1600,7 @@ def test_pattern_where_aggregates_use_alias_id_keys(
     if engine == "polars":
         pytest.importorskip("polars")
     elif engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     if empty_edges:
         expected = [] if query.endswith("RETURN n.id AS id") else [{"c": 0}]
@@ -1625,7 +1619,7 @@ def test_pattern_where_aggregates_use_alias_id_keys(
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
         graph = cast(_CypherTestGraph, _CypherTestGraph().nodes(nodes, "id").edges(edges, "s", "d"))
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
         graph = cast(_CypherTestGraph, _CypherTestGraph().nodes(nodes, "id").edges(edges, "s", "d"))
     else:
@@ -1728,7 +1722,7 @@ def test_pattern_where_aggregate_preserves_property_scope(
             .edges(pl.from_pandas(edges), "s", "d"),
         )
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         graph = cast(
             _CypherTestGraph,
             _CypherTestGraph()
@@ -1777,7 +1771,7 @@ def test_pattern_where_aggregate_strict_missing_property_raises(
             .edges(pl.from_pandas(edges), "s", "d"),
         )
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         graph = cast(
             _CypherTestGraph,
             _CypherTestGraph()
@@ -2163,7 +2157,7 @@ def test_string_cypher_count_non_active_node_alias_matches_count_star() -> None:
 
 def test_string_cypher_count_non_active_node_alias_cudf() -> None:
     """#1708: bindings-route count of a non-active node alias also runs on cudf."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes = pd.DataFrame({"id": [0, 1, 2, 3, 8, 9]})
     edges = pd.DataFrame({"s": [0, 1, 2, 3], "d": [9, 9, 9, 8]})
     result = _mk_cudf_graph(nodes, edges).gfql(
@@ -2935,7 +2929,7 @@ def test_whole_node_distinct_keys_on_projected_values(
     edges = pd.DataFrame({"s": ["a", "c", "d"], "d": ["b", "b", "b"]})
     query = "MATCH (a)-[e]->(b)<-[f]-(c) WHERE a.id = 'a' RETURN DISTINCT b, c.v AS v"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     elif engine == "polars":
         graph = _mk_polars_graph(nodes, edges)
@@ -2968,7 +2962,7 @@ def test_whole_node_distinct_preserves_bag_or_set_semantics(
     distinct_sql = " DISTINCT" if distinct else ""
     query = f"MATCH (a)-[e]->(b)<-[f]-(c) WHERE a.id = 'a' AND c.id = 'c' RETURN{distinct_sql} b, c.id AS cid"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     elif engine == "polars":
         graph = _mk_polars_graph(nodes, edges)
@@ -3087,7 +3081,7 @@ def test_graph_constructor_single_node_residual_alias_marker_overrides_property_
 
 
 def test_graph_constructor_applies_single_node_residual_row_predicate_as_graph_mask_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes = pd.DataFrame({
         "id": ["a", "b", "c", "d"],
         "score": [0.3, 0.1, None, 0.5],
@@ -3271,7 +3265,7 @@ def test_cypher_to_gfql_supports_standalone_graph_constructor() -> None:
 
 
 _requires_test_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 
 @pytest.mark.parametrize("engine", ["pandas", pytest.param("cudf", marks=_requires_test_cudf)])
@@ -5521,7 +5515,7 @@ def _rows_for_issue_1219_engine(result: Any, engine: str | None) -> List[Dict[st
 
 def _engine_kwargs_for_issue_1219(engine: str | None) -> Dict[str, Any]:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return {"engine": "cudf"}
     return {}
 
@@ -7484,7 +7478,7 @@ def test_string_cypher_exact_multihop_keeps_self_loop_endpoint_paths(engine: str
         }
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7524,7 +7518,7 @@ def test_string_cypher_bounded_multihop_counts_parallel_edges(engine: str) -> No
         {"s": ["a", "a", "b"], "d": ["b", "b", "c"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7545,7 +7539,7 @@ def test_string_cypher_bounded_multihop_counts_self_loop_and_branch(engine: str)
         {"s": ["a", "a", "b"], "d": ["a", "b", "c"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7566,7 +7560,7 @@ def test_string_cypher_bounded_multihop_counts_edge_simple_cycle_once(engine: st
         {"s": ["a", "b", "c"], "d": ["b", "c", "a"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7586,7 +7580,7 @@ def test_string_cypher_bounded_multihop_counts_undirected_paths(engine: str) -> 
         {"s": ["a", "b", "c"], "d": ["b", "c", "a"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7955,7 +7949,7 @@ def _mk_tck_pattern_predicate_graph(engine: str | None = None) -> _CypherTestGra
         }
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes, edges)
     return _mk_graph(nodes, edges)
 
@@ -10811,7 +10805,7 @@ def test_string_cypher_temporal_comparison_cases_cudf(
     query: str,
     expected: dict[str, bool],
 ) -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_cudf_graph(
         pd.DataFrame({"id": []}),
         pd.DataFrame({"s": [], "d": []}),
@@ -10885,7 +10879,7 @@ def test_string_cypher_temporal_property_order_by_cases_on_engine(
     edges_df = pd.DataFrame({"s": [], "d": []})
     query = "MATCH (n) RETURN n.id AS id, n.v AS v ORDER BY v ASC"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes_df, edges_df)
         assert type(graph._nodes).__module__.startswith("cudf")
         assert type(graph._edges).__module__.startswith("cudf")
@@ -11435,7 +11429,7 @@ def test_string_cypher_rejects_reentry_with_parameterized_non_int_limit_and_orde
 
 
 def test_string_cypher_executes_with_match_reentry_limit_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -11465,7 +11459,7 @@ def test_string_cypher_executes_with_match_reentry_limit_shape_on_cudf() -> None
 
 
 def test_string_cypher_executes_with_match_reentry_ordered_topk_multi_row_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -11505,7 +11499,7 @@ def test_string_cypher_executes_with_match_reentry_ordered_topk_multi_row_shape_
 
 
 def test_string_cypher_executes_with_match_reentry_parameterized_limit_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -12312,7 +12306,7 @@ def test_string_cypher_executes_intermediate_reentry_match_with_carried_property
         "WHERE c.id = x.id OR c.id = 'c' "
         "RETURN d.id AS did"
     )
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     result = _mk_multi_stage_reentry_graph_cudf().gfql(query, engine="cudf")
     records = _to_pandas_df(result._nodes).to_dict(orient="records")
     assert records == [{"did": "d"}]
@@ -12813,7 +12807,7 @@ def test_string_cypher_executes_with_match_reentry_secondary_alias_null_property
     expected_null: bool,
 ) -> None:
     """cuDF parity for demoted secondary alias null filtering."""
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     nodes = cudf.from_pandas(
         pd.DataFrame(
             {
@@ -13049,7 +13043,7 @@ def test_string_cypher_executes_ic1_shortest_path_with_carried_endpoints_rebound
         "ORDER BY friendId"
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         result = _mk_cudf_graph(nodes, edges).gfql(query, engine="cudf")
         assert type(result._nodes).__module__.startswith("cudf")
         rows_df = result._nodes
@@ -13561,7 +13555,7 @@ def test_string_cypher_executes_job_referral_employment_company_row_join_shape()
 
 
 def test_string_cypher_executes_job_referral_employment_company_row_join_shape_on_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes, edges, query, expected = _job_referral_employment_company_shape()
 
     result = _mk_cudf_graph(nodes, edges).gfql(query, engine="cudf")
@@ -15074,7 +15068,7 @@ def test_gfql_executes_top_level_membership_nested_null_propagates_unknown() -> 
 def test_gfql_executes_top_level_list_map_nan_comparisons_on_engines(engine: str | None) -> None:
     if engine == "cudf":
         _skip_if_cudf_older_than(
-            _require_cudf_runtime(), 25, 4,
+            pytest.importorskip("cudf"), 25, 4,
             "libcudf aborts the process (uncatchable) on a struct column with NaN after earlier cudf tests; "
             "fixed in 25.04 by rapidsai/cudf#18117",
         )
@@ -15181,7 +15175,7 @@ def test_gfql_executes_top_level_xor_expression_and_precedence() -> None:
 
 
 def test_gfql_executes_top_level_xor_literal_expression_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     graph = _mk_graph(
         cudf.from_pandas(pd.DataFrame({"id": pd.Series(dtype="object")})),
         cudf.from_pandas(pd.DataFrame({"s": pd.Series(dtype="object"), "d": pd.Series(dtype="object")})),
@@ -15382,7 +15376,7 @@ def test_gfql_executes_with_where_null_filter_over_mixed_type_compare_on_pandas(
 
 
 def test_gfql_executes_with_where_null_filter_over_mixed_type_compare_on_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15463,7 +15457,7 @@ def test_gfql_executes_with_where_is_null_over_mixed_null_sentinels_on_engines(
     engine: str | None,
 ) -> None:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15569,7 +15563,7 @@ def test_gfql_executes_with_where_cross_type_comparison_conformance_on_engines(
     expected_ids: list[str],
 ) -> None:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15810,7 +15804,7 @@ def test_issue_1496_ic4_unlabeled_has_tag_destination_disambiguates_colliding_id
     """Official IC4 shape: HAS_TAG should bind the tag row when ids collide across labels."""
     nodes, edges = _mk_ic4_id_collision_data()
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -20005,7 +19999,7 @@ def _t6b_require_cudf_kernel_runtime() -> None:
     """GPU gate for the dense-kernel cudf lanes: beyond ``_require_cudf_runtime``,
     the kernel's cupy ``bincount`` needs a working NVRTC (JIT) -- probe the exact
     primitive so a cudf-ok / JIT-broken host (e.g. CPU-only CI) SKIPS, not fails."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     cupy = pytest.importorskip("cupy")
     try:
         _ = cupy.bincount(cupy.asarray([0, 1, 1], dtype="int64"), minlength=2)
@@ -20043,7 +20037,7 @@ def _t6b_helper_frames(engine: str, nodes_pd: pd.DataFrame, edges_pd: pd.DataFra
         return pl.from_pandas(nodes_pd), pl.from_pandas(edges_pd), Engine.POLARS
     if engine == "cudf":
         _t6b_require_cudf_kernel_runtime()
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         return cudf.from_pandas(nodes_pd), cudf.from_pandas(edges_pd), Engine.CUDF
     return nodes_pd, edges_pd, Engine.PANDAS
 
@@ -20326,7 +20320,7 @@ def _require_polars_gpu() -> None:
 
 def _mk_h3_graph(engine: str, nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGraph:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes_df, edges_df)
     if engine == "polars-gpu":
         _require_polars_gpu()
@@ -22883,7 +22877,7 @@ def test_issue_1461_optional_reentry_preserves_multiple_carried_scalars_on_null_
     )
     edges = pd.DataFrame({"s": ["a", "c"], "d": ["d", "b"], "type": ["R", "R"]})
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -23038,7 +23032,7 @@ def test_issue_983_large_upper_bound_stops_at_graph_depth() -> None:
 def test_issue_1369_zero_zero_hop_returns_seed_engine_parity(engine: Optional[str]) -> None:
     """`*0..0` is a valid zero-length path and returns the seed node."""
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_simple_path_graph_cudf()
     else:
         graph = _mk_simple_path_graph()
@@ -23079,7 +23073,7 @@ def test_issue_1369_empty_graph_post_aggregate_multiple_expressions() -> None:
 
 def test_issue_1369_empty_graph_post_aggregate_boolean_projection_on_cudf() -> None:
     """cuDF empty global aggregates match pandas post-aggregate projection semantics."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_cudf_graph(
         pd.DataFrame({"id": pd.Series(dtype="object")}),
         pd.DataFrame({"s": pd.Series(dtype="object"), "d": pd.Series(dtype="object")}),
@@ -23578,7 +23572,7 @@ def test_issue_2252_convergent_destination_suffix_filters_stay_path_scoped(engin
 def test_issue_2252_convergent_destination_keeps_carry_on_cudf() -> None:
     """cuDF parity for path-scoped carries entering the same destination (#2252)."""
     pytest.importorskip("cudf")
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_connected_reentry_carried_scalar_graph_cudf()
 
     positive = graph.gfql(

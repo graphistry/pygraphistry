@@ -26,6 +26,7 @@ Sibling spellings that were already correct (``localdatetime()``, ``date()``, a 
 ISO string, and a tz-AWARE column) are pinned alongside as the regression fence.
 """
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -493,7 +494,7 @@ def test_a4_cudf_union_type_check_declines_only_non_numeric_disagreement(branche
 
 
 _requires_test_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 
 @_requires_test_cudf

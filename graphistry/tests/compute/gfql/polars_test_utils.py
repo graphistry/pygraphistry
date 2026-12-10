@@ -10,6 +10,7 @@ LOUD-FAILURE CONTRACTS (do not "simplify" away):
   signature tier; files with weaker stringified sigs keep them deliberately (documented there).
 NOT a pytest module (no ``test_`` prefix): importers do their own pytest.importorskip("polars")
 — nothing here imports polars at module scope."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 from typing import Callable, Mapping, Optional, Tuple
 
@@ -71,7 +72,7 @@ def run_status(g, query, engine):
 def available_nonpandas_engines():
     """polars always; cudf / polars-gpu only when explicitly requested for a GPU lane."""
     engines = ["polars"]
-    if os.environ.get("TEST_CUDF") == "1":
+    if CUDF_LANE:
         try:
             import cudf  # noqa: F401
             engines.append("cudf")

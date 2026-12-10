@@ -1,4 +1,5 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from collections import Counter
 import hashlib
 import inspect
@@ -32,7 +33,7 @@ def _point_rows_off():
 @pytest.fixture(params=[
     "pandas",
     "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
         os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
 ])
@@ -282,7 +283,7 @@ def _variable_length_cases():
                 marks = []
                 if engine == "cudf":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))
+                        not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))
                 if engine == "polars-gpu":
                     marks.append(pytest.mark.skipif(
                         os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
@@ -365,7 +366,7 @@ def test_variable_length_ordering_branch_sorts_by_frontier_then_edge_row():
 
 
 @pytest.mark.parametrize("engine", [pytest.param(
-    "cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))])
+    "cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))])
 def test_cudf_variable_length_order_digest_is_stable_on_a_filtered_larger_graph(engine):
     cons = df_cons(Engine(engine))
     rng = np.random.default_rng(2564)

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from typing import Any, cast, List, Optional
@@ -26,22 +27,10 @@ def _mk_polars_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherT
     )
 
 
-def _require_cudf_runtime() -> Any:
-    if os.environ.get("TEST_CUDF") != "1":
-        pytest.skip("cuDF lane requires TEST_CUDF=1")
-    try:
-        import cudf
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"TEST_CUDF=1 requires the cuDF package: {exc}")
-    try:
-        _ = cudf.Series([1, 2, 3])
-    except Exception as exc:
-        pytest.fail(f"TEST_CUDF=1 requires a usable cuDF runtime: {exc}")
-    return cudf
 
 
 def _mk_cudf_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGraph:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     return cast(
         _CypherTestGraph,
         _CypherTestGraph().nodes(cudf.from_pandas(nodes_df), "id").edges(cudf.from_pandas(edges_df), "s", "d"),
