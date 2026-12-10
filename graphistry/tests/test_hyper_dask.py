@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import datetime as dt, logging, numpy as np, os, pandas as pd, pyarrow as pa, pytest, warnings
 from pandas.api.types import is_datetime64_any_dtype
@@ -774,7 +775,7 @@ class TestHypergraphPandas(NoAuthTestCase):
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 class TestHypergraphCudf(NoAuthTestCase):
@@ -2799,7 +2800,7 @@ class TestHypergraphAPICompatibility(NoAuthTestCase):
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 class TestHypergraphAPICompatibilityCudf(NoAuthTestCase):

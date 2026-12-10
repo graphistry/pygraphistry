@@ -1,4 +1,5 @@
 """Same-engine repeatability probes for GFQL row-producing operations."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
 import os
@@ -36,10 +37,6 @@ QUERY_SITES = {
 }
 ENGINES = ("pandas", "polars", "polars-gpu", "cudf")
 EXPECTED_DECLINES = {
-    ("polars", "anti-exists-multikey"),  # existing anti_semi_apply gap
-    ("polars", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
-    ("polars-gpu", "anti-exists-multikey"),  # existing anti_semi_apply gap
-    ("polars-gpu", "exists-multikey"),  # existing two-alias EXISTS gap, #2578
 }
 DECLINE_OR_REPEAT = {
     ("polars", "unwind-list"),  # support depends on collected list-column shape
@@ -83,7 +80,7 @@ def _engine_available(engine):
     if engine == "pandas":
         return True
     if engine == "cudf":
-        return os.environ.get("TEST_CUDF") == "1"
+        return CUDF_LANE
     if engine in ("polars", "polars-gpu"):
         pytest.importorskip("polars")
         if engine == "polars":

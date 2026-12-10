@@ -5,7 +5,7 @@
 - [ ] Scope is explicit (non-goals included when relevant); core code is focused, with larger tests, infrastructure, or documentation explained where needed
 - [ ] Base branch: `develop` for features and fixes; `master` only for a hotfix (say why); docs-only is fine on `develop`
 - [ ] AI assistance: this pull request was written with the help of an AI coding agent (yes / no, and which)
-- [ ] Written in English: title, description, commit messages and comments
+- [ ] In English, our shared working language (machine translation is fine)
 
 ## Validation
 

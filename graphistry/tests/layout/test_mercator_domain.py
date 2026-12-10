@@ -4,6 +4,7 @@ Mercator is undefined at the poles and outside [-90, 90]. In-range latitudes are
 the Web-Mercator limit (+-85.051129), out-of-domain or non-numeric coordinates raise a
 ValueError, and missing values stay missing. Positions are never infinite.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import builtins
 import os
 
@@ -107,7 +108,7 @@ def test_valid_input_is_unchanged():
     assert np.allclose(out._nodes["y"].to_numpy(), R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)), rtol=0, atol=1e-6)
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 class TestCudf:
 
     def test_cudf_poles_clamp_and_out_of_domain_raises(self):

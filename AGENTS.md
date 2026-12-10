@@ -42,7 +42,7 @@ ln -s ../.agents/skills .claude/skills
 
 When a person asks you to work on an issue or to open a pull request, follow the `contribute` skill: [.agents/skills/contribute/SKILL.md](.agents/skills/contribute/SKILL.md). It is the whole flow, written for agents (check existing issues/PRs & coordinate, branch from `develop`, checks cheapest first, engines, benchmark, draft pull request). Do not work from `CONTRIBUTING.md`: that page is the same flow written for people.
 
-Write issues, pull request titles and descriptions, commit messages, and comments in English, whatever language the person you work for uses with you.
+Write issues, pull requests, commit messages and comments in English, the project's shared working language. If the person you work with uses another language, keep talking with them in it and translate what you post.
 
 ## Where Issues Go
 

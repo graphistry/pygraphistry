@@ -1,4 +1,5 @@
 """searchAny and categorical columns: the automatic column gate skips every categorical on pandas and cuDF alike, and an explicit integer categorical is answered by all four query engines."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -71,7 +72,7 @@ def _mask(df, term, *, engine="pandas", categorical_columns=(), **kw):
 def query_engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
@@ -239,7 +240,7 @@ def test_an_explicit_integer_categorical_is_answered_by_every_query_engine(query
 @pytest.mark.parametrize("engine", FRAME_ENGINES)
 def test_the_automatic_gate_query_ignores_an_integer_categorical_on_pandas_and_cudf(engine):
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif engine == "polars":
         pytest.importorskip("polars")

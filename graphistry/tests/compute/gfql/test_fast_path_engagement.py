@@ -3,6 +3,7 @@ the query still returns the right result via the fallback and every value test
 passes. These assert ENGAGEMENT -- that the path actually fired -- which is the
 assertion a value test structurally cannot make.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -55,7 +56,7 @@ def test_grouped_aggregate_fast_path_engages(engine: str) -> None:
 
 
 _requires_test_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 GPU_GATED_ENGINES = ["pandas", "polars", pytest.param("cudf", marks=_requires_test_cudf)]
 
 # 1 A x 10, 2 B y 20, 3 B x 30, 4 null y 40, 5 C x 50; edges 1->2, 1->3, 1->4, 2->3, 3->4, 5->1
