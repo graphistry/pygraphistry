@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars edge-property CALLs**: NetworkX edge procedures now merge computed properties back into Polars graphs using engine-native joins, preserving pandas-compatible key and suffix behavior.
+
 ### Added
 
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.

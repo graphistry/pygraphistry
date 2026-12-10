@@ -948,17 +948,18 @@ def safe_merge(
     """
     Engine-aware DataFrame merge with automatic type conversion.
 
-    Handles mixed pandas/cuDF DataFrames by converting right DataFrame to match
-    left DataFrame's engine before merging. Prevents TypeErrors from direct mixing.
+    Handles pandas, cuDF, and Polars DataFrames by converting the right DataFrame
+    to match the left DataFrame's engine. Polars uses its native ``join`` API and
+    the pandas default ``_x``/``_y`` names for overlapping non-key columns.
 
     Args:
-        left: Left DataFrame (pandas or cuDF)
-        right: Right DataFrame (pandas or cuDF)
+        left: Left DataFrame (pandas, cuDF, or Polars)
+        right: Right DataFrame (pandas, cuDF, or Polars)
         on: Column(s) to join on (must exist in both DataFrames)
         left_on: Column(s) to join on from left DataFrame
         right_on: Column(s) to join on from right DataFrame
         how: Type of merge ('inner', 'outer', 'left', 'right')
-        engine: Target engine for result ('auto', 'pandas', or 'cudf')
+        engine: Target engine for result ('auto', 'pandas', 'cudf', or 'polars')
                If 'auto', uses left DataFrame's type
 
     Returns:
@@ -994,6 +995,8 @@ def safe_merge(
     # Validate parameters
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
+    if on is None and (left_on is None or right_on is None):
+        raise ValueError("Must specify either 'on' or both 'left_on' and 'right_on'")
 
     # Resolve target engine
     if isinstance(engine, str):
@@ -1018,8 +1021,66 @@ def safe_merge(
         # Type mismatch - convert right to target engine
         right = df_to_engine(right, engine_concrete)
 
-    # Perform merge using DataFrame's native merge method
-    # Both pandas and cuDF support the same merge API
+    if engine_concrete in POLARS_ENGINES:
+        # Polars uses ``join`` rather than pandas/cuDF's ``merge``. Match merge's
+        # default suffix contract for shared non-key columns before joining: pandas
+        # renames both sides to ``_x``/``_y``, while Polars only suffixes the right.
+        def key_list(key: Optional[Union[str, List[str]]]) -> List[str]:
+            if key is None:
+                return []
+            return [key] if isinstance(key, str) else list(key)
+
+        left_keys = key_list(on if on is not None else left_on)
+        right_keys = key_list(on if on is not None else right_on)
+        shared_join_keys = set(left_keys) & set(right_keys)
+        overlaps = [
+            col for col in left.columns
+            if col in right.columns and col not in shared_join_keys
+        ]
+        left_rename = {col: f"{col}_x" for col in overlaps}
+        right_rename = {col: f"{col}_y" for col in overlaps}
+        if left_rename:
+            left = left.rename(left_rename)
+        if right_rename:
+            right = right.rename(right_rename)
+
+        def renamed_key(key: Optional[Union[str, List[str]]], mapping: Dict[str, str]):
+            if key is None:
+                return None
+            if isinstance(key, str):
+                return mapping.get(key, key)
+            return [mapping.get(col, col) for col in key]
+
+        how_polars = "full" if how == "outer" else how
+        maintain_order = {
+            "inner": "left",
+            "left": "left",
+            "right": "right",
+            # pandas outer merge sorts join keys; Polars `full` keeps left rows
+            # followed by right-only rows. The audited library callers use these
+            # results as keyed tables and do not rely on sorted-key row order.
+            "full": "left_right",
+        }.get(how_polars)
+        join_kwargs: Dict[str, Any] = {"how": how_polars}
+        if maintain_order is not None:
+            join_kwargs["maintain_order"] = maintain_order
+        if on is not None:
+            # Full joins otherwise retain a duplicate right-key column; pandas
+            # merge(on=...) exposes one coalesced key for every join kind.
+            join_kwargs["coalesce"] = True
+            result = left.join(right, on=on, **join_kwargs)
+        else:
+            # Keep differently named keys separate; coalesce identical key names.
+            join_kwargs["coalesce"] = left_keys == right_keys
+            result = left.join(
+                right,
+                left_on=renamed_key(left_on, left_rename),
+                right_on=renamed_key(right_on, right_rename),
+                **join_kwargs,
+            )
+        return result
+
+    # Both pandas and cuDF support the same merge API.
     if on is not None:
         result = left.merge(right, on=on, how=how)
     elif left_on is not None and right_on is not None:
