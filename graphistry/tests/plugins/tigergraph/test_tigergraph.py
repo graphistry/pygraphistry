@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import graphistry
-from common import NoAuthTestCase
+from graphistry.tests.common import NoAuthTestCase
 
 
 class TestTiger(NoAuthTestCase):
