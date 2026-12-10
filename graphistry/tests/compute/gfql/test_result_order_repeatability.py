@@ -1,4 +1,5 @@
 """Same-engine repeatability probes for GFQL row-producing operations."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
@@ -85,7 +86,7 @@ def _engine_available(engine):
         pytest.importorskip("polars")
         if engine == "polars":
             return True
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             return False
         import polars as pl
 

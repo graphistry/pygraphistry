@@ -7,6 +7,8 @@ import types
 
 import pytest
 
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE, polars_gpu_lane_on
+
 CONFTEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conftest.py")
 
 
@@ -29,7 +31,7 @@ CONFTEST = _load_conftest()
     ({"TEST_POLARS_GPU": "1"}, True),
 ])
 def test_only_test_polars_gpu_1_turns_the_lane_on(environ, on):
-    assert CONFTEST._polars_gpu_lane_on(environ) is on
+    assert polars_gpu_lane_on(environ) is on
 
 
 def test_hiding_cudf_polars_makes_it_unimportable():
@@ -38,7 +40,7 @@ def test_hiding_cudf_polars_makes_it_unimportable():
     assert modules["cudf_polars"] is None
 
 
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") == "1", reason="checks the lane-off session; TEST_POLARS_GPU=1 turns it on")
+@pytest.mark.skipif(POLARS_GPU_LANE, reason="checks the lane-off session; TEST_POLARS_GPU=1 turns it on")
 def test_lane_off_session_refuses_cudf_polars():
     assert sys.modules["cudf_polars"] is None
     assert importlib.util.find_spec("cudf_polars") is None
@@ -71,3 +73,10 @@ def test_probe_passes_when_the_gpu_collect_runs(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "cudf_polars", _fake_cudf_polars(execute))
     assert CONFTEST._polars_gpu_unusable_reason() is None
+
+
+def test_enabled_lane_stops_session_when_gpu_probe_fails(monkeypatch):
+    monkeypatch.setattr(CONFTEST, "POLARS_GPU_LANE", True)
+    monkeypatch.setattr(CONFTEST, "_polars_gpu_unusable_reason", lambda: "unsupported executor")
+    with pytest.raises(pytest.UsageError, match="TEST_POLARS_GPU=1 but polars-gpu cannot run"):
+        CONFTEST.pytest_configure(None)

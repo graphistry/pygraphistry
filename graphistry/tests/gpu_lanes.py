@@ -5,6 +5,14 @@ import os
 import pytest
 
 CUDF_LANE = os.environ.get("TEST_CUDF") == "1"
+
+
+def polars_gpu_lane_on(environ=os.environ) -> bool:
+    """Return whether the polars-gpu test lane was explicitly enabled."""
+    return environ.get("TEST_POLARS_GPU") == "1"
+
+
+POLARS_GPU_LANE = polars_gpu_lane_on()
 requires_cudf = pytest.mark.skipif(not CUDF_LANE, reason="cuDF lane off: set TEST_CUDF=1")
 
 
