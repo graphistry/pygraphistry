@@ -89,6 +89,12 @@ PARAMETERS = {
             validation_phase="betweenness",
         ),
     },
+    "adjacency_matrix": {
+        "is_weighted": _param("is_weighted", (bool,), constraint="derived-from-weights"),
+    },
+    "reciprocity": {
+        "mask": _param("mask", (object,), constraint="unsupported"),
+    },
     "descendants_at_distance": {
         "distance": _param(
             "distance", (int,), required=True, constraint="non-negative-int",
@@ -338,7 +344,13 @@ GRAPH_CONSTRAINTS = {
 
 GRAPH_CONSTRAINT_MESSAGES = {
     "pagerank": {"weights-finite-nonnegative": "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."},
-    "personalized_pagerank": {"personalization-known-nodes-finite-nonnegative-positive-sum": "GraphBLAS personalized_pagerank requires a non-empty params.personalization mapping."},
+    "personalized_pagerank": {
+        "personalization-known-nodes-finite-nonnegative-positive-sum": "GraphBLAS personalized_pagerank requires a non-empty params.personalization mapping.",
+        "personalization-empty": "GraphBLAS personalized_pagerank requires a non-empty params.personalization mapping.",
+        "personalization-unknown": "GraphBLAS personalized_pagerank personalization contains unknown node IDs: {nodes}.",
+        "personalization-invalid-values": "GraphBLAS personalized_pagerank preference weights must be finite and non-negative.",
+        "personalization-nonpositive-sum": "GraphBLAS personalized_pagerank preference weights must sum to a positive value.",
+    },
     "eigenvector_centrality": {"weights-finite-nonnegative": "GraphBLAS eigenvector_centrality requires finite non-negative edge weights."},
     "katz_centrality": {"weights-finite-nonnegative": "GraphBLAS katz_centrality requires finite non-negative edge weights."},
     "betweenness_centrality": {"weights-positive-finite": "GraphBLAS betweenness_centrality requires positive finite weights."},
@@ -360,7 +372,17 @@ GRAPH_CONSTRAINT_MESSAGES = {
     "all_pairs_bellman_ford_path_length": {"output-pairs-at-most-1000000": "GraphBLAS all_pairs_bellman_ford_path_length is limited to 1,000,000 output pairs."},
     "floyd_warshall": {"output-pairs-at-most-1000000": "GraphBLAS floyd_warshall is limited to at most 1,000,000 output pairs."},
     "floyd_warshall_predecessor_and_distance": {"output-pairs-at-most-1000000": "GraphBLAS floyd_warshall_predecessor_and_distance is limited to 1,000,000 output pairs."},
-    "google_matrix": {"output-pairs-at-most-1000000": "GraphBLAS google_matrix is limited to at most 1,000,000 output pairs."},
+    "google_matrix": {
+        "output-pairs-at-most-1000000": "GraphBLAS google_matrix is limited to at most 1,000,000 output pairs.",
+        "personalization-empty": "GraphBLAS google_matrix params.personalization must be a non-empty node-to-weight mapping.",
+        "personalization-unknown": "GraphBLAS google_matrix params.personalization contains unknown node IDs: {nodes}.",
+        "personalization-invalid-values": "GraphBLAS google_matrix params.personalization values must be finite, non-negative, and sum to a positive value.",
+        "personalization-nonpositive-sum": "GraphBLAS google_matrix params.personalization values must be finite, non-negative, and sum to a positive value.",
+        "dangling-empty": "GraphBLAS google_matrix params.dangling must be a non-empty node-to-weight mapping.",
+        "dangling-unknown": "GraphBLAS google_matrix params.dangling contains unknown node IDs: {nodes}.",
+        "dangling-invalid-values": "GraphBLAS google_matrix params.dangling values must be finite, non-negative, and sum to a positive value.",
+        "dangling-nonpositive-sum": "GraphBLAS google_matrix params.dangling values must be finite, non-negative, and sum to a positive value.",
+    },
     "complement": {"weights-none": "GraphBLAS complement does not accept weights.", "output-pairs-at-most-1000000": "GraphBLAS complement is limited to at most 1,000,000 output pairs."},
     "reverse": {"weights-none": "GraphBLAS reverse does not accept weights."},
     "k_truss": {"directed-false": "GraphBLAS k_truss requires directed=False.", "weights-none": "GraphBLAS k_truss is unweighted and does not accept weights."},
@@ -413,6 +435,22 @@ PARAMETER_ALLOWLISTS: Dict[str, ParameterAllowlist] = {
         "before_validation": True,
     },
 }
+
+MATRIX_PARAM_ALLOWLISTS = {
+    "adjacency_matrix": (),
+    "laplacian_matrix": (),
+    "normalized_laplacian_matrix": (),
+    "modularity_matrix": (),
+    "directed_modularity_matrix": (),
+    "bethe_hessian_matrix": ("r",),
+}
+for _matrix_name, _matrix_allowed in MATRIX_PARAM_ALLOWLISTS.items():
+    PARAMETER_ALLOWLISTS[_matrix_name] = {
+        "allowed": _matrix_allowed,
+        "message": f"GraphBLAS {_matrix_name} does not accept params in this adapter.",
+        "phase": "matrix",
+        "before_validation": True,
+    }
 
 RUNTIME_NAMES = {"personalized_pagerank": "pagerank"}
 CUSTOM_ADAPTERS = frozenset({

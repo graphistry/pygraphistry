@@ -131,6 +131,45 @@ def validate_graphblas_graph_constraints(
             raise ValueError(message)
 
 
+def _prepare_preference_vectors(
+    spec: AlgorithmSpec,
+    options: dict[str, GraphBLASRuntimeValue],
+    *,
+    node_index: pd.Index,
+    size: int,
+) -> None:
+    messages = spec.graph_constraint_messages or {}
+    for name, declaration in spec.params.items():
+        if declaration.constraint != "known-node-positive-finite-mapping":
+            continue
+        preferences = options.get(name)
+        if preferences is None:
+            if declaration.required:
+                raise ValueError(messages[f"{name}-empty"])
+            continue
+        if not isinstance(preferences, Mapping) or not preferences:
+            raise ValueError(messages[f"{name}-empty"])
+        unknown_nodes = set(preferences) - set(node_index)
+        if unknown_nodes:
+            raise ValueError(
+                messages[f"{name}-unknown"].format(
+                    nodes=sorted(unknown_nodes, key=repr)
+                )
+            )
+        values = np.asarray(list(preferences.values()), dtype=np.float64)
+        if not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError(messages[f"{name}-invalid-values"])
+        if float(values.sum()) <= 0:
+            raise ValueError(messages[f"{name}-nonpositive-sum"])
+        indices = np.asarray(
+            [int(node_index.get_loc(node)) for node in preferences], dtype=np.int64
+        )
+        gb = _graphblas()
+        options[name] = gb.Vector.from_coo(
+            indices, values, size=size, dtype=gb.dtypes.FP64
+        )
+
+
 def validate_graphblas_call_spec(
     spec: AlgorithmSpec,
     *,
@@ -220,22 +259,10 @@ def validate_graphblas_algorithm_spec(
             f"GraphBLAS {alg} is limited to at most 1,000,000 output pairs.",
         )
         raise ValueError(message)
-    if alg in {
-        "adjacency_matrix",
-        "laplacian_matrix",
-        "normalized_laplacian_matrix",
-        "modularity_matrix",
-        "directed_modularity_matrix",
-        "bethe_hessian_matrix",
-    }:
-        if options:
-            if alg == "bethe_hessian_matrix" and set(options) == {"r"}:
-                pass
-            else:
-                raise ValueError(f"GraphBLAS {alg} does not accept params in this adapter.")
-        validate_graphblas_graph_constraints(
-            spec, phase="matrix", directed=directed, weights=weights
-        )
+    validate_graphblas_param_specs(spec, options, phase="matrix")
+    validate_graphblas_graph_constraints(
+        spec, phase="matrix", directed=directed, weights=weights
+    )
     if alg in {"inter_community_edges", "intra_community_edges"}:
         partition = options.get("partition")
         if not isinstance(partition, (list, tuple)):
@@ -442,67 +469,29 @@ def validate_graphblas_algorithm_spec(
         validate_graphblas_param_specs(spec, options, phase="google")
         alpha = options.get("alpha", 0.85)
         options["alpha"] = float(alpha)
-        gb = _graphblas()
-        for key in ("personalization", "dangling"):
-            preferences = options.get(key)
-            if preferences is None:
-                continue
-            if not isinstance(preferences, Mapping) or not preferences:
-                raise ValueError(f"GraphBLAS google_matrix params.{key} must be a non-empty node-to-weight mapping.")
-            unknown_nodes = set(preferences) - set(node_index)
-            if unknown_nodes:
-                raise ValueError(
-                    f"GraphBLAS google_matrix params.{key} contains unknown node IDs: {sorted(unknown_nodes, key=repr)!r}."
-                )
-            indices = np.asarray([int(node_index.get_loc(node)) for node in preferences], dtype=np.int64)
-            values = np.asarray(list(preferences.values()), dtype=np.float64)
-            if not np.isfinite(values).all() or (values < 0).any() or float(values.sum()) <= 0:
-                raise ValueError(
-                    f"GraphBLAS google_matrix params.{key} values must be finite, non-negative, and sum to a positive value."
-                )
-            options[key] = gb.Vector.from_coo(
-                indices,
-                values,
-                size=len(data.row_vids),
-                dtype=gb.dtypes.FP64,
-            )
-    if alg == "adjacency_matrix":
-        options["is_weighted"] = weights is not None
-    if alg == "betweenness_centrality":
-        validate_graphblas_param_specs(spec, options, phase="betweenness")
-    if alg == "personalized_pagerank":
-        personalization = options.get("personalization")
-        if not isinstance(personalization, Mapping) or not personalization:
-            raise ValueError("GraphBLAS personalized_pagerank requires a non-empty params.personalization mapping.")
-        unknown_nodes = set(personalization) - set(node_index)
-        if unknown_nodes:
-            raise ValueError(
-                "GraphBLAS personalized_pagerank personalization contains unknown node IDs: "
-                f"{sorted(unknown_nodes, key=repr)!r}."
-            )
-        preferences = np.asarray(list(personalization.values()), dtype=np.float64)
-        if not np.isfinite(preferences).all() or (preferences < 0).any():
-            raise ValueError("GraphBLAS personalized_pagerank preference weights must be finite and non-negative.")
-        if float(preferences.sum()) <= 0:
-            raise ValueError("GraphBLAS personalized_pagerank preference weights must sum to a positive value.")
-        gb = _graphblas()
-        indices = np.asarray([int(node_index.get_loc(node)) for node in personalization], dtype=np.int64)
-        options["personalization"] = gb.Vector.from_coo(
-            indices,
-            preferences,
-            size=len(data.row_vids),
-            dtype=gb.dtypes.FP64,
-        )
+    validate_graphblas_param_specs(spec, options, phase="betweenness")
+    _prepare_preference_vectors(
+        spec, options, node_index=node_index, size=len(data.row_vids)
+    )
+    for name, declaration in spec.params.items():
+        if declaration.constraint == "derived-from-weights":
+            options[name] = weights is not None
     accepted = set(signature(algorithm).parameters) - {"G"} if algorithm is not None else set()
-    if alg == "betweenness_centrality":
-        accepted = {"normalized", "endpoints"}
-    allowed = accepted | ({"k"} if alg == "k_truss" else set())
-    if alg == "common_neighbors":
-        allowed |= {"u", "v"}
-    if alg == "jaccard":
-        allowed |= {"ebunch"}
-    if alg == "reciprocity":
-        allowed.discard("mask")
+    if spec.custom_adapter:
+        allowed = set(spec.allowed_params or ())
+        if spec.allowed_params is None:
+            allowed = {
+                name
+                for name, declaration in spec.params.items()
+                if declaration.constraint not in {"unsupported", "unsupported-use-weights-argument"}
+            }
+    else:
+        allowed = accepted
+    allowed.difference_update(
+        name
+        for name, declaration in spec.params.items()
+        if declaration.constraint == "unsupported"
+    )
     unsupported = set(options) - allowed
     if unsupported:
         raise ValueError(f"unsupported GraphBLAS {alg} parameters: {sorted(unsupported)}.")
