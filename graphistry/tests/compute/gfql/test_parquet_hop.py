@@ -273,13 +273,17 @@ def test_polars_gpu_parquet_does_not_fallback_after_gpu_collect_failure(
 
     monkeypatch.setattr(importlib.util, "find_spec", find_spec)
     gpu_collects: list[object] = []
+    original_collect = pl.LazyFrame.collect
 
     def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
         engine = kwargs.get("engine")
-        if isinstance(engine, pl.GPUEngine):
+        plan = frame.explain()
+        if isinstance(engine, pl.GPUEngine) and "Parquet SCAN" in plan:
             gpu_collects.append(engine)
             raise RuntimeError("GPU plan sentinel")
-        pytest.fail("GPU failure must not retry with a CPU collector")
+        if "Parquet SCAN" in plan:
+            pytest.fail("GPU failure must not retry a Parquet scan with a CPU collector")
+        return original_collect(frame, *args, **kwargs)
 
     monkeypatch.setattr(pl.LazyFrame, "collect", collect)
     with pytest.raises(NotImplementedError, match="not fully GPU-executable") as error:
@@ -303,8 +307,10 @@ def _polars_gpu_available() -> bool:
 
 
 @pytest.mark.skipif(not _polars_gpu_available(), reason="no working cudf_polars GPU target")
-def test_polars_gpu_parquet_hop_matches_cpu_when_enabled(
-    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from polars.testing import assert_frame_equal
 
@@ -313,15 +319,32 @@ def test_polars_gpu_parquet_hop_matches_cpu_when_enabled(
     starts = nodes.head(1)
     limits = HopLimits(max_nodes=32, max_edges=32, enable_gpu=True)
     cpu = graph.hop(starts, engine="polars", limits=limits)
+    original_collect = pl.LazyFrame.collect
+    gpu_parquet_scans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        plan = frame.explain()
+        engine = kwargs.get("engine")
+        if isinstance(engine, pl.GPUEngine) and "Parquet SCAN" in plan:
+            gpu_parquet_scans.append(plan)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
     try:
         gpu = graph.hop(starts, engine="polars-gpu", limits=limits)
     except NotImplementedError as error:
-        assert "not fully GPU-executable" in str(error)
-        assert error.__cause__ is not None
-        return
+        cause = error.__cause__
+        rejected_node = (
+            f"{type(cause).__name__}: {cause}" if cause is not None else "no chained GPU cause"
+        )
+        pytest.fail(
+            "polars-gpu declined the bounded Parquet hop; rejected plan node/reason: "
+            f"{rejected_node}\nEdge scan plan:\n{graph._edges.explain()}"
+        )
 
     assert cpu._nodes.height > 0 and cpu._edges.height > 0
     assert gpu._nodes.height > 0 and gpu._edges.height > 0
+    assert gpu_parquet_scans, "polars-gpu returned rows without collecting a Parquet hop scan"
     assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
     assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
 

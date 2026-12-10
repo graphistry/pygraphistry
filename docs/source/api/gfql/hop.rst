@@ -15,8 +15,8 @@ For cross-step constraints, use `g.gfql([...], where=[...])` (or the explicit
    :undoc-members:
    :show-inheritance:
 
-Opt-in CPU hop over local Parquet
----------------------------------
+Opt-in bounded hop over local Parquet
+--------------------------------------
 
 Pass ``limits=HopLimits(...)`` to use streaming Polars scans for an explicitly
 seeded forward hop. Bind both inputs to local Parquet scans and bind an
@@ -66,9 +66,12 @@ public way to verify scan provenance or snapshot consistency. Missing or
 unreadable files can fail when Polars opens them. A same-ID file replacement
 can go undetected. Clustering by endpoint or identity can help native pruning.
 
-The opt-in route requires the optional CPU Polars backend (version 1.29 or
-newer). Install it with ``pip install "graphistry[polars]"``. It raises
-``NotImplementedError`` for unsupported engines, query shapes and index modes.
+The CPU route requires the optional Polars backend (version 1.29 or newer).
+Install it with ``pip install "graphistry[polars]"``. The experimental GPU
+route additionally requires ``cudf_polars`` and an explicit
+``engine="polars-gpu"`` with ``HopLimits(enable_gpu=True)``. GPU collection
+raises for unsupported plan nodes instead of falling back to CPU. Both routes
+raise ``NotImplementedError`` for unsupported query shapes and index modes.
 Calls without ``limits`` use ordinary GFQL. This lets callers choose the
 ordinary route when the full graph fits in memory. An explicitly opted-in
 query never retries eagerly after a decline.
