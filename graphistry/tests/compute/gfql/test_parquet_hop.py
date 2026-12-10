@@ -296,17 +296,61 @@ def test_polars_gpu_parquet_does_not_fallback_after_gpu_collect_failure(
     assert str(error.value.__cause__) == "GPU plan sentinel"
 
 
-def _polars_gpu_available() -> bool:
+def _polars_gpu_probe_error() -> str | None:
     try:
         pl.DataFrame({"value": [1]}).lazy().select(pl.col("value")).collect(
             engine=pl.GPUEngine(raise_on_fail=True),
         )
-        return True
-    except Exception:
-        return False
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return None
 
 
-@pytest.mark.skipif(not _polars_gpu_available(), reason="no working cudf_polars GPU target")
+_POLARS_GPU_PROBE_ERROR = _polars_gpu_probe_error()
+
+
+@pytest.mark.skipif(
+    _POLARS_GPU_PROBE_ERROR is not None,
+    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
+)
+def test_polars_gpu_membership_expression_bisect(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    _, edges = frames
+    path = tmp_path / "edges.parquet"
+    edges.write_parquet(path)
+    scan = pl.scan_parquet(path)
+    ids = pl.Series("src", [0, 1], dtype=pl.Int64)
+    column = pl.col("src")
+    range_only = column.is_between(pl.lit(0, dtype=pl.Int64), pl.lit(1, dtype=pl.Int64))
+    variants = {
+        "is_in_series": column.is_in(ids) & range_only,
+        "is_in_list": column.is_in(ids.to_list()) & range_only,
+        "is_between_only": range_only,
+    }
+    outcomes: dict[str, str] = {}
+    plans: dict[str, str] = {}
+    engine = pl.GPUEngine(raise_on_fail=True)
+    for name, expression in variants.items():
+        try:
+            query = scan.filter(expression)
+            plans[name] = query.explain()
+            result = query.collect(engine=engine)
+            outcomes[name] = f"ok rows={result.height}"
+        except Exception as error:
+            plans.setdefault(name, "explain failed")
+            outcomes[name] = f"{type(error).__name__}: {error}"
+    print(f"polars-gpu membership bisect outcomes={outcomes} plans={plans}")
+    assert outcomes["is_between_only"].startswith("ok"), outcomes
+    assert "Parquet SCAN" in plans["is_between_only"]
+    assert "SELECTION:" in plans["is_between_only"]
+    assert "is_between" in plans["is_between_only"]
+
+
+@pytest.mark.skipif(
+    _POLARS_GPU_PROBE_ERROR is not None,
+    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
+)
 def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
     tmp_path: Path,
     frames: tuple["pl.DataFrame", "pl.DataFrame"],
@@ -316,9 +360,9 @@ def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
 
     nodes, edges = frames
     graph = _scan_graph(tmp_path, nodes, edges)
-    starts = nodes.head(1)
+    starts = nodes.filter(pl.col("id").is_in([0, 6]))
     limits = HopLimits(max_nodes=32, max_edges=32, enable_gpu=True)
-    cpu = graph.hop(starts, engine="polars", limits=limits)
+    cpu = graph.hop(starts, hops=2, engine="polars", limits=limits)
     original_collect = pl.LazyFrame.collect
     gpu_parquet_scans: list[str] = []
 
@@ -331,7 +375,7 @@ def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
 
     monkeypatch.setattr(pl.LazyFrame, "collect", collect)
     try:
-        gpu = graph.hop(starts, engine="polars-gpu", limits=limits)
+        gpu = graph.hop(starts, hops=2, engine="polars-gpu", limits=limits)
     except NotImplementedError as error:
         cause = error.__cause__
         rejected_node = (
@@ -345,6 +389,8 @@ def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
     assert cpu._nodes.height > 0 and cpu._edges.height > 0
     assert gpu._nodes.height > 0 and gpu._edges.height > 0
     assert gpu_parquet_scans, "polars-gpu returned rows without collecting a Parquet hop scan"
+    assert 6 not in cpu._nodes["id"].to_list()
+    assert any("SELECTION:" in plan and "is_between" in plan for plan in gpu_parquet_scans)
     assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
     assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
 
@@ -564,12 +610,12 @@ def test_rehydration_rejects_a_missing_selected_identity(
 
     def rehydrate(
         source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-        limits: HopLimits, deadline: float,
+        limits: HopLimits, deadline: float, *, gpu: bool = False,
     ) -> "pl.DataFrame":
         # Reopen the new snapshot so stale reader metadata cannot mask the identity check.
         if key == "eid":
             source = pl.scan_parquet(changed_edges)
-        return original_rehydrate(source, schema, key, ids, limits, deadline)
+        return original_rehydrate(source, schema, key, ids, limits, deadline, gpu=gpu)
 
     monkeypatch.setattr(hop_parquet, "_rehydrate", rehydrate)
     with pytest.raises(ValueError, match="stable, unique identities"):

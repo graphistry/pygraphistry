@@ -52,6 +52,21 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
+def _gpu_membership_scan(
+    scan: "pl.LazyFrame", key: str, ids: "pl.Series",
+) -> "pl.LazyFrame":
+    """Filter a Parquet scan by range, then semi-join its bounded ID set."""
+    import polars as pl
+
+    column = pl.col(key)
+    low, high = ids.min(), ids.max()
+    range_filter = column.is_between(
+        pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
+    )
+    id_frame = pl.DataFrame({key: ids}).lazy().unique(subset=[key])
+    return scan.filter(range_filter).join(id_frame, on=key, how="semi")
+
+
 # Keep one comparison per ID within the tested sparse frontier sizes.
 _MAX_SPARSE_FRONTIER = 16
 _SPARSE_FRONTIER_POLARS_FLOOR = Version("2.1.0")
@@ -75,8 +90,11 @@ def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
 
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
+    *, gpu: bool,
 ) -> "pl.Series":
-    lookup = nodes.filter(_scan_membership(key, ids)).select(key)
+    lookup = (
+        _gpu_membership_scan(nodes, key, ids) if gpu else nodes.filter(_scan_membership(key, ids))
+    ).select(key)
     found = _bounded_scan(
         lookup, min(len(ids), limits.max_nodes), "max_nodes or duplicate identities in node lookup", limits, deadline,
     )[key]
@@ -101,24 +119,34 @@ def _validate_keys(
 
 def _visit(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", keys: tuple[str, str, str, str], edge_dtype: "pl.DataType",
-    seeds: "pl.Series", hops: int, limits: HopLimits, deadline: float,
+    seeds: "pl.Series", hops: int, limits: HopLimits, deadline: float, *, gpu: bool,
 ) -> tuple["pl.Series", "pl.Series"]:
     import polars as pl
 
     node, src, dst, edge = keys
     visited = seeds.clear()
-    frontier = _lookup_nodes(nodes, node, seeds, limits, deadline) if len(seeds) else seeds
+    frontier = _lookup_nodes(nodes, node, seeds, limits, deadline, gpu=gpu) if len(seeds) else seeds
     edge_ids = pl.Series(edge, [], dtype=edge_dtype)
     for step in range(hops):
         if frontier.is_empty():
             break
+        if gpu:
+            frontier_scan = _gpu_membership_scan(edges, src, frontier).filter(
+                pl.col(dst).is_not_null(),
+            )
+        else:
+            frontier_scan = edges.filter(
+                _frontier_predicate(src, frontier) & pl.col(dst).is_not_null(),
+            )
         candidates = _bounded_scan(
-            edges.filter(_frontier_predicate(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
+            frontier_scan.select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
             break
-        destinations = _lookup_nodes(nodes, node, candidates[dst].unique(), limits, deadline)
+        destinations = _lookup_nodes(
+            nodes, node, candidates[dst].unique(), limits, deadline, gpu=gpu,
+        )
         matches = candidates.filter(is_in_ids(pl.col(dst), destinations))
         if len(edge_ids) + matches.height > limits.max_edges:
             raise HopLimitError("Parquet hop exceeded max_edges")
@@ -137,13 +165,16 @@ def _visit(
 
 def _rehydrate(
     source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-    limits: HopLimits, deadline: float,
+    limits: HopLimits, deadline: float, *, gpu: bool,
 ) -> "pl.DataFrame":
     import polars as pl
 
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
-    result = _bounded_scan(source.filter(_scan_membership(key, ids)), len(ids), "rehydration rows", limits, deadline)
+    membership_scan = (
+        _gpu_membership_scan(source, key, ids) if gpu else source.filter(_scan_membership(key, ids))
+    )
+    result = _bounded_scan(membership_scan, len(ids), "rehydration rows", limits, deadline)
     if result.height != len(ids) or result[key].n_unique() != len(ids):
         raise ValueError(f"Parquet hop requires stable, unique identities in {key!r}")
     cleaned = _pl_nan_to_null(result)
@@ -164,11 +195,12 @@ def hop_parquet(
 
     target = ExecutionTarget.GPU if gpu else ExecutionTarget.CPU
     with collect_profile_mode(CollectProfile.OUT_OF_CORE), target_mode(target):
-        return _hop_parquet_in_scope(g, seeds, hops, limits)
+        return _hop_parquet_in_scope(g, seeds, hops, limits, gpu=gpu)
 
 
 def _hop_parquet_in_scope(
     g: Plottable, seeds: Optional[DataFrameT], hops: Optional[int], limits: HopLimits,
+    *, gpu: bool,
 ) -> Plottable:
     try:
         import polars as pl
@@ -206,13 +238,14 @@ def _hop_parquet_in_scope(
     _check_running(limits, deadline)
     _validate_keys(node_schema, edge_schema, seeds.schema, node, src, dst, edge)
     node_ids, edge_ids = _visit(
-        nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(), hops, limits, deadline,
+        nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(),
+        hops, limits, deadline, gpu=gpu,
     )
-    out_edges = _rehydrate(edges, edge_schema, edge, edge_ids, limits, deadline)
+    out_edges = _rehydrate(edges, edge_schema, edge, edge_ids, limits, deadline, gpu=gpu)
     edge_bytes = out_edges.estimated_size()
     if edge_bytes > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in edge rehydration")
-    out_nodes = _rehydrate(nodes, node_schema, node, node_ids, limits, deadline)
+    out_nodes = _rehydrate(nodes, node_schema, node, node_ids, limits, deadline, gpu=gpu)
     if edge_bytes + out_nodes.estimated_size() > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in node rehydration")
     _check_running(limits, deadline)
