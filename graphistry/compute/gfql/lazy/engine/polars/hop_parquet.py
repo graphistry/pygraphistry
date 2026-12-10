@@ -14,7 +14,7 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.hop_limits import HopLimitError, HopLimits
 from graphistry.compute.typing import DataFrameT
 
-from .membership import id_set, is_in_ids
+from .membership import id_set, is_in_expr_ids, is_in_ids
 from .nan_clean import _pl_nan_to_null
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ def _scan_membership(
     # Some Parquet readers need an explicit range to prune membership predicates.
     column = pl.col(key)
     low, high = ids.min(), ids.max()
-    membership = column.is_in(pl.lit(ids).implode()) if gpu_literal else is_in_ids(column, ids)
+    membership = is_in_expr_ids(column, ids) if gpu_literal else is_in_ids(column, ids)
     return membership & column.is_between(
         pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
     )

@@ -69,6 +69,16 @@ def id_set(ids: "pl.Series") -> "pl.Series":
     return ids
 
 
+def is_in_expr_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+    """Membership against a Series literal, spelled for the installed polars version."""
+    import polars as pl
+
+    rhs = pl.lit(ids)
+    if _installed_polars_implodes():
+        rhs = rhs.implode()
+    return expr.is_in(rhs)
+
+
 def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Optional[pl.Series]":
     """Build an ``is_in`` RHS with ``lhs_dtype`` without lossy numeric coercion.
 
