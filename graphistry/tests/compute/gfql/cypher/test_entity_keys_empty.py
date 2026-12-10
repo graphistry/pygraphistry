@@ -1,4 +1,5 @@
 """Ordinary entity keys preserve empty lists across native nullable rows."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -9,7 +10,7 @@ import graphistry
 
 @pytest.mark.parametrize("engine", [
     "pandas",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="needs TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="needs TEST_CUDF=1")),
 ])
 @pytest.mark.parametrize("table", ["nodes", "edges"])
 @pytest.mark.parametrize("values,expected", [

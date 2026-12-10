@@ -1,4 +1,5 @@
 """Graph-returning igraph algorithms round-trip across bound dataframe engines."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -135,7 +136,7 @@ def test_series_dtypes_equal_preserves_pandas_dtype_name_semantics():
 
 
 @pytest.mark.skipif(
-    os.environ.get("TEST_CUDF") != "1",
+    not CUDF_LANE,
     reason="cuDF dtype parity requires TEST_CUDF=1 and a CUDA device",
 )
 def test_series_dtypes_equal_cudf_name_semantics():

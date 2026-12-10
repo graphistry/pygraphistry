@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import logging, os, pandas as pd, pytest, warnings
 from contextlib import contextmanager
 from graphistry.compute import ComputeMixin
@@ -9,7 +10,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.DEBUG)
 
 
-test_cudf = "TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"
+test_cudf = CUDF_LANE
 
 
 # nodes 0-2: connected triangle; 3-4: connected pair; 5: singleton; 6-8: edgeless partition
@@ -103,7 +104,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf(self):
         import cudf
@@ -215,7 +216,7 @@ class Test_gib(NoAuthTestCase):
         assert len(g._nodes) == 6
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_circle_layout_with_partition_cudf(self):
         """Test circle_layout with partition_by parameter (cuDF) - tests the fixed code path for GPU"""
@@ -373,7 +374,7 @@ class Test_gib(NoAuthTestCase):
         assert not [m for m in messages if NA_FILL_MESSAGE in m], messages
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_node_id_multiset_preserved_on_mixed_partition_sizes(self):
         import cudf
@@ -398,7 +399,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_unpositioned_nodes_filled_instead_of_asserting(self):
         import cudf
@@ -421,7 +422,7 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any()
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1")
     def test_gib_cudf_with_partitions(self):
         """Test group_in_a_box_layout on GPU with multiple communities - tests full integration path"""

@@ -14,10 +14,15 @@ a result pin: mark it ``@pytest.mark.route_engaged("<route>", ...)`` and it is s
 one of its routes is off, so the replay reports result divergences only
 (``bin/test-routes-off.sh``).
 
-polars-gpu lane (#2600): unless ``TEST_POLARS_GPU=1``, ``cudf_polars`` is made unimportable for
-the whole session, so ``engine="polars-gpu"`` cases skip or decline as on a machine without it.
-With ``TEST_POLARS_GPU=1``, one collect runs at startup on the GPU engine GFQL builds (same
-executor); if it fails, ``cudf_polars`` is hidden too and the report header gives the reason.
+cuDF lane (#2501): unless ``TEST_CUDF=1``, ``cudf`` is made unimportable for the whole
+session, so every ``pytest.importorskip("cudf")`` skips and a bare ``import cudf`` raises
+``ImportError`` even where cuDF is installed. With ``TEST_CUDF=1``, cuDF must build a
+Series once at startup, or the session stops with an error instead of skipping.
+
+polars-gpu lane (#2600): unless ``TEST_POLARS_GPU=1``, ``cudf_polars`` is made unimportable
+for the whole session, so ``engine="polars-gpu"`` cases skip or decline as on a machine
+without it. With ``TEST_POLARS_GPU=1``, one collect runs at startup on the GPU engine GFQL
+builds (same executor), or the session stops with an error instead of skipping.
 """
 import os
 import sys
@@ -25,9 +30,33 @@ from typing import Optional
 
 import pytest
 
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
-def _polars_gpu_lane_on(environ=os.environ) -> bool:
-    return environ.get("TEST_POLARS_GPU") == "1"
+
+def _hide_cudf(modules=sys.modules) -> None:
+    # A None entry makes ``import cudf`` raise ImportError and importlib.util.find_spec("cudf") return None
+    modules["cudf"] = None
+
+
+def _check_cudf_runtime() -> None:
+    try:
+        import cudf
+        cudf.Series([1, 2, 3])
+    except Exception as exc:
+        raise pytest.UsageError(f"TEST_CUDF=1 but cuDF cannot run here: {exc!r}") from exc
+
+
+if not CUDF_LANE:
+    _hide_cudf()
+
+
+def pytest_configure(config):
+    if CUDF_LANE:
+        _check_cudf_runtime()
+    if POLARS_GPU_LANE:
+        reason = _polars_gpu_unusable_reason()
+        if reason is not None:
+            raise pytest.UsageError(f"TEST_POLARS_GPU=1 but polars-gpu cannot run here: {reason}")
 
 
 def _polars_gpu_unusable_reason() -> Optional[str]:
@@ -47,15 +76,8 @@ def _hide_cudf_polars(modules=sys.modules) -> None:
     modules["cudf_polars"] = None
 
 
-_POLARS_GPU_UNUSABLE = _polars_gpu_unusable_reason() if _polars_gpu_lane_on() else None
-if not _polars_gpu_lane_on() or _POLARS_GPU_UNUSABLE is not None:
+if not POLARS_GPU_LANE:
     _hide_cudf_polars()
-
-
-def pytest_report_header(config):
-    if _POLARS_GPU_UNUSABLE is not None:
-        return f"TEST_POLARS_GPU=1 but polars-gpu cannot run here, its cases skip: {_POLARS_GPU_UNUSABLE}"
-    return None
 
 
 def _routes_off():

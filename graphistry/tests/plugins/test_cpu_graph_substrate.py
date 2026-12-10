@@ -1,4 +1,5 @@
 """Shared dense-ID and sparse edge builders for optional CPU graph plugins."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import numpy as np
 import os
@@ -132,7 +133,7 @@ def test_use_vids_rejects_non_integer_and_null_endpoints(engine, endpoint_kind, 
         prepare_dense_graph_input(graph, use_vids=True, params={})
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1")
 def test_use_vids_cudf_endpoint_dtypes():
     import cudf
 

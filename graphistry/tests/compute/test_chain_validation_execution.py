@@ -1,4 +1,5 @@
 """Execution must validate current ASTs, even after construction or prior execution."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -16,7 +17,7 @@ def engine(request):
     from graphistry.tests.compute.gfql.routes.test_route_harness import _skip_unavailable
     _skip_unavailable(request.param)
     if request.param == "polars-gpu":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("GPU validation lane runs with TEST_CUDF=1")
         import polars as pl
         # An explicitly requested GPU run must fail if the backend is broken.
