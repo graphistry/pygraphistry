@@ -335,139 +335,216 @@ Output and graph semantics
 PageRank adds a float64 node column named ``pagerank`` by default. Personalized
 PageRank uses ``params.personalization`` as a non-empty dictionary of original
 node IDs and preference weights. It adds ``personalized_pagerank`` by default.
-Triangle
-counts add an int64 column named ``triangles``. Set ``out_col`` to choose
+Triangle counts add an int64 column named ``triangles``. Set ``out_col`` to choose
 another name. PageRank rejects an output name that matches the node ID or an
 edge endpoint column.
-``hits`` adds float64 node columns named ``hubs`` and ``authorities``; it does
-not accept ``out_col`` or edge weights.
 
 PageRank follows edge direction by default. Set ``directed=False`` to treat
 edges as undirected. Weights are strengths, and parallel weights are summed
 before PageRank runs. Self-loops remain in the PageRank adjacency matrix.
 Triangle counts, ``total_triangles``, and square clustering reject weights and
-``directed=True``. Invalid PageRank
-weights raise ``ValueError``.
+``directed=True``. Invalid PageRank weights raise ``ValueError``.
 
-``k_truss`` requires ``params.k`` and ``directed=False``; it returns a graph
-containing the edges in the requested truss. It requires ``k >= 2``, rejects
-weights and ``out_col``, and defaults to ``directed=False``. Connectivity and regularity
-predicates return one graph-metric row. Centrality and clustering scores are
-node columns; ``average_clustering``, ``transitivity``, ``s_metric``,
-``efficiency``, ``has_path``, ``overall_reciprocity``, and ``mutual_weight``
-are graph metrics. ``has_path`` requires
-``params.source`` and ``params.target`` node IDs. ``efficiency`` requires
-``params.u`` and ``params.v`` node IDs. ``mutual_weight`` also requires
-``params.u`` and ``params.v`` node IDs. ``reciprocity`` adds a float64 score
-for each node in a directed graph. ``is_simple_path`` checks whether
-``params.nodes`` is a simple path of original node IDs.
-``descendants_at_distance`` adds a boolean node column for the nodes at the
-requested non-negative distance from ``params.source``. It rejects weighted
-calls. ``square_clustering`` returns one float64 score per node and is
-unweighted and undirected. ``total_triangles`` returns the graph's undirected
-triangle count as an int64 graph-metric row.
-``node_connected_component`` takes an original node ID in ``params.n`` and
-adds a boolean column marking membership in that node's connected component.
-It is unweighted and undirected; the selected node must exist in the graph.
-``common_neighbors`` takes existing original node IDs in ``params.u`` and
-``params.v`` and marks every node adjacent to both with a boolean value. It
-requires an unweighted undirected graph.
-``jaccard`` scores the supplied candidate pairs from ``params.ebunch``. It
-returns one edge row per pair, rejects weights and directed graphs, and limits
-the candidate list to one million pairs.
-``core_number`` adds each node's core number as an int64 column. It requires an
-unweighted undirected graph.
-``connected_components`` adds an int64 node column with contiguous deterministic
-labels for undirected connected components. Labels follow the first unassigned
-dense node order; only equality of labels within a component is meaningful.
-``bfs_layers`` takes ``params.sources`` as one node ID or a collection of node
-IDs and adds the directed unweighted BFS layer for each reachable node; nodes
-not reached from any source use ``-1``.
-``single_source_shortest_path_length`` takes ``params.source`` and an optional
-non-negative integer ``params.cutoff``. It adds an int64 distance column for
-the directed, unweighted graph; nodes beyond the cutoff and unreachable nodes
-use ``-1``. It rejects edge weights.
-``single_target_shortest_path_length`` takes ``params.target`` and the same
-optional cutoff. It adds int64 distances along directed paths ending at the
-target, using ``-1`` for unreachable or beyond-cutoff nodes, and rejects edge
-weights.
-``all_pairs_shortest_path_length`` returns an edge table with one directed pair
-for every ordered node pair and an int64 distance column; unreachable and
-beyond-cutoff pairs use ``-1``. It accepts an optional non-negative integer
-``params.cutoff``, rejects weights, and is limited to 1,000,000 output pairs.
-``all_pairs_bellman_ford_path_length`` returns directed pair edges with a
-float64 distance column and positive infinity for unreachable pairs. It
-supports finite weighted directed edges, including negative weights when no
-negative cycle exists, and is limited to 1,000,000 output pairs. Supply weights
-through the ``weights`` argument; ``params.weight`` is not supported.
-``floyd_warshall`` returns an edge table with an all-pairs float64 distance
-column, using positive infinity for unreachable pairs. It supports unweighted
-graphs or non-negative edge weights and is limited to 1,000,000 output pairs.
-``floyd_warshall_predecessor_and_distance`` returns pair edges with int64
-``predecessor_index`` and float64 ``distance`` columns. A predecessor index is
-the zero-based position of the preceding node in the bound node table; ``-1``
-means no predecessor. It accepts unweighted or non-negative weighted graphs,
-rejects ``out_col``, and has the same pair limit.
-``google_matrix`` returns directed pair edges with a float64 transition value
-for every ordered node pair. It accepts an optional finite ``params.alpha`` in
-``[0, 1]`` and optional ``params.personalization`` or ``params.dangling`` maps
-from original node IDs to finite, non-negative weights with positive totals.
-Pass edge weights through ``weights``; negative or non-finite edge weights are
-rejected. The dense result is limited to 1,000,000 node pairs.
-``tournament_matrix`` returns a float64 directed pair matrix with values ``1``
-for an edge, ``-1`` for its reverse, and ``0`` on the diagonal. The input must
-be a directed tournament (exactly one edge for each distinct node pair); edge
-weights are not accepted. Its output is limited to 1,000,000 node pairs.
-``node_boundary`` takes ``params.nbunch1`` and returns a boolean node column
-marking the nodes adjacent to that collection, excluding the collection itself.
-``edge_boundary`` takes ``params.nbunch1`` and an optional ``params.nbunch2``
-and returns the selected boundary edges as a graph, preserving their original
-edge rows and attributes. Both accept original node IDs and reject edge weights.
-``single_source_bellman_ford_path_length`` takes ``params.source`` and adds
-float64 weighted distances in a directed graph, using positive infinity for
-unreachable nodes. It accepts finite numeric edge weights, including negative
-weights when there is no reachable negative cycle; an optional finite numeric
-``params.cutoff`` limits distance exploration.
-``bellman_ford_path`` takes ``params.source`` and ``params.target`` and adds an
-int64 node column containing each path node's zero-based position, with ``-1``
-for nodes outside the path. ``bellman_ford_path_length`` returns the weighted
-source-to-target distance as a float64 graph metric. Both use directed edge
-weights and raise the upstream no-path or negative-cycle error when applicable.
-``negative_edge_cycle`` returns a boolean graph metric indicating whether the
-weighted graph contains a negative-weight cycle.
-``complement`` and ``reverse`` return graph transforms without ``out_col``;
-both reject weights in this adapter. ``complement`` adds absent edges and
-``reverse`` reverses directed edges while preserving the bound node table.
-``number_of_isolates`` returns the count of nodes with no incident edges as an
-int64 graph-metric row.
-``inter_community_edges`` and ``intra_community_edges`` take
-``params.partition`` as a collection of disjoint node collections covering
-every node exactly once. The collections contain original Graphistry node IDs;
-each procedure returns the corresponding edge count as an int64 graph-metric
-row. An incomplete, overlapping, or unknown-node partition is rejected.
-``cut_size``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, and
-``mixing_expansion`` take an original-ID collection in ``params.S`` and an
-optional second collection in ``params.T``. ``volume``, ``node_expansion``,
-and ``boundary_expansion`` take ``params.S``. The output is a float64
-graph-metric row. ``weights`` controls weighted mode for ``cut_size`` and
-``volume``; the other cut metrics are unweighted and reject weights.
-``isolates`` adds a boolean node column marking nodes with no incident edges.
-``is_isolate`` takes an original node ID in ``params.n`` and returns a boolean
-graph-metric row indicating whether that node has no incident edges.
-``is_dominating_set`` takes a node collection in ``params.nbunch`` and returns
-whether every graph node belongs to the set or is adjacent to a member. It uses
-an unweighted undirected graph.
-``ancestors`` and ``descendants`` take ``params.source`` and add boolean node
-columns for nodes reachable upstream and downstream, respectively; they omit
-the source node from the results.
-``lowest_common_ancestor`` takes ``params.node1`` and ``params.node2`` in a
-directed acyclic graph and adds a boolean node column marking the selected
-ancestor. If no common ancestor exists, all values are false unless an original
-node ID is supplied as ``params.default``. It rejects weights and explicit
-``directed=False``.
-``overall_reciprocity`` returns the fraction of directed edges with a reverse
-edge. ``mutual_weight`` sums both edge values. Set ``weights`` to use a bound
-edge-weight column.
+The table records per-algorithm output shape and the semantics specific to this
+adapter. Parameter types, defaults, and additional validation are in the
+algorithm tables above.
+
+.. list-table:: Algorithm outputs and graph semantics
+   :header-rows: 1
+   :widths: 20 25 26 29
+
+   * - Algorithm
+     - Result and dtype
+     - Required parameters
+     - Constraints
+   * - ``hits``
+     - Two float64 node columns: ``hubs`` and ``authorities``
+     - None
+     - Rejects ``out_col`` and edge weights.
+   * - ``k_truss``
+     - Graph containing the edges in the requested truss
+     - ``params.k``
+     - ``k >= 2``; ``directed=False`` by default and required; rejects weights and ``out_col``.
+   * - ``is_connected``, ``is_weakly_connected``, ``is_regular``, ``is_k_regular``
+     - One boolean graph-metric row
+     - ``params.k`` for ``is_k_regular``; none for the others
+     - ``is_connected`` defaults to undirected; ``is_weakly_connected`` defaults to directed.
+   * - ``degree_centrality``, ``in_degree_centrality``, ``out_degree_centrality``, ``eigenvector_centrality``, ``katz_centrality``, ``betweenness_centrality``, ``clustering``
+     - Corresponding float64 node column
+     - As listed in the Per-node result algorithms table above
+     - Centrality and clustering scores are node columns.
+   * - ``average_clustering``
+     - One float64 graph-metric row
+     - Optional ``params.count_zeros`` and ``params.weighted``
+     - Weights are used only when ``weighted=True``.
+   * - ``transitivity``, ``s_metric``
+     - One float64 graph-metric row per algorithm
+     - None
+     - Edge weights are not used.
+   * - ``efficiency``
+     - One float64 graph-metric row
+     - ``params.u``, ``params.v``
+     - Node parameters are original node IDs.
+   * - ``has_path``
+     - One boolean graph-metric row
+     - ``params.source``, ``params.target``
+     - Node parameters are original node IDs.
+   * - ``overall_reciprocity``
+     - One float64 graph-metric row: fraction of directed edges with a reverse edge
+     - None
+     - —
+   * - ``mutual_weight``
+     - One float64 graph-metric row: sum of both edge values
+     - ``params.u``, ``params.v``
+     - ``weights`` selects edge values.
+   * - ``reciprocity``
+     - One float64 score per node
+     - None
+     - Defined for a directed graph.
+   * - ``is_simple_path``
+     - One boolean graph-metric row
+     - ``params.nodes``
+     - Checks a sequence of original node IDs; unknown IDs return ``False``.
+   * - ``descendants_at_distance``
+     - Boolean node column marking nodes at the requested distance from the source
+     - ``params.source``, non-negative ``params.distance``
+     - Rejects weighted calls.
+   * - ``square_clustering``
+     - One float64 score per node
+     - None
+     - Unweighted and undirected; rejects weights and ``directed=True``.
+   * - ``total_triangles``
+     - One int64 graph-metric row with the undirected triangle count
+     - None
+     - Rejects weights and ``directed=True``.
+   * - ``node_connected_component``
+     - Boolean node column marking membership in the selected component
+     - ``params.n``
+     - ``n`` is an original node ID and must exist; unweighted and undirected.
+   * - ``common_neighbors``
+     - Boolean node column marking nodes adjacent to both selected nodes
+     - ``params.u``, ``params.v``
+     - IDs must exist; unweighted and undirected.
+   * - ``jaccard``
+     - One edge row per candidate pair with a float64 score
+     - ``params.ebunch``
+     - Unweighted and undirected; at most 1,000,000 candidate pairs.
+   * - ``core_number``
+     - Int64 node column
+     - None
+     - Unweighted and undirected.
+   * - ``connected_components``
+     - Int64 node column with contiguous deterministic labels
+     - None
+     - Undirected. Labels follow first unassigned dense-node order; only equality within a component is meaningful.
+   * - ``bfs_layers``
+     - Directed BFS layer in an int64 node column; unreachable nodes use ``-1``
+     - ``params.sources``: one node ID or a collection of node IDs
+     - Directed and unweighted.
+   * - ``single_source_shortest_path_length``
+     - Int64 node distance column; unreachable or beyond-cutoff nodes use ``-1``
+     - ``params.source``; optional non-negative integer ``params.cutoff``
+     - Directed and unweighted; rejects edge weights.
+   * - ``single_target_shortest_path_length``
+     - Int64 node distance column; unreachable or beyond-cutoff nodes use ``-1``
+     - ``params.target``; optional non-negative integer ``params.cutoff``
+     - Directed and unweighted; rejects edge weights.
+   * - ``all_pairs_shortest_path_length``
+     - Edge table with one directed row per ordered node pair and an int64 distance; unreachable or beyond-cutoff pairs use ``-1``
+     - Optional non-negative integer ``params.cutoff``
+     - Unweighted; at most 1,000,000 output pairs.
+   * - ``all_pairs_bellman_ford_path_length``
+     - Directed pair-edge table with float64 distance; unreachable pairs use positive infinity
+     - None
+     - Finite directed weights, including negative weights when no negative cycle exists; pass via ``weights`` (not ``params.weight``); at most 1,000,000 pairs.
+   * - ``floyd_warshall``
+     - Edge table with all-pairs float64 distance; unreachable pairs use positive infinity
+     - None
+     - Unweighted or non-negative weights; at most 1,000,000 output pairs.
+   * - ``floyd_warshall_predecessor_and_distance``
+     - Pair-edge table with int64 ``predecessor_index`` and float64 ``distance``
+     - None
+     - Predecessor is the zero-based position of the previous node in the bound node table; ``-1`` means none. Unweighted or non-negative weights; rejects ``out_col``; at most 1,000,000 pairs.
+   * - ``google_matrix``
+     - Directed pair-edge table with a float64 transition value for every ordered node pair
+     - Optional ``params.alpha``; optional ``params.personalization`` and ``params.dangling`` maps
+     - ``alpha`` finite in ``[0, 1]``; maps use original node IDs and finite non-negative weights with positive totals. Edge weights come through ``weights`` and must be finite and non-negative. At most 1,000,000 pairs.
+   * - ``tournament_matrix``
+     - Float64 directed pair matrix: ``1`` for an edge, ``-1`` for its reverse, ``0`` on the diagonal
+     - None
+     - Input must be a directed tournament with exactly one edge per distinct pair; no weights; at most 1,000,000 pairs.
+   * - ``node_boundary``
+     - Boolean node column marking neighbors outside the selected collection
+     - ``params.nbunch1``; optional ``params.mask``
+     - Uses original node IDs; rejects edge weights.
+   * - ``edge_boundary``
+     - Graph containing the selected boundary edges
+     - ``params.nbunch1``; optional ``params.nbunch2``
+     - Uses original node IDs; preserves original edge rows and attributes; rejects edge weights.
+   * - ``single_source_bellman_ford_path_length``
+     - Float64 node distances; unreachable nodes use positive infinity
+     - ``params.source``; optional finite numeric ``params.cutoff``
+     - Directed weighted graph; finite numeric weights may be negative if no reachable negative cycle exists.
+   * - ``bellman_ford_path``
+     - Int64 node column with each path node's zero-based position; other nodes use ``-1``
+     - ``params.source``, ``params.target``
+     - Directed edge weights; raises the upstream no-path or negative-cycle error when applicable.
+   * - ``bellman_ford_path_length``
+     - One float64 graph-metric row with the weighted source-to-target distance
+     - ``params.source``, ``params.target``
+     - Directed edge weights; raises the upstream no-path or negative-cycle error when applicable.
+   * - ``negative_edge_cycle``
+     - One boolean graph-metric row
+     - None
+     - Indicates whether the weighted graph contains a negative-weight cycle.
+   * - ``complement``
+     - Graph of absent edges
+     - None
+     - Rejects weights and ``out_col``; follows the selected directed mode; limited to 1,000,000 edges.
+   * - ``reverse``
+     - Graph with reversed directed edges
+     - None
+     - Rejects weights and ``out_col``; preserves the bound node table.
+   * - ``number_of_isolates``
+     - One int64 graph-metric row
+     - None
+     - Counts nodes with no incident edges.
+   * - ``inter_community_edges``, ``intra_community_edges``
+     - One int64 graph-metric row per algorithm
+     - ``params.partition``
+     - Disjoint original-ID collections must cover every node exactly once; incomplete, overlapping, or unknown-node partitions are rejected.
+   * - ``cut_size``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, ``mixing_expansion``
+     - One float64 graph-metric row per algorithm
+     - ``params.S``; optional ``params.T``
+     - ``S`` and ``T`` use original node IDs; only ``cut_size`` accepts ``weights``; others reject weights.
+   * - ``volume``
+     - One float64 graph-metric row
+     - ``params.S``
+     - Original node IDs; ``weights`` selects weighted mode.
+   * - ``node_expansion``, ``boundary_expansion``
+     - One float64 graph-metric row per algorithm
+     - ``params.S``
+     - Unweighted; rejects weights.
+   * - ``isolates``
+     - Boolean node column marking nodes with no incident edges
+     - None
+     - —
+   * - ``is_isolate``
+     - One boolean graph-metric row
+     - ``params.n``
+     - ``n`` is an original node ID.
+   * - ``is_dominating_set``
+     - One boolean graph-metric row: whether every node is in the set or adjacent to a member
+     - ``params.nbunch``
+     - Uses an unweighted undirected graph.
+   * - ``ancestors``, ``descendants``
+     - Boolean node columns marking nodes reachable upstream or downstream
+     - ``params.source``
+     - Omit the source node from results.
+   * - ``lowest_common_ancestor``
+     - Boolean node column marking the selected common ancestor
+     - ``params.node1``, ``params.node2``; optional ``params.default``
+     - Requires a directed acyclic graph; if none exists, all values are false unless ``default`` is supplied. Rejects weights and explicit ``directed=False``.
 
 Scope exclusions
 ----------------
