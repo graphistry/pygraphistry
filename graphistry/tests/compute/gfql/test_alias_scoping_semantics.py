@@ -337,6 +337,40 @@ def test_alias_named_like_a_different_column_is_unaffected(engine: str) -> None:
     assert sorted((r["n"], r["bk"]) for r in rows) == [("One", "K2"), ("Two", "K3")]
 
 
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "pandas",
+        "polars",
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
+    ],
+)
+def test_disconnected_alias_missing_property_slot_is_all_null(engine: str) -> None:
+    nodes = pd.DataFrame({
+        "id": pd.Series([1, 2], dtype="int64"),
+        "label__P": [True, True],
+    })
+    edges = pd.DataFrame({"s": pd.Series([], dtype="int64"), "d": pd.Series([], dtype="int64")})
+    graph = _graph(nodes, edges, engine)
+
+    out = graph.gfql(
+        "MATCH (n:P), (m:P) RETURN n.n AS missing",
+        engine=engine,
+    )._nodes
+    assert out is not None
+    assert len(out) == 4
+
+    if engine == "polars":
+        assert out.schema["missing"] == pl.Boolean
+        assert out["missing"].is_null().all()
+    elif engine == "cudf":
+        assert str(out["missing"].dtype) == "bool"
+        assert out["missing"].isna().all()
+    else:
+        assert out["missing"].dtype == object
+        assert pd.isna(out["missing"]).all()
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_alias_named_after_node_id_binding_is_a_typed_decline(engine: str) -> None:
     """#1911 defect 4 variant: `MATCH (id:P) RETURN id.id` overwrote the node-ID column

@@ -46,6 +46,41 @@ cudf_only = pytest.mark.skipif(
     reason="requires cudf and TEST_CUDF=1",
 )
 
+_NULL_COLUMN_CASES = ["int64", "int32", "float64", "bool", "string", "datetime64", "category"]
+_NULL_COLUMN_VALUES = {
+    "int64": [1, 2, 3],
+    "int32": [1, 2, 3],
+    "float64": [1.0, 2.5, 3.0],
+    "bool": [True, False, True],
+    "string": ["first", "second", "third"],
+    "datetime64": [pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02"), pd.Timestamp("2026-01-03")],
+    "category": ["first", "second", "first"],
+}
+_NULL_COLUMN_PANDAS_DTYPES = {
+    "int64": "int64",
+    "int32": "int32",
+    "float64": "float64",
+    "bool": "bool",
+    "string": "string",
+    "datetime64": "datetime64[ns]",
+    "category": "category",
+}
+
+
+def _null_column_pandas_source(dtype_name: str) -> pd.DataFrame:
+    index = [7, 11, 15]
+    return pd.DataFrame(
+        {
+            "keep": pd.Series(["left", "middle", "right"], index=index),
+            "source": pd.Series(
+                _NULL_COLUMN_VALUES[dtype_name],
+                index=index,
+                dtype=_NULL_COLUMN_PANDAS_DTYPES[dtype_name],
+            ),
+        },
+        index=index,
+    )
+
 
 # --- pandas branches (run on every lane) ---------------------------------
 
@@ -226,16 +261,48 @@ def test_null_column_polars_preserves_dtype() -> None:
     assert out["missing"].is_null().all()
 
 
-@cudf_only
-def test_null_column_cudf_preserves_dtype() -> None:
-    source = cudf.DataFrame({"bools": [True, False], "ints": [1, 2]})
-    out = null_column(source, "missing", dtype_from="bools")
-    assert str(out["missing"].dtype) == "bool"
-    assert out["missing"].isna().all()
+@pytest.mark.parametrize("dtype_name", _NULL_COLUMN_CASES)
+@polars_only
+def test_null_column_polars_preserves_dtypes_and_other_columns(dtype_name: str) -> None:
+    polars_dtypes = {
+        "int64": pl.Int64,
+        "int32": pl.Int32,
+        "float64": pl.Float64,
+        "bool": pl.Boolean,
+        "string": pl.String,
+        "datetime64": pl.Datetime("ns"),
+        "category": pl.Categorical,
+    }
+    source = pl.DataFrame(
+        {
+            "keep": ["left", "middle", "right"],
+            "source": pl.Series("source", _NULL_COLUMN_VALUES[dtype_name], dtype=polars_dtypes[dtype_name]),
+        }
+    )
+    before = source.clone()
 
-    out = null_column(source, "missing", dtype_from="ints")
-    assert str(out["missing"].dtype) == "int64"
+    out = null_column(source, "missing", dtype_from="source")
+
+    assert out.schema["missing"] == before.schema["source"]
+    assert out["missing"].is_null().all()
+    assert out["keep"].equals(before["keep"])
+    assert out["source"].equals(before["source"])
+    assert out.height == before.height
+
+
+@cudf_only
+@pytest.mark.parametrize("dtype_name", _NULL_COLUMN_CASES)
+def test_null_column_cudf_preserves_dtypes_and_other_columns(dtype_name: str) -> None:
+    source = cudf.from_pandas(_null_column_pandas_source(dtype_name))
+    before = source.copy(deep=True)
+
+    out = null_column(source, "missing", dtype_from="source")
+
+    assert out["missing"].dtype == before["source"].dtype
     assert out["missing"].isna().all()
+    assert out.index.equals(before.index)
+    assert out["keep"].equals(before["keep"])
+    assert out["source"].equals(before["source"])
 
 
 @polars_only

@@ -1170,9 +1170,8 @@ def null_column(df: "DataFrameT", name: str, *, dtype_from: str) -> "DataFrameT"
 
     source = df[dtype_from]
     if is_cudf_series(source):
-        import cudf
-
-        nulls = cudf.Series(None, index=df.index, dtype=source.dtype)
+        nulls = source.copy(deep=True)
+        nulls[:] = None
     else:
         nulls = pd.Series([None] * len(df), index=df.index, dtype=object)
     return df.assign(**{name: nulls})
