@@ -27,6 +27,7 @@ def require_dispatch_dependency(dependency: str) -> None:
 from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.plugins.dispatch import _select_backend
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 GPU_MATRIX_EXPECTED_BACKENDS = (
     "igraph", "scipy", "graphblas", "networkit", "cugraph"
@@ -527,7 +528,6 @@ def test_pagerank_gpu_engine_strict_mode_does_not_fall_back_to_cpu():
 def test_dispatch_boundary_parameter_matrix(monkeypatch):
     """Check real native-frame inputs and output contracts across 192 cases."""
     import importlib
-    import os
 
     import graphistry
     import graphistry.plugins.dispatch as dispatch
@@ -581,7 +581,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
     available_backends = set(dispatch._available_backends())
     if cudf is None:
         available_backends.discard("cugraph")
-    test_cudf_enabled = os.environ.get("TEST_CUDF") == "1"
+    test_cudf_enabled = CUDF_LANE
     unavailable_by_backend = {}
 
     if test_cudf_enabled:
