@@ -238,7 +238,7 @@ def hop(self: Plottable,
     Note: chain() reverse passes set return_as_wave_front=True and use target_wave_front to constrain reachability.
     target_wave_front: Only consider these nodes + self._nodes for reachability
     engine: 'auto', 'pandas', 'cudf' (GPU), 'polars', or 'polars-gpu'
-    limits: experimental hop limits, currently supported for CPU Polars over immutable local Parquet scans
+    limits: experimental hop limits for immutable local Parquet scans; ``limits.enable_gpu=True`` opts into the polars-gpu target
     """
 
     if isinstance(engine, str):
@@ -257,14 +257,27 @@ def hop(self: Plottable,
             edge_match, source_node_match, destination_node_match, source_node_query,
             destination_node_query, edge_query, target_wave_front,
         )
-        if (engine_concrete != Engine.POLARS or direction != "forward"
+        gpu = engine_concrete == Engine.POLARS_GPU
+        if gpu and not limits.enable_gpu:
+            raise NotImplementedError(
+                "Parquet hop polars-gpu is experimental; opt in with HopLimits(enable_gpu=True)"
+            )
+        if (engine_concrete not in (Engine.POLARS, Engine.POLARS_GPU) or direction != "forward"
                 or any(arg is not None for arg in unsupported)
                 or any((to_fixed_point, label_seeds, return_as_wave_front, include_zero_hop_seed))
                 or get_index_policy(self) not in ("off", "use") or not get_registry(self).is_empty()):
             raise NotImplementedError(
-                "Parquet hop supports only plain forward CPU Polars traversal without resident indexes or extra options"
+                "Parquet hop supports only plain forward Polars traversal without resident indexes or extra options"
             )
-        return hop_parquet(self, nodes, hops, limits)
+        if gpu:
+            from importlib.util import find_spec
+
+            if find_spec("cudf_polars") is None:
+                raise ImportError(
+                    "Parquet hop engine='polars-gpu' requires the RAPIDS cudf_polars stack. "
+                    "Install cudf_polars or use engine='polars'."
+                )
+        return hop_parquet(self, nodes, hops, limits, gpu=gpu)
 
     from graphistry.compute.ComputeMixin import _coerce_input_formats  # lazy — avoids circular import
     self = _coerce_input_formats(self, engine_concrete)

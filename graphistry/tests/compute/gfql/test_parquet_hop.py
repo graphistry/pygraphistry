@@ -222,6 +222,110 @@ def test_unsupported_opt_in_declines_before_collection(
         g.hop(nodes.head(1), limits=HopLimits(), **case)
 
 
+def test_polars_gpu_parquet_requires_explicit_opt_in(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+
+    with pytest.raises(NotImplementedError, match=r"HopLimits\(enable_gpu=True\)"):
+        graph.hop(nodes.head(1), engine="polars-gpu", limits=HopLimits())
+
+
+def test_polars_gpu_parquet_declines_when_cudf_polars_is_missing(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    from importlib.machinery import ModuleSpec
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    real_find_spec = importlib.util.find_spec
+
+    def find_spec(name: str, package: str | None = None) -> ModuleSpec | None:
+        if name == "cudf_polars":
+            return None
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    limits = HopLimits(enable_gpu=True)
+    with pytest.raises(ImportError, match="requires the RAPIDS cudf_polars stack"):
+        graph.hop(nodes.head(1), engine="polars-gpu", limits=limits)
+
+
+def test_polars_gpu_parquet_does_not_fallback_after_gpu_collect_failure(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    from importlib.machinery import ModuleSpec
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    real_find_spec = importlib.util.find_spec
+    def find_spec(name: str, package: str | None = None) -> ModuleSpec | None:
+        if name == "cudf_polars":
+            return ModuleSpec("cudf_polars", loader=None)
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    gpu_collects: list[object] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        engine = kwargs.get("engine")
+        if isinstance(engine, pl.GPUEngine):
+            gpu_collects.append(engine)
+            raise RuntimeError("GPU plan sentinel")
+        pytest.fail("GPU failure must not retry with a CPU collector")
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    with pytest.raises(NotImplementedError, match="not fully GPU-executable") as error:
+        graph.hop(
+            nodes.head(1), engine="polars-gpu", limits=HopLimits(enable_gpu=True),
+        )
+
+    assert len(gpu_collects) == 1
+    assert isinstance(error.value.__cause__, RuntimeError)
+    assert str(error.value.__cause__) == "GPU plan sentinel"
+
+
+def _polars_gpu_available() -> bool:
+    try:
+        pl.DataFrame({"value": [1]}).lazy().select(pl.col("value")).collect(
+            engine=pl.GPUEngine(raise_on_fail=True),
+        )
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _polars_gpu_available(), reason="no working cudf_polars GPU target")
+def test_polars_gpu_parquet_hop_matches_cpu_when_enabled(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    starts = nodes.head(1)
+    limits = HopLimits(max_nodes=32, max_edges=32, enable_gpu=True)
+    cpu = graph.hop(starts, engine="polars", limits=limits)
+    try:
+        gpu = graph.hop(starts, engine="polars-gpu", limits=limits)
+    except NotImplementedError as error:
+        assert "not fully GPU-executable" in str(error)
+        assert error.__cause__ is not None
+        return
+
+    assert cpu._nodes.height > 0 and cpu._edges.height > 0
+    assert gpu._nodes.height > 0 and gpu._edges.height > 0
+    assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
+    assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
 def test_missing_seeds_and_existing_reverse_route(tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"]) -> None:
     from polars.testing import assert_frame_equal
 

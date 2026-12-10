@@ -31,10 +31,10 @@ def _check_running(limits: HopLimits, deadline: float) -> None:
 def _bounded_scan(
     plan: "pl.LazyFrame", rows: int, limit_name: str, limits: HopLimits, deadline: float,
 ) -> "pl.DataFrame":
-    from graphistry.compute.gfql.lazy import collect_cpu
+    from graphistry.compute.gfql.lazy import collect
 
     _check_running(limits, deadline)
-    result = collect_cpu(plan.limit(rows + 1))
+    result = collect(plan.limit(rows + 1))
     _check_running(limits, deadline)
     if result.height > rows:
         raise HopLimitError(f"Parquet hop exceeded {limit_name}")
@@ -153,10 +153,17 @@ def _rehydrate(
 
 def hop_parquet(
     g: Plottable, seeds: Optional[DataFrameT], hops: Optional[int], limits: HopLimits,
+    *, gpu: bool = False,
 ) -> Plottable:
-    from graphistry.compute.gfql.lazy import CollectProfile, collect_profile_mode
+    from graphistry.compute.gfql.lazy import (
+        CollectProfile,
+        ExecutionTarget,
+        collect_profile_mode,
+        target_mode,
+    )
 
-    with collect_profile_mode(CollectProfile.OUT_OF_CORE):
+    target = ExecutionTarget.GPU if gpu else ExecutionTarget.CPU
+    with collect_profile_mode(CollectProfile.OUT_OF_CORE), target_mode(target):
         return _hop_parquet_in_scope(g, seeds, hops, limits)
 
 
