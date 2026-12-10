@@ -57,6 +57,7 @@ base_extras_light = {
       'python-graphblas>=2022.12',
       'graphblas-algorithms>=2023.10.0,<2024; python_version >= "3.9"',
     ],
+    'networkit': ['networkit>=11.0'],
     'networkx': ['networkx>=2.5,<4'],
     'gremlin': ['gremlinpython'],
     'bolt': ['neo4j', 'neotime'],

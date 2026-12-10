@@ -9654,6 +9654,160 @@ def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkey
     )
 
 
+def test_compile_cypher_call_rejects_unsupported_networkit_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.networkit procedures are",
+    ):
+        _compile_query("CALL graphistry.networkit.not_a_real_algorithm()")
+
+
+def test_compile_cypher_call_preserves_networkit_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.pagerank({directed: false, out_col: 'pr', params: {tol: 0.0001}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "out_col": "pr",
+        "params": {"tol": 0.0001},
+    }
+
+
+def test_compile_cypher_call_accepts_normalized_networkit_core_decomposition():
+    compiled = _compile_query("CALL graphistry.networkit.normalized_core_number()")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "normalized_core_number"
+
+
+def test_compile_cypher_call_accepts_networkit_forest_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.forest_centrality({params: {eps: 0.05, kappa: 0.3}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "forest_centrality",
+        "params": {"eps": 0.05, "kappa": 0.3},
+    }
+
+
+def test_compile_cypher_call_accepts_networkit_cut_clustering():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.cut_clustering({directed: false, params: {alpha: 0.5}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "cut_clustering"
+    assert compiled.procedure_call.call_params["params"] == {"alpha": 0.5}
+
+
+def test_compile_cypher_call_accepts_networkit_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spanning_edge_centrality({directed: false, params: {tol: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "spanning_edge_centrality"
+
+
+def test_compile_cypher_call_accepts_networkit_approx_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approx_spanning_edge_centrality({directed: false, params: {eps: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "approx_spanning_edge_centrality"
+
+
+def test_compile_cypher_call_accepts_networkit_gedwalk():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.gedwalk({directed: false, params: {k: 2, epsilon: 0.05}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "gedwalk"
+
+
+def test_compile_cypher_call_accepts_networkit_approximate_pagerank():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approximate_pagerank({params: {seed: 'n1', alpha: 0.98, epsilon: 0.0001}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "approximate_pagerank"
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    ["clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l"],
+)
+def test_compile_cypher_call_accepts_networkit_selective_community_algorithms(algorithm):
+    compiled = _compile_query(
+        f"CALL graphistry.networkit.{algorithm}({{directed: false, params: {{seed: 'a'}}}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == algorithm
+
+
+def test_compile_cypher_call_accepts_networkit_stable_partition_nodes():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.stable_partition_nodes({directed: false, params: {partition: [0, 0, 1]}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "stable_partition_nodes"
+
+
+def test_compile_cypher_call_accepts_networkit_articulation_points():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.articulation_points({directed: false})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "articulation_points"
+
+
+def test_compile_cypher_call_accepts_networkit_louvain_map_equation():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.louvain_map_equation({directed: false, params: {parallelizationStrategy: 'none'}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "louvain_map_equation"
+
+
+def test_compile_cypher_call_accepts_networkit_spectral_coloring():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spectral_coloring({directed: false})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "spectral_coloring"
+
+
+def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_networkit(name, *args, **kwargs):
+        if name == "networkit" or name.startswith("networkit."):
+            raise ImportError("upstream NetworKit is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_networkit)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'networkit' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.networkit.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install upstream NetworKit or use graphistry.igraph.* procedures."
+    )
+
+
 @pytest.mark.parametrize(
     ("module_name", "query", "expected_rows", "expected_columns"),
     [

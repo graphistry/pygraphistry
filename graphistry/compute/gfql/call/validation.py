@@ -63,6 +63,7 @@ from graphistry.compute.gfql.row.order_expr import (
 )
 from graphistry.plugins.graphblas._registry import COMPUTE_ALGS as _GRAPHBLAS_COMPUTE_ALGS
 from graphistry.plugins.graphblas._registry import algorithm_schema_columns as _graphblas_schema_columns
+from graphistry.plugins.networkit import NETWORKIT_REGISTRY as _NETWORKIT_REGISTRY
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.expr_parser import ExprNode
@@ -124,6 +125,19 @@ def _graphblas_added_schema_columns(params: Dict[str, object]) -> Tuple[List[str
     except (KeyError, ValueError):
         return [], []
     return list(nodes), list(edges)
+
+
+def _networkit_added_schema_columns(params: Dict[str, object]) -> Tuple[List[str], List[str]]:
+    algorithm = params.get("alg")
+    if not isinstance(algorithm, str) or algorithm not in _NETWORKIT_REGISTRY:
+        return [], []
+    out_col = params.get("out_col")
+    if out_col is not None and not isinstance(out_col, str):
+        return [], []
+    output = resolve_output_column(out_col, algorithm)
+    if _NETWORKIT_REGISTRY[algorithm].row_kind == "edge":
+        return [], [output]
+    return [output], []
 
 
 def _where_rows_expr_parser_parse_ok(expr: str) -> bool:
@@ -846,6 +860,22 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
         schema_effects=_schema_effects(
             adds_node_cols=lambda p: _graphblas_added_schema_columns(p)[0],
             adds_edge_cols=lambda p: _graphblas_added_schema_columns(p)[1],
+        ),
+    ),
+    'compute_networkit': _safelist_entry(
+        {'alg', 'out_col', 'directed', 'weights', 'params'},
+        required_params={'alg'},
+        param_validators={
+            'alg': lambda v: is_string(v) and v in _NETWORKIT_REGISTRY,
+            'out_col': is_string_or_none,
+            'directed': is_bool,
+            'weights': lambda v: v is None or is_string(v) or is_list(v),
+            'params': is_dict,
+        },
+        description='Run upstream NetworKit graph algorithms',
+        schema_effects=_schema_effects(
+            adds_node_cols=lambda p: _networkit_added_schema_columns(p)[0],
+            adds_edge_cols=lambda p: _networkit_added_schema_columns(p)[1],
         ),
     ),
 
