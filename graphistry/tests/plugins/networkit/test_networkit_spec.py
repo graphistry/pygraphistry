@@ -55,6 +55,7 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
         ("group_closeness", "k", 3, 4),
         ("top_closeness", "k", 3, 4),
         ("top_harmonic_closeness", "k", 3, 4),
+        ("spectral_partitioner", "count", 1, 2),
     ],
 )
 def test_networkit_spec_context_constraints_on_three_node_graph(
@@ -62,7 +63,11 @@ def test_networkit_spec_context_constraints_on_three_node_graph(
 ):
     three_node_graph_node_count = 3
     validate_spec_context(algorithm, {parameter: valid}, three_node_graph_node_count)
-    with pytest.raises(ValueError):
-        validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
+    if algorithm == "spectral_partitioner":
+        with pytest.raises(ValueError, match="count \\+ 1 less than node count"):
+            validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
+    else:
+        with pytest.raises(ValueError):
+            validate_spec_context(algorithm, {parameter: invalid}, three_node_graph_node_count)
     with pytest.raises(ValueError):
         validate_spec_context(algorithm, {parameter: 0}, three_node_graph_node_count)

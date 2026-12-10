@@ -263,7 +263,7 @@ and requires a source node ID.
      - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
-     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer. Partition labels are arbitrary integers.
+     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
    * - ``dijkstra``
      - Required ``params.source: Hashable``; optional ``weights: WeightInput``
      - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.

@@ -102,7 +102,7 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
-        {"count": _param("count", _int, 2, "positive-int"), "balances": _param("balances", _bool, True)},
+        {"count": _param("count", _int, 2, "count-plus-one-lt-n"), "balances": _param("balances", _bool, True)},
     ),
 }
 
@@ -119,10 +119,14 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
     "le-n-minus-1": (lambda value, n: 1 <= value <= n - 1, "in [1, n - 1]"),
     "le-n": (lambda value, n: 1 <= value <= n, "in [1, n]"),
+    "count-plus-one-lt-n": (
+        lambda value, n: value > 0 and value + 1 < n,
+        "a positive integer with count + 1 less than node count",
+    ),
 }
 
 
-CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n"})
+CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n"})
 
 
 def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]]) -> None:
