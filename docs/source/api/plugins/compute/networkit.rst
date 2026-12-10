@@ -113,7 +113,7 @@ and requires a source node ID.
      - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers.
    * - ``label_propagation``
      - ``maxIterations=None``, ``updateThreshold=None``, ``directed=False``
-     - Run NetworKit's parallel label propagation. Labels are arbitrary integers; optional limits bound iteration and update behavior.
+     - Run NetworKit's parallel label propagation. Labels are arbitrary integers; ``maxIterations`` must be a positive integer or None, and ``updateThreshold`` must be a non-negative integer or None.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
@@ -239,10 +239,10 @@ and requires a source node ID.
      - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph. ``k`` must be in [1, n].
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
-     - Return leading-eigenvector scores normalized to unit length.
+     - Return leading-eigenvector scores normalized to unit length; ``tol`` must be a positive finite number.
    * - ``katz_centrality``
      - ``params={"alpha": 0, "beta": 0.1, "tol": 1e-8}``
-     - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``.
+     - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``. ``alpha`` must be a finite value greater than or equal to 0, ``beta`` a finite number, and ``tol`` a positive finite number.
    * - ``bfs``
      - ``params={"source": node_id}``
      - ``source`` (required). Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
@@ -286,7 +286,7 @@ and requires a source node ID.
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return each node's float64 sfigality score.
    * - ``laplacian_centrality``
-     - Optional ``params.normalized: bool = False``; ``directed=False`` by default
+     - ``params={"normalized": False}``; ``directed=False`` by default
      - Return a float64 per-node Laplacian centrality score.
    * - All algorithms
      - ``out_col=None``

@@ -228,6 +228,25 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
         {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
                          constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
     ),
+    "eigenvector_centrality": AlgorithmSpec(
+        "eigenvector_centrality", "centrality", "node", ("eigenvector_centrality",), ("float64",), None, "either",
+        {"tol": _param("tol", _number, 1e-9, "positive-finite")},
+    ),
+    "katz_centrality": AlgorithmSpec(
+        "katz_centrality", "centrality", "node", ("katz_centrality",), ("float64",), None, "either",
+        {"alpha": _param("alpha", _number, 0, "non-negative-finite"),
+         "beta": _param("beta", _number, 0.1, "finite-number"),
+         "tol": _param("tol", _number, 1e-8, "positive-finite")},
+    ),
+    "label_propagation": AlgorithmSpec(
+        "label_propagation", "community", "node", ("label_propagation",), ("int64",), None, "undirected",
+        {"maxIterations": _param("maxIterations", (int, type(None)), None, "positive-int-or-none"),
+         "updateThreshold": _param("updateThreshold", (int, type(None)), None, "non-negative-int-or-none")},
+    ),
+    "laplacian_centrality": AlgorithmSpec(
+        "laplacian_centrality", "centrality", "node", ("laplacian_centrality",), ("float64",), None, "undirected",
+        {"normalized": _param("normalized", _bool, False)},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
@@ -301,6 +320,7 @@ ContextConstraintPredicate = Callable[[object, int], bool]
 CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "positive-int": (lambda value: value > 0, "positive integer"),
     "positive-int-or-none": (lambda value: value is None or value > 0, "positive integer or None"),
+    "non-negative-int-or-none": (lambda value: value is None or value >= 0, "non-negative integer or None"),
     "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
     "finite-number": (lambda value: np.isfinite(value), "finite number"),

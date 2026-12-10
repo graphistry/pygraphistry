@@ -158,23 +158,6 @@ def validate_networkit_algorithm_options(
         params is None or "source" not in params
     ):
         raise ValueError("NetworKit dijkstra requires params.source with a public node ID.")
-    if alg == "eigenvector_centrality" and (
-        not isinstance(tol, (int, float))
-        or isinstance(tol, bool)
-        or not np.isfinite(tol)
-        or tol <= 0
-    ):
-        raise ValueError("NetworKit eigenvector centrality tol must be positive and finite.")
-    if alg == "katz_centrality" and params is not None:
-        alpha = params.get("alpha", 0.0)
-        beta = params.get("beta", 0.1)
-        katz_tol = params.get("tol", 1e-8)
-        if not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not np.isfinite(alpha) or alpha < 0:
-            raise ValueError("NetworKit Katz alpha must be finite and non-negative.")
-        if not isinstance(beta, (int, float)) or isinstance(beta, bool) or not np.isfinite(beta):
-            raise ValueError("NetworKit Katz beta must be finite.")
-        if not isinstance(katz_tol, (int, float)) or isinstance(katz_tol, bool) or not np.isfinite(katz_tol) or katz_tol <= 0:
-            raise ValueError("NetworKit Katz tol must be positive and finite.")
     if alg == "parallel_leiden":
         options = params or {}
         randomize = options.get("randomize", False)
@@ -186,18 +169,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit parallel_leiden iterations must be a positive integer.")
         if not isinstance(gamma, (int, float)) or isinstance(gamma, bool) or not np.isfinite(gamma) or gamma < 0:
             raise ValueError("NetworKit parallel_leiden gamma must be finite and non-negative.")
-    if alg == "label_propagation":
-        options = params or {}
-        max_iterations = options.get("maxIterations")
-        update_threshold = options.get("updateThreshold")
-        if max_iterations is not None and (
-            not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or max_iterations <= 0
-        ):
-            raise ValueError("NetworKit label_propagation maxIterations must be a positive integer or None.")
-        if update_threshold is not None and (
-            not isinstance(update_threshold, int) or isinstance(update_threshold, bool) or update_threshold < 0
-        ):
-            raise ValueError("NetworKit label_propagation updateThreshold must be a non-negative integer or None.")
     if not isinstance(out_col, (str, type(None))) or out_col == "":
         raise ValueError(f"NetworKit {alg} out_col must be a non-empty string or None; choose a separate output column name.")
     if not isinstance(directed, bool):
@@ -209,11 +180,5 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit betweenness normalized must be a bool; pass True or False.")
     if alg == "parallel_leiden" and directed:
         raise ValueError("NetworKit parallel_leiden requires directed=False; pass an undirected graph.")
-    if alg == "label_propagation" and directed:
-        raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
-    if alg in {"eigenvector_centrality", "katz_centrality", "label_propagation", "laplacian_centrality"} and weights is not None:
-        raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
-    if alg == "laplacian_centrality" and directed:
-        raise ValueError("NetworKit laplacian_centrality requires directed=False; pass an undirected graph.")
     if alg == "laplacian_centrality" and not isinstance(normalized, bool):
         raise ValueError("NetworKit laplacian_centrality normalized must be a bool; pass True or False.")
