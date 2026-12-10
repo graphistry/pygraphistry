@@ -5,7 +5,7 @@ from typing import Mapping, Optional, Protocol, Sequence
 import numpy as np
 
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput
-from graphistry.plugins.networkit._conversion import _networkit, resolve_networkit_node_ids
+from graphistry.plugins.networkit._conversion import _networkit
 from graphistry.plugins.networkit._options import (
     OptionValue,
     _option_bool,
@@ -100,8 +100,6 @@ def run_networkit_community(
     elif alg == "approx_group_betweenness":
         options = params or {}
         group_size = _option_int(options, "groupSize", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit approx_group_betweenness groupSize cannot exceed the node count.")
         group = nk.centrality.ApproxGroupBetweenness(
             graph, groupSize=group_size, epsilon=_option_float(options, "epsilon", 0.1)
         ).run().groupMaxBetweenness()
@@ -202,8 +200,6 @@ def run_networkit_community(
     elif alg == "group_degree":
         options = params or {}
         group_size = _option_int(options, "k", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit group_degree k cannot exceed the node count.")
         group = nk.centrality.GroupDegree(
             graph,
             k=group_size,
@@ -214,8 +210,6 @@ def run_networkit_community(
         return values
     elif alg == "group_harmonic_closeness":
         group_size = _option_int(params or {}, "k", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit group_harmonic_closeness k cannot exceed the node count.")
         group = nk.centrality.GroupHarmonicCloseness(
             graph, k=group_size
         ).run().groupMaxHarmonicCloseness()
@@ -225,8 +219,6 @@ def run_networkit_community(
     elif alg == "group_closeness":
         options = params or {}
         group_size = _option_int(options, "k", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit group_closeness k cannot exceed the node count.")
         group = nk.centrality.GroupCloseness(
             graph, k=group_size, H=_option_int(options, "H", 0)
         ).run().groupMaxCloseness()
@@ -245,8 +237,6 @@ def run_networkit_community(
     elif alg == "top_closeness":
         options = params or {}
         group_size = _option_int(options, "k", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit top_closeness k cannot exceed the node count.")
         algorithm = nk.centrality.TopCloseness(
             graph,
             k=group_size,
@@ -259,8 +249,6 @@ def run_networkit_community(
     elif alg == "top_harmonic_closeness":
         options = params or {}
         group_size = _option_int(options, "k", 1)
-        if group_size > graph.numberOfNodes():
-            raise ValueError("NetworKit top_harmonic_closeness k cannot exceed the node count.")
         algorithm = nk.centrality.TopHarmonicCloseness(
             graph,
             k=group_size,
