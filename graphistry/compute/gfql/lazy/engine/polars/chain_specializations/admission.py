@@ -8,17 +8,15 @@ from graphistry.compute.typing import DataFrameT
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge
 
 
-PolarsPlainSingleHopShape = Literal["seeded-index", "skip-combine"]
+PolarsPlainSingleHopShape = Literal["seeded-index", "single-pass"]
 
 
 def _plain_node(op: ASTObject) -> bool:
-    return isinstance(op, ASTNode) and op._name is None and op.query is None
+    return isinstance(op, ASTNode) and op.query is None
 
 
 def _plain_edge(op: ASTObject) -> bool:
     return (isinstance(op, ASTEdge) and op.is_simple_single_hop()
-            and op.edge_match is None and op.source_node_match is None
-            and op.destination_node_match is None and op._name is None
             and op.source_node_query is None and op.destination_node_query is None
             and op.edge_query is None and not op.include_zero_hop_seed and not op.prune_to_endpoints)
 
@@ -26,11 +24,9 @@ def _plain_edge(op: ASTObject) -> bool:
 def polars_plain_single_hop_admits(ops: Sequence[ASTObject], start_nodes: Optional[DataFrameT]) -> Optional[PolarsPlainSingleHopShape]:
     """The polars chain's plain single-hop branch for ``ops``.
 
-    ``"seeded-index"`` consults the resident-index hop first (seed filter, directed).
-    A simple destination node filter is also an index candidate: the indexed hop can
-    apply it as a node segment or canonical residual predicate. ``"skip-combine"``
-    serves the remaining plain single hops without forward/backward/combine; ``None``
-    means the full chain runs. A filtered undirected hop still takes the full chain.
+    ``"seeded-index"`` consults the resident-index hop first (directed seed filter).
+    The generalized ``"single-pass"`` responder handles simple one-hop chains with optional
+    node/edge filters and aliases. ``None`` means the full chain runs.
     """
     if start_nodes is not None or len(ops) != 3:
         return None
@@ -39,12 +35,12 @@ def polars_plain_single_hop_admits(ops: Sequence[ASTObject], start_nodes: Option
         return None
     assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)
     directed = e1.direction in ("forward", "reverse")
-    if n0.filter_dict and directed:
+    if (n0.filter_dict and directed and e1._name is None and n0._name is None and n2._name is None
+            and e1.edge_match is None and e1.source_node_match is None and e1.destination_node_match is None):
         from graphistry.compute.gfql.index.traverse import is_simple_equality_node_match
         if not n2.filter_dict or is_simple_equality_node_match(n2.filter_dict):
             return "seeded-index"
-    unconstrained = not n0.filter_dict and not n2.filter_dict
-    return "skip-combine" if (unconstrained or directed) else None
+    return "single-pass"
 
 
 def polars_single_node_admits(ops: Sequence[ASTObject], start_nodes: Optional[DataFrameT]) -> bool:
