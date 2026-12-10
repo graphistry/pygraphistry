@@ -18,6 +18,7 @@
     "graphistry/compute/gfql/lazy/engine/polars/lowering_context.py": 90.0,
     "graphistry/compute/gfql/lazy/engine/polars/membership.py": 92.0,
     "graphistry/compute/gfql/lazy/engine/polars/nan_clean.py": 90.0,
+    "graphistry/compute/gfql/lazy/engine/polars/parquet_source.py": 90.0,
     "graphistry/compute/gfql/lazy/engine/polars/pattern_apply.py": 67.0,
     "graphistry/compute/gfql/lazy/engine/polars/predicates.py": 83.0,
     "graphistry/compute/gfql/lazy/engine/polars/projection.py": 65.0,
