@@ -5,7 +5,7 @@ import ast
 import os
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Set, Tuple
 
 REPO = Path(__file__).resolve().parent.parent.parent
 TESTS = REPO / "graphistry" / "tests"
@@ -50,7 +50,7 @@ def _is_os_environ(node: ast.AST) -> bool:
     return direct or imported
 
 
-def _is_environment_read(node: ast.AST, imported_environ: set[str], imported_getenv: set[str]) -> bool:
+def _is_environment_read(node: ast.AST, imported_environ: Set[str], imported_getenv: Set[str]) -> bool:
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and _is_os_environ(node.func.value):
             return bool(node.args) and _contains_flag(node.args[0])
