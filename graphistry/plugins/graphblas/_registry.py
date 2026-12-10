@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Dict, Literal, Optional, Tuple, Type
 
 import numpy as np
+import pandas as pd
 
 from graphistry.plugins._algorithm_spec import AlgorithmSpec, ParamSpec
 
@@ -18,16 +19,37 @@ def _param(
     *,
     required: bool = False,
     description: str = "",
+    type_error_message: Optional[str] = None,
 ) -> ParamSpec:
-    return ParamSpec(name=name, types=types, default=default, required=required, constraint=constraint, description=description)
+    return ParamSpec(
+        name=name,
+        types=types,
+        default=default,
+        required=required,
+        constraint=constraint,
+        description=description,
+        type_error_message=type_error_message,
+    )
 
 
 PARAMETERS = {
     "pagerank": {
-        "damping": _param("damping", (int, float), 0.85, "range-[0,1]"),
-        "max_iter": _param("max_iter", (int,), 100, "positive-int"),
-        "tol": _param("tol", (int, float), 1e-6, "positive-finite"),
-        "weights": _param("weights", (object,), None),
+        "damping": _param(
+            "damping", (int, float), 0.85, "range-[0,1]",
+            type_error_message="GraphBLAS PageRank damping must be a non-bool number; pass a value from 0 through 1.",
+        ),
+        "max_iter": _param(
+            "max_iter", (int,), 100, "positive-int",
+            type_error_message="GraphBLAS PageRank max_iter must be an integer; pass a positive iteration count.",
+        ),
+        "tol": _param(
+            "tol", (int, float), 1e-6, "positive-finite",
+            type_error_message="GraphBLAS PageRank tol must be a non-bool number; pass a positive finite tolerance.",
+        ),
+        "weights": _param(
+            "weights", (str, list, tuple, np.ndarray, pd.Series, type(None)), None,
+            type_error_message="GraphBLAS PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank.",
+        ),
     },
     "personalized_pagerank": {
         "personalization": _param("personalization", (Mapping,), required=True, constraint="known-node-positive-finite-mapping"),
@@ -313,7 +335,14 @@ GRAPHBLAS_ALGORITHM_SPECS = {
         weight_meaning=weight,
         directedness=directedness,
         params=PARAMETERS.get(name, {}),
-        graph_constraints=GRAPH_CONSTRAINTS.get(name, ()),
+        graph_constraints=tuple(dict.fromkeys((
+            *GRAPH_CONSTRAINTS.get(name, ()),
+            *(
+                ("output-pairs-at-most-1000000",)
+                if kind == "edge" and types == ("float64",) and name != "jaccard"
+                else ()
+            ),
+        ))),
     )
     for name, kind, handler, columns, types, weight, directedness in _ROWS
 }

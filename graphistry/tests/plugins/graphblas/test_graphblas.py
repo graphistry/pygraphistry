@@ -484,10 +484,7 @@ def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
     from graphistry.compute.gfql.ir.types import ScalarType
-    from graphistry.compute.gfql.schema_effects import (
-        schema_effect_for_call,
-        schema_effect_for_procedure_output,
-    )
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
