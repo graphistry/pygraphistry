@@ -18,13 +18,19 @@ cuDF lane (#2501): unless ``TEST_CUDF=1``, ``cudf`` is made unimportable for the
 session, so every ``pytest.importorskip("cudf")`` skips and a bare ``import cudf`` raises
 ``ImportError`` even where cuDF is installed. With ``TEST_CUDF=1``, cuDF must build a
 Series once at startup, or the session stops with an error instead of skipping.
+
+polars-gpu lane (#2600): unless ``TEST_POLARS_GPU=1``, ``cudf_polars`` is made unimportable
+for the whole session, so ``engine="polars-gpu"`` cases skip or decline as on a machine
+without it. With ``TEST_POLARS_GPU=1``, one collect runs at startup on the GPU engine GFQL
+builds (same executor), or the session stops with an error instead of skipping.
 """
 import os
 import sys
+from typing import Optional
 
 import pytest
 
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 
 def _hide_cudf(modules=sys.modules) -> None:
@@ -47,6 +53,31 @@ if not CUDF_LANE:
 def pytest_configure(config):
     if CUDF_LANE:
         _check_cudf_runtime()
+    if POLARS_GPU_LANE:
+        reason = _polars_gpu_unusable_reason()
+        if reason is not None:
+            raise pytest.UsageError(f"TEST_POLARS_GPU=1 but polars-gpu cannot run here: {reason}")
+
+
+def _polars_gpu_unusable_reason() -> Optional[str]:
+    try:
+        import polars as pl
+        from graphistry.compute.gfql.lazy import gpu_executor
+
+        engine = pl.GPUEngine(executor=gpu_executor(), raise_on_fail=True)
+        pl.LazyFrame({"x": [1, 2]}).select(pl.col("x").sum()).collect(engine=engine)
+    except Exception as exc:
+        return repr(exc)
+    return None
+
+
+def _hide_cudf_polars(modules=sys.modules) -> None:
+    # A None entry makes ``import cudf_polars`` raise ImportError and find_spec("cudf_polars") return None
+    modules["cudf_polars"] = None
+
+
+if not POLARS_GPU_LANE:
+    _hide_cudf_polars()
 
 
 def _routes_off():

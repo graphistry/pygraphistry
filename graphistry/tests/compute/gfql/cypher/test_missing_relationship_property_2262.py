@@ -1,4 +1,5 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
@@ -28,7 +29,7 @@ ENGINES = [
     )),
     "polars",
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+        not POLARS_GPU_LANE, reason="requires actual polars-gpu"
     )),
 ]
 

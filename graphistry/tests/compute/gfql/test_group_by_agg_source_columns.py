@@ -7,6 +7,7 @@ parsed every source as an expression, splitting ``analysis.cohorts.Activist`` at
 missing columns ``analysis`` and ``Vax``.
 """
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
@@ -29,7 +30,7 @@ ENGINES = [
     pytest.param("cudf", marks=pytest.mark.skipif(
         not CUDF_LANE, reason="requires TEST_CUDF=1 and a CUDA device")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")),
+        not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")),
     pytest.param("polars", marks=pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")),
 ]
 
@@ -196,7 +197,7 @@ def test_removed_literal_source_falls_back_to_visible_expression_operands(engine
     assert _max_per_kind(g, query, engine) == [("a", 24), ("b", 48)]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
 def test_dotted_aggregate_after_graph_path_uses_strict_gpu_collect(monkeypatch):
     import polars as pl
 
@@ -232,7 +233,7 @@ def test_dotted_aggregate_after_graph_path_uses_strict_gpu_collect(monkeypatch):
 
 @pytest.mark.parametrize("connected", [False, True])
 @pytest.mark.parametrize("source", ["plain", "x.y.Dotted", "a + b"])
-@pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
 def test_aggregate_itself_collects_on_gpu(monkeypatch, connected, source):
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline

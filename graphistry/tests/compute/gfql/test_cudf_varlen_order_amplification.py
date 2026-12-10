@@ -1,4 +1,5 @@
 """Repeated cuDF row-order pins across variable-length shapes and route controls."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import hashlib
@@ -152,7 +153,7 @@ def test_variable_length_order_repeats_within_each_engine(engine, shape):
     if engine in ("polars", "polars-gpu"):
         pl = pytest.importorskip("polars")
         if engine == "polars-gpu":
-            if os.environ.get("TEST_POLARS_GPU") != "1":
+            if not POLARS_GPU_LANE:
                 pytest.skip("Polars GPU tests need TEST_POLARS_GPU=1")
             try:
                 pl.DataFrame({"v": [1]}).lazy().collect(
