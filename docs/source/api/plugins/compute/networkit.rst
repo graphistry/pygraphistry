@@ -104,7 +104,7 @@ and requires a source node ID.
      - PageRank damping, convergence tolerance, and optional iteration limit.
    * - ``betweenness``
      - ``weights=None``, ``k=None``, ``nSamples=None``, ``normalized=False``
-     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; the count must be in [1, n - 1].
+     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; a supplied count must be a positive integer.
    * - ``louvain``
      - ``directed=False``
      - Detect communities with NetworKit PLM on an undirected graph.
@@ -197,7 +197,7 @@ and requires a source node ID.
      - Return harmonic node closeness, which remains defined for disconnected graphs.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
-     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer; ``epsilon`` must be a finite value in [0, 1). Results can vary with the NetworKit random seed.
+     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value greater than or equal to 0. Results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
      - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling.
@@ -218,13 +218,13 @@ and requires a source node ID.
      - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
    * - ``approx_group_betweenness``
      - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
-     - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be a positive integer; ``epsilon`` must be a positive finite number.
+     - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be in [1, n - 1]; ``epsilon`` must be a positive finite number.
    * - ``group_degree``
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
      - Return node membership for the maximum group-degree set. ``k`` must be in [1, n]; ``countGroupNodes`` controls whether members count in the score.
    * - ``group_harmonic_closeness``
      - ``k=1``, ``directed=False``
-     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be in [1, n].
+     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be in [1, n - 1].
    * - ``group_closeness``
      - ``k=1``, ``H=0``, ``directed=False``
      - Return node membership for NetworKit's group-closeness selection. ``k`` must be in [1, n]; ``H`` must be a non-negative integer. Set a positive ``H`` to truncate BFS work.
@@ -263,7 +263,7 @@ and requires a source node ID.
      - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
-     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
+     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer. Partition labels are arbitrary integers.
    * - ``dijkstra``
      - Required ``params.source: Hashable``; optional ``weights: WeightInput``
      - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.

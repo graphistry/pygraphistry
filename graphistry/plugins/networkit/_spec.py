@@ -51,8 +51,8 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
-         "k": _param("k", _int, None, "le-n-minus-1", "Sample count; None computes exact scores."),
-         "nSamples": _param("nSamples", _int, None, "le-n-minus-1", "Alias for k."),
+         "k": _param("k", _int, None, "positive-int", "Sample count; None computes exact scores."),
+         "nSamples": _param("nSamples", _int, None, "positive-int", "Alias for k."),
          "normalized": _param("normalized", _bool, False, description="Normalize scores.")},
     ),
     "estimate_betweenness": AlgorithmSpec(
@@ -64,12 +64,12 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "approx_closeness": AlgorithmSpec(
         "approx_closeness", "centrality", "node", ("approx_closeness",), ("float64",), None, "undirected",
         {"nSamples": _param("nSamples", _int, 64, "positive-int"),
-         "epsilon": _param("epsilon", _number, 0.1, "range-[0,1)"),
+         "epsilon": _param("epsilon", _number, 0.1, "non-negative-finite"),
          "normalized": _param("normalized", _bool, False)},
     ),
     "approx_group_betweenness": AlgorithmSpec(
         "approx_group_betweenness", "community", "node", ("approx_group_betweenness",), ("int64",), None, "undirected",
-        {"groupSize": _param("groupSize", _int, 1, "positive-int"),
+        {"groupSize": _param("groupSize", _int, 1, "le-n-minus-1"),
          "epsilon": _param("epsilon", _number, 0.1, "positive-finite")},
     ),
     "group_degree": AlgorithmSpec(
@@ -79,7 +79,7 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "group_harmonic_closeness": AlgorithmSpec(
         "group_harmonic_closeness", "community", "node", ("group_harmonic_closeness",), ("int64",), None, "undirected",
-        {"k": _param("k", _int, 1, "le-n")},
+        {"k": _param("k", _int, 1, "le-n-minus-1")},
     ),
     "group_closeness": AlgorithmSpec(
         "group_closeness", "community", "node", ("group_closeness",), ("int64",), None, "undirected",
@@ -102,7 +102,7 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     ),
     "spectral_partitioner": AlgorithmSpec(
         "spectral_partitioner", "community", "node", ("spectral_partitioner",), ("int64",), None, "undirected",
-        {"count": _param("count", _int, 2, "count-plus-one-lt-n"), "balances": _param("balances", _bool, True)},
+        {"count": _param("count", _int, 2, "positive-int"), "balances": _param("balances", _bool, True)},
     ),
 }
 
@@ -115,17 +115,14 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
     "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
+    "non-negative-finite": (lambda value: np.isfinite(value) and value >= 0, "finite value greater than or equal to 0"),
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
     "le-n-minus-1": (lambda value, n: 1 <= value <= n - 1, "in [1, n - 1]"),
     "le-n": (lambda value, n: 1 <= value <= n, "in [1, n]"),
-    "count-plus-one-lt-n": (
-        lambda value, n: value > 0 and value + 1 < n,
-        "a positive integer with count + 1 less than node count",
-    ),
 }
 
 
-CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n"})
+CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n"})
 
 
 def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]]) -> None:

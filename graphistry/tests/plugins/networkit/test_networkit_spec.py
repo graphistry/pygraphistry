@@ -49,13 +49,12 @@ def test_networkit_specs_match_runtime_metadata_and_options_docs():
 @pytest.mark.parametrize(
     ("algorithm", "parameter", "valid", "invalid"),
     [
-        ("betweenness", "k", 2, 3),
+        ("approx_group_betweenness", "groupSize", 2, 3),
         ("group_degree", "k", 3, 4),
-        ("group_harmonic_closeness", "k", 3, 4),
+        ("group_harmonic_closeness", "k", 2, 3),
         ("group_closeness", "k", 3, 4),
         ("top_closeness", "k", 3, 4),
         ("top_harmonic_closeness", "k", 3, 4),
-        ("spectral_partitioner", "count", 1, 2),
     ],
 )
 def test_networkit_spec_context_constraints_on_three_node_graph(
