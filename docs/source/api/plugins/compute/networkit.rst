@@ -100,20 +100,20 @@ and requires a source node ID.
      - Parameters
      - Description
    * - ``pagerank``
-     - ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
-     - PageRank damping, convergence tolerance, and optional iteration limit.
+     - ``weights=None``, ``damping=0.85``, ``tol=1e-9``, ``max_iter=None``
+     - PageRank edge strengths, damping is a finite value in [0, 1], ``tol`` is a positive finite number, and ``max_iter`` is a positive integer or None.
    * - ``betweenness``
-     - ``k=None``, ``normalized=False``
-     - Exact betweenness when ``k`` is omitted. Set ``k`` or ``nSamples`` for sampled betweenness.
+     - ``weights=None``, ``k=None``, ``nSamples=None``, ``normalized=False``
+     - Exact betweenness when the sample count is omitted. Weights are distances. Set ``k`` or its ``nSamples`` alias for sampled betweenness; a supplied count must be a positive integer.
    * - ``louvain``
-     - ``directed=False``
-     - Detect communities with NetworKit PLM on an undirected graph.
+     - ``weights=None``, ``directed=False``
+     - Detect communities with NetworKit PLM on an undirected graph; optional edge weights are strengths.
    * - ``parallel_leiden``
-     - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``directed=False``
-     - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers.
+     - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``weights=None``, ``directed=False``
+     - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers. ``iterations`` must be a positive integer and ``gamma`` a finite value greater than or equal to 0.
    * - ``label_propagation``
      - ``maxIterations=None``, ``updateThreshold=None``, ``directed=False``
-     - Run NetworKit's parallel label propagation. Labels are arbitrary integers; optional limits bound iteration and update behavior.
+     - Run NetworKit's parallel label propagation. Labels are arbitrary integers; ``maxIterations`` must be a positive integer or None, and ``updateThreshold`` must be a non-negative integer or None.
    * - ``triangles``
      - ``directed=False``
      - Count triangles incident to each node in a simple undirected graph.
@@ -137,150 +137,156 @@ and requires a source node ID.
      - Return each node's k-core number divided by the graph's maximum degree.
    * - ``forest_centrality``
      - ``directed=False``, ``eps=0.1``, ``kappa=0.3``
-     - Return approximate forest-closeness scores for the original nodes. The adapter adds and removes the synthetic root required by NetworKit.
+     - Return approximate forest-closeness scores for the original nodes; ``eps`` and ``kappa`` must each be a positive finite number. The adapter adds and removes the synthetic root required by NetworKit.
    * - ``cut_clustering``
-     - ``directed=False``, ``params={"alpha": value}``
-     - Return node community labels from NetworKit's cut-clustering algorithm.
+     - ``directed=False``, ``params={"alpha": 0.5}``
+     - Return node community labels from NetworKit's cut-clustering algorithm; ``alpha`` must be a positive finite number.
    * - ``spanning_edge_centrality``
-     - ``directed=False``, ``params={"tol": value}``
-     - Return approximate spanning-tree centrality scores on edges; duplicate input edges share a score and self-loops receive zero.
+     - ``directed=False``, ``params={"tol": 0.1}``
+     - Return approximate spanning-tree centrality scores on edges; ``tol`` must be a positive finite number, duplicate input edges share a score, and self-loops receive zero.
    * - ``articulation_points``
      - ``directed=False``
      - Return an int64 node indicator for articulation points, derived from biconnected components.
    * - ``louvain_map_equation``
-     - ``directed=False``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
-     - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths.
+     - ``directed=False``, ``weights=None``, ``hierarchical=False``, ``maxIterations=32``, ``parallelizationStrategy='relaxmap'``
+     - Return community labels from NetworKit's Louvain Map Equation implementation; optional weights are interpreted as strengths. ``maxIterations`` must be a positive integer and ``parallelizationStrategy`` must be one of 'relaxmap', 'synchronous', or 'none'.
    * - ``spectral_coloring``
      - ``directed=False``
      - Return int64 node color IDs from NetworKit's spectral coloring; self-loops are rejected.
    * - ``approx_spanning_edge_centrality``
-     - ``directed=False``, ``params={"eps": value}``
-     - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator.
+     - ``directed=False``, ``params={"eps": 0.1}``
+     - Return approximate spanning-tree edge scores using NetworKit's sampling-based estimator; ``eps`` must be a positive finite number.
    * - ``gedwalk``
      - ``directed=False``, ``k=1``, ``epsilon=0.1``, ``alpha=-1.0``, ``bs='geometric'``, ``gs='lazy'``, ``spectralDelta=0.5``
-     - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``bs`` accepts ``no``, ``spectral``, ``geometric``, or ``adaptive_geometric``; ``gs`` accepts ``lazy`` or ``stochastic``.
+     - Return a node indicator for NetworKit's approximate maximum GED-Walk group on a connected, unweighted graph. ``k`` must be a positive integer, ``epsilon`` a positive finite number, ``alpha`` finite, and ``spectralDelta`` a finite value in (0, 1). ``bs`` must be one of 'no', 'spectral', 'geometric', or 'adaptive_geometric'; ``gs`` must be one of 'lazy' or 'stochastic'.
    * - ``approximate_pagerank``
      - ``params={"seed": public_node_id_or_ids, "alpha": 0.98, "epsilon": 0.0001}``
-     - Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return sparse approximate PageRank scores for one or more public seed node IDs; nodes absent from the upstream sparse result receive score zero. Input is treated as unweighted. ``alpha`` must be a finite value in [0, 1), and ``epsilon`` must be a positive finite number.
    * - ``clique_detect``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for the largest clique in the seed neighborhood. NetworKit supports weighted graphs; the adapter requires one seed.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for the largest clique in the seed neighborhood. NetworKit supports weighted graphs; the adapter requires one seed.
    * - ``gce``
      - ``directed=False``, ``params={"seed": public_node_id, "Q": "M"}``
-     - Return node membership for a seed-centered GCE community; this algorithm requires unweighted input and ``Q`` equal to ``M`` or ``L``.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for a seed-centered GCE community; this algorithm requires unweighted input and ``Q`` must be exactly 'M' or 'L'.
    * - ``lfm_local``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
-     - Return node membership for one local LFM community on unweighted input.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one local LFM community on unweighted input; ``alpha`` must be a positive finite number.
    * - ``local_t``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for one community expanded by NetworKit's T measure.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one community expanded by NetworKit's T measure.
    * - ``local_tightness_expansion``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
-     - Return node membership for one LTE community. NetworKit supports weighted graphs; the adapter requires one seed.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one LTE community. NetworKit supports weighted graphs; ``alpha`` must be a positive finite number.
    * - ``page_rank_nibble``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 0.15, "epsilon": 0.0001}``
-     - Return node membership for one unweighted PageRank-Nibble community.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted PageRank-Nibble community; ``alpha`` must be a finite value in (0, 1), and ``epsilon`` must be a positive finite number.
    * - ``tce``
-     - ``directed=False``, ``params={"seed": public_node_id, "refine": true, "useJaccard": false}``
-     - Return node membership for one unweighted triangle-based community expansion.
+     - ``directed=False``, ``params={"seed": public_node_id, "refine": True, "useJaccard": False}``
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted triangle-based community expansion.
    * - ``two_phase_l``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for one unweighted two-phase L community.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted two-phase L community.
    * - ``stable_partition_nodes``
      - ``directed=False``, ``params={"partition": labels_in_dense_node_order}``
-     - Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable.
+     - ``partition`` (required). Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable. Partition must contain non-negative integer labels with one label per dense graph node.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
-     - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs.
+     - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs. Edge weights are not supported.
    * - ``harmonic_closeness``
      - ``normalized=False``, ``directed=False``
-     - Return harmonic node closeness, which remains defined for disconnected graphs.
+     - Return harmonic node closeness, which remains defined for disconnected graphs. Edge weights are not supported.
    * - ``approx_closeness``
      - ``nSamples=64``, ``epsilon=0.1``, ``normalized=False``, ``directed=False``
-     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``epsilon`` must be in [0, 1); results can vary with the NetworKit random seed.
+     - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value in [0, 1). Results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
-     - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling.
+     - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling. ``epsilon`` and ``kappa`` must each be a positive finite number.
    * - ``approx_betweenness``
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
-     - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
+     - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``. ``epsilon`` and ``delta`` must each be finite values in (0, 1); ``universalConstant`` must be a positive finite number.
    * - ``kadabra_betweenness``
-     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=False``
-     - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
+     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``params={"k": 0, "unionSample": 0, "startFactor": 100}``, ``directed=False``
+     - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. ``err`` and ``delta`` must each be finite values in (0, 1); ``k`` must be exactly 0; ``unionSample`` a non-negative integer; ``startFactor`` a positive integer. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
-     - ``nSamples`` (required), ``normalized=False``, ``parallel=False``
-     - Return sampled node betweenness from NetworKit's estimator; it has no theoretical approximation guarantee.
+     - ``normalized=False``, ``parallel=False``
+     - Return sampled node betweenness from NetworKit's estimator. ``nSamples`` is required when ``params`` is supplied and defaults to 100 when ``params`` is omitted; it must be a positive integer. This estimator has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
-     - Count same-community neighbors for each node. ``labels`` must contain one non-negative integer per dense node ID, in the deterministic node order used by the adapter.
+     - ``partition`` (required). Count same-community neighbors for each node. Partition must contain non-negative integer labels with one label per dense graph node, in the deterministic node order used by the adapter.
    * - ``permanence_centrality``
      - ``params={"partition": labels}``, ``directed=False``
-     - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
+     - ``partition`` (required). Return each node's permanence score for the supplied community assignment. Partition must contain non-negative integer labels with one label per dense graph node.
    * - ``approx_group_betweenness``
      - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
-     - Return a node membership column for NetworKit's approximate maximum group-betweenness set.
+     - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be in [1, n - 1]; ``epsilon`` must be a positive finite number.
    * - ``group_degree``
      - ``k=1``, ``countGroupNodes=True``, ``directed=False``
-     - Return node membership for the maximum group-degree set. ``countGroupNodes`` controls whether members count in the score.
+     - Return node membership for the maximum group-degree set. ``k`` must be in [1, n]; ``countGroupNodes`` controls whether members count in the score.
    * - ``group_harmonic_closeness``
      - ``k=1``, ``directed=False``
-     - Return node membership for NetworKit's group-harmonic-closeness selection.
+     - Return node membership for NetworKit's group-harmonic-closeness selection. ``k`` must be in [1, n - 1].
    * - ``group_closeness``
      - ``k=1``, ``H=0``, ``directed=False``
-     - Return node membership for NetworKit's group-closeness selection. Set ``H`` to a positive bound to truncate BFS work.
+     - Return node membership for NetworKit's group-closeness selection. ``k`` must be in [1, n]; ``H`` must be a non-negative integer. Set a positive ``H`` to truncate BFS work.
    * - ``group_closeness_local_swaps``
      - ``group`` (required), ``maxSwaps=0``, ``directed=False``
-     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` contains original public Graphistry node IDs.
+     - Refine an initial node group by local swaps on an unweighted, undirected graph. ``group`` is a non-empty sequence of original public Graphistry node IDs; ``maxSwaps`` must be a non-negative integer.
    * - ``top_closeness``
      - ``k=1``, ``first_heu=True``, ``sec_heu=True``
-     - Return node membership for the exact top-k closeness set on an unweighted graph.
+     - Return node membership for the exact top-k closeness set on an unweighted graph. ``k`` must be in [1, n].
    * - ``top_harmonic_closeness``
      - ``k=1``, ``useNBbound=False``
-     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph.
+     - Return node membership for the exact top-k harmonic-closeness set on an unweighted graph. ``k`` must be in [1, n].
    * - ``eigenvector_centrality``
      - ``tol=1e-9``
-     - Return leading-eigenvector scores normalized to unit length.
+     - Return leading-eigenvector scores normalized to unit length; ``tol`` must be a positive finite number.
    * - ``katz_centrality``
      - ``params={"alpha": 0, "beta": 0.1, "tol": 1e-8}``
-     - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``.
+     - Return L2-normalized NetworKit Katz scores. In 11.3 each neighbor contributes ``alpha * (1 + neighbor_score)``; ``alpha=0`` selects ``1 / (max_degree + 1)``. ``alpha`` must be a finite value greater than or equal to 0, ``beta`` a finite number, and ``tol`` a positive finite number.
    * - ``bfs``
      - ``params={"source": node_id}``
-     - Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
+     - ``source`` (required). Return unweighted shortest-path distances from one node. Unreachable nodes receive infinity.
    * - ``reverse_bfs``
      - ``params={"source": node_id}``
-     - Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
+     - ``source`` (required). Return unweighted distances to the source in a directed graph by traversing incoming edges. Unreachable nodes receive infinity.
    * - ``reachable_nodes``
      - none
      - Return the exact count of nodes reachable from each node, including the source node itself.
-   * - ``reachable_nodes_lower_bound`` / ``reachable_nodes_upper_bound``
+   * - ``reachable_nodes_lower_bound``
      - none
-     - Return NetworKit's per-node reachable-count lower or upper bound. Directed graphs use its approximation; undirected graphs have exact component counts.
+     - Return NetworKit's per-node reachable-count lower bound. Directed graphs use its approximation; undirected graphs have exact component counts.
+   * - ``reachable_nodes_upper_bound``
+     - none
+     - Return NetworKit's per-node reachable-count upper bound. Directed graphs use its approximation; undirected graphs have exact component counts.
    * - ``independent_set``
      - ``directed=False``
      - Return a maximal independent-set membership column (1 for selected nodes, 0 otherwise).
    * - ``k_path_centrality``
      - ``params={"alpha": 0.2, "k": 0}``
-     - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
+     - Return NetworKit K-path centrality scores; ``alpha`` must be a finite value in [-0.5, 0.5] and ``k`` must be a non-negative integer.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
-     - Assign each node to one of the requested spectral partitions. Partition labels are arbitrary integers.
+     - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
    * - ``dijkstra``
-     - Required ``params.source: Hashable``; optional ``weights: WeightInput``
-     - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.
+     - Required ``params.source: Hashable``; ``weights=None`` by default
+     - ``source`` (required). Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.
    * - ``topological_sort``
      - No algorithm-specific parameters
      - Return each node's zero-based position in a directed topological order as int64.
    * - ``parallel_connected_components``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return int64 component labels for connected components in an undirected graph.
-   * - ``local_clustering_coefficient``, ``local_square_clustering_coefficient``
+   * - ``local_clustering_coefficient``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return float64 per-node clustering scores on a simple undirected graph.
+   * - ``local_square_clustering_coefficient``
+     - No algorithm-specific parameters; ``directed=False`` by default
+     - Return float64 per-node square-clustering scores on a simple undirected graph.
    * - ``sfigality``
      - No algorithm-specific parameters; ``directed=False`` by default
      - Return each node's float64 sfigality score.
    * - ``laplacian_centrality``
-     - Optional ``params.normalized: bool = False``; ``directed=False`` by default
+     - ``params={"normalized": False}``; ``directed=False`` by default
      - Return a float64 per-node Laplacian centrality score.
    * - All algorithms
      - ``out_col=None``

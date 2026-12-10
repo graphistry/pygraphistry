@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Iterable, Mapping, Optional, Protocol, Sequence, cast
+from typing import Iterable, Mapping, Optional, Protocol, Sequence
 
 import numpy as np
 
@@ -9,11 +9,7 @@ from graphistry.plugins.networkit._conversion import _networkit, resolve_network
 from graphistry.plugins.networkit._options import (
     OptionValue,
     _option_bool,
-    _option_float,
-    _option_group_node_ids,
     _option_int,
-    _option_optional_int,
-    _option_seed_node_ids,
 )
 
 

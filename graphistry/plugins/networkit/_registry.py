@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, Literal, NamedTuple, Optional
 
+from graphistry.plugins.networkit._spec import NETWORKIT_ALGORITHM_SPECS
+
 
 class NetworkitAlgorithm(NamedTuple):
     """GFQL result and edge-weight contract for one NetworKit algorithm."""
@@ -15,8 +17,6 @@ class NetworkitAlgorithm(NamedTuple):
 
 NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "pagerank": NetworkitAlgorithm("node", "float64", "strength"),
-    "betweenness": NetworkitAlgorithm("node", "float64", "distance"),
-    "estimate_betweenness": NetworkitAlgorithm("node", "float64", None),
     "louvain": NetworkitAlgorithm("node", "int64", "strength"),
     "triangles": NetworkitAlgorithm("node", "int64", None),
     "connected_components": NetworkitAlgorithm("node", "int64", None),
@@ -57,27 +57,19 @@ NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
     "sfigality": NetworkitAlgorithm("node", "float64", None),
     "laplacian_centrality": NetworkitAlgorithm("node", "float64", None),
     "local_square_clustering_coefficient": NetworkitAlgorithm("node", "float64", None),
-    "approx_closeness": NetworkitAlgorithm("node", "float64", None),
     "approx_electrical_closeness": NetworkitAlgorithm("node", "float64", None),
     "approx_betweenness": NetworkitAlgorithm("node", "float64", None),
     "kadabra_betweenness": NetworkitAlgorithm("node", "float64", None),
     "local_partition_coverage": NetworkitAlgorithm("node", "float64", None),
     "permanence_centrality": NetworkitAlgorithm("node", "float64", None),
-    "approx_group_betweenness": NetworkitAlgorithm("node", "int64", None),
-    "group_degree": NetworkitAlgorithm("node", "int64", None),
-    "group_harmonic_closeness": NetworkitAlgorithm("node", "int64", None),
-    "group_closeness": NetworkitAlgorithm("node", "int64", None),
-    "group_closeness_local_swaps": NetworkitAlgorithm("node", "int64", None),
-    "top_closeness": NetworkitAlgorithm("node", "int64", None),
-    "top_harmonic_closeness": NetworkitAlgorithm("node", "int64", None),
     "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
     "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_lower_bound": NetworkitAlgorithm("node", "int64", None),
     "reachable_nodes_upper_bound": NetworkitAlgorithm("node", "int64", None),
     "independent_set": NetworkitAlgorithm("node", "int64", None),
     "k_path_centrality": NetworkitAlgorithm("node", "float64", None),
-    "spectral_partitioner": NetworkitAlgorithm("node", "int64", None),
 }
+
 
 NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset({
     "louvain",
@@ -239,8 +231,6 @@ NETWORKIT_SIMPLE_ALGORITHMS = frozenset({
 
 NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
     "pagerank": {"weights", "damping", "tol", "max_iter"},
-    "betweenness": {"weights", "k", "nSamples", "normalized"},
-    "estimate_betweenness": {"nSamples", "normalized", "parallel"},
     "louvain": {"weights"},
     "triangles": set(),
     "connected_components": set(),
@@ -274,7 +264,6 @@ NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
     "reachable_nodes_upper_bound": set(),
     "independent_set": set(),
     "k_path_centrality": {"alpha", "k"},
-    "spectral_partitioner": {"count", "balances"},
     "weakly_connected_components": set(),
     "strongly_connected_components": set(),
     "eigenvector_centrality": {"tol"},
@@ -288,20 +277,23 @@ NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
     "sfigality": set(),
     "laplacian_centrality": {"normalized"},
     "local_square_clustering_coefficient": set(),
-    "approx_closeness": {"nSamples", "epsilon", "normalized"},
     "approx_electrical_closeness": {"epsilon", "kappa"},
     "approx_betweenness": {"epsilon", "delta", "universalConstant"},
     "kadabra_betweenness": {"err", "delta", "deterministic", "k", "unionSample", "startFactor"},
     "local_partition_coverage": {"partition"},
     "permanence_centrality": {"partition"},
-    "approx_group_betweenness": {"groupSize", "epsilon"},
-    "group_degree": {"k", "countGroupNodes"},
-    "group_harmonic_closeness": {"k"},
-    "group_closeness": {"k", "H"},
-    "group_closeness_local_swaps": {"group", "maxSwaps"},
-    "top_closeness": {"k", "first_heu", "sec_heu"},
-    "top_harmonic_closeness": {"k", "useNBbound"},
 }
+
+
+# The migrated slice has one source for result and parameter metadata.
+NETWORKIT_REGISTRY.update({
+    name: NetworkitAlgorithm(spec.row_kind, spec.output_types[0], spec.weight_meaning)
+    for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
+})
+NETWORKIT_PARAM_ALLOWLISTS.update({
+    name: set(spec.params)
+    for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
+})
 
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {
