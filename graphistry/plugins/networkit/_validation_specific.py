@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from graphistry.compute.typing import ArrowConvertibleSeries
-from graphistry.plugins.networkit._options import OptionValue, _option_bool, _option_float
+from graphistry.plugins.networkit._options import OptionValue
 
 
 def validate_networkit_algorithm_options(
@@ -117,36 +117,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit approx_group_betweenness requires directed=False.")
         if weights is not None:
             raise ValueError("NetworKit approx_group_betweenness is unweighted; pass weights=None.")
-    selective_community_algorithms = {
-        "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l",
-    }
-    if alg in selective_community_algorithms:
-        options = params or {}
-        seed = options.get("seed")
-        if not (
-            (isinstance(seed, (int, np.integer)) and not isinstance(seed, (bool, np.bool_)))
-            or isinstance(seed, str)
-            or (isinstance(seed, (list, tuple, np.ndarray)) and len(seed) > 0)
-        ):
-            raise ValueError(f"NetworKit {alg} requires params.seed as a public node ID or non-empty sequence of public node IDs.")
-        if directed:
-            raise ValueError(f"NetworKit {alg} requires directed=False.")
-        if alg in {"page_rank_nibble", "tce", "two_phase_l"} and weights is not None:
-            raise ValueError(f"NetworKit {alg} is unweighted; pass weights=None.")
-        if alg == "local_tightness_expansion":
-            alpha = _option_float(options, "alpha", 1.0)
-            if not np.isfinite(alpha) or alpha <= 0:
-                raise ValueError(f"NetworKit {alg} alpha must be positive and finite.")
-        if alg == "page_rank_nibble":
-            alpha = _option_float(options, "alpha", 0.15)
-            epsilon = _option_float(options, "epsilon", 1e-4)
-            if not np.isfinite(alpha) or not 0 < alpha < 1:
-                raise ValueError("NetworKit page_rank_nibble alpha must be finite and between 0 and 1.")
-            if not np.isfinite(epsilon) or epsilon <= 0:
-                raise ValueError("NetworKit page_rank_nibble epsilon must be positive and finite.")
-        if alg == "tce":
-            _option_bool(options, "refine", True)
-            _option_bool(options, "useJaccard", False)
     if alg == "group_degree":
         if directed:
             raise ValueError("NetworKit group_degree requires directed=False.")
@@ -243,8 +213,6 @@ def validate_networkit_algorithm_options(
         raise ValueError("NetworKit label_propagation requires directed=False; pass an undirected graph.")
     if alg in {"eigenvector_centrality", "katz_centrality", "label_propagation", "laplacian_centrality"} and weights is not None:
         raise ValueError(f"NetworKit {alg} does not support edge weights; pass weights=None.")
-    if alg == "dijkstra" and (params is None or "source" not in params):
-        raise ValueError("NetworKit dijkstra requires params.source to name a node in the graph.")
     if alg == "laplacian_centrality" and directed:
         raise ValueError("NetworKit laplacian_centrality requires directed=False; pass an undirected graph.")
     if alg == "laplacian_centrality" and not isinstance(normalized, bool):

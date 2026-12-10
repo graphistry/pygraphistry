@@ -176,16 +176,16 @@ and requires a source node ID.
      - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one community expanded by NetworKit's T measure.
    * - ``local_tightness_expansion``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 1.0}``
-     - Return node membership for one LTE community. NetworKit supports weighted graphs; the adapter requires one seed.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one LTE community. NetworKit supports weighted graphs; ``alpha`` must be a positive finite number.
    * - ``page_rank_nibble``
      - ``directed=False``, ``params={"seed": public_node_id, "alpha": 0.15, "epsilon": 0.0001}``
-     - Return node membership for one unweighted PageRank-Nibble community.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted PageRank-Nibble community; ``alpha`` must be a finite value in (0, 1), and ``epsilon`` must be a positive finite number.
    * - ``tce``
-     - ``directed=False``, ``params={"seed": public_node_id, "refine": true, "useJaccard": false}``
-     - Return node membership for one unweighted triangle-based community expansion.
+     - ``directed=False``, ``params={"seed": public_node_id, "refine": True, "useJaccard": False}``
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted triangle-based community expansion.
    * - ``two_phase_l``
      - ``directed=False``, ``params={"seed": public_node_id}``
-     - Return node membership for one unweighted two-phase L community.
+     - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted two-phase L community.
    * - ``stable_partition_nodes``
      - ``directed=False``, ``params={"partition": labels_in_dense_node_order}``
      - Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable.
@@ -268,8 +268,8 @@ and requires a source node ID.
      - ``count=2``, ``balances=True``, ``directed=False``
      - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
    * - ``dijkstra``
-     - Required ``params.source: Hashable``; optional ``weights: WeightInput``
-     - Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.
+     - Required ``params.source: Hashable``; ``weights=None`` by default
+     - ``source`` (required). Return float64 weighted shortest-path distances from the original node ID. Unreachable nodes receive infinity; weights are distances.
    * - ``topological_sort``
      - No algorithm-specific parameters
      - Return each node's zero-based position in a directed topological order as int64.

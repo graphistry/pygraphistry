@@ -198,6 +198,36 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
     "topological_sort": AlgorithmSpec(
         "topological_sort", "distance", "node", ("topological_sort",), ("int64",), None, "directed-default", {},
     ),
+    "dijkstra": AlgorithmSpec(
+        "dijkstra", "distance", "node", ("dijkstra",), ("float64",), "distance", "directed-default",
+        {"source": _param("source", (int, np.integer, str), None, required=True),
+         "weights": _param("weights", (object,), None, description="Edge distances supplied through the shared weight input.")},
+    ),
+    "local_tightness_expansion": AlgorithmSpec(
+        "local_tightness_expansion", "community", "node", ("local_tightness_expansion",), ("int64",), "strength", "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "alpha": _param("alpha", _number, 1.0, "positive-finite")},
+    ),
+    "page_rank_nibble": AlgorithmSpec(
+        "page_rank_nibble", "community", "node", ("page_rank_nibble",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "alpha": _param("alpha", _number, 0.15, "range-(0,1)"),
+         "epsilon": _param("epsilon", _number, 1e-4, "positive-finite")},
+    ),
+    "tce": AlgorithmSpec(
+        "tce", "community", "node", ("tce",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids"),
+         "refine": _param("refine", _bool, True),
+         "useJaccard": _param("useJaccard", _bool, False)},
+    ),
+    "two_phase_l": AlgorithmSpec(
+        "two_phase_l", "community", "node", ("two_phase_l",), ("int64",), None, "undirected",
+        {"seed": _param("seed", _seed, None, "non-empty-seed", required=True,
+                         constraint_source="Graphistry adapter: `_options.py::_option_seed_node_ids` and `_conversion.py::resolve_networkit_node_ids")},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
