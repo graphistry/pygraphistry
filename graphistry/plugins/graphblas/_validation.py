@@ -14,6 +14,60 @@ from graphistry.plugins.graphblas._conversion import _graphblas
 from graphistry.plugins.graphblas._registry import GRAPHBLAS_ALGORITHM_SPECS
 
 
+def _parameter_constraint_valid(name: Optional[str], value: Any) -> bool:
+    if name is None:
+        return True
+    if name == "non-negative-int":
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    if name == "non-negative-int-or-none":
+        return value is None or (
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        )
+    if name == "finite-number-or-none":
+        return value is None or (
+            isinstance(value, (int, float, np.integer, np.floating))
+            and not isinstance(value, (bool, np.bool_))
+            and bool(np.isfinite(value))
+        )
+    if name == "finite-range-[0,1]":
+        return (
+            isinstance(value, (int, float, np.integer, np.floating))
+            and not isinstance(value, (bool, np.bool_))
+            and bool(np.isfinite(value))
+            and 0 <= value <= 1
+        )
+    if name == "must-be-falsey":
+        return not bool(value)
+    if name == "unsupported":
+        return False
+    return True
+
+
+def validate_graphblas_param_specs(
+    spec: AlgorithmSpec, options: Mapping[str, Any]
+) -> None:
+    """Apply declared required, type, and simple scalar constraints."""
+    for name, declaration in spec.params.items():
+        present = name in options
+        if not present:
+            if declaration.required and declaration.required_error_message is not None:
+                raise ValueError(declaration.required_error_message)
+            continue
+        value = options[name]
+        if declaration.type_error_message is not None or declaration.constraint_error_message is not None:
+            if not isinstance(value, declaration.types) or (
+                bool not in declaration.types and isinstance(value, (bool, np.bool_))
+            ):
+                message = declaration.type_error_message or declaration.constraint_error_message
+                if message is not None:
+                    raise ValueError(message)
+        constraint = declaration.constraint
+        if constraint is not None and declaration.constraint_error_message is not None:
+            primary_constraint = constraint.split(";", 1)[0].strip()
+            if not _parameter_constraint_valid(primary_constraint, value):
+                raise ValueError(declaration.constraint_error_message)
+
+
 def validate_graphblas_call_spec(
     spec: AlgorithmSpec,
     *,
@@ -75,15 +129,15 @@ def validate_graphblas_call_spec(
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
     if alg == "pagerank":
-        if "range-[0,1]" in spec.params["damping"].constraint and (
+        if "range-[0,1]" in (spec.params["damping"].constraint or "") and (
             not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1
         ):
             raise ValueError("GraphBLAS PageRank damping must be between 0 and 1; pass a value in that range.")
-        if "positive-int" in spec.params["max_iter"].constraint and (
+        if "positive-int" in (spec.params["max_iter"].constraint or "") and (
             not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0
         ):
             raise ValueError("GraphBLAS PageRank max_iter must be a positive integer; increase it or use the default.")
-        if "positive-finite" in spec.params["tol"].constraint and (
+        if "positive-finite" in (spec.params["tol"].constraint or "") and (
             not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0
         ):
             raise ValueError("GraphBLAS PageRank tol must be positive and finite; pass a finite value greater than zero.")
@@ -352,35 +406,17 @@ def validate_graphblas_algorithm_spec(
     if alg == "descendants_at_distance":
         if weights is not None:
             raise ValueError("GraphBLAS descendants_at_distance is unweighted and does not accept weights.")
-        distance = options.get("distance")
-        if not isinstance(distance, int) or isinstance(distance, bool) or distance < 0:
-            raise ValueError("GraphBLAS descendants_at_distance requires params.distance >= 0.")
+        validate_graphblas_param_specs(spec, options)
     if alg == "single_source_shortest_path_length":
         if weights is not None:
             raise ValueError("GraphBLAS single_source_shortest_path_length is unweighted and does not accept weights.")
-        if "source" not in options:
-            raise ValueError("GraphBLAS single_source_shortest_path_length requires params.source.")
-        cutoff = options.get("cutoff")
-        if cutoff is not None and (not isinstance(cutoff, int) or isinstance(cutoff, bool) or cutoff < 0):
-            raise ValueError("GraphBLAS single_source_shortest_path_length requires params.cutoff >= 0 or None.")
+        validate_graphblas_param_specs(spec, options)
     if alg == "single_target_shortest_path_length":
         if weights is not None:
             raise ValueError("GraphBLAS single_target_shortest_path_length is unweighted and does not accept weights.")
-        if "target" not in options:
-            raise ValueError("GraphBLAS single_target_shortest_path_length requires params.target.")
-        cutoff = options.get("cutoff")
-        if cutoff is not None and (not isinstance(cutoff, int) or isinstance(cutoff, bool) or cutoff < 0):
-            raise ValueError("GraphBLAS single_target_shortest_path_length requires params.cutoff >= 0 or None.")
+        validate_graphblas_param_specs(spec, options)
     if alg == "single_source_bellman_ford_path_length":
-        if "source" not in options:
-            raise ValueError("GraphBLAS single_source_bellman_ford_path_length requires params.source.")
-        cutoff = options.get("cutoff")
-        if cutoff is not None and (
-            isinstance(cutoff, bool)
-            or not isinstance(cutoff, (int, float, np.integer, np.floating))
-            or not np.isfinite(cutoff)
-        ):
-            raise ValueError("GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None.")
+        validate_graphblas_param_specs(spec, options)
     if alg == "lowest_common_ancestor":
         if weights is not None:
             raise ValueError("GraphBLAS lowest_common_ancestor is unweighted and does not accept weights.")
@@ -433,16 +469,8 @@ def validate_graphblas_algorithm_spec(
     if alg == "google_matrix":
         if len(data.row_vids) ** 2 > 1_000_000:
             raise ValueError("GraphBLAS google_matrix is limited to at most 1,000,000 output pairs.")
-        if "nodelist" in options or "name" in options:
-            raise ValueError("GraphBLAS google_matrix does not accept params.nodelist or params.name.")
+        validate_graphblas_param_specs(spec, options)
         alpha = options.get("alpha", 0.85)
-        if (
-            not isinstance(alpha, (int, float, np.integer, np.floating))
-            or isinstance(alpha, (bool, np.bool_))
-            or not np.isfinite(alpha)
-            or not 0 <= alpha <= 1
-        ):
-            raise ValueError("GraphBLAS google_matrix alpha must be finite and between 0 and 1.")
         options["alpha"] = float(alpha)
         gb = _graphblas()
         for key in ("personalization", "dangling"):
@@ -481,10 +509,7 @@ def validate_graphblas_algorithm_spec(
         unsupported = set(options) - {"normalized", "endpoints"}
         if unsupported:
             raise ValueError(f"unsupported GraphBLAS betweenness_centrality parameters: {sorted(unsupported)}.")
-        if options.get("endpoints", False):
-            raise ValueError("GraphBLAS betweenness_centrality does not support params.endpoints=True.")
-        if "normalized" in options and not isinstance(options["normalized"], bool):
-            raise ValueError("GraphBLAS betweenness_centrality params.normalized must be a bool.")
+        validate_graphblas_param_specs(spec, options)
     if alg == "all_pairs_bellman_ford_path_length":
         algorithm = None
     if alg == "square_clustering":

@@ -59,8 +59,14 @@ PARAMETERS = {
         "personalization": _param("personalization", (Mapping,), required=True, constraint="known-node-positive-finite-mapping"),
     },
     "betweenness_centrality": {
-        "normalized": _param("normalized", (bool,), True),
-        "endpoints": _param("endpoints", (object,), False, "must-be-falsey"),
+        "endpoints": _param(
+            "endpoints", (object,), False, "must-be-falsey",
+            constraint_error_message="GraphBLAS betweenness_centrality does not support params.endpoints=True.",
+        ),
+        "normalized": _param(
+            "normalized", (bool,), True,
+            type_error_message="GraphBLAS betweenness_centrality params.normalized must be a bool.",
+        ),
     },
     "descendants_at_distance": {
         "distance": _param(
@@ -80,7 +86,7 @@ PARAMETERS = {
     },
     "single_source_bellman_ford_path_length": {
         "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_bellman_ford_path_length requires params.source."),
-        "cutoff": _param("cutoff", (int, float, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None."),
+        "cutoff": _param("cutoff", (int, float, np.integer, np.floating, type(None)), None, "finite-number-or-none", constraint_error_message="GraphBLAS single_source_bellman_ford_path_length requires a finite numeric cutoff or None."),
     },
     "bfs_layers": {
         "sources": _param("sources", (object,), required=True, constraint="known-node-id-or-node-collection"),
@@ -106,11 +112,20 @@ PARAMETERS = {
         "permutation": _param("permutation", (object,), constraint="unsupported"),
     },
     "google_matrix": {
-        "alpha": _param("alpha", (int, float, np.integer, np.floating), 0.85, "finite-range-[0,1]"),
+        "nodelist": _param(
+            "nodelist", (object,), constraint="unsupported",
+            constraint_error_message="GraphBLAS google_matrix does not accept params.nodelist or params.name.",
+        ),
+        "name": _param(
+            "name", (object,), constraint="unsupported",
+            constraint_error_message="GraphBLAS google_matrix does not accept params.nodelist or params.name.",
+        ),
+        "alpha": _param(
+            "alpha", (int, float, np.integer, np.floating), 0.85, "finite-range-[0,1]",
+            constraint_error_message="GraphBLAS google_matrix alpha must be finite and between 0 and 1.",
+        ),
         "personalization": _param("personalization", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
         "dangling": _param("dangling", (Mapping, type(None)), None, "known-node-positive-finite-mapping"),
-        "nodelist": _param("nodelist", (object,), constraint="unsupported"),
-        "name": _param("name", (object,), constraint="unsupported"),
     },
     "tournament_matrix": {},
     "common_neighbors": {
