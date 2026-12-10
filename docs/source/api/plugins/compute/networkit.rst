@@ -109,8 +109,8 @@ and requires a source node ID.
      - ``weights=None``, ``directed=False``
      - Detect communities with NetworKit PLM on an undirected graph; optional edge weights are strengths.
    * - ``parallel_leiden``
-     - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``directed=False``
-     - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers.
+     - ``randomize=False``, ``iterations=3``, ``gamma=1.0``, ``weights=None``, ``directed=False``
+     - Detect communities with Parallel Leiden. Set ``randomize=True`` to randomize node order; community labels are arbitrary integers. ``iterations`` must be a positive integer and ``gamma`` a finite value greater than or equal to 0.
    * - ``label_propagation``
      - ``maxIterations=None``, ``updateThreshold=None``, ``directed=False``
      - Run NetworKit's parallel label propagation. Labels are arbitrary integers; ``maxIterations`` must be a positive integer or None, and ``updateThreshold`` must be a non-negative integer or None.
@@ -200,10 +200,10 @@ and requires a source node ID.
      - Approximate node closeness on a connected unweighted graph using NetworKit sampling. ``nSamples`` must be a positive integer and is capped at the node count; ``epsilon`` must be a finite value greater than or equal to 0. Results can vary with the NetworKit random seed.
    * - ``approx_electrical_closeness``
      - ``epsilon=0.1``, ``kappa=0.3``, ``directed=False``
-     - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling.
+     - Approximate the diagonal of the Laplacian pseudoinverse for a simple, undirected, unweighted graph. Each score has additive error bounded by ``epsilon``; ``kappa`` balances solver tolerance and spanning-tree sampling. ``epsilon`` and ``kappa`` must each be a positive finite number.
    * - ``approx_betweenness``
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
-     - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``.
+     - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``. ``epsilon`` and ``delta`` must each be finite values in (0, 1); ``universalConstant`` must be a positive finite number.
    * - ``kadabra_betweenness``
      - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=False``
      - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
@@ -263,7 +263,7 @@ and requires a source node ID.
      - Return a maximal independent-set membership column (1 for selected nodes, 0 otherwise).
    * - ``k_path_centrality``
      - ``params={"alpha": 0.2, "k": 0}``
-     - Return NetworKit K-path centrality scores; ``alpha`` must be in [-0.5, 0.5] and ``k`` must be non-negative.
+     - Return NetworKit K-path centrality scores; ``alpha`` must be a finite value in [-0.5, 0.5] and ``k`` must be a non-negative integer.
    * - ``spectral_partitioner``
      - ``count=2``, ``balances=True``, ``directed=False``
      - Assign each node to one of the requested spectral partitions. ``count`` must be a positive integer with count + 1 less than node count. Partition labels are arbitrary integers.
