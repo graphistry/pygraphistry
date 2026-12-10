@@ -2002,13 +2002,24 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
 
             if cudf_version() >= (26, 10):
                 # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
-                # aggregations; drop_nulls().n_unique() preserves the count
-                # semantics without that unsupported boolean expression.
-                distinct_count = col.drop_nulls().n_unique()
+                # aggregations. Polars 1.32 also undercounts grouped n_unique,
+                # so count its null-free unique list on that release only.
+                from graphistry.compute.gfql.polars_compat import polars_132_distinct_aggregation_here
+
+                if polars_132_distinct_aggregation_here():
+                    distinct_count = col.drop_nulls().unique().len()
+                else:
+                    distinct_count = col.drop_nulls().n_unique()
             else:
                 distinct_count = col.n_unique() - (col.null_count() > 0).cast(pl.UInt32)
         else:
-            distinct_count = col.drop_nulls().n_unique()
+            from graphistry.compute.gfql.polars_compat import polars_132_distinct_aggregation_here
+
+            if polars_132_distinct_aggregation_here():
+                # Polars 1.32.x undercounts grouped n_unique(); count a per-group unique list.
+                distinct_count = col.drop_nulls().unique().len()
+            else:
+                distinct_count = col.drop_nulls().n_unique()
         return polars_conform_agg_dtype(distinct_count.fill_null(0), func, dtype, alias)
     if func == "collect":
         # collect(x) drops nulls, keeps within-group row order (pandas row/pipeline.py:4552-4582:

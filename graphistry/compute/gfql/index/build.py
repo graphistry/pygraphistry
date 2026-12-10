@@ -684,9 +684,16 @@ def build_category_index(
     if not (dtype == pl.Boolean or dtype.is_integer() or dtype in (pl.String, pl.Categorical)):
         return None
     _, backend = array_namespace(engine)
+    # Sketch physical categorical codes below 1.35.2; exact uniques still decide the cap.
+    sketch_series = series
+    if dtype == pl.Categorical:
+        from graphistry.compute.gfql.polars_compat import categorical_approx_n_unique_supported_here
+
+        if not categorical_approx_n_unique_supported_here():
+            sketch_series = series.to_physical()
     # Everything near the cap is still decided by the exact pass below.
     try:
-        if int(series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
+        if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
             return None
     except (AttributeError, TypeError, ValueError):
         pass

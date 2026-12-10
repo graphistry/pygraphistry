@@ -2140,6 +2140,49 @@ jobs:
         path: build/polars-coverage/
         retention-days: 14
 
+  test-polars-floor:
+    needs: [changes, test-minimal-python, generate-lockfiles]
+    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        lfs: true
+        persist-credentials: false
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Install Polars test dependencies
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
+        uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
+        uv pip install -e . --no-deps
+        python -m pip uninstall -y polars polars-runtime-32
+        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps polars==1.29.0
+        python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
+
+    - name: Full GFQL Polars floor lane
+      env:
+        TEST_POLARS: '1'
+        POLARS_MAX_THREADS: '10'
+      run: |
+        source pygraphistry/bin/activate
+        python -m pytest -q -n 2 graphistry/tests/compute/gfql
+
   test-core-umap:
     needs: [changes, test-minimal-python, test-gfql-core, generate-lockfiles]
     if: ${{ success() && (needs.changes.outputs.ai == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
@@ -2661,6 +2704,7 @@ jobs:
       - gfql-route-manifest
       - gfql-routes-off
       - test-polars
+      - test-polars-floor
       - test-core-umap
       - test-full-ai
       - test-dgl-cpu

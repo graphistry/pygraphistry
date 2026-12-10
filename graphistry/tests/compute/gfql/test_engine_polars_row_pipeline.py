@@ -723,6 +723,30 @@ def test_polars_count_distinct_entity_grouped_values():
     assert dict(zip(b["n.kind"], b["c"])) == {"a": 3, "b": 2, "c": 1}
 
 
+def test_polars_count_distinct_mixed_numeric_expression_skips_nulls():
+    """Grouped distinct counts handle nulls after a mixed integer/float expression."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
+
+    frame = pl.DataFrame({
+        "group": ["a", "a", "a", "a", "b", "b", "b"],
+        "use_int": [True, False, False, True, True, False, False],
+        "integer_value": pl.Series([1, 0, 0, 1, 2, 0, 0], dtype=pl.Int64),
+        "float_value": pl.Series([0.0, 1.5, 1.0, 0.0, 0.0, 2.0, None], dtype=pl.Float64),
+    }).with_columns(
+        pl.when(pl.col("use_int")).then(pl.col("integer_value"))
+        .otherwise(pl.col("float_value")).alias("mixed_value")
+    )
+    expression = _agg_expr(
+        "count_distinct", "mixed_value", frame.columns, "distinct_count", frame.schema
+    )
+    assert expression is not None
+    result = frame.lazy().group_by("group").agg(expression).sort("group").collect()
+    assert result.to_dicts() == [
+        {"group": "a", "distinct_count": 2},
+        {"group": "b", "distinct_count": 1},
+    ]
+
+
 @pytest.mark.parametrize("seed", list(range(60)))
 def test_polars_identity_aggregation_fuzz_matches_pandas(seed):
     """Bounded differential fuzz (#1709): random small graphs x whole-entity identity
