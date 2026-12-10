@@ -28,65 +28,6 @@ def validate_networkit_algorithm_options(
             raise ValueError("NetworKit approx_closeness is unweighted; pass weights=None.")
     if alg == "estimate_betweenness" and weights is not None:
         raise ValueError("NetworKit estimate_betweenness is unweighted; pass weights=None.")
-    if alg == "kadabra_betweenness":
-        options = params or {}
-        err = options.get("err", 0.01)
-        delta = options.get("delta", 0.1)
-        deterministic = options.get("deterministic", False)
-        path_count = options.get("k", 0)
-        union_sample = options.get("unionSample", 0)
-        start_factor = options.get("startFactor", 100)
-        for name, value in (("err", err), ("delta", delta)):
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or not np.isfinite(value) or not 0 < value < 1:
-                raise ValueError(f"NetworKit kadabra_betweenness {name} must be finite and in (0, 1).")
-        if not isinstance(deterministic, bool):
-            raise ValueError("NetworKit kadabra_betweenness deterministic must be a bool.")
-        if not isinstance(path_count, int) or isinstance(path_count, bool) or path_count != 0:
-            raise ValueError("NetworKit kadabra_betweenness currently supports k=0 to return node scores.")
-        if not isinstance(union_sample, int) or isinstance(union_sample, bool) or union_sample < 0:
-            raise ValueError("NetworKit kadabra_betweenness unionSample must be a non-negative integer.")
-        if not isinstance(start_factor, int) or isinstance(start_factor, bool) or start_factor <= 0:
-            raise ValueError("NetworKit kadabra_betweenness startFactor must be a positive integer.")
-        if weights is not None:
-            raise ValueError("NetworKit kadabra_betweenness is unweighted; pass weights=None.")
-    if alg == "local_partition_coverage":
-        options = params or {}
-        partition_values = options.get("partition")
-        partition_labels: Sequence[float]
-        if isinstance(partition_values, list):
-            partition_labels = partition_values
-        elif isinstance(partition_values, tuple):
-            partition_labels = partition_values
-        else:
-            raise ValueError("NetworKit local_partition_coverage requires params.partition as integer labels in dense node order.")
-        if any(not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_)) or value < 0 for value in partition_labels):
-            raise ValueError("NetworKit local_partition_coverage partition labels must be non-negative integers.")
-        if weights is not None:
-            raise ValueError("NetworKit local_partition_coverage is unweighted; pass weights=None.")
-    if alg == "stable_partition_nodes":
-        labels = (params or {}).get("partition")
-        if not isinstance(labels, (list, tuple)) or any(
-            not isinstance(value, (int, np.integer))
-            or isinstance(value, (bool, np.bool_))
-            or value < 0
-            for value in labels
-        ):
-            raise ValueError("NetworKit stable_partition_nodes requires params.partition as non-negative integer labels in dense node order.")
-        if directed:
-            raise ValueError("NetworKit stable_partition_nodes requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit stable_partition_nodes is unweighted; pass weights=None.")
-    if alg == "permanence_centrality":
-        options = params or {}
-        partition_values = options.get("partition")
-        if not isinstance(partition_values, (list, tuple)):
-            raise ValueError("NetworKit permanence_centrality requires params.partition as integer labels in dense node order.")
-        if any(not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_)) or value < 0 for value in partition_values):
-            raise ValueError("NetworKit permanence_centrality partition labels must be non-negative integers.")
-        if directed:
-            raise ValueError("NetworKit permanence_centrality requires directed=False.")
-        if weights is not None:
-            raise ValueError("NetworKit permanence_centrality is unweighted; pass weights=None.")
     if alg == "approx_group_betweenness":
         if directed:
             raise ValueError("NetworKit approx_group_betweenness requires directed=False.")

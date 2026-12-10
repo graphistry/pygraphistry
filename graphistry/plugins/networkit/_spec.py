@@ -270,6 +270,30 @@ NETWORKIT_ALGORITHM_SPECS: Mapping[str, AlgorithmSpec] = {
         {"alpha": _param("alpha", _number, 0.2, "range-[-0.5,0.5]"),
          "k": _param("k", _int, 0, "non-negative-int")},
     ),
+    "kadabra_betweenness": AlgorithmSpec(
+        "kadabra_betweenness", "centrality", "node", ("kadabra_betweenness",), ("float64",), None, "undirected",
+        {"err": _param("err", _number, 0.01, "range-(0,1)"),
+         "delta": _param("delta", _number, 0.1, "range-(0,1)"),
+         "deterministic": _param("deterministic", _bool, False),
+         "k": _param("k", _int, 0, "zero-int"),
+         "unionSample": _param("unionSample", _int, 0, "non-negative-int"),
+         "startFactor": _param("startFactor", _int, 100, "positive-int")},
+    ),
+    "local_partition_coverage": AlgorithmSpec(
+        "local_partition_coverage", "centrality", "node", ("local_partition_coverage",), ("float64",), None, "either",
+        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+                              constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_centrality.py:184-188`" )},
+    ),
+    "permanence_centrality": AlgorithmSpec(
+        "permanence_centrality", "centrality", "node", ("permanence_centrality",), ("float64",), None, "undirected",
+        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+                              constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_community.py:76-84`" )},
+    ),
+    "stable_partition_nodes": AlgorithmSpec(
+        "stable_partition_nodes", "community", "node", ("stable_partition_nodes",), ("int64",), None, "undirected",
+        {"partition": _param("partition", (list, tuple), None, "partition-labels-match-n", required=True,
+                              constraint_source="Graphistry adapter: `graphistry/plugins/networkit/_community.py:86-98`" )},
+    ),
     "betweenness": AlgorithmSpec(
         "betweenness", "centrality", "node", ("betweenness",), ("float64",), "distance", "directed-default",
         {"weights": _param("weights", (object,), None, description="Edge weights supplied through the shared weight input."),
@@ -345,6 +369,7 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "positive-int-or-none": (lambda value: value is None or value > 0, "positive integer or None"),
     "non-negative-int-or-none": (lambda value: value is None or value >= 0, "non-negative integer or None"),
     "non-negative-int": (lambda value: value >= 0, "non-negative integer"),
+    "zero-int": (lambda value: value == 0, "exactly 0"),
     "non-negative-finite": (lambda value: np.isfinite(value) and value >= 0, "finite value greater than or equal to 0"),
     "range-[-0.5,0.5]": (lambda value: np.isfinite(value) and -0.5 <= value <= 0.5, "finite value in [-0.5, 0.5]"),
     "positive-finite": (lambda value: np.isfinite(value) and value > 0, "positive finite number"),
@@ -353,6 +378,15 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
     "range-[0,1)": (lambda value: np.isfinite(value) and 0 <= value < 1, "finite value in [0, 1)"),
     "range-[0,1]": (lambda value: np.isfinite(value) and 0 <= value <= 1, "finite value in [0, 1]"),
     "non-empty-group": (lambda value: len(value) > 0, "non-empty sequence of public node IDs"),
+    "partition-labels-match-n": (
+        lambda value, n: len(value) == n and all(
+            isinstance(label, (int, np.integer))
+            and not isinstance(label, (bool, np.bool_))
+            and label >= 0
+            for label in value
+        ),
+        "non-negative integer labels with one label per dense graph node",
+    ),
     "non-empty-seed": (
         lambda value: not isinstance(value, (list, tuple, np.ndarray)) or len(value) > 0,
         "a public node ID or non-empty sequence of public node IDs",
@@ -379,7 +413,7 @@ CONSTRAINTS: Mapping[str, Tuple[Callable[..., bool], str]] = {
 }
 
 
-CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n"})
+CONTEXT_CONSTRAINTS = frozenset({"le-n-minus-1", "le-n", "count-plus-one-lt-n", "partition-labels-match-n"})
 
 
 def validate_spec_params(algorithm: str, params: Optional[Mapping[str, object]]) -> None:

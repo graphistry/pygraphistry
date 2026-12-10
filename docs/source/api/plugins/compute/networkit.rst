@@ -188,7 +188,7 @@ and requires a source node ID.
      - ``seed`` (required). Seed must be a public node ID or non-empty sequence of public node IDs. Return node membership for one unweighted two-phase L community.
    * - ``stable_partition_nodes``
      - ``directed=False``, ``params={"partition": labels_in_dense_node_order}``
-     - Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable.
+     - ``partition`` (required). Return an int64 node indicator for nodes with strictly more neighbors in their supplied partition than in other partitions; isolated nodes are stable. Partition must contain non-negative integer labels with one label per dense graph node.
    * - ``closeness``
      - ``normalized=False``, ``variant='generalized'``
      - Return exact standard or generalized node closeness. Standard closeness requires a connected graph; generalized closeness supports disconnected graphs. Edge weights are not supported.
@@ -205,17 +205,17 @@ and requires a source node ID.
      - ``epsilon=0.01``, ``delta=0.1``, ``universalConstant=1.0``, ``directed=False``
      - Approximate normalized node betweenness on a simple, undirected, unweighted graph with additive error ``epsilon`` and confidence ``1 - delta``. ``epsilon`` and ``delta`` must each be finite values in (0, 1); ``universalConstant`` must be a positive finite number.
    * - ``kadabra_betweenness``
-     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``directed=False``
-     - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
+     - ``err=0.01``, ``delta=0.1``, ``deterministic=False``, ``params={"k": 0, "unionSample": 0, "startFactor": 100}``, ``directed=False``
+     - Approximate node betweenness scores from KADABRA. Set ``deterministic=True`` for repeatability after NetworKit's thread aware random seed is set. ``err`` and ``delta`` must each be finite values in (0, 1); ``k`` must be exactly 0; ``unionSample`` a non-negative integer; ``startFactor`` a positive integer. This node-score adapter accepts only ``k=0``; top-k pair results need a separate result family.
    * - ``estimate_betweenness``
      - ``nSamples=100``, ``normalized=False``, ``parallel=False``
      - Return sampled node betweenness from NetworKit's estimator; ``nSamples`` must be a positive integer. It has no theoretical approximation guarantee.
    * - ``local_partition_coverage``
      - ``params={"partition": labels}``
-     - Count same-community neighbors for each node. ``labels`` must contain one non-negative integer per dense node ID, in the deterministic node order used by the adapter.
+     - ``partition`` (required). Count same-community neighbors for each node. Partition must contain non-negative integer labels with one label per dense graph node, in the deterministic node order used by the adapter.
    * - ``permanence_centrality``
      - ``params={"partition": labels}``, ``directed=False``
-     - Return each node's permanence score for the supplied community assignment. ``labels`` must contain one non-negative integer per dense node ID.
+     - ``partition`` (required). Return each node's permanence score for the supplied community assignment. Partition must contain non-negative integer labels with one label per dense graph node.
    * - ``approx_group_betweenness``
      - ``groupSize=1``, ``epsilon=0.1``, ``directed=False``
      - Return a node membership column for NetworKit's approximate maximum group-betweenness set. ``groupSize`` must be in [1, n - 1]; ``epsilon`` must be a positive finite number.
