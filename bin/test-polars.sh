@@ -21,6 +21,9 @@ python -m pytest --version
 # `graphistry/tests/compute/gfql/test_polars_lane_completeness.py` parses this array and
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
+    # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
+    graphistry/tests/plugins/scipy/test_polars_amplification.py
+    graphistry/tests/plugins/networkit/test_networkit_algorithms.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py

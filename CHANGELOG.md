@@ -8,6 +8,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Added
+
+- NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.
+- NetworKit plugin: add seeded `approximate_pagerank` scores using public Graphistry node IDs.
+- NetworKit plugin: add seeded node-membership procedures for CliqueDetect, GCE, LFMLocal, LocalT, LocalTightnessExpansion, PageRankNibble, TCE, and TwoPhaseL.
+- NetworKit plugin: add `stable_partition_nodes` for supplied partition labels.
+
 ### Infra
 
 - **polars-gpu test cases require `TEST_POLARS_GPU=1`** (#2600, #2602, thanks @Leeyuno0419): `graphistry/tests/conftest.py` makes `cudf_polars` unimportable for the session unless `TEST_POLARS_GPU=1`, so a run where `cudf_polars` is installed but not requested skips or declines the `engine="polars-gpu"` cases as a machine without it does. Before, modules that hard-code a `polars-gpu` parameter ran it anyway; with a RAPIDS 25.02 `cudf_polars`, which has no `in-memory` executor, they failed with `Unknown executor 'in-memory'`. With `TEST_POLARS_GPU=1`, one collect runs at startup on the GPU engine GFQL builds (`gpu_executor()`); failure raises `pytest.UsageError` rather than skipping the lane.
@@ -79,6 +86,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **SciPy graph plugin**: added CSR conversion, sparse PageRank, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **GraphBLAS graph plugin**: added sparse PageRank and triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
+- **NetworKit graph plugin**: added PageRank, betweenness, Louvain, triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
+- **NetworKit estimated betweenness**: expose the separate sampled estimator with explicit sample count, normalization, and parallel options.
+- **NetworKit normalized core number**: expose each node's k-core number divided by the graph's maximum degree.
+- **NetworKit forest centrality**: expose approximate forest-closeness scores while managing NetworKit's synthetic augmented-graph root.
+- **NetworKit cut clustering**: expose NetworKit's cut-clustering partition as node labels.
+- **NetworKit spanning-edge centrality**: expose approximate undirected spanning-tree edge scores as an edge property.
+- **NetworKit articulation points**: expose undirected articulation-point membership derived from biconnected components.
+- **NetworKit Louvain Map Equation**: expose an additional weighted-compatible community detection algorithm.
+- **NetworKit spectral coloring**: expose valid undirected node colors as an int64 node property.
+- **NetworKit approximate spanning-edge centrality**: expose the sampling-based edge-score estimator separately from the linear-system approximation.
+- **NetworKit top-k closeness**: expose exact top-k closeness and harmonic-closeness node membership with Python, GFQL, Cypher, docs, and calibration coverage.
+- **NetworKit group closeness**: expose greedy group-closeness node membership with bounded-horizon options, Python, GFQL, Cypher, docs, and calibration coverage.
+- **NetworKit group closeness refinement**: expose GrowShrink refinement for a caller-supplied group of public Graphistry node IDs on undirected unweighted input.
+- **NetworKit group local swaps**: expose bounded local-swap refinement for caller-supplied public Graphistry node IDs on undirected unweighted input.
+- **NetworKit group local search**: expose iteration-bounded refinement for caller-supplied public Graphistry node IDs on connected undirected unweighted input.
 
 - **Direct igraph vector and layout results**: remap node IDs with Arrow and NumPy arrays, then attach results directly to native Polars frames without rebuilding a full igraph graph.
 
@@ -178,6 +200,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **CPU PageRank node IDs**: reject output columns that would replace the node ID column.
 - **Igraph layouts with vertex attributes**: preserve vertex names and align layer and type values with their vertex IDs.
 - **SciPy PageRank duplicate weights**: sum narrow integer and boolean edge weights as float64 before combining duplicate edges.
+- **NetworKit undirected betweenness**: use igraph's raw score scale when normalization is disabled.
+- **NetworKit unweighted betweenness**: treat parallel edges as one unit-cost connection.
+- **NetworKit weighted betweenness**: preserve parallel edges as separate paths, matching igraph on NetworKit 11.3.
+- **NetworKit empty graphs**: return empty result columns with the algorithm's declared dtype.
 
 - **Client-bound hypergraph and inherited client configuration**: `client.hypergraph()` builds its graph on the client it is called on instead of the global one, and `client(inherit=True)` returns a client whose configuration reads and writes its own copied session.
 
@@ -190,6 +216,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL RAPIDS 26.02 GPU aggregate and cuDF temporal search compatibility (#2369)**: polars-gpu aggregate inputs are normalized before GPU planning, including categorical/enum and all-null values, and cuDF temporal search matches pandas on RAPIDS 26.02 while retaining the 25.02 typed decline. Remove the retired Casablanca timezone database divergence pin and caveat. For example, `g.gfql("MATCH (n) RETURN n.grp, min(n.cat_col), avg(n.allnull_col)", engine="polars-gpu")` handles categorical and all-null inputs; `search_any_mask(df, "2024", columns=["t"])` follows cuDF temporal search support.
 - **GFQL Cypher OPTIONAL MATCH edge properties and keys (#2445)**: `properties(e)` and `keys(e)` now stay scoped to the relationship across connected OPTIONAL MATCH rows, including when no explicit edge ID is configured. Unmatched relationship rows return null, and `keys(e)` reaches row evaluation instead of failing Cypher projection planning. For example, `MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN n.id, properties(e), keys(e)` returns edge-only values for matched rows and nulls for unmatched rows.
 - **GFQL Polars rows over string-vs-numeric endpoint dtypes raise a typed error**: on Polars and polars-gpu, a `rows()` query (AST chain or Cypher `MATCH ... RETURN`) over a graph whose edge endpoint columns are strings while the node id is numeric (or the reverse) now raises `GFQLSchemaError` (E302) naming the endpoint and node-id columns, their dtypes and the cast to apply, before any rows work starts. Before, it raised the rows builder's `NotImplementedError` (or, for a seeded Cypher hop, a raw Polars `InvalidOperationError`) after emitting Polars warnings (#2367).
+- **NetworKit PageRank and Louvain defaults**: PageRank ignores zero-weight edges and preserves probability mass for dangling nodes in directed and undirected graphs. Louvain defaults to an undirected graph. GFQL reports triangle and Louvain outputs with their actual column names and integer types.
 - **GFQL Polars dotted property reads on projected values** (#2436): Polars and polars-gpu now raise a type error when a query reads a property from a projected value after `UNWIND`, disconnected `MATCH (a), (b)`, or a `WITH` that overwrites an entity alias. Temporal comparisons on projected values follow the same rule instead of raising `NotImplementedError`.
 - **`ring_categorical_layout()` with a partial `order`**: values not listed in `order` now get rings (and `combine_unhandled=True` `format_labels` inputs) in their first-appearance order across pandas and cuDF instead of Python set (hash) order, so the radii and axis labels no longer change between processes, and the caller's `order` list is no longer extended in place (#1965).
 - **Ring layouts on degenerate ring column values** (#1964): every node with a value now lands in `[min_r, max_r]`. `ring_continuous_layout` puts a constant column (or a single node, or `v_start == v_end`) on the `v_start` ring instead of returning all-NaN positions or raising `ZeroDivisionError`; `ring_categorical_layout` puts a single category (including an all-null column) at `min_r` instead of raising `ZeroDivisionError`, and an empty `str`-typed column no longer raises `TypeError`; `time_ring_layout` gives `NaT` nodes no position (NaN `r`/`x`/`y`, like a missing value in `ring_continuous_layout`) instead of a radius far outside `max_r`, and an empty or all-`NaT` column no longer raises `OutOfBoundsDatetime`. When there are no values to set the range (empty or all-null column, no explicit bounds), the continuous and time layouts draw no axis. An unknown `time_unit` raises a `ValueError` naming the valid units instead of a bare `KeyError`/`IndexError`, and dead code that never applied `time_unit` in `find_round_bin_width` is removed (bin width is unchanged).

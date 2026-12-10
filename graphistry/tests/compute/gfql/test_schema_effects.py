@@ -9,6 +9,7 @@ import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.call.executor import execute_call
+from graphistry.compute.gfql.call.validation import SAFELIST_V1
 from graphistry.compute.gfql.ir.types import ScalarType
 from graphistry.plugins.scipy._registry import (
     scipy_node_schema_columns,
@@ -184,6 +185,17 @@ def test_schema_effect_for_graphblas_triangles_declares_integer_output():
     assert effect.adds_node_properties == {"triangles": ScalarType("int64")}
 
 
+@pytest.mark.parametrize(
+    "algorithm", ["spanning_edge_centrality", "approx_spanning_edge_centrality"]
+)
+def test_networkit_safelist_declares_edge_algorithm_output_on_edges(algorithm):
+    schema_effects = SAFELIST_V1["compute_networkit"]["schema_effects"]
+    params = {"alg": algorithm, "out_col": "edge_score"}
+
+    assert schema_effects["adds_node_cols"](params) == []
+    assert schema_effects["adds_edge_cols"](params) == ["edge_score"]
+
+
 def test_schema_effect_for_graphblas_without_algorithm_is_unknown():
     assert schema_effect_for_call("compute_graphblas", {}) is None
 
@@ -227,6 +239,18 @@ def test_graphblas_synthetic_schema_effects_replace_stale_labels_and_types():
     assert graph_only._gfql_schema.node_types[0].properties == {}
     assert graph_only._gfql_schema.node_types[0].labels == frozenset()
     assert graph_only._gfql_schema.edge_types == ()
+def test_schema_effect_for_networkit_algorithm_declares_output_property():
+    effect = schema_effect_for_call(
+        "compute_networkit", {"alg": "louvain", "out_col": "community"}
+    )
+
+    assert effect is not None
+    assert effect.adds_node_properties == {"community": ScalarType("int64")}
+    assert effect.confidence == "declared"
+
+
+def test_schema_effect_for_networkit_without_algorithm_is_unknown():
+    assert schema_effect_for_call("compute_networkit", {}) is None
 
 
 def test_execute_call_degree_updates_bound_schema_for_chain_continuation() -> None:
