@@ -1,15 +1,13 @@
 """cuDF result-order gathers preserve payload metadata and input-row semantics."""
 
 from decimal import Decimal
-import os
 
 import pandas as pd
 import pytest
 import graphistry
+from graphistry.tests.gpu_lanes import requires_cudf
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF") != "1", reason="cuDF tests need TEST_CUDF=1"
-)
+pytestmark = requires_cudf
 
 
 def _payloads(cudf, pd, values):
