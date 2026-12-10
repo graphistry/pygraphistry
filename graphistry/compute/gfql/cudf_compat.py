@@ -1,8 +1,9 @@
 """Small, cached cuDF-version gates for capabilities that vary by release."""
 from functools import lru_cache
-from typing import Tuple
+from typing import Any, Tuple
 
 from graphistry.compute.gfql.cache_registry import register_process_singleton
+from graphistry.compute.typing import DataFrameT
 
 
 @lru_cache(maxsize=1)
@@ -22,6 +23,47 @@ def uses_cudf_native_cross_join() -> bool:
     fallback in GFQL. This gate is based on measured 25.02/25.12/26.02/26.10 images.
     """
     return cudf_version() >= (25, 12)
+
+
+def cudf_left_join_sorted_positions(
+    left_keys: DataFrameT, right_keys: DataFrameT
+) -> Tuple[Any, Any]:  # hygiene-ok: explicit-any -- CuPy vectors lack a shared dataframe type.
+    """Return libcudf left-join positions, sorted by left then right row."""
+    import cudf
+    import pylibcudf as plc
+
+    left_table, _ = left_keys.to_pylibcudf()
+    right_table, _ = right_keys.to_pylibcudf()
+    left_map, right_map = plc.join.left_join(
+        left_table, right_table, plc.types.NullEquality.EQUAL
+    )
+    maps = plc.Table([left_map, right_map])
+    ordered_maps = plc.sorting.sort_by_key(
+        maps,
+        maps,
+        [plc.types.Order.ASCENDING, plc.types.Order.ASCENDING],
+        [plc.types.NullOrder.AFTER, plc.types.NullOrder.AFTER],
+    )
+    left_map, right_map = ordered_maps.columns()
+    return (
+        cudf.Series.from_pylibcudf(left_map).to_cupy(),
+        cudf.Series.from_pylibcudf(right_map).to_cupy(),
+    )
+
+
+def cudf_left_semi_join_positions(
+    left_keys: DataFrameT, right_keys: DataFrameT
+) -> Any:  # hygiene-ok: explicit-any -- CuPy vector lacks a shared dataframe type.
+    """Return libcudf's matching left-row positions as a CuPy vector."""
+    import pylibcudf as plc
+    import cudf
+
+    left_table, _ = left_keys.to_pylibcudf()
+    right_table, _ = right_keys.to_pylibcudf()
+    match_map = plc.join.left_semi_join(
+        left_table, right_table, plc.types.NullEquality.EQUAL
+    )
+    return cudf.Series.from_pylibcudf(match_map).to_cupy()
 
 
 @lru_cache(maxsize=1)

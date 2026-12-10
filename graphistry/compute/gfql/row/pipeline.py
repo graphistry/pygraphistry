@@ -178,6 +178,22 @@ def _gfql_cudf_positions(
     return positions
 
 
+def _gfql_cudf_left_semi_mask(
+    left: DataFrameT, right: DataFrameT, join_columns: Sequence[str]
+) -> Any:  # hygiene-ok: explicit-any -- CuPy's GPU boolean vector has no shared dataframe type.
+    """Build an input-order match mask from libcudf's left-semi row map."""
+    import cupy
+
+    from graphistry.compute.gfql.cudf_compat import cudf_left_semi_join_positions
+
+    left_keys = left[list(join_columns)]
+    right_keys = right[list(join_columns)]
+    match_positions = cudf_left_semi_join_positions(left_keys, right_keys)
+    matched = cupy.zeros(len(left), dtype=cupy.bool_)
+    cupy.put(matched, match_positions, True)
+    return matched
+
+
 def _gfql_positional_cartesian_parts(
     left: DataFrameT,
     right: DataFrameT,
@@ -211,8 +227,11 @@ def _gfql_anti_semi_rows(
     positions: Optional[Sequence[int]] = None,
 ) -> DataFrameT:
     """Filter left rows without matches, restoring input order when requested."""
-    if order_column is not None and positions is not None:
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
         left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(left, right_keys, join_columns)
+        return left.loc[~matched].copy()
     merged = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
     kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
     if order_column is not None:
@@ -230,8 +249,12 @@ def _gfql_semi_apply_rows(
     positions: Optional[Sequence[int]] = None,
 ) -> DataFrameT:
     """Mark left rows with matches, restoring input order when requested."""
-    if order_column is not None and positions is not None:
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
         left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(left, right_keys, join_columns)
+        out = left.copy()
+        return out.assign(**{output_column: matched})
     out = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
     if order_column is not None:
         out = _gfql_restore_order(out, order_column)

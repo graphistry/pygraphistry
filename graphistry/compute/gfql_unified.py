@@ -91,8 +91,6 @@ from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
     _RowPipelineAdapter,
-    _gfql_add_order_column,
-    _gfql_sort_by_order,
     is_row_pipeline_call,
 )
 from graphistry.compute.gfql.search_any import search_any_mask
@@ -110,56 +108,38 @@ from graphistry.otel import otel_traced, otel_detail_enabled
 logger = setup_logger(__name__)
 
 
-def _gfql_fresh_optional_order_col(base: str, *frames: DataFrameT) -> str:
-    """Choose a scratch ordinal name absent from every participating frame."""
-    column = base
-    while any(column in frame.columns for frame in frames):
-        column += "_"
-    return column
-
-
-def _gfql_add_optional_order_columns(
-    left: DataFrameT,
-    right: DataFrameT,
-    left_positions: Sequence[int],
-    right_positions: Sequence[int],
-) -> Tuple[DataFrameT, DataFrameT, str, str]:
-    """Attach collision-safe row ordinals using engine-neutral dataframe operations."""
-    left_order_col = _gfql_fresh_optional_order_col(
-        "__gfql_optional_left_order__", left, right
-    )
-    right_order_col = _gfql_fresh_optional_order_col(
-        "__gfql_optional_right_order__", left, right
-    )
-    left = _gfql_add_order_column(left, left_order_col, left_positions)
-    right = _gfql_add_order_column(right, right_order_col, right_positions)
-    return left, right, left_order_col, right_order_col
-
-
-def _gfql_take_optional_match_order(
-    frame: DataFrameT,
-    left_order_col: str,
-    right_order_col: str,
-    positions: Sequence[int],
-) -> DataFrameT:
-    """Take rows in computed left/right ordinal order and remove scratch columns."""
-    return (
-        frame.take(positions)
-        .reset_index(drop=True)
-        .drop(columns=[left_order_col, right_order_col])
-    )
-
-
-def _gfql_optional_match_merge(
+def _gfql_cudf_optional_match_gather(
     joined: DataFrameT,
     optional_rows: DataFrameT,
     optional_columns: Sequence[str],
     join_columns: Sequence[str],
-    right_order_column: str,
 ) -> DataFrameT:
-    """Join optional rows after sorting their carried row ordinal."""
-    optional_rows = _gfql_sort_by_order(optional_rows, right_order_column)
-    return joined.merge(optional_rows[list(optional_columns)], on=list(join_columns), how="left")
+    """Restore cuDF optional order by sorting narrow libcudf join maps."""
+    import cudf
+    import cupy
+
+    from graphistry.compute.gfql.cudf_compat import cudf_left_join_sorted_positions
+
+    left_positions, right_positions = cudf_left_join_sorted_positions(
+        joined[list(join_columns)], optional_rows[list(join_columns)]
+    )
+    unmatched = (right_positions < 0) | (right_positions >= len(optional_rows))
+    left_out = joined.take(left_positions).reset_index(drop=True)
+
+    payload_columns = [column for column in optional_columns if column not in join_columns]
+    if not payload_columns:
+        return left_out
+    right_payload = optional_rows[payload_columns].reset_index(drop=True)
+    null_payload = right_payload.iloc[:0].reindex([0]).reset_index(drop=True)
+    padded_payload = cudf.concat([right_payload, null_payload], ignore_index=True)
+    safe_right_positions = cupy.where(
+        unmatched, len(right_payload), right_positions
+    )
+    right_out = padded_payload.take(safe_right_positions).reset_index(drop=True)
+    right_out = right_out.astype(
+        {column: right_payload[column].dtype for column in payload_columns}
+    )
+    return cudf.concat([left_out, right_out], axis=1).reset_index(drop=True)
 
 
 def _is_duplicate_carried_rows_reentry_error(exc: GFQLValidationError) -> bool:
@@ -734,19 +714,7 @@ def _apply_connected_optional_match(
             ]
 
         if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
-            cudf_order_cols = None
-            if resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF:
-                import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
-
-                joined, opt_rows_df, left_order_col, right_order_col = (
-                    _gfql_add_optional_order_columns(
-                        joined,
-                        opt_rows_df,
-                        cupy.arange(len(joined), dtype=cupy.int64),
-                        cupy.arange(len(opt_rows_df), dtype=cupy.int64),
-                    )
-                )
-                cudf_order_cols = (left_order_col, right_order_col)
+            is_cudf_optional_match = resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF
             opt_only_cols = [c for c in opt_rows_df.columns if c not in joined.columns or c in join_cols]
             opt_rows_df = _semi_join_prune_arm_rows_to_base_keys(opt_rows_df, joined, join_cols)
             if is_polars_df(joined):
@@ -756,23 +724,9 @@ def _apply_connected_optional_match(
                     how="left",
                     maintain_order="left_right",
                 )
-            elif cudf_order_cols is not None:
-                import cupy
-
-                left_order_col, right_order_col = cudf_order_cols
-                joined = _gfql_optional_match_merge(
-                    joined, opt_rows_df, opt_only_cols, join_cols, right_order_col
-                )
-                order = cupy.lexsort(
-                    cupy.stack(
-                        (
-                            joined[right_order_col].fillna(-1).astype("int64").to_cupy(),
-                            joined[left_order_col].to_cupy(),
-                        )
-                    )
-                )
-                joined = _gfql_take_optional_match_order(
-                    joined, left_order_col, right_order_col, order
+            elif is_cudf_optional_match:
+                joined = _gfql_cudf_optional_match_gather(
+                    joined, opt_rows_df, opt_only_cols, join_cols
                 )
             else:
                 joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
