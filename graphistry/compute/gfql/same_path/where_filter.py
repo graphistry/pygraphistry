@@ -4,6 +4,7 @@ from graphistry.compute.ast import ASTEdge, ASTNode
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.same_path_types import (
     ComparisonOp,
     EQ_NEQ_WHERE_OPS,
@@ -347,7 +348,9 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
             if col_name in paths_df.columns or col not in nodes_df.columns:
                 continue
             node_attr = nodes_df[[node_id_col, col]].rename(columns={node_id_col: f"n{step_idx}", col: col_name})
-            paths_df = paths_df.merge(node_attr, on=f"n{step_idx}", how="left")
+            paths_df = gfql_merge_preserve_integer_payloads(
+                paths_df, node_attr, on=f"n{step_idx}", how="left"
+            )
     mask = paths_df.iloc[:, 0].notna() | True
     for clause, left_binding, right_binding in edge_clauses:
         left_col_name = f"e{left_binding.step_index}_{clause.left.column}" if left_binding.kind == "edge" else f"n{left_binding.step_index}" + ("" if clause.left.column in {node_id_col, "id"} else f"_{clause.left.column}")

@@ -34,6 +34,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL nullable integer payloads survive unmatched merges** (#2601): one shared engine-aware merge helper preserves nullable integer dtypes and exact values above 2^53 across cuDF 25.02, 25.12, 26.02 and 26.10.
+
 - **Cypher named path aliases fail at validation** (#2616): `MATCH p = (a)-[r]->(b) RETURN count(p) AS c` and other row-expression uses of a fixed-length named path alias (`length(p)`, `nodes(p)`, `collect(p)`, `WHERE length(p) = 1`) passed validation and then failed inside execution with `unsupported token in row expression`. They now raise the same `GFQLValidationError` that variable-length named path aliases already raise. Unused path aliases and `shortestPath()` aliases are unaffected.
 - **GFQL supports the declared Polars 1.29 floor**: fix categorical index sketches, out-of-range and absent literals, month/quarter/year-end conditions, and Polars 1.32 `count(DISTINCT)` while preserving later-version behavior. Add a Polars 1.29 CI lane; yanked Polars 1.32.1 is unsupported.
 - **cuDF `null_column` preserves integer source dtypes** (#2609): `null_column` on cuDF turned integer source dtypes into float64; no current caller passes an integer column, so this fixes the helper and its existing test before a future caller hits it.

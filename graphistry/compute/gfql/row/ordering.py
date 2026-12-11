@@ -8,6 +8,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.Engine import Engine, s_cons
 from graphistry.compute.typing import SeriesT
 
@@ -386,11 +387,11 @@ def build_list_sort_columns(
             rename_map[col] = f"{key_prefix}_{int(col)}"
         key_wide = key_wide.rename(columns=rename_map)
         key_cols = [col for col in key_wide.columns if col != row_col]
-        key_frame = base[[row_col]].merge(key_wide, on=row_col, how="left", sort=False)
+        key_frame = gfql_merge_preserve_integer_payloads(base[[row_col]],key_wide, on=row_col, how="left", sort=False)
         for col in key_cols:
             key_frame[col] = key_frame[col].fillna("")
 
-    merged = work_df.assign(**{row_col: range(len(work_df))}).merge(
+    merged = gfql_merge_preserve_integer_payloads(work_df.assign(**{row_col: range(len(work_df))}),
         key_frame[[row_col] + key_cols],
         on=row_col,
         how="left",
