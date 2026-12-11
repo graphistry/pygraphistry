@@ -243,6 +243,15 @@ def _safe_merge_case(shape: str, key_shape: str) -> Tuple[pd.DataFrame, pd.DataF
     elif key_shape == "on-multi":
         left_keys, right_keys = ["k1", "k2"], ["k1", "k2"]
         how_keys = {"on": ["k1", "k2"]}
+    elif key_shape == "on-mixed-multi":
+        left_keys, right_keys = ["k", "a"], ["k", "b"]
+        how_keys = {"left_on": ["k", "a"], "right_on": ["k", "b"]}
+    elif key_shape == "on-swapped-multi":
+        left_keys, right_keys = ["a", "b"], ["b", "a"]
+        how_keys = {"left_on": ["a", "b"], "right_on": ["b", "a"]}
+    elif key_shape == "left-right-right-a-nonkey":
+        left_keys, right_keys = ["a"], ["b"]
+        how_keys = {"left_on": "a", "right_on": "b"}
     elif key_shape == "left-right-same":
         left_keys, right_keys = ["k"], ["k"]
         how_keys = {"left_on": "k", "right_on": "k"}
@@ -251,7 +260,7 @@ def _safe_merge_case(shape: str, key_shape: str) -> Tuple[pd.DataFrame, pd.DataF
         how_keys = {"left_on": "left_k", "right_on": "right_k"}
 
     def key_values(values: List[Optional[int]], index: int) -> List[Optional[int]]:
-        if key_shape != "on-multi":
+        if key_shape not in {"on-multi", "on-mixed-multi", "on-swapped-multi"}:
             return values
         return [value if index == 0 else value % 2 if value is not None else None for value in values]
 
@@ -263,6 +272,8 @@ def _safe_merge_case(shape: str, key_shape: str) -> Tuple[pd.DataFrame, pd.DataF
     for index, name in enumerate(right_keys):
         values = key_values(right_values, index)
         right_data[name] = pd.Series(values, dtype="Int64")
+    if key_shape == "left-right-right-a-nonkey":
+        right_data["a"] = pd.Series([f"right-a{i}" for i in range(len(right_values))])
     left_data["shared"] = pd.Series([f"l{i}" for i in range(len(left_values))])
     left_data["left_only"] = pd.Series(list(range(len(left_values))))
     right_data["shared"] = pd.Series([f"r{i}" for i in range(len(right_values))])
@@ -278,7 +289,18 @@ def _canonical_rows(frame: pd.DataFrame) -> List[Tuple[object, ...]]:
 
 
 @pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
-@pytest.mark.parametrize("key_shape", ["on-single", "on-multi", "left-right-same", "left-right-different"])
+@pytest.mark.parametrize(
+    "key_shape",
+    [
+        "on-single",
+        "on-multi",
+        "left-right-same",
+        "left-right-different",
+        "on-mixed-multi",
+        "on-swapped-multi",
+        "left-right-right-a-nonkey",
+    ],
+)
 @pytest.mark.parametrize("shape", ["overlap", "no-overlap", "null-keys", "duplicate-keys", "empty-left", "empty-right"])
 @pytest.mark.parametrize(
     "engine",
@@ -323,6 +345,83 @@ def test_safe_merge_polars_lazy_inputs_preserve_laziness_without_schema_warning(
 
     assert isinstance(actual, pl.LazyFrame)
     assert actual.collect().rows() == [(1, "a", None), (2, "b", "c")]
+
+
+@pytest.mark.parametrize("lazy_side", ["left", "right"])
+def test_safe_merge_polars_mixed_lazy_eager_inputs_return_lazy_without_warning(lazy_side):
+    pl = pytest.importorskip("polars")
+    from graphistry.Engine import EngineAbstract, safe_merge
+
+    left = pl.DataFrame({"id": [1, 2], "left_value": ["a", "b"]})
+    right = pl.DataFrame({"id": [2, 3], "right_value": ["c", "d"]})
+    if lazy_side == "left":
+        left = left.lazy()
+    else:
+        right = right.lazy()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        actual = safe_merge(left, right, on="id", how="left", engine=EngineAbstract.POLARS)
+
+    assert isinstance(actual, pl.LazyFrame)
+    assert actual.collect().rows() == [(1, "a", None), (2, "b", "c")]
+
+
+def test_safe_merge_rejects_unknown_how_with_value_error():
+    pl = pytest.importorskip("polars")
+    from graphistry.Engine import EngineAbstract, safe_merge
+
+    left = pl.DataFrame({"id": [1]})
+    right = pl.DataFrame({"id": [1]})
+    with pytest.raises(ValueError, match="how='sideways'"):
+        safe_merge(left, right, on="id", how="sideways", engine=EngineAbstract.POLARS)
+
+
+@pytest.mark.parametrize(
+    "left_dtype,right_dtype,left_values,right_values,pandas_succeeds",
+    [
+        ("int64", "float64", [1, 2], [2.0, 3.0], True),
+        ("int32", "int64", [1, 2], [2, 3], True),
+        ("int64", "str", [1, 2], ["2", "3"], False),
+    ],
+)
+def test_safe_merge_polars_key_dtype_mismatch_is_clear_and_pandas_behavior_is_pinned(
+    left_dtype, right_dtype, left_values, right_values, pandas_succeeds
+):
+    pl = pytest.importorskip("polars")
+    from graphistry.Engine import EngineAbstract, safe_merge
+
+    left_pdf = pd.DataFrame({"id": pd.Series(left_values, dtype=left_dtype), "left": ["l0", "l1"]})
+    right_pdf = pd.DataFrame({"id": pd.Series(right_values, dtype=right_dtype), "right": ["r0", "r1"]})
+    if pandas_succeeds:
+        pandas_result = left_pdf.merge(right_pdf, on="id", how="left")
+        assert len(pandas_result) == 2
+        pandas_behavior = "pandas merges the numeric key dtypes"
+    else:
+        with pytest.raises(ValueError) as pandas_error:
+            left_pdf.merge(right_pdf, on="id", how="left")
+        assert "int64" in str(pandas_error.value).lower()
+        assert any(name in str(pandas_error.value).lower() for name in ("str", "object"))
+        pandas_behavior = "pandas raises ValueError for int and string keys"
+
+    left, right = pl.from_pandas(left_pdf), pl.from_pandas(right_pdf)
+    try:
+        actual = safe_merge(left, right, on="id", how="left", engine=EngineAbstract.POLARS)
+        actual = actual.collect() if isinstance(actual, pl.LazyFrame) else actual
+    except (ValueError, pl.exceptions.SchemaError) as exc:
+        message = str(exc).lower()
+        assert "id" in message
+        dtype_names = {
+            "int64": "i64",
+            "int32": "i32",
+            "float64": "f64",
+            "str": "str",
+        }
+        assert dtype_names[left_dtype] in message
+        assert dtype_names[right_dtype] in message
+    else:
+        assert pandas_succeeds, f"{pandas_behavior}; Polars unexpectedly merged the keys"
+        assert _canonical_rows(actual.to_pandas()) == _canonical_rows(pandas_result)
 
 
 @pytest.mark.parametrize(

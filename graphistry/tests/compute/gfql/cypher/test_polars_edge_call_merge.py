@@ -29,6 +29,12 @@ def _records(frame: object, engine: str) -> List[Dict[str, object]]:
     pytest.fail(f"unsupported output frame: {type(frame)}")
 
 
+def _assert_polars_result_frames(result, engine: str) -> None:
+    if engine in {"polars", "polars-gpu"}:
+        assert is_polars_df(result._nodes)
+        assert is_polars_df(result._edges)
+
+
 @pytest.mark.parametrize(
     "engine",
     [
@@ -64,6 +70,7 @@ def test_edge_betweenness_write_call_merges_properties_on_engine(engine):
         engine=engine,
     )
 
+    _assert_polars_result_frames(result, engine)
     actual = sorted(_records(result._edges, engine), key=lambda row: row["eid"])
     assert [row["eid"] for row in actual] == [10, 11]
     assert [row["weight"] for row in actual] == [7, 8]
@@ -88,7 +95,80 @@ def test_pagerank_write_call_merges_node_properties_on_engine(engine):
         engine=engine,
     )
 
+    _assert_polars_result_frames(result, engine)
     actual = sorted(_records(result._nodes, engine), key=lambda row: row["id"])
     assert [row["id"] for row in actual] == ["a", "b", "c"]
     assert [row["label"] for row in actual] == ["A", "B", "C"]
     assert sum(row["rank"] for row in actual) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "pandas",
+        "polars",
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
+    ],
+)
+def test_pagerank_write_call_overwrites_existing_output_column_like_pandas(engine):
+    nodes_pdf = pd.DataFrame(
+        {"id": ["a", "b", "c"], "rank": [99.0, 98.0, 97.0], "label": ["A", "B", "C"]}
+    )
+    edges_pdf = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    nodes, edges = nodes_pdf, edges_pdf
+    if engine in {"polars", "polars-gpu"}:
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = graph.gfql(
+        "CALL graphistry.nx.pagerank.write({alpha: 0.85, out_col: 'rank'})",
+        engine=engine,
+    )
+    _assert_polars_result_frames(result, engine)
+
+    actual = sorted(_records(result._nodes, engine), key=lambda row: row["id"])
+    pandas_graph = graphistry.nodes(nodes_pdf, "id").edges(edges_pdf, "src", "dst")
+    pandas_result = pandas_graph.gfql(
+        "CALL graphistry.nx.pagerank.write({alpha: 0.85, out_col: 'rank'})",
+        engine="pandas",
+    )
+    expected = sorted(_records(pandas_result._nodes, "pandas"), key=lambda row: row["id"])
+    assert [row["id"] for row in actual] == [row["id"] for row in expected]
+    assert [row["label"] for row in actual] == [row["label"] for row in expected]
+    assert [row["label"] for row in actual] == ["A", "B", "C"]
+    assert [row["rank"] for row in actual] == pytest.approx([row["rank"] for row in expected])
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "pandas",
+        "polars",
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
+    ],
+)
+def test_pagerank_write_call_handles_empty_graph_like_pandas(engine):
+    nodes_pdf = pd.DataFrame({"id": pd.Series([], dtype="object"), "label": pd.Series([], dtype="object")})
+    edges_pdf = pd.DataFrame(
+        {"src": pd.Series([], dtype="object"), "dst": pd.Series([], dtype="object")}
+    )
+    nodes, edges = nodes_pdf, edges_pdf
+    if engine in {"polars", "polars-gpu"}:
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    result = graph.gfql(
+        "CALL graphistry.nx.pagerank.write({alpha: 0.85, out_col: 'rank'})",
+        engine=engine,
+    )
+    _assert_polars_result_frames(result, engine)
+
+    pandas_graph = graphistry.nodes(nodes_pdf, "id").edges(edges_pdf, "src", "dst")
+    pandas_result = pandas_graph.gfql(
+        "CALL graphistry.nx.pagerank.write({alpha: 0.85, out_col: 'rank'})",
+        engine="pandas",
+    )
+    assert _records(result._nodes, engine) == _records(pandas_result._nodes, "pandas")
+    assert _records(result._edges, engine) == _records(pandas_result._edges, "pandas")

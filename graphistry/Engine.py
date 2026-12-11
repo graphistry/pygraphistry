@@ -1021,7 +1021,18 @@ def safe_merge(
         # Type mismatch - convert right to target engine
         right = df_to_engine(right, engine_concrete)
 
-    if engine_concrete in POLARS_ENGINES:
+    if is_polars_df(left) and is_polars_df(right):
+        import polars as pl
+
+        if how not in {"inner", "left", "right", "outer"}:
+            raise ValueError(f"Unsupported merge how={how!r}")
+
+        if isinstance(left, pl.LazyFrame) or isinstance(right, pl.LazyFrame):
+            if isinstance(left, pl.DataFrame):
+                left = left.lazy()
+            if isinstance(right, pl.DataFrame):
+                right = right.lazy()
+
         def key_list(key: Optional[Union[str, List[str]]]) -> List[str]:
             if key is None:
                 return []
@@ -1031,10 +1042,14 @@ def safe_merge(
         right_columns = right.collect_schema().names()
         left_keys = key_list(on if on is not None else left_on)
         right_keys = key_list(on if on is not None else right_on)
-        shared_join_keys = set(left_keys) & set(right_keys)
+        same_name_key_pairs = {
+            left_key
+            for left_key, right_key in zip(left_keys, right_keys)
+            if left_key == right_key
+        }
         overlaps = [
             col for col in left_columns
-            if col in right_columns and col not in shared_join_keys
+            if col in right_columns and col not in same_name_key_pairs
         ]
         left_rename = {col: f"{col}_x" for col in overlaps}
         right_rename = {col: f"{col}_y" for col in overlaps}
@@ -1053,13 +1068,13 @@ def safe_merge(
             return [mapping.get(col, col) for col in key]
 
         how_polars = "full" if how == "outer" else how
-        maintain_order_by_how: Dict[str, str] = {
+        maintain_order_by_how: Dict[str, Literal["left", "right", "left_right"]] = {
             "inner": "left",
             "left": "left",
             "right": "right",
             "full": "left_right",
         }
-        maintain_order = maintain_order_by_how.get(how_polars)
+        maintain_order = maintain_order_by_how[how_polars]
         if on is not None:
             result = left.join(
                 right,
@@ -1079,6 +1094,13 @@ def safe_merge(
                 coalesce=left_keys == right_keys,
                 nulls_equal=True,
             )
+            if left_keys != right_keys:
+                for key in same_name_key_pairs:
+                    right_key = f"{key}_right"
+                    if right_key in result.collect_schema().names():
+                        result = result.with_columns(
+                            pl.coalesce(key, right_key).alias(key)
+                        ).drop(right_key)
         left_output_columns = [left_rename.get(column, column) for column in left_columns]
         right_output_columns = [right_rename.get(column, column) for column in right_columns]
         output_columns = left_output_columns + [
@@ -1091,8 +1113,6 @@ def safe_merge(
         result = left.merge(right, on=on, how=how)
     elif left_on is not None and right_on is not None:
         result = left.merge(right, left_on=left_on, right_on=right_on, how=how)
-    else:
-        raise ValueError("Must specify either 'on' or both 'left_on' and 'right_on'")
 
     return result
 
