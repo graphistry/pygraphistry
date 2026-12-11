@@ -948,18 +948,17 @@ def safe_merge(
     """
     Engine-aware DataFrame merge with automatic type conversion.
 
-    Handles pandas, cuDF, and Polars DataFrames by converting the right DataFrame
-    to match the left DataFrame's engine. Polars uses its native ``join`` API and
-    the pandas default ``_x``/``_y`` names for overlapping non-key columns.
+    Handles mixed pandas/cuDF DataFrames by converting right DataFrame to match
+    left DataFrame's engine before merging. Prevents TypeErrors from direct mixing.
 
     Args:
-        left: Left DataFrame (pandas, cuDF, or Polars)
-        right: Right DataFrame (pandas, cuDF, or Polars)
+        left: Left DataFrame (pandas or cuDF)
+        right: Right DataFrame (pandas or cuDF)
         on: Column(s) to join on (must exist in both DataFrames)
         left_on: Column(s) to join on from left DataFrame
         right_on: Column(s) to join on from right DataFrame
         how: Type of merge ('inner', 'outer', 'left', 'right')
-        engine: Target engine for result ('auto', 'pandas', 'cudf', or 'polars')
+        engine: Target engine for result ('auto', 'pandas', or 'cudf')
                If 'auto', uses left DataFrame's type
 
     Returns:
@@ -995,8 +994,6 @@ def safe_merge(
     # Validate parameters
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
-    if on is None and (left_on is None or right_on is None):
-        raise ValueError("Must specify either 'on' or both 'left_on' and 'right_on'")
 
     # Resolve target engine
     if isinstance(engine, str):
@@ -1021,109 +1018,14 @@ def safe_merge(
         # Type mismatch - convert right to target engine
         right = df_to_engine(right, engine_concrete)
 
-    if is_polars_df(left) and is_polars_df(right):
-        import polars as pl
-
-        if how not in {"inner", "left", "right", "outer"}:
-            raise ValueError(f"Unsupported merge how={how!r}")
-
-        if isinstance(left, pl.LazyFrame) or isinstance(right, pl.LazyFrame):
-            if isinstance(left, pl.DataFrame):
-                left = left.lazy()
-            if isinstance(right, pl.DataFrame):
-                right = right.lazy()
-
-        def key_list(key: Optional[Union[str, List[str]]]) -> List[str]:
-            if key is None:
-                return []
-            return [key] if isinstance(key, str) else list(key)
-
-        left_columns = left.collect_schema().names()
-        right_columns = right.collect_schema().names()
-        left_keys = key_list(on if on is not None else left_on)
-        right_keys = key_list(on if on is not None else right_on)
-        same_name_key_pairs = {
-            left_key
-            for left_key, right_key in zip(left_keys, right_keys)
-            if left_key == right_key
-        }
-        overlaps = [
-            col for col in left_columns
-            if col in right_columns and col not in same_name_key_pairs
-        ]
-        left_rename = {col: f"{col}_x" for col in overlaps}
-        right_rename = {col: f"{col}_y" for col in overlaps}
-        if left_rename:
-            left = left.rename(left_rename)
-        if right_rename:
-            right = right.rename(right_rename)
-
-        right_key_private: Dict[str, str] = {}
-        if left_keys != right_keys:
-            used_names = set(left_columns) | set(right_columns)
-            for index, (left_key, right_key) in enumerate(zip(left_keys, right_keys)):
-                if left_key == right_key:
-                    private_name = f"__graphistry_safe_merge_right_key_{index}__"
-                    while private_name in used_names:
-                        private_name += "_"
-                    used_names.add(private_name)
-                    right_key_private[right_key] = private_name
-            if right_key_private:
-                right = right.rename(right_key_private)
-
-        def renamed_key(
-            key: Optional[Union[str, List[str]]], mapping: Dict[str, str]
-        ) -> Optional[Union[str, List[str]]]:
-            if key is None:
-                return None
-            if isinstance(key, str):
-                return mapping.get(key, key)
-            return [mapping.get(col, col) for col in key]
-
-        how_polars = "full" if how == "outer" else how
-        maintain_order_by_how: Dict[str, Literal["left", "right", "left_right"]] = {
-            "inner": "left",
-            "left": "left",
-            "right": "right",
-            "full": "left_right",
-        }
-        maintain_order = maintain_order_by_how[how_polars]
-        if on is not None:
-            result = left.join(
-                right,
-                on=on,
-                how=how_polars,
-                maintain_order=maintain_order,
-                coalesce=True,
-                nulls_equal=True,
-            )
-        else:
-            right_key_mapping = {**right_rename, **right_key_private}
-            result = left.join(
-                right,
-                left_on=renamed_key(left_on, left_rename),
-                right_on=renamed_key(right_on, right_key_mapping),
-                how=how_polars,
-                maintain_order=maintain_order,
-                coalesce=left_keys == right_keys,
-                nulls_equal=True,
-            )
-            for key, right_key in right_key_private.items():
-                result = result.with_columns(
-                    pl.coalesce(key, right_key).alias(key)
-                ).drop(right_key)
-        left_output_columns = [left_rename.get(column, column) for column in left_columns]
-        right_output_columns = [right_rename.get(column, column) for column in right_columns]
-        output_columns = left_output_columns + [
-            column for column in right_output_columns if column not in left_output_columns
-        ]
-        return result.select(output_columns)
-
-    # Both pandas and cuDF support the same merge API.
+    # Perform merge using DataFrame's native merge method
+    # Both pandas and cuDF support the same merge API
     if on is not None:
         result = left.merge(right, on=on, how=how)
     elif left_on is not None and right_on is not None:
         result = left.merge(right, left_on=left_on, right_on=right_on, how=how)
+    else:
+        raise ValueError("Must specify either 'on' or both 'left_on' and 'right_on'")
 
     return result
 
@@ -1219,19 +1121,21 @@ def frame_filter(df: "DataFrameT", mask: "SeriesT") -> "DataFrameT":
     return df.loc[mask].reset_index(drop=True)
 
 
-def ordered_left_join(left: "DataFrameT", right: "DataFrameT", *, on: str) -> "DataFrameT":
-    """Left join preserving ``left`` row order, engine-aware. Polars ``.merge`` does not exist;
-    ``safe_merge`` (pandas/cuDF ``.merge``) cannot run on polars frames, so branch to
-    ``.join(..., maintain_order='left')`` which pins the left-row ordering the caller needs.
+def ordered_left_join(left: "DataFrameT", right: "DataFrameT", *, on: Union[str, Sequence[str]]) -> "DataFrameT":
+    """Left join on one or more same-named key columns, preserving ``left`` row order, engine-aware.
+    Polars ``.merge`` does not exist; ``safe_merge`` (pandas/cuDF ``.merge``) cannot run on polars
+    frames, so branch to ``.join(..., maintain_order='left')`` which pins the left-row ordering the
+    caller needs.
 
     ``right`` may arrive on a different engine than ``left`` (e.g. natively-projected polars
     ``left`` against a still-pandas base table), so align ``right`` onto ``left``'s engine
     before the polars join."""
+    keys = on if isinstance(on, str) else list(on)
     if is_polars_df(left):
         if not is_polars_df(right):
             right = df_to_engine(right, Engine.POLARS)
-        return left.join(right, on=on, how="left", maintain_order="left")
-    return safe_merge(left, right, on=on, how="left")
+        return left.join(right, on=keys, how="left", maintain_order="left")
+    return safe_merge(left, right, on=keys, how="left")
 
 
 def row_as_mapping(rows: "DataFrameT", row_index: int) -> Mapping[str, object]:

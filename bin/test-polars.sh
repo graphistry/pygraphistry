@@ -49,7 +49,6 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
-    graphistry/tests/compute/test_dataframe_primitives.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
     # polars single-alias lowering memo can only execute where polars is installed

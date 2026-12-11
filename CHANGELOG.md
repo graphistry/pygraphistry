@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL Polars edge-property CALLs**: NetworkX edge procedures now merge computed properties back into Polars graphs using engine-native joins, preserving pandas-compatible key and suffix behavior.
+- **GFQL Polars edge-property CALLs**: NetworkX edge procedures such as `graphistry.nx.edge_betweenness_centrality.write` now run on Polars graphs. Before, the call raised an error when it wrote the computed property back to the edges.
 
 ### Added
 
