@@ -12,7 +12,7 @@ Before a merge, record the input dtypes of payload columns. Compare the output d
 
 ## Global mode, null, and NaN
 
-`mode.pandas_compatible` is process-global. It can change join ordering and dtype/null behavior for unrelated operations. Product code must neither toggle nor rely on it; keep any compatibility test isolated and restore state.
+`mode.pandas_compatible` is process-global and changes join ordering and dtype/null behavior across operations.
 
 In 26.10 cudf_polars boolean expressions distinguish null and NaN in equality handling. cuDF's null-construction default and the process-global pandas-compatible option are documented below.
 
