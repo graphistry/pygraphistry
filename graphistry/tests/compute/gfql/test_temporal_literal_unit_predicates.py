@@ -26,6 +26,11 @@ OPS = ("=", "<>", "<", ">", "<=", ">=")
 # Cypher literal-left row operations currently decline at the row-op boundary in Polars.
 # Keep every operator explicit so a future expansion is not hidden by a broad catch.
 POLARS_LITERAL_LEFT_DECLINES = {(unit, op): NotImplementedError for unit in ("ms", "ns") for op in OPS}
+POLARS_GPU_LITERAL_LEFT_DECLINE = (
+    "polars engine does not yet natively support cypher row op 'where_rows'; "
+    "use engine='pandas' or engine='cudf' for this query "
+    "(no silent fallback; parity-or-error by design)"
+)
 
 
 def _graph(engine: str, dtype_unit: str) -> graphistry.Plotter:
@@ -105,13 +110,13 @@ def test_temporal_literal_predicate_matches_pandas_at_unit_boundaries(
             f"polars {dtype_unit} {op=} {literal_left=} {literal=}: expected answered result {expected}"
         )
         return
-    try:
-        actual = _ids(_graph(engine, dtype_unit), query, engine)
-    except NotImplementedError:
-        return  # explicit backend decline is safe; a wrong answered result is not
-    except GFQLSchemaError as exc:
-        assert exc.code == ErrorCode.E302, exc
+    if engine == "polars-gpu" and literal_left:
+        with pytest.raises(NotImplementedError) as exc_info:
+            _ids(_graph(engine, dtype_unit), query, engine)
+        assert type(exc_info.value) is NotImplementedError
+        assert str(exc_info.value) == POLARS_GPU_LITERAL_LEFT_DECLINE
         return
+    actual = _ids(_graph(engine, dtype_unit), query, engine)
     assert actual == expected, f"{engine} {dtype_unit} {op=} {literal_left=} {literal=}: {actual} != {expected}"
 
 
