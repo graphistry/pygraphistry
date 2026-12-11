@@ -367,6 +367,45 @@ def test_safe_merge_polars_mixed_lazy_eager_inputs_return_lazy_without_warning(l
     assert actual.collect().rows() == [(1, "a", None), (2, "b", "c")]
 
 
+@pytest.mark.parametrize("collision_side", ["left", "right"])
+@pytest.mark.parametrize("how", ["outer", "right", "left"])
+def test_safe_merge_mixed_name_keys_ignore_real_k_right_column(collision_side, how):
+    pl = pytest.importorskip("polars")
+    from graphistry.Engine import EngineAbstract, safe_merge
+
+    left_pdf = pd.DataFrame(
+        {"k": [1, 2], "a": [10, 20], "left_only": ["l1", "l2"]}
+    )
+    right_pdf = pd.DataFrame(
+        {"k": [1, 3], "b": [10, 30], "right_only": ["r1", "r3"]}
+    )
+    if collision_side == "left":
+        left_pdf["k_right"] = [111, 222]
+    else:
+        right_pdf["k_right"] = [333, 444]
+
+    expected = left_pdf.merge(
+        right_pdf,
+        left_on=["k", "a"],
+        right_on=["k", "b"],
+        how=how,
+        sort=False,
+    )
+    actual = safe_merge(
+        pl.from_pandas(left_pdf),
+        pl.from_pandas(right_pdf),
+        left_on=["k", "a"],
+        right_on=["k", "b"],
+        how=how,
+        engine=EngineAbstract.POLARS,
+    )
+    actual_pdf = actual.collect().to_pandas() if isinstance(actual, pl.LazyFrame) else actual.to_pandas()
+
+    assert list(actual_pdf.columns) == list(expected.columns)
+    assert len(actual_pdf) == len(expected)
+    assert Counter(_canonical_rows(actual_pdf)) == Counter(_canonical_rows(expected))
+
+
 def test_safe_merge_rejects_unknown_how_with_value_error():
     pl = pytest.importorskip("polars")
     from graphistry.Engine import EngineAbstract, safe_merge

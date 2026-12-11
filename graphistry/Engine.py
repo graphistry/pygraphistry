@@ -1058,6 +1058,19 @@ def safe_merge(
         if right_rename:
             right = right.rename(right_rename)
 
+        right_key_private: Dict[str, str] = {}
+        if left_keys != right_keys:
+            used_names = set(left_columns) | set(right_columns)
+            for index, (left_key, right_key) in enumerate(zip(left_keys, right_keys)):
+                if left_key == right_key:
+                    private_name = f"__graphistry_safe_merge_right_key_{index}__"
+                    while private_name in used_names:
+                        private_name += "_"
+                    used_names.add(private_name)
+                    right_key_private[right_key] = private_name
+            if right_key_private:
+                right = right.rename(right_key_private)
+
         def renamed_key(
             key: Optional[Union[str, List[str]]], mapping: Dict[str, str]
         ) -> Optional[Union[str, List[str]]]:
@@ -1085,22 +1098,20 @@ def safe_merge(
                 nulls_equal=True,
             )
         else:
+            right_key_mapping = {**right_rename, **right_key_private}
             result = left.join(
                 right,
                 left_on=renamed_key(left_on, left_rename),
-                right_on=renamed_key(right_on, right_rename),
+                right_on=renamed_key(right_on, right_key_mapping),
                 how=how_polars,
                 maintain_order=maintain_order,
                 coalesce=left_keys == right_keys,
                 nulls_equal=True,
             )
-            if left_keys != right_keys:
-                for key in same_name_key_pairs:
-                    right_key = f"{key}_right"
-                    if right_key in result.collect_schema().names():
-                        result = result.with_columns(
-                            pl.coalesce(key, right_key).alias(key)
-                        ).drop(right_key)
+            for key, right_key in right_key_private.items():
+                result = result.with_columns(
+                    pl.coalesce(key, right_key).alias(key)
+                ).drop(right_key)
         left_output_columns = [left_rename.get(column, column) for column in left_columns]
         right_output_columns = [right_rename.get(column, column) for column in right_columns]
         output_columns = left_output_columns + [
