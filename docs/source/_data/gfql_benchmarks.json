@@ -4944,7 +4944,7 @@
       "measured_at": "2026-12-11",
       "perf_lock_held": true,
       "pyg_bench_commit": "91b8ede5dcf176f6b120aa571b8222253cfcad7",
-      "pygraphistry_commit": "5b4fce7d0bcb8c64cbea01aab496c4e2cd0c3f7a",
+      "pygraphistry_commit": "5b4fce7d0bcb8c64cbea010ed9e2aa7334ff3418",
       "quiet_host": true,
       "reps": "One cold public call, one warmup, and three timed warm calls per backend; warm median reported. Conversion timed separately.",
       "row_validation": "All 15 backend/dataset cells completed and passed PageRank parity against igraph. Graphs were undirected. No timeouts, memory skips, unavailable backends, or CPU fallback. Exact run outputs and hashes are in plans/cpu-graph-algo-perf/evidence/runs/p0787-snap-verify-20261211T095822Z/.",

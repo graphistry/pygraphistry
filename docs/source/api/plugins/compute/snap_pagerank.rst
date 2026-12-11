@@ -123,6 +123,6 @@ records the benchmark procedure.
 The benchmark runner source is pinned to pyg-bench commit
 ``91b8ede5dcf176f6b120aa571b8222253cfcad7``. Its SHA-256 is
 ``4512c7b97173727168d35af5c8b155e50f069adeced3b6d6fc8b3dae1fdd06d9``.
-The Graphistry source was pinned to ``5b4fce7d0bcb8c64cbea01aab496c4e2cd0c3f7a``. The develop update ``2cbffef54`` changes only the publish workflow and ``docs/source/gfql/combo.rst``, neither of which is measured here.
+The Graphistry source was pinned to ``5b4fce7d0bcb8c64cbea010ed9e2aa7334ff3418``. The develop update ``2cbffef54`` changes only the publish workflow and ``docs/source/gfql/combo.rst``, neither of which is measured here.
 
 .. bench-provenance:: snap-pagerank-p0787-20261211
