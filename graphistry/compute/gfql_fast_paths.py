@@ -1998,7 +1998,7 @@ def _low_cardinality_pure_count_plan(
     if active_target() == ExecutionTarget.GPU:
         return None  # cudf-polars has no unnest map function; the group_by formulation is GPU-executable
 
-    # ``name=`` (polars >= 1.0, and the declared floor is 1.29) keeps the count column out
+    # ``name=`` (polars >= 1.0, and the declared floor is 1.35.1) keeps the count column out
     # of a rename, so a group key literally named ``count`` is served rather than crashing.
     counts = work_lf.select(pl.col(group_key).value_counts(name=out_alias)).unnest(group_key)
     return counts.with_columns(

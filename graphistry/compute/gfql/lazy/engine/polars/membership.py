@@ -15,7 +15,7 @@ over polars 1.21.0..1.35.2: the imploded RHS fails through 1.27.1 and passes fro
 bare RHS passes on every release and warns from 1.28.0.
 
 The ``< 1.28`` branch is NOT dead code even though the ``polars`` extra declares
-``polars>=1.29`` (setup.py): the supported RAPIDS 25.02 environment pins polars 1.21 through
+``polars>=1.35.1`` (setup.py): the supported RAPIDS 25.02 environment pins polars 1.21 through
 cudf-polars, and the polars CPU engine must run there too.
 """
 from __future__ import annotations
