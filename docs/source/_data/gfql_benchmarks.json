@@ -4803,7 +4803,7 @@
   },
   "contract_version": 5,
   "generated_at": "2026-12-11T15:42:48Z",
-  "generated_by": "graphistry/pyg-bench c63ec186 scripts/export_docs_numbers.py",
+  "generated_by": "graphistry/pyg-bench 21fb914fb4144c07e22afc1e340f20f8bdec03dc scripts/export_docs_numbers.py",
   "policy": {
     "accepted_regressions": [],
     "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
