@@ -97,6 +97,10 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
     statuses = _strings(contract.get('cell_status'), 'contract.cell_status')
     units = _strings(contract.get('cell_unit'), 'contract.cell_unit')
     key_re = re.compile(str(contract.get('key_pattern')))
+    gfql_pagerank_key_re = re.compile(str(contract.get('gfql_pagerank_key_pattern')))
+    gfql_measurement_contract_required = _strings(
+        contract.get('gfql_measurement_contract_required'),
+        'contract.gfql_measurement_contract_required')
     date_re = re.compile(str(contract.get('date_pattern')))
     max_decimals = contract.get('max_decimals')
     if not isinstance(max_decimals, int) or isinstance(max_decimals, bool):
@@ -166,6 +170,33 @@ def reverify(payload: JSONObject, contract: JSONObject) -> None:
             problems.append('cells.{}: caveated but carries no disclosure'.format(key))
         if cell['unit'] == 'x' and not comparable:
             problems.append('cells.{}: a ratio over figures never established as comparable'.format(key))
+        if gfql_pagerank_key_re.match(key):
+            metadata = cell.get('measurement_contract')
+            if not isinstance(metadata, dict):
+                problems.append('cells.{}: GFQL PageRank cell needs measurement_contract'.format(key))
+            else:
+                missing_metadata = [
+                    field for field in gfql_measurement_contract_required
+                    if field not in metadata
+                ]
+                if missing_metadata:
+                    problems.append(
+                        'cells.{}: measurement_contract is missing {}'.format(
+                            key, ', '.join(sorted(missing_metadata))))
+                for field in ('degree_quantile', 'pagerank_quantile'):
+                    quantile = metadata.get(field)
+                    if (isinstance(quantile, bool) or not isinstance(quantile, (int, float))
+                            or not math.isfinite(float(quantile)) or not 0 < float(quantile) <= 1):
+                        problems.append(
+                            'cells.{}: measurement_contract.{} must be in (0, 1]'.format(
+                                key, field))
+                if not isinstance(metadata.get('directed'), bool):
+                    problems.append(
+                        'cells.{}: measurement_contract.directed must be a boolean'.format(key))
+                source_sha = metadata.get('source_sha')
+                if not isinstance(source_sha, str) or not re.fullmatch(r'[0-9a-f]{40}', source_sha):
+                    problems.append(
+                        'cells.{}: measurement_contract.source_sha must be a full lowercase Git SHA'.format(key))
         value = cell['value']
         decimals = cell['decimals']
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -348,7 +379,7 @@ def format_cell(cell: JSONObject) -> str:
     unit = cell['unit']
     assert isinstance(value, (int, float)) and isinstance(decimals, int) and isinstance(unit, str)
     text = '{:.{}f}'.format(float(value), decimals)
-    return '{}{}'.format(text, unit) if unit == 'x' else '{} {}'.format(text, unit)
+    return text if unit == 'fraction' else ('{}{}'.format(text, unit) if unit == 'x' else '{} {}'.format(text, unit))
 
 
 def check_reference(state: State, key: str, docname: str, lineno: int,
