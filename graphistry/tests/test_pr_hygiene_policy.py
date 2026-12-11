@@ -7,7 +7,7 @@ import textwrap
 
 
 def _workflow_policy():
-    workflow = Path(__file__).parents[1] / ".github/workflows/pr-hygiene.yml"
+    workflow = Path(__file__).parents[2] / ".github/workflows/pr-hygiene.yml"
     source = workflow.read_text(encoding="utf-8").split("python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     tree = ast.parse(textwrap.dedent(source))
     names = {"has_hotfix_reason", "base_problem_for_pull_request", "skip_same_repository_draft"}
