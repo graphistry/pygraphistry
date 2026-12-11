@@ -4381,10 +4381,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.3215,
+      "value": 0.3164,
       "workload": "SNAP ca-astroph PageRank conversion"
     },
     "snap.pagerank.ca_astroph.igraph.warm_median": {
@@ -4394,10 +4394,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.1186,
+      "value": 0.118,
       "workload": "SNAP ca-astroph PageRank warm median"
     },
     "snap.pagerank.ca_astroph.scipy.conversion": {
@@ -4407,10 +4407,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0341,
+      "value": 0.0338,
       "workload": "SNAP ca-astroph PageRank conversion"
     },
     "snap.pagerank.ca_astroph.scipy.warm_median": {
@@ -4420,10 +4420,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0409,
+      "value": 0.0426,
       "workload": "SNAP ca-astroph PageRank warm median"
     },
     "snap.pagerank.ca_astroph.graphblas.conversion": {
@@ -4433,10 +4433,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0633,
+      "value": 0.0626,
       "workload": "SNAP ca-astroph PageRank conversion"
     },
     "snap.pagerank.ca_astroph.graphblas.warm_median": {
@@ -4446,10 +4446,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0366,
+      "value": 0.0376,
       "workload": "SNAP ca-astroph PageRank warm median"
     },
     "snap.pagerank.ca_astroph.networkit.conversion": {
@@ -4459,10 +4459,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.7029,
+      "value": 0.678,
       "workload": "SNAP ca-astroph PageRank conversion"
     },
     "snap.pagerank.ca_astroph.networkit.warm_median": {
@@ -4472,10 +4472,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.3813,
+      "value": 0.3809,
       "workload": "SNAP ca-astroph PageRank warm median"
     },
     "snap.pagerank.ca_astroph.cugraph.conversion": {
@@ -4485,10 +4485,10 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.9345,
+      "value": 0.9951,
       "workload": "SNAP ca-astroph PageRank conversion"
     },
     "snap.pagerank.ca_astroph.cugraph.warm_median": {
@@ -4498,10 +4498,10 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.039,
+      "value": 0.0621,
       "workload": "SNAP ca-astroph PageRank warm median"
     },
     "snap.pagerank.com_youtube.igraph.conversion": {
@@ -4511,10 +4511,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 1.2158,
+      "value": 1.1921,
       "workload": "SNAP com-youtube PageRank conversion"
     },
     "snap.pagerank.com_youtube.igraph.warm_median": {
@@ -4524,10 +4524,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 1.602,
+      "value": 1.52,
       "workload": "SNAP com-youtube PageRank warm median"
     },
     "snap.pagerank.com_youtube.scipy.conversion": {
@@ -4537,10 +4537,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.3602,
+      "value": 0.3802,
       "workload": "SNAP com-youtube PageRank conversion"
     },
     "snap.pagerank.com_youtube.scipy.warm_median": {
@@ -4550,10 +4550,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 1.1454,
+      "value": 1.0262,
       "workload": "SNAP com-youtube PageRank warm median"
     },
     "snap.pagerank.com_youtube.graphblas.conversion": {
@@ -4563,10 +4563,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.3815,
+      "value": 0.3745,
       "workload": "SNAP com-youtube PageRank conversion"
     },
     "snap.pagerank.com_youtube.graphblas.warm_median": {
@@ -4576,10 +4576,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.7092,
+      "value": 0.7226,
       "workload": "SNAP com-youtube PageRank warm median"
     },
     "snap.pagerank.com_youtube.networkit.conversion": {
@@ -4589,10 +4589,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 2.6339,
+      "value": 2.7804,
       "workload": "SNAP com-youtube PageRank conversion"
     },
     "snap.pagerank.com_youtube.networkit.warm_median": {
@@ -4602,10 +4602,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 4.1073,
+      "value": 4.3366,
       "workload": "SNAP com-youtube PageRank warm median"
     },
     "snap.pagerank.com_youtube.cugraph.conversion": {
@@ -4615,10 +4615,10 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 1.1514,
+      "value": 1.1758,
       "workload": "SNAP com-youtube PageRank conversion"
     },
     "snap.pagerank.com_youtube.cugraph.warm_median": {
@@ -4628,10 +4628,10 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.3877,
+      "value": 0.3309,
       "workload": "SNAP com-youtube PageRank warm median"
     },
     "snap.pagerank.ego_facebook.igraph.conversion": {
@@ -4641,10 +4641,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.167,
+      "value": 0.168,
       "workload": "SNAP ego-facebook PageRank conversion"
     },
     "snap.pagerank.ego_facebook.igraph.warm_median": {
@@ -4654,10 +4654,10 @@
       "disclosures": [],
       "engine": "igraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0455,
+      "value": 0.0447,
       "workload": "SNAP ego-facebook PageRank warm median"
     },
     "snap.pagerank.ego_facebook.scipy.conversion": {
@@ -4667,10 +4667,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0091,
+      "value": 0.0077,
       "workload": "SNAP ego-facebook PageRank conversion"
     },
     "snap.pagerank.ego_facebook.scipy.warm_median": {
@@ -4680,10 +4680,10 @@
       "disclosures": [],
       "engine": "scipy",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0121,
+      "value": 0.0114,
       "workload": "SNAP ego-facebook PageRank warm median"
     },
     "snap.pagerank.ego_facebook.graphblas.conversion": {
@@ -4693,10 +4693,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.053,
+      "value": 0.0546,
       "workload": "SNAP ego-facebook PageRank conversion"
     },
     "snap.pagerank.ego_facebook.graphblas.warm_median": {
@@ -4706,10 +4706,10 @@
       "disclosures": [],
       "engine": "graphblas",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0183,
+      "value": 0.0184,
       "workload": "SNAP ego-facebook PageRank warm median"
     },
     "snap.pagerank.ego_facebook.networkit.conversion": {
@@ -4719,10 +4719,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.4998,
+      "value": 0.4989,
       "workload": "SNAP ego-facebook PageRank conversion"
     },
     "snap.pagerank.ego_facebook.networkit.warm_median": {
@@ -4732,10 +4732,10 @@
       "disclosures": [],
       "engine": "networkit",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.11,
+      "value": 0.1081,
       "workload": "SNAP ego-facebook PageRank warm median"
     },
     "snap.pagerank.ego_facebook.cugraph.conversion": {
@@ -4745,10 +4745,10 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 1.0464,
+      "value": 0.959,
       "workload": "SNAP ego-facebook PageRank conversion"
     },
     "snap.pagerank.ego_facebook.cugraph.warm_median": {
@@ -4758,15 +4758,15 @@
       "disclosures": [],
       "engine": "cugraph",
       "measurement_profile": "resident-undirected-pagerank-conversion-and-warm-call",
-      "run": "snap-pagerank-multisize-20261208",
+      "run": "snap-pagerank-p0787-20261211",
       "status": "ok",
       "unit": "s",
-      "value": 0.0272,
+      "value": 0.0387,
       "workload": "SNAP ego-facebook PageRank warm median"
     }
   },
   "contract_version": 4,
-  "generated_at": "2026-10-04T12:53:58Z",
+  "generated_at": "2026-12-11T10:06:00Z",
   "generated_by": "graphistry/pyg-bench 2f7d574a scripts/export_docs_numbers.py",
   "policy": {
     "accepted_regressions": [],
@@ -4935,6 +4935,19 @@
       "quiet_host": true,
       "reps": "One cold public call, one warmup, and three timed warm calls per backend; warm median reported. Conversion timed separately.",
       "row_validation": "All 15 backend/dataset cells completed and passed PageRank parity against igraph. Graphs were undirected. No timeouts, memory skips, unavailable backends, or CPU fallback.",
+      "runtime": "Python 3.13.12; igraph 1.0.0; SciPy 1.16.3; python-graphblas 2026.11.0 with SuiteSparse GraphBLAS 10.5.2.0; NetworKit 11.3 (tol=1e-10); cuGraph 26.2.0; cuDF 26.2.1; Numba 0.61.2; llvmlite 0.44.0; NumPy 2.2.6; pandas 2.3.3."
+    },
+    "snap-pagerank-p0787-20261211": {
+      "artifact": "SNAP PageRank comparison across three datasets and five backends.",
+      "dataset": "SNAP ego-Facebook (4,039 nodes, 88,234 records), ca-AstroPh (18,772 nodes, 396,160 source records; 198,110 unique undirected edges after mirrored records and loops), and com-Youtube (1,134,890 nodes, 2,987,624 records); compressed source SHA-256 values and source pages recorded in the results.",
+      "host": "dgx-spark (NVIDIA GB10), pinned RAPIDS 26.02 container",
+      "measured_at": "2026-12-11",
+      "perf_lock_held": true,
+      "pyg_bench_commit": "91b8ede5dcf176f6b120aa571b8222253cfcad7",
+      "pygraphistry_commit": "5b4fce7d0bcb8c64cbea01aab496c4e2cd0c3f7a",
+      "quiet_host": true,
+      "reps": "One cold public call, one warmup, and three timed warm calls per backend; warm median reported. Conversion timed separately.",
+      "row_validation": "All 15 backend/dataset cells completed and passed PageRank parity against igraph. Graphs were undirected. No timeouts, memory skips, unavailable backends, or CPU fallback. Exact run outputs and hashes are in plans/cpu-graph-algo-perf/evidence/runs/p0787-snap-verify-20261211T095822Z/.",
       "runtime": "Python 3.13.12; igraph 1.0.0; SciPy 1.16.3; python-graphblas 2026.11.0 with SuiteSparse GraphBLAS 10.5.2.0; NetworKit 11.3 (tol=1e-10); cuGraph 26.2.0; cuDF 26.2.1; Numba 0.61.2; llvmlite 0.44.0; NumPy 2.2.6; pandas 2.3.3."
     }
   },

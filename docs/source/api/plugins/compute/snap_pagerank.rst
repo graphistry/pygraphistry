@@ -7,7 +7,7 @@ passes ``directed=False`` to every backend. All five return scores that match
 igraph. NetworKit uses ``tol=1e-10``; the other iterative backends use
 ``tol=1e-6`` where supported.
 
-.. list-table:: PageRank seconds, measured 2026-12-08
+.. list-table:: PageRank seconds, measured 2026-12-11
    :header-rows: 1
    :widths: 16 17 15 15 15
 
@@ -123,7 +123,6 @@ records the benchmark procedure.
 The benchmark runner source is pinned to pyg-bench commit
 ``91b8ede5dcf176f6b120aa571b8222253cfcad7``. Its SHA-256 is
 ``4512c7b97173727168d35af5c8b155e50f069adeced3b6d6fc8b3dae1fdd06d9``.
-The Graphistry source components were develop ``dd963a468``, #2478
-``559e87bb3``, and #2450 ``af14b801a``.
+The Graphistry source was pinned to ``5b4fce7d0bcb8c64cbea01aab496c4e2cd0c3f7a``. The develop update ``2cbffef54`` changes only the publish workflow and ``docs/source/gfql/combo.rst``, neither of which is measured here.
 
-.. bench-provenance:: snap-pagerank-multisize-20261208
+.. bench-provenance:: snap-pagerank-p0787-20261211
