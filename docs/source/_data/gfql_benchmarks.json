@@ -99,7 +99,7 @@
       "status": "ok",
       "unit": "x",
       "value": 9.3,
-      "workload": "graph-benchmark 100k q1 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q1 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q1.polars_vs_pandas": {
       "board_quotable": true,
@@ -116,7 +116,7 @@
       "status": "ok",
       "unit": "x",
       "value": 6.4,
-      "workload": "graph-benchmark 100k q1 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q1 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q2.kuzu": {
       "board_quotable": true,
@@ -217,7 +217,7 @@
       "status": "ok",
       "unit": "x",
       "value": 6.4,
-      "workload": "graph-benchmark 100k q2 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q2 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q2.polars_vs_pandas": {
       "board_quotable": true,
@@ -234,7 +234,7 @@
       "status": "ok",
       "unit": "x",
       "value": 4.9,
-      "workload": "graph-benchmark 100k q2 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q2 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q3.kuzu": {
       "board_quotable": true,
@@ -335,7 +335,7 @@
       "status": "ok",
       "unit": "x",
       "value": 7.4,
-      "workload": "graph-benchmark 100k q3 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q3 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q3.polars_vs_pandas": {
       "board_quotable": true,
@@ -352,7 +352,7 @@
       "status": "ok",
       "unit": "x",
       "value": 7.9,
-      "workload": "graph-benchmark 100k q3 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q3 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q4.kuzu": {
       "board_quotable": true,
@@ -453,7 +453,7 @@
       "status": "ok",
       "unit": "x",
       "value": 6.3,
-      "workload": "graph-benchmark 100k q4 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q4 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q4.polars_vs_pandas": {
       "board_quotable": true,
@@ -470,7 +470,7 @@
       "status": "ok",
       "unit": "x",
       "value": 8.0,
-      "workload": "graph-benchmark 100k q4 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q4 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q5.kuzu": {
       "board_quotable": true,
@@ -571,7 +571,7 @@
       "status": "ok",
       "unit": "x",
       "value": 29.5,
-      "workload": "graph-benchmark 100k q5 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q5 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q5.polars_vs_pandas": {
       "board_quotable": true,
@@ -588,7 +588,7 @@
       "status": "ok",
       "unit": "x",
       "value": 52.7,
-      "workload": "graph-benchmark 100k q5 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q5 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q6.kuzu": {
       "board_quotable": true,
@@ -689,7 +689,7 @@
       "status": "ok",
       "unit": "x",
       "value": 28.0,
-      "workload": "graph-benchmark 100k q6 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q6 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q6.polars_vs_pandas": {
       "board_quotable": true,
@@ -706,7 +706,7 @@
       "status": "ok",
       "unit": "x",
       "value": 46.9,
-      "workload": "graph-benchmark 100k q6 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q6 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q7.kuzu": {
       "board_quotable": true,
@@ -807,7 +807,7 @@
       "status": "ok",
       "unit": "x",
       "value": 8.3,
-      "workload": "graph-benchmark 100k q7 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q7 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q7.polars_vs_pandas": {
       "board_quotable": true,
@@ -824,7 +824,7 @@
       "status": "ok",
       "unit": "x",
       "value": 20.2,
-      "workload": "graph-benchmark 100k q7 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q7 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q8.kuzu": {
       "board_quotable": true,
@@ -925,7 +925,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.4,
-      "workload": "graph-benchmark 100k q8 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q8 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q8.polars_vs_pandas": {
       "board_quotable": true,
@@ -942,7 +942,7 @@
       "status": "ok",
       "unit": "x",
       "value": 5.9,
-      "workload": "graph-benchmark 100k q8 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q8 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.100k.q9.kuzu": {
       "board_quotable": true,
@@ -1043,7 +1043,7 @@
       "status": "ok",
       "unit": "x",
       "value": 6.0,
-      "workload": "graph-benchmark 100k q9 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q9 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.100k.q9.polars_vs_pandas": {
       "board_quotable": true,
@@ -1060,7 +1060,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.8,
-      "workload": "graph-benchmark 100k q9 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 100k q9 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q1.kuzu": {
       "board_quotable": true,
@@ -1161,7 +1161,7 @@
       "status": "ok",
       "unit": "x",
       "value": 4.5,
-      "workload": "graph-benchmark 20k q1 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q1 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q1.polars_vs_pandas": {
       "board_quotable": true,
@@ -1178,7 +1178,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.9,
-      "workload": "graph-benchmark 20k q1 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q1 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q2.kuzu": {
       "board_quotable": true,
@@ -1279,7 +1279,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.0,
-      "workload": "graph-benchmark 20k q2 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q2 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q2.polars_vs_pandas": {
       "board_quotable": true,
@@ -1296,7 +1296,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.9,
-      "workload": "graph-benchmark 20k q2 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q2 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q3.kuzu": {
       "board_quotable": true,
@@ -1397,7 +1397,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.2,
-      "workload": "graph-benchmark 20k q3 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q3 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q3.polars_vs_pandas": {
       "board_quotable": true,
@@ -1414,7 +1414,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.1,
-      "workload": "graph-benchmark 20k q3 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q3 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q4.kuzu": {
       "board_quotable": true,
@@ -1515,7 +1515,7 @@
       "status": "ok",
       "unit": "x",
       "value": 1.9,
-      "workload": "graph-benchmark 20k q4 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q4 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q4.polars_vs_pandas": {
       "board_quotable": true,
@@ -1532,7 +1532,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.7,
-      "workload": "graph-benchmark 20k q4 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q4 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q5.kuzu": {
       "board_quotable": true,
@@ -1633,7 +1633,7 @@
       "status": "ok",
       "unit": "x",
       "value": 10.7,
-      "workload": "graph-benchmark 20k q5 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q5 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q5.polars_vs_pandas": {
       "board_quotable": true,
@@ -1650,7 +1650,7 @@
       "status": "ok",
       "unit": "x",
       "value": 27.4,
-      "workload": "graph-benchmark 20k q5 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q5 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q6.kuzu": {
       "board_quotable": true,
@@ -1751,7 +1751,7 @@
       "status": "ok",
       "unit": "x",
       "value": 11.1,
-      "workload": "graph-benchmark 20k q6 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q6 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q6.polars_vs_pandas": {
       "board_quotable": true,
@@ -1768,7 +1768,7 @@
       "status": "ok",
       "unit": "x",
       "value": 24.0,
-      "workload": "graph-benchmark 20k q6 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q6 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q7.kuzu": {
       "board_quotable": true,
@@ -1869,7 +1869,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.4,
-      "workload": "graph-benchmark 20k q7 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q7 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q7.polars_vs_pandas": {
       "board_quotable": true,
@@ -1886,7 +1886,7 @@
       "status": "ok",
       "unit": "x",
       "value": 7.3,
-      "workload": "graph-benchmark 20k q7 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q7 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q8.kuzu": {
       "board_quotable": true,
@@ -1987,7 +1987,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.0,
-      "workload": "graph-benchmark 20k q8 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q8 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q8.polars_vs_pandas": {
       "board_quotable": true,
@@ -2004,7 +2004,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.5,
-      "workload": "graph-benchmark 20k q8 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q8 — GFQL-polars vs GFQL-pandas"
     },
     "graphbench.20k.q9.kuzu": {
       "board_quotable": true,
@@ -2105,7 +2105,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.4,
-      "workload": "graph-benchmark 20k q9 \u2014 GFQL-polars-gpu vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q9 — GFQL-polars-gpu vs GFQL-pandas"
     },
     "graphbench.20k.q9.polars_vs_pandas": {
       "board_quotable": true,
@@ -2122,7 +2122,7 @@
       "status": "ok",
       "unit": "x",
       "value": 2.3,
-      "workload": "graph-benchmark 20k q9 \u2014 GFQL-polars vs GFQL-pandas"
+      "workload": "graph-benchmark 20k q9 — GFQL-polars vs GFQL-pandas"
     },
     "graphframes.friendster.filter.gfql_polars": {
       "board_quotable": true,
@@ -2259,7 +2259,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.2,
-      "workload": "GraphFrames tasks LiveJournal filter \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal filter — gfql-polars-gpu vs graphframes"
     },
     "graphframes.lj.filter.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2286,7 +2286,7 @@
       "status": "ok",
       "unit": "x",
       "value": 3.3,
-      "workload": "GraphFrames tasks LiveJournal filter \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal filter — gfql-polars vs graphframes"
     },
     "graphframes.lj.filter.graphframes": {
       "board_quotable": true,
@@ -2380,7 +2380,7 @@
       "status": "ok",
       "unit": "x",
       "value": 1.2,
-      "workload": "GraphFrames tasks LiveJournal hop1 \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal hop1 — gfql-polars-gpu vs graphframes"
     },
     "graphframes.lj.hop1.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2407,7 +2407,7 @@
       "status": "ok",
       "unit": "x",
       "value": 6.5,
-      "workload": "GraphFrames tasks LiveJournal hop1 \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal hop1 — gfql-polars vs graphframes"
     },
     "graphframes.lj.hop1.graphframes": {
       "board_quotable": true,
@@ -2501,7 +2501,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.5,
-      "workload": "GraphFrames tasks LiveJournal hop2 \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal hop2 — gfql-polars-gpu vs graphframes"
     },
     "graphframes.lj.hop2.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2528,7 +2528,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.5,
-      "workload": "GraphFrames tasks LiveJournal hop2 \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal hop2 — gfql-polars vs graphframes"
     },
     "graphframes.lj.hop2.graphframes": {
       "board_quotable": true,
@@ -2618,7 +2618,7 @@
       "status": "ok",
       "unit": "ms",
       "value": 62.8,
-      "workload": "GraphFrames tasks LiveJournal pagerank \u2014 gfql-polars-gpu kernel only"
+      "workload": "GraphFrames tasks LiveJournal pagerank — gfql-polars-gpu kernel only"
     },
     "graphframes.lj.pagerank.gfql_polars_gpu_vs_graphframes": {
       "board_quotable": true,
@@ -2645,7 +2645,7 @@
       "status": "ok",
       "unit": "x",
       "value": 17.5,
-      "workload": "GraphFrames tasks LiveJournal pagerank \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal pagerank — gfql-polars-gpu vs graphframes"
     },
     "graphframes.lj.pagerank.gfql_polars_kernel": {
       "board_quotable": false,
@@ -2668,7 +2668,7 @@
       "status": "ok",
       "unit": "ms",
       "value": 2870.9,
-      "workload": "GraphFrames tasks LiveJournal pagerank \u2014 gfql-polars kernel only"
+      "workload": "GraphFrames tasks LiveJournal pagerank — gfql-polars kernel only"
     },
     "graphframes.lj.pagerank.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2695,7 +2695,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.3,
-      "workload": "GraphFrames tasks LiveJournal pagerank \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks LiveJournal pagerank — gfql-polars vs graphframes"
     },
     "graphframes.lj.pagerank.graphframes": {
       "board_quotable": true,
@@ -2789,7 +2789,7 @@
       "status": "ok",
       "unit": "x",
       "value": 1.0,
-      "workload": "GraphFrames tasks Orkut filter \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks Orkut filter — gfql-polars-gpu vs graphframes"
     },
     "graphframes.orkut.filter.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2816,7 +2816,7 @@
       "status": "ok",
       "unit": "x",
       "value": 1.1,
-      "workload": "GraphFrames tasks Orkut filter \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks Orkut filter — gfql-polars vs graphframes"
     },
     "graphframes.orkut.filter.graphframes": {
       "board_quotable": true,
@@ -2910,7 +2910,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.8,
-      "workload": "GraphFrames tasks Orkut hop1 \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks Orkut hop1 — gfql-polars-gpu vs graphframes"
     },
     "graphframes.orkut.hop1.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -2937,7 +2937,7 @@
       "status": "ok",
       "unit": "x",
       "value": 7.3,
-      "workload": "GraphFrames tasks Orkut hop1 \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks Orkut hop1 — gfql-polars vs graphframes"
     },
     "graphframes.orkut.hop1.graphframes": {
       "board_quotable": true,
@@ -3031,7 +3031,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.3,
-      "workload": "GraphFrames tasks Orkut hop2 \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks Orkut hop2 — gfql-polars-gpu vs graphframes"
     },
     "graphframes.orkut.hop2.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -3058,7 +3058,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.4,
-      "workload": "GraphFrames tasks Orkut hop2 \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks Orkut hop2 — gfql-polars vs graphframes"
     },
     "graphframes.orkut.hop2.graphframes": {
       "board_quotable": true,
@@ -3148,7 +3148,7 @@
       "status": "ok",
       "unit": "ms",
       "value": 155.3,
-      "workload": "GraphFrames tasks Orkut pagerank \u2014 gfql-polars-gpu kernel only"
+      "workload": "GraphFrames tasks Orkut pagerank — gfql-polars-gpu kernel only"
     },
     "graphframes.orkut.pagerank.gfql_polars_gpu_vs_graphframes": {
       "board_quotable": true,
@@ -3175,7 +3175,7 @@
       "status": "ok",
       "unit": "x",
       "value": 12.0,
-      "workload": "GraphFrames tasks Orkut pagerank \u2014 gfql-polars-gpu vs graphframes"
+      "workload": "GraphFrames tasks Orkut pagerank — gfql-polars-gpu vs graphframes"
     },
     "graphframes.orkut.pagerank.gfql_polars_kernel": {
       "board_quotable": false,
@@ -3198,7 +3198,7 @@
       "status": "ok",
       "unit": "ms",
       "value": 7848.6,
-      "workload": "GraphFrames tasks Orkut pagerank \u2014 gfql-polars kernel only"
+      "workload": "GraphFrames tasks Orkut pagerank — gfql-polars kernel only"
     },
     "graphframes.orkut.pagerank.gfql_polars_vs_graphframes": {
       "board_quotable": true,
@@ -3225,7 +3225,7 @@
       "status": "ok",
       "unit": "x",
       "value": 0.2,
-      "workload": "GraphFrames tasks Orkut pagerank \u2014 gfql-polars vs graphframes"
+      "workload": "GraphFrames tasks Orkut pagerank — gfql-polars vs graphframes"
     },
     "graphframes.orkut.pagerank.graphframes": {
       "board_quotable": true,
@@ -3351,7 +3351,13 @@
       "status": "ok",
       "unit": "s",
       "value": 34.11,
-      "workload": "filter -> PageRank -> filter, gplus \u2014 GFQL CPU (pandas + igraph)"
+      "workload": "filter -> PageRank -> filter, gplus — GFQL CPU (pandas + igraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.995,
+        "directed": false,
+        "pagerank_quantile": 0.9995,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "pagerank.gplus.gfql_gpu": {
       "board_quotable": false,
@@ -3366,7 +3372,13 @@
       "status": "ok",
       "unit": "s",
       "value": 2.47,
-      "workload": "filter -> PageRank -> filter, gplus \u2014 GFQL GPU (cuDF + cuGraph)"
+      "workload": "filter -> PageRank -> filter, gplus — GFQL GPU (cuDF + cuGraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.995,
+        "directed": false,
+        "pagerank_quantile": 0.9995,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "pagerank.gplus.neo4j_gds": {
       "board_quotable": true,
@@ -3381,7 +3393,7 @@
       "status": "ok",
       "unit": "s",
       "value": 354.47,
-      "workload": "filter -> PageRank -> filter, gplus \u2014 Neo4j + GDS"
+      "workload": "filter -> PageRank -> filter, gplus — Neo4j + GDS"
     },
     "pagerank.twitter.gfql_cpu": {
       "board_quotable": true,
@@ -3394,7 +3406,13 @@
       "status": "ok",
       "unit": "s",
       "value": 2.62,
-      "workload": "filter -> PageRank -> filter, twitter \u2014 GFQL CPU (pandas + igraph)"
+      "workload": "filter -> PageRank -> filter, twitter — GFQL CPU (pandas + igraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "pagerank.twitter.gfql_gpu": {
       "board_quotable": true,
@@ -3407,7 +3425,13 @@
       "status": "ok",
       "unit": "s",
       "value": 0.23,
-      "workload": "filter -> PageRank -> filter, twitter \u2014 GFQL GPU (cuDF + cuGraph)"
+      "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "pagerank.twitter.gfql_gpu_vs_gfql_cpu": {
       "board_quotable": true,
@@ -3424,7 +3448,13 @@
       "status": "ok",
       "unit": "x",
       "value": 11.3,
-      "workload": "filter -> PageRank -> filter, twitter \u2014 GFQL GPU (cuDF + cuGraph) vs GFQL CPU (pandas + igraph)"
+      "workload": "filter -> PageRank -> filter, twitter — GFQL GPU (cuDF + cuGraph) vs GFQL CPU (pandas + igraph)",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "pagerank.twitter.neo4j_gds": {
       "board_quotable": true,
@@ -3440,7 +3470,13 @@
       "status": "ok",
       "unit": "s",
       "value": 11.72,
-      "workload": "filter -> PageRank -> filter, twitter \u2014 Neo4j + GDS"
+      "workload": "filter -> PageRank -> filter, twitter — Neo4j + GDS",
+      "measurement_contract": {
+        "degree_quantile": 0.99,
+        "directed": false,
+        "pagerank_quantile": 0.99,
+        "source_sha": "3fb216dd19907e25e6577ef31b9e06dc2f6281f8"
+      }
     },
     "snb.sf01.message_content.gfql_pandas_idx": {
       "board_quotable": true,
