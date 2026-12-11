@@ -135,7 +135,7 @@ def _parse_temporal_filter_scalar(
         if isinstance(dtype, pl.Duration):
             td = pd.to_timedelta(val)
             unit_scale = {"ms": 10**6, "us": 10**3, "ns": 1}[dtype.time_unit]
-            if td.value % unit_scale:
+            if td.nanoseconds != 0 or td.value % unit_scale:
                 return None
             return td.to_pytimedelta()
         if dtype == pl.Date:

@@ -25,20 +25,7 @@ ENGINES = (
 OPS = ("=", "<>", "<", ">", "<=", ">=")
 # Cypher literal-left row operations currently decline at the row-op boundary in Polars.
 # Keep every operator explicit so a future expansion is not hidden by a broad catch.
-POLARS_LITERAL_LEFT_DECLINES = {
-    ("ms", "="): (NotImplementedError, None),
-    ("ms", "<>"): (NotImplementedError, None),
-    ("ms", "<"): (NotImplementedError, None),
-    ("ms", ">"): (NotImplementedError, None),
-    ("ms", "<="): (NotImplementedError, None),
-    ("ms", ">="): (NotImplementedError, None),
-    ("ns", "="): (NotImplementedError, None),
-    ("ns", "<>"): (NotImplementedError, None),
-    ("ns", "<"): (NotImplementedError, None),
-    ("ns", ">"): (NotImplementedError, None),
-    ("ns", "<="): (NotImplementedError, None),
-    ("ns", ">="): (NotImplementedError, None),
-}
+POLARS_LITERAL_LEFT_DECLINES = {(unit, op): NotImplementedError for unit in ("ms", "ns") for op in OPS}
 
 
 def _graph(engine: str, dtype_unit: str) -> graphistry.Plotter:
@@ -106,11 +93,13 @@ def test_temporal_literal_predicate_matches_pandas_at_unit_boundaries(
         return
     if engine == "polars":
         if literal_left:
-            error_type, error_code = POLARS_LITERAL_LEFT_DECLINES[(dtype_unit, op)]
-            with pytest.raises(error_type) as exc_info:
+            error_type = POLARS_LITERAL_LEFT_DECLINES[(dtype_unit, op)]
+            with pytest.raises(
+                error_type,
+                match="polars engine does not yet natively support cypher row op 'where_rows'",
+            ) as exc_info:
                 _ids(_graph(engine, dtype_unit), query, engine)
             assert type(exc_info.value) is error_type
-            assert error_code is None
             return
         assert _ids(_graph(engine, dtype_unit), query, engine) == expected, (
             f"polars {dtype_unit} {op=} {literal_left=} {literal=}: expected answered result {expected}"
@@ -143,11 +132,13 @@ def test_ms_column_declines_submillisecond_literal_or_matches(
         return
     if engine == "polars":
         if literal_left:
-            error_type, error_code = POLARS_LITERAL_LEFT_DECLINES[("ms", op)]
-            with pytest.raises(error_type) as exc_info:
+            error_type = POLARS_LITERAL_LEFT_DECLINES[("ms", op)]
+            with pytest.raises(
+                error_type,
+                match="polars engine does not yet natively support cypher row op 'where_rows'",
+            ) as exc_info:
                 _ids(_graph(engine, "ms"), query, engine)
             assert type(exc_info.value) is error_type
-            assert error_code is None
             return
         with pytest.raises(GFQLSchemaError) as exc_info:
             _ids(_graph(engine, "ms"), query, engine)
@@ -229,23 +220,52 @@ def test_temporal_ns_equality_paths_keep_exact_row() -> None:
     assert chain.get_column("id").to_list() == ["after"]
 
 
-def test_duration_ms_answers_exact_literal_and_declines_microsecond_precision() -> None:
+@pytest.mark.parametrize(
+    "unit,values,exact_literal,overprecise_literal",
+    [
+        ("ms", [0, 1, 2], "1ms", "1ms 1us"),
+        ("us", [0, 1, 2], "1us", "1us 1ns"),
+        ("ns", [999, 1000, 1001], "1us", "1us 1ns"),
+    ],
+)
+def test_duration_literal_precision_is_exact_or_declined(
+    unit: str, values: list[int], exact_literal: str, overprecise_literal: str
+) -> None:
     frame = pl.DataFrame(
         {
             "id": ["before", "at", "after"],
-            "dur": pl.Series("dur", [-1, 0, 1], dtype=pl.Duration("ms")),
+            "dur": pl.Series("dur", values, dtype=pl.Duration(unit)),
         }
     )
     graph = graphistry.nodes(frame, "id")
-    exact = graph.gfql("MATCH (n) WHERE n.dur = '0ms' RETURN n.id AS id", engine="polars")._nodes
+    exact_query = f"MATCH (n) WHERE n.dur = '{exact_literal}' RETURN n.id AS id"
+    exact = graph.gfql(exact_query, engine="polars")._nodes
     assert exact.get_column("id").to_list() == ["at"]
-    for literal, operator_text in (("0ms 1us", "="), ("0ms 1us", "<")):
+    assert _ids(graph, exact_query, "polars") == _ids(graphistry.nodes(frame.to_pandas(), "id"), exact_query, "pandas")
+    for operator_text in ("=", "<"):
         with pytest.raises(GFQLSchemaError) as exc_info:
             graph.gfql(
-                f"MATCH (n) WHERE n.dur {operator_text} '{literal}' RETURN n.id AS id",
+                f"MATCH (n) WHERE n.dur {operator_text} '{overprecise_literal}' RETURN n.id AS id",
                 engine="polars",
             )
         assert exc_info.value.code == ErrorCode.E302
+
+
+@pytest.mark.parametrize("operator_text", ["=", "<"])
+def test_duration_ns_submicrosecond_literal_never_answers_with_truncated_value(
+    operator_text: str,
+) -> None:
+    frame = pl.DataFrame(
+        {
+            "id": ["at-us", "plus-ns"],
+            "dur": pl.Series("dur", [1000, 1001], dtype=pl.Duration("ns")),
+        }
+    )
+    graph = graphistry.nodes(frame, "id")
+    query = f"MATCH (n) WHERE n.dur {operator_text} '1us 1ns' RETURN n.id AS id"
+    with pytest.raises(GFQLSchemaError) as exc_info:
+        graph.gfql(query, engine="polars")
+    assert exc_info.value.code == ErrorCode.E302
     with pytest.raises(GFQLTypeError) as exc_info:
         graph.gfql("MATCH (n) WHERE '0ms 1us' > n.dur RETURN n.id AS id", engine="polars")
     assert exc_info.value.code == ErrorCode.E303
@@ -264,3 +284,15 @@ def test_date_and_time_temporal_string_results_remain_pinned() -> None:
     time_result = graph.gfql("MATCH (n) WHERE n.clock = '12:00:00' RETURN n.id AS id", engine="polars")._nodes
     assert date_result.get_column("id").to_list() == ["at"]
     assert time_result.get_column("id").to_list() == ["at"]
+
+
+def test_native_filter_by_dict_declines_submillisecond_datetime_ms_literal_like_pandas() -> None:
+    from graphistry.compute.filter_by_dict import _filter_native_property_scalar
+
+    values = ["2024-01-03T12:34:56.123", "2024-01-03T12:34:56.124"]
+    pandas_frame = pd.DataFrame({"id": ["at-ms", "after-ms"], "ts": pd.Series(values, dtype="datetime64[ms]")})
+    polars_frame = pl.from_pandas(pandas_frame)
+    literal = "2024-01-03T12:34:56.123456"
+    expected = pandas_frame.loc[pandas_frame["ts"] == literal, "id"].tolist()
+    actual = _filter_native_property_scalar(polars_frame, "ts", literal).get_column("id").to_list()
+    assert actual == expected
