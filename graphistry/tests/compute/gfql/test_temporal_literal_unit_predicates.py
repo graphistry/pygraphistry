@@ -149,13 +149,18 @@ def test_ms_column_declines_submillisecond_literal_or_matches(
             _ids(_graph(engine, "ms"), query, engine)
         assert exc_info.value.code == ErrorCode.E302
         return
-    try:
-        actual = _ids(_graph(engine, "ms"), query, engine)
-    except NotImplementedError:
+    if engine == "polars-gpu":
+        if literal_left:
+            with pytest.raises(NotImplementedError) as exc_info:
+                _ids(_graph(engine, "ms"), query, engine)
+            assert type(exc_info.value) is NotImplementedError
+            assert str(exc_info.value) == POLARS_GPU_LITERAL_LEFT_DECLINE
+            return
+        with pytest.raises(GFQLSchemaError) as exc_info:
+            _ids(_graph(engine, "ms"), query, engine)
+        assert exc_info.value.code == ErrorCode.E302
         return
-    except GFQLSchemaError as exc:
-        assert exc.code == ErrorCode.E302, exc
-        return
+    actual = _ids(_graph(engine, "ms"), query, engine)
     assert actual == expected, f"{engine} {op=} {literal_left=}: {actual} != {expected}"
 
 
