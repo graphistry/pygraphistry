@@ -582,6 +582,21 @@ def compute_cugraph_core(
         if out_col is None:
             out_col = alg
         out = out.rename(columns={expected_cols[0]: out_col})            
+        if alg in ('connected_components', 'strongly_connected_components'):
+            import cudf
+            component_col = out_col
+            out[component_col] = out[component_col].astype('int64')
+            missing_nodes = g._nodes.loc[
+                ~g._nodes[g._node].isin(out[g._node]), [g._node]
+            ]
+            if len(missing_nodes):
+                first_label = int(out[component_col].max()) + 1 if len(out) else 0
+                missing_nodes = missing_nodes.reset_index(drop=True)
+                missing_nodes[component_col] = cudf.Series(
+                    range(first_label, first_label + len(missing_nodes)),
+                    dtype='int64',
+                )
+                out = cudf.concat([out, missing_nodes], ignore_index=True)
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
             .merge(out, how='left', on=g._node)
