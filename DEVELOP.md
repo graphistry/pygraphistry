@@ -360,6 +360,12 @@ waiting for unfinished work while avoiding the overhead of a full Git-flow model
 
 ### Push and protection path
 
+- GitHub's default branch is `master`, so set the base of an ordinary PR to
+  `develop` explicitly. Before merging any PR, check its base: `master` needs a
+  stated hotfix reason.
+- After every merge into `master`, open the forwarding PR into `develop` at
+  once (Routine flow, step 4); an unforwarded `master` commit blocks the
+  fast-forward promotion.
 - A maintainer merges ordinary feature PRs into `develop` with a merge commit
   after branch protection passes.
 - A maintainer merges hotfix PRs into `master` with a merge commit after branch
