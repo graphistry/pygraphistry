@@ -4801,9 +4801,9 @@
       "workload": "SNAP ego-facebook PageRank warm median"
     }
   },
-  "contract_version": 4,
-  "generated_at": "2026-12-11T10:06:00Z",
-  "generated_by": "graphistry/pyg-bench 2f7d574a scripts/export_docs_numbers.py",
+  "contract_version": 5,
+  "generated_at": "2026-12-11T15:42:48Z",
+  "generated_by": "graphistry/pyg-bench c63ec186 scripts/export_docs_numbers.py",
   "policy": {
     "accepted_regressions": [],
     "remeasure_issue": "https://github.com/graphistry/pyg-bench/issues/338",
