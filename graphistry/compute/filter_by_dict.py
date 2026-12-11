@@ -426,8 +426,7 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
         from graphistry.compute.gfql.lazy.engine.polars.predicates import _parse_temporal_filter_scalar
         value = _parse_temporal_filter_scalar(value, series.dtype)
-        if series.dtype.time_unit == "ns":
-            series = series.cast(pl.Datetime("us", series.dtype.time_zone))
+        return df.filter(pl.col(column) == pl.lit(value, dtype=series.dtype))
     mask = series == value
     return df_cons(Engine.POLARS)([series.filter(mask) for series in df.iter_columns()])
 
