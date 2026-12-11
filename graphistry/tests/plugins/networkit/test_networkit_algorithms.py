@@ -721,6 +721,7 @@ def test_compute_networkit_triangle_counts_are_integer_and_ignore_parallel_edges
     assert str(counts.dtype) == "int64"
     # The fixture is one triangle with a duplicated edge; each vertex is in one triangle.
     assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
+    assert counts.tolist() == [1, 1, 1]
 
 
 def test_networkit_parallel_leiden_partition_and_parameters(monkeypatch):
@@ -1694,6 +1695,7 @@ def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
     graph = _graph()
     ranked = graph.compute_networkit("pagerank", directed=False, damping=0.7, tol=1e-7, max_iter=25)
     assert ranked._nodes is not None
+    assert np.isfinite(ranked._nodes["pagerank"].to_numpy()).all()
     expected_ranked = graph.compute_igraph("pagerank", directed=False, params={"damping": 0.7})
     pd.testing.assert_series_equal(
         ranked._nodes.set_index("id")["pagerank"].sort_index(),
@@ -1707,6 +1709,7 @@ def test_networkit_upstream_pagerank_and_sampled_betweenness_parameters():
         "betweenness", directed=False, params={"nSamples": 2, "normalized": True}
     )
     assert sampled._nodes is not None
+    assert np.isfinite(sampled._nodes["betweenness"].to_numpy()).all()
     expected_betweenness = graph.compute_igraph("betweenness", directed=False)
     pd.testing.assert_series_equal(
         sampled._nodes.set_index("id")["betweenness"].sort_index(),

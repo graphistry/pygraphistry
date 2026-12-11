@@ -14,7 +14,6 @@ Use this skill when changing or reviewing GFQL GPU behavior. Read the reference 
 - [RAPIDS and bundled Polars versions](references/version-matrix.md)
 - [Row order, dtypes, nulls, and cuDF global mode](references/order-dtypes-nulls.md)
 - [cudf_polars plans and executors](references/polars-gpu-execution.md)
-- [cuGraph and BFS errors](references/cugraph.md)
 
 Keep each engine/version claim tied to a supported release and a regression test. Treat native Polars and `polars-gpu` as separate support axes. For GPU changes, test the plan shape and executor that the public GFQL API actually selects; a successful collect on a small eager frame does not establish lazy-Parquet or out-of-core support.
 
@@ -25,4 +24,4 @@ Keep each engine/version claim tied to a supported release and a regression test
 - Preserve nullable integer dtypes across joins that introduce unmatched rows.
 - State and test null-versus-NaN behavior.
 - Keep `polars-gpu` executor selection explicit, preserve `raise_on_fail=True`, and do not describe in-memory execution as out-of-core.
-- Catch only a verified cuGraph condition. Let runtime, API, and device errors propagate.
+- The GFQL cuGraph BFS route still catches every exception; this is tracked in #2628 and is not a pattern to copy.

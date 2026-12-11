@@ -7,7 +7,8 @@ mode are the cases where that route and the rest disagree.
 
 Routes: polars-point-rows, point-rows, polars-single-node, native-fast (pandas/cuDF chain fast path), polars-seeded (polars seeded lane),
 polars-plain (generalized Polars single-hop branch), index-hop (hop() index path),
-indexed-kernel (indexed connected-bindings kernel), cypher-fast (the four Cypher lanes).
+indexed-kernel (indexed connected-bindings kernel), cypher-fast (the four Cypher lanes),
+edge-where-semijoin.
 
 A test that asserts a route SERVES (trace, latency, served-by spy) is an engagement pin, not
 a result pin: mark it ``@pytest.mark.route_engaged("<route>", ...)`` and it is skipped when
