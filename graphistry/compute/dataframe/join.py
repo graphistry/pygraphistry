@@ -268,18 +268,30 @@ def semijoin_eval_pairs(
         left_eval = left_pairs.merge(right_unique, on="__mid__", how="inner").merge(
             right_only, on="__mid__", how="left"
         )
+        left_differs = left_eval[right_only_col] != left_eval[left_value]
+        left_differs = (
+            left_differs.fillna(False)
+            if hasattr(left_differs, "fillna")
+            else left_differs.fill_null(False)
+        )
         left_eval = left_eval[
             (left_eval[right_unique_col] > 1)
             | left_eval[right_only_col].isna()
-            | (left_eval[right_only_col] != left_eval[left_value])
+            | left_differs
         ]
         right_eval = right_pairs.merge(left_unique, on="__mid__", how="inner").merge(
             left_only, on="__mid__", how="left"
         )
+        right_differs = right_eval[left_only_col] != right_eval[right_value]
+        right_differs = (
+            right_differs.fillna(False)
+            if hasattr(right_differs, "fillna")
+            else right_differs.fill_null(False)
+        )
         right_eval = right_eval[
             (right_eval[left_unique_col] > 1)
             | right_eval[left_only_col].isna()
-            | (right_eval[left_only_col] != right_eval[right_value])
+            | right_differs
         ]
     else:
         left_eval, right_eval = ineq_eval_pairs(
