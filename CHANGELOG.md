@@ -117,6 +117,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
+
 - **Cypher guide heading underline** (#2504): the "Graph results for direct layouts" heading in `docs/source/api/gfql/cypher.rst` gets a full-length underline, so Sphinx no longer warns about it.
 - **Contributing guide: English as the shared working language** (#2596): `CONTRIBUTING.md`, the pull request template, `AGENTS.md` and the agent `contribute` skill now ask for English as the shared working language for issues and pull requests; machine translation is fine.
 - **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
@@ -196,6 +198,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Tests
 
 - **CPU graph tests for the Polars GPU gate and HITS parity** (#2637, #2638): gate only the unavailable Polars GPU cases and use a fixture with a unique dominant HITS pair.
+- **CPU graph algorithm output checks** (#2633): add explicit tests for PageRank normalization, graph conversion, and result frame types across the supported CPU backends.
 
 - **cuDF test gates require `TEST_CUDF=1`** (#2501, #2587, thanks @Leeyuno0419): five gates (`test_row_pipeline_boundaries.py`, `row/test_ordering.py`, `test_size_nonlist_decline_1985.py`, `test_policy_hooks.py`, `test_join_backend_contracts.py`) only checked that `TEST_CUDF` was set, so `TEST_CUDF=0` ran the cuDF cases (12 failures in `test_row_pipeline_boundaries.py` on a CPU-only install); they now use `os.environ.get("TEST_CUDF") != "1"` like the other gates. `test_networkx.py::test_compute_networkx_cudf_input_restores_cudf_engine` is gated on `TEST_CUDF=1` before importing cuDF. `bin/ci/ci_gpu_gate_audit.py` fails a gate that does not compare `TEST_CUDF` to `"1"`, pinned by `test_ci_gpu_gate_audit.py`. `graphistry/tests/conftest.py` now applies one central rule: unless `TEST_CUDF=1`, it sets `sys.modules["cudf"] = None`, so the tests gated only by `pytest.importorskip("cudf")` skip and a bare `import cudf` raises `ImportError` even where cuDF is installed; with `TEST_CUDF=1` the session stops at startup if cuDF cannot build a Series. The audit requires that rule, pinned by `test_cudf_lane_gate.py`. No runtime behavior changes.
 - **Upload and auth tests no longer depend on test order** (#2589, #2592, thanks @himavanthkar): `test_pygraphistry.py` imports `unittest.mock` itself, so `test_refresh_switches_org` passes when run alone, and the `PyGraphistry.privacy()` tests in `test_arrow_uploader.py` restore the session's privacy afterwards, so `test_plot_memoize_false_disables_file_upload_cache` no longer tries to post a share link when it runs after them.

@@ -314,11 +314,14 @@ def test_compute_scipy_supports_cudf_frames():
     pytest.importorskip("scipy")
     cudf = pytest.importorskip("cudf")
     graphistry = pytest.importorskip("graphistry")
-    from graphistry.tests.plugins._gpu_engine_roundtrip import assert_scipy_pagerank_roundtrip
+    from graphistry.tests.plugins._gpu_engine_roundtrip import assert_pagerank_result
 
     edges = cudf.DataFrame({"src": ["a", "b", "a"], "dst": ["b", "c", "c"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
-    assert_scipy_pagerank_roundtrip(graph, cudf.DataFrame)
+    result = graph.compute_scipy("pagerank")
+    assert isinstance(result._nodes, cudf.DataFrame)
+    assert isinstance(result._edges, cudf.DataFrame)
+    assert_pagerank_result(result, cudf.DataFrame)
 
 
 def test_compute_scipy_supports_polars_gpu_frames():
