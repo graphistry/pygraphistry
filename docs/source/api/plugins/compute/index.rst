@@ -10,6 +10,7 @@ PyGraphistry supports a variety of frameworks for graph tasks like analytics and
 
    cugraph
    cpu_backends
+   snap_pagerank
    dispatch
    Gephi (GEXF) <gexf>
    graphblas

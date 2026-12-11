@@ -34,19 +34,7 @@ def run_networkit_community(
     normalized: bool,
 ) -> Optional[Sequence[object]]:
     nk = _networkit()
-    if alg == "louvain":
-        values = nk.community.PLM(graph).run().getPartition().getVector()
-        return values
-    elif alg == "parallel_leiden":
-        options = params or {}
-        values = nk.community.ParallelLeiden(
-            graph,
-            randomize=_option_bool(options, "randomize", False),
-            iterations=_option_int(options, "iterations", 3),
-            gamma=_option_float(options, "gamma", 1.0),
-        ).run().getPartition().getVector()
-        return values
-    elif alg == "label_propagation":
+    if alg == "label_propagation":
         options = params or {}
         plp_options = {}
         if "updateThreshold" in options:
@@ -58,20 +46,6 @@ def run_networkit_community(
     elif alg == "cut_clustering":
         alpha = _option_float(params or {}, "alpha", 0.5)
         values = nk.community.CutClustering(graph, alpha).run().getPartition().getVector()
-        return values
-    elif alg == "louvain_map_equation":
-        options = params or {}
-        strategy = options.get("parallelizationStrategy", "relaxmap")
-        if not isinstance(strategy, str):
-            raise ValueError(
-                "NetworKit louvain_map_equation parallelizationStrategy must be a string."
-            )
-        values = nk.community.LouvainMapEquation(
-            graph,
-            hierarchical=_option_bool(options, "hierarchical", False),
-            maxIterations=_option_int(options, "maxIterations", 32),
-            parallelizationStrategy=strategy,
-        ).run().getPartition().getVector()
         return values
     elif alg == "permanence_centrality":
         options = params or {}
