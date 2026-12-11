@@ -141,7 +141,6 @@ def _use_scalar_edge_ids(
     import polars as pl
 
     # Below 1.41 the typed-list predicate does not prune; 2.2's ordinary Series already prunes.
-    # Keep the special path only between those versions where measurements show a gain.
     version = Version(pl.__version__)
     supports_typed_list_pruning = Version("1.41.0") <= version < Version("2.2.0")
     if not supports_typed_list_pruning or not 1 < edge_count <= _MAX_SPARSE_FRONTIER:
