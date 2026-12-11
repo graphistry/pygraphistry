@@ -2,19 +2,19 @@
 
 ## Row order
 
-Do not rely on incidental order from `merge`, `groupby`, `unique`, or `concat`. If GFQL exposes an order, carry explicit source positions or sort keys through the operation and restore the order deliberately. Add a regression test for that contract. Avoid a blanket ban on merges: key-based, order-insensitive joins are valid when their semantics are clear.
+Before an operation whose output order matters, record the source positions or order key. Compare the output order with that recorded key and restore it when the operation changed it.
 
-cuDF's pandas-compatible mode adds key-order behavior to selected joins, but the default join contract is not a cross-version pandas ordering guarantee. Cross joins are absent in 25.02 and supported from 25.12; the supported API documents left-key order. Keep any release gate or low-level join maps in `graphistry/compute/gfql/cudf_compat.py`.
+cuDF's default merge ordering is not a cross-version pandas guarantee. Cross joins are absent in 25.02 and supported from 25.12; the API documents left-key order. Keep release-specific behavior in `graphistry/compute/gfql/cudf_compat.py`.
 
 ## Nullable integer dtypes
 
-In RAPIDS 26.10, cuDF promotes unmatched NumPy integer columns to `float64` in some merge paths. A floating-point value cannot represent every integer above 2^53. Preserve the original integer dtype explicitly when unmatched rows are introduced, and test large identifiers as well as null rows. Do not assume this promotion exists in earlier releases or that earlier behavior proves 26.10 safe.
+Before a merge, record the input dtypes of payload columns. Compare the output dtypes with that schema and restore the observed input dtype when unmatched rows changed it. In RAPIDS 26.10, some merge paths promote unmatched NumPy integer columns to `float64`; integers above 2^53 can then lose precision. This promotion is documented for 26.10 and should not be inferred for other releases.
 
 ## Global mode, null, and NaN
 
 `mode.pandas_compatible` is process-global. It can change join ordering and dtype/null behavior for unrelated operations. Product code must neither toggle nor rely on it; keep any compatibility test isolated and restore state.
 
-Document and test null-versus-NaN semantics for each affected engine and release. cuDF construction defaults are affected by pandas-compatible mode; cudf_polars also has explicit null/NaN equality rules in some operators.
+In 26.10 cudf_polars boolean expressions distinguish null and NaN in equality handling. cuDF's null-construction default and the process-global pandas-compatible option are documented below.
 
 Version-pinned references:
 

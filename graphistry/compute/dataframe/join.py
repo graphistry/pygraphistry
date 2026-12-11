@@ -3,10 +3,10 @@
 import operator
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union, cast
 
-from graphistry.Engine import Engine, POLARS_ENGINES, is_polars_df
+from graphistry.Engine import Engine, POLARS_ENGINES, is_polars_df, is_polars_series
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
 from graphistry.compute.gfql.identifiers import HIDDEN_ALIAS_COLUMN_PREFIX
-from graphistry.compute.typing import DataFrameT, DomainT
+from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
 
 def binding_join_columns(frame: DataFrameT) -> List[str]:
@@ -204,6 +204,12 @@ def ineq_eval_pairs(
     return left_eval, right_eval
 
 
+def _fill_null_mask_false(mask: SeriesT) -> SeriesT:
+    if is_polars_series(mask):
+        return mask.fill_null(False)
+    return mask.fillna(False)
+
+
 def semijoin_eval_pairs(
     left_pairs: DataFrameT,
     right_pairs: DataFrameT,
@@ -268,18 +274,22 @@ def semijoin_eval_pairs(
         left_eval = left_pairs.merge(right_unique, on="__mid__", how="inner").merge(
             right_only, on="__mid__", how="left"
         )
+        left_differs = left_eval[right_only_col] != left_eval[left_value]
+        left_differs = _fill_null_mask_false(left_differs)
         left_eval = left_eval[
             (left_eval[right_unique_col] > 1)
             | left_eval[right_only_col].isna()
-            | (left_eval[right_only_col] != left_eval[left_value])
+            | left_differs
         ]
         right_eval = right_pairs.merge(left_unique, on="__mid__", how="inner").merge(
             left_only, on="__mid__", how="left"
         )
+        right_differs = right_eval[left_only_col] != right_eval[right_value]
+        right_differs = _fill_null_mask_false(right_differs)
         right_eval = right_eval[
             (right_eval[left_unique_col] > 1)
             | right_eval[left_only_col].isna()
-            | (right_eval[left_only_col] != right_eval[right_value])
+            | right_differs
         ]
     else:
         left_eval, right_eval = ineq_eval_pairs(

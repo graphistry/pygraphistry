@@ -201,6 +201,25 @@ def test_a_run_missing_provenance_is_rejected(payload, contract):
     assert "missing provenance 'host'" in str(excinfo.value)
 
 
+def test_a_gfql_pagerank_cell_without_measurement_contract_is_rejected(payload, contract):
+    broken = json.loads(json.dumps(payload))
+    del broken['cells']['pagerank.twitter.gfql_cpu']['measurement_contract']
+    with pytest.raises(bench.BenchDataError) as excinfo:
+        bench.reverify(broken, contract)
+    assert 'GFQL PageRank cell needs measurement_contract' in str(excinfo.value)
+
+
+def test_a_gfql_pagerank_cell_rejects_invalid_workload_metadata(payload, contract):
+    broken = json.loads(json.dumps(payload))
+    metadata = broken['cells']['pagerank.twitter.gfql_cpu']['measurement_contract']
+    metadata['pagerank_quantile'] = 1.1
+    metadata['source_sha'] = '3fb216dd'
+    with pytest.raises(bench.BenchDataError) as excinfo:
+        bench.reverify(broken, contract)
+    assert 'measurement_contract.pagerank_quantile must be in (0, 1]' in str(excinfo.value)
+    assert 'measurement_contract.source_sha must be a full lowercase Git SHA' in str(excinfo.value)
+
+
 def test_a_caveated_number_without_its_caveat_is_rejected(payload, contract):
     broken = json.loads(json.dumps(payload))
     key = sorted(broken['cells'])[0]

@@ -1,18 +1,13 @@
 # cudf_polars plans and executors
 
-Treat native Polars and `polars-gpu` as separate engines. Operator support, translation-time declines, runtime behavior, and executor availability vary by RAPIDS release.
+Native Polars and `polars-gpu` have separate support surfaces. The bundled cudf_polars version and executor availability vary by RAPIDS release.
 
 ## Executor and fallback policy
 
-- Inspect and test the executor the GFQL API actually selects.
-- The current GFQL GPU path defaults to `in-memory`; larger-than-device execution requires explicit streaming selection (`GFQL_POLARS_GPU_EXECUTOR=streaming`). There is no size-aware automatic switch.
-- Keep `raise_on_fail=True`. Unsupported GPU plans should raise; do not add a silent CPU fallback.
-- In-memory execution is not out-of-core. Test each required plan shape with each supported executor and report unsupported combinations clearly.
-- Use small representative lazy scans to preflight translation and collection. A successful eager-frame test does not establish lazy-Parquet compatibility.
+- The current GFQL lazy path uses [`gpu_executor` and `_engine_for`](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py). It defaults to `in-memory`, selects streaming only when `GFQL_POLARS_GPU_EXECUTOR=streaming`, and does not select an executor based on input size.
+- The GFQL route uses `raise_on_fail=True`; unsupported GPU plans raise instead of falling back to CPU. `in-memory` execution does not provide out-of-core processing.
 
-The current GFQL GPU path builds its executor through [`gpu_executor`](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py) and selects the engine through [`_engine_for`](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py).
-
-RAPIDS 25.02 lacks the configured `in-memory` executor and has known `row_index` and group-by limitations. RAPIDS 25.12 and 26.02 expose in-memory and streaming executors. RAPIDS 26.10 has additional operator-specific translation declines. For 26.10 lazy Parquet, avoid assuming that an eager-Series `is_in(...implode())` literal shape is accepted; record the plan shape and test the supported expression form under the actual executor.
+RAPIDS 25.02 lacks the configured `in-memory` executor and has `row_index` and group-by limitations. RAPIDS 25.12 and 26.02 expose in-memory and streaming executors. RAPIDS 26.10 has additional translation declines; its lazy-Parquet `is_in` lowering rejects an eager-Series `is_in(...implode())` shape, while literal-list and semi-join shapes are accepted.
 
 Version-pinned references:
 
