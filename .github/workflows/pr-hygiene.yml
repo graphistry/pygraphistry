@@ -39,6 +39,7 @@ jobs:
           AGENT_GUIDANCE = "Coding agents: read .agents/skills/contribute/SKILL.md and AGENTS.md; run ./bin/lint.sh and ./bin/check-gfql.sh, and see docs/contributing/gfql-gpu-colab.md for GPU checks."
           FEEDBACK_NOTE = "_Note: this hygiene bot is experimental — feedback on it and our contributor docs/skills is welcome here, in an issue, or on Discord._"
           ISSUE_PATTERN = re.compile(r"(^|[^A-Za-z0-9])#([0-9]+)|/issues/([0-9]+)")
+          HOTFIX_REASON_LINE = re.compile(r"Hotfix:[ \t]*\S.*", re.IGNORECASE)
           LINKED_ISSUE_LINE = re.compile(
               r"^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s*)?Linked issue\(s\):[ \t]*(.*?)\s*$",
               re.IGNORECASE,
@@ -61,6 +62,20 @@ jobs:
               re.IGNORECASE,
           )
           COMMAND = re.compile(r"(?:^|\s)(?:\./|python(?:3)?\s|pytest(?:\s|$)|uv\s|mypy\s|ruff\s|make\s|docker\s|tox\s)")
+
+          def has_hotfix_reason(body):
+              body_without_comments = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+              return any(HOTFIX_REASON_LINE.fullmatch(line.strip()) for line in body_without_comments.splitlines())
+
+          def base_problem_for_pull_request(same_repository, base, body):
+              if base != "master" or has_hotfix_reason(body):
+                  return None
+              if same_repository:
+                  return "This repository uses master for hotfixes to released behaviour; retarget to develop or state the hotfix reason."
+              return "For a fork pull request, target develop or a stacked feature branch; master is reserved for maintainer releases and hotfixes."
+
+          def skip_same_repository_draft(same_repository, is_draft, base_problem):
+              return same_repository and is_draft and base_problem is None
 
           def has_substantive_validation(section):
               if re.search(r"\[[xX]\]", section):
@@ -171,17 +186,16 @@ jobs:
           docs_only = is_docs_only_pull_request(pull, repository, number)
 
           problems = []
-          base_problem = None
-          if not same_repository and base == "master":
-              base_problem = "For a fork pull request, target develop or a stacked feature branch; master is reserved for maintainer releases and hotfixes."
+          base_problem = base_problem_for_pull_request(same_repository, base, body)
+          if base_problem is not None:
               problems.append(base_problem)
-          if not docs_only:
+          if not docs_only and not is_draft:
               if not has_linked_issue(body_without_comments, number):
                   problems.append("Link any related issue when applicable (for example, Closes #123); no issue assignment is required, though opening an issue first helps for larger features or behavior changes.")
               if not has_validation_section(body_without_comments):
                   problems.append("Add a Validation, Verification, Tests, or How I tested section with before-state failure proof and command output (for example, ./bin/lint.sh and ./bin/pytest.sh <path>, or ./bin/check-gfql.sh for GFQL).")
 
-          if same_repository and is_draft:
+          if skip_same_repository_draft(same_repository, is_draft, base_problem):
               sys.exit(0)
 
           comment_query = (
@@ -235,10 +249,9 @@ jobs:
                   else:
                       opening = "Thanks for the pull request! The base, issue note, and validation look good."
               sections = [opening]
-              if not is_draft and problems:
-                  sections.append("\n".join("- " + problem for problem in problems))
-              elif is_draft and docs_only and base_problem is not None:
-                  sections.append("- " + base_problem)
+              visible_problems = problems if not is_draft else ([base_problem] if base_problem is not None else [])
+              if visible_problems:
+                  sections.append("\n".join("- " + problem for problem in visible_problems))
               sections.extend([FORK_CI_NOTE, HUMAN_GUIDANCE, AGENT_GUIDANCE, FEEDBACK_NOTE])
               message = MARKER + "\n" + "\n\n".join(sections)
 

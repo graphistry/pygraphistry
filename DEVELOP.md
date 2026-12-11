@@ -362,7 +362,8 @@ waiting for unfinished work while avoiding the overhead of a full Git-flow model
 
 - GitHub's default branch is `master`, so set the base of an ordinary PR to
   `develop` explicitly. Before merging any PR, check its base: `master` needs a
-  stated hotfix reason.
+  stated hotfix reason. The PR hygiene comment flags master-based PRs without a
+  `Hotfix: <reason>` line in the description.
 - After every merge into `master`, open the forwarding PR into `develop` at
   once (Routine flow, step 4); an unforwarded `master` commit blocks the
   fast-forward promotion.
