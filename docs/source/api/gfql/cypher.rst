@@ -66,7 +66,7 @@ query compilation; regular GFQL AST / Chain inputs use normal Python values in
 the AST itself.
 
 Graph results for direct layouts
--------------------------------
+--------------------------------
 
 Use GFQL's ``GRAPH { MATCH ... }`` extension when the query result itself should
 be a graph. It retains matched nodes, edges, and bindings, so layout methods can

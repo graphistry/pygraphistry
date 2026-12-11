@@ -1215,6 +1215,34 @@ def test_temporal_boundary_predicates_native_parity(factory):
         assert _run(g, q, "polars")[0] == "ok", f"{factory} must lower NATIVELY on polars, got NIE"
 
 
+def test_month_end_day_expression_matches_days_in_month_across_temporal_dtypes():
+    """The pre-1.33 lowering must match the newer accessor for every supported shape."""
+    from datetime import date, datetime, timezone
+
+    import polars as pl
+    from polars.testing import assert_frame_equal
+    from graphistry.compute.gfql.polars_compat import temporal_days_in_month_supported
+
+    if not temporal_days_in_month_supported(pl.__version__):
+        pytest.skip("days_in_month() comparison path is available from Polars 1.33")
+
+    dates = [
+        date(1900, 2, 28), date(2000, 2, 29), date(2024, 2, 29),
+        date(2021, 2, 28), date(2024, 4, 30), date(2024, 4, 12), None,
+    ]
+    frames = [pl.DataFrame({"ts": pl.Series("ts", dates, dtype=pl.Date)})]
+    naive = [datetime.combine(value, datetime.min.time()) if value is not None else None for value in dates]
+    aware = [value.replace(tzinfo=timezone.utc) if value is not None else None for value in naive]
+    for unit in ("ms", "us", "ns"):
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", naive, dtype=pl.Datetime(unit))}))
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", aware, dtype=pl.Datetime(unit, "UTC"))}))
+
+    for frame in frames:
+        old = pl.col("ts").dt.month_end().dt.day().alias("last_day")
+        new = pl.col("ts").dt.days_in_month().alias("last_day")
+        assert_frame_equal(frame.select(old), frame.select(new))
+
+
 def _tzaware_graph():
     """tz-aware (UTC) Datetime — the shape polars must DECLINE (spans year/quarter/month start, mid-year, year/month end)."""
     nd = pd.DataFrame({

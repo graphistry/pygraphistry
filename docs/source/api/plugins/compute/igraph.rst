@@ -31,12 +31,18 @@ Direction and duplicate-edge behavior follow igraph's graph and algorithm
 semantics. Invalid algorithm names and unsupported parameters raise errors
 from this wrapper or igraph.
 
-Local Cypher can call supported algorithms directly:
+Local Cypher calls an igraph algorithm with ``CALL``. The procedure name is
+``graphistry.igraph.<algorithm>``. Pass one optional map with the same options
+as ``compute_igraph``. For example, ``directed`` selects graph direction, and
+algorithm options such as ``damping`` are forwarded to igraph. The result yields
+``nodeId`` and the algorithm output column. This query returns undirected
+PageRank scores:
 
 .. code-block:: cypher
 
-   CALL graphistry.igraph.pagerank({directed: false})
-   YIELD nodeId, pagerank RETURN nodeId, pagerank
+   CALL graphistry.igraph.pagerank({directed: false, damping: 0.9})
+   YIELD nodeId, pagerank
+   RETURN nodeId, pagerank
 
 .. automodule:: graphistry.plugins.igraph
    :members:
