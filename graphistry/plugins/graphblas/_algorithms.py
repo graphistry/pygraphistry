@@ -12,7 +12,7 @@ from graphistry.Engine import assign_columns, is_polars_df, series_to_numpy
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import DenseGraphInput, _zip_equal, guard_output_columns
-from graphistry.plugins.graphblas._conversion import _to_graphblas_with_data
+from graphistry.plugins.graphblas._conversion import _graphblas, _to_graphblas_with_data
 from graphistry.plugins.graphblas._validation import (
     validate_graphblas_algorithm_spec,
     validate_graphblas_graph_constraints,
@@ -346,6 +346,14 @@ def run_graphblas_algorithm(
         node_index=node_index,
         run_algorithm=_run_algorithm,
     )
+    if alg == "katz_centrality" and weights is not None:
+        gb = _graphblas()
+        beta = options.get("beta", 1.0)
+        if np.isscalar(beta):
+            options["beta"] = gb.Vector.from_dense(
+                np.full(len(data.row_vids), float(beta), dtype=np.float64),
+                dtype=gb.dtypes.FP64,
+            )
     if alg in GRAPH_ALGORITHMS or alg == "edge_boundary":
         if alg == "ego_graph":
             if out_col is not None:
