@@ -128,6 +128,9 @@ def _parse_temporal_filter_scalar(
             ts = pd.Timestamp(val)
             if ts.tz is not None or ts.nanosecond != 0:
                 return None
+            unit_scale = {"ms": 10**6, "us": 10**3, "ns": 1}[dtype.time_unit]
+            if ts.value % unit_scale:
+                return None
             return ts.to_pydatetime()
         if isinstance(dtype, pl.Duration):
             td = pd.to_timedelta(val)
@@ -285,7 +288,7 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    return op(col_expr, pl.lit(parsed))
+    return op(col_expr, pl.lit(parsed, dtype=dtype))
 
 
 def _raise_numeric_temporal_mismatch(
