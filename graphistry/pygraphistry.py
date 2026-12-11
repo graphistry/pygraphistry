@@ -1,7 +1,7 @@
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast, overload
 from typing_extensions import Literal
 from graphistry.privacy import Mode, ModeAction
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import log_requests_error, switch_org_request
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.plugins_types.gexf_types import GexfEdgeViz, GexfNodeViz, GexfParseEngine
 from graphistry.client_session import (
@@ -33,7 +33,7 @@ from . import util
 from . import bolt_util
 from .plotter import Plotter
 from .util import in_databricks, setup_logger, in_ipython
-from .exceptions import SsoRetrieveTokenTimeoutException, TokenExpireException, SsoStateInvalidException
+from .exceptions import TokenExpireException, SsoStateInvalidException, SsoPendingException
 
 from .messages import (
     MSG_REGISTER_MISSING_PASSWORD,
@@ -50,6 +50,10 @@ logger = setup_logger(__name__)
 ###############################################################################
 
 SSO_GET_TOKEN_ELAPSE_SECONDS = 50
+
+# Consecutive network-level failures tolerated while polling for the SSO token
+# before giving up; a sustained outage should not wait out the whole sso_timeout.
+SSO_POLL_MAX_CONSECUTIVE_ERRORS = 3
 
 _client_mode_enabled = False
 _is_client_mode_warned = False
@@ -233,13 +237,21 @@ class GraphistryClient(AuthManagerProtocol):
             )
 
         self.session._is_authenticated = False
-        arrow_uploader = ArrowUploader(
-            client_session=self.session,
-            server_base_path=self.protocol()
-            + "://"                   
-            + self.server(),  
-            certificate_validation=self.certificate_validation(),
-        ).sso_login(org_name, idp_name)
+        # Track which org this SSO flow was initiated for, distinct from
+        # self.session.org_name (the still-previous org until this switch
+        # is confirmed) -- see _sso_get_token().
+        self.session.sso_requested_org_name = org_name
+        try:
+            arrow_uploader = ArrowUploader(
+                client_session=self.session,
+                server_base_path=self.protocol()
+                + "://"
+                + self.server(),
+                certificate_validation=self.certificate_validation(),
+            ).sso_login(org_name, idp_name)
+        except BaseException:
+            self.session.sso_requested_org_name = None
+            raise
         try:
             # print(f"@sso_login - arrow_uploader.token: {arrow_uploader.token}")
             token = arrow_uploader.token
@@ -247,7 +259,10 @@ class GraphistryClient(AuthManagerProtocol):
                 raise ValueError("ArrowUploader.sso_login returned no token")
             self.api_token(token)
             self.session._is_authenticated = True
-            self._maybe_switch_org(org_name or self.session.org_name)
+            resolved_org = org_name or self.session.org_name
+            # No mark_org_verified here: only a confirmed /switch/ may record verification (a direct token was never switched).
+            self.session.sso_requested_org_name = None  # direct token: no pending SSO flow left
+            self._maybe_switch_org(resolved_org)
             arrow_uploader.token = None  # type: ignore[assignment]
             return token
 
@@ -259,8 +274,16 @@ class GraphistryClient(AuthManagerProtocol):
             auth_url = arrow_uploader.sso_auth_url
 
             if auth_url:
-                self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
+                try:
+                    result = self._handle_auth_url(auth_url, sso_timeout, sso_opt_into_type)
+                except BaseException:
+                    self.session.sso_requested_org_name = None  # non-pending error: flow is over
+                    raise
+                if sso_timeout is not None and result is not None:
+                    self.session.sso_requested_org_name = None  # token obtained
+                # Timeout (result None) and non-blocking mode keep the requested org for a later sso_get_token().
                 return auth_url
+            self.session.sso_requested_org_name = None
             raise e
 
     def _handle_auth_url(self, auth_url: str, sso_timeout: Optional[int], sso_opt_into_type: Optional[Literal["display", "browser"]]) -> Optional[str]:
@@ -302,58 +325,78 @@ class GraphistryClient(AuthManagerProtocol):
             time.sleep(1)
             elapsed_time = 1
             token = None
+            consecutive_poll_errors = 0
 
             while True:
-                token, org_name = self._sso_get_token()
                 try:
-                    if not token:
-                        if elapsed_time % 10 == 1:
-                            count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                            print(count_down)
+                    token, org_name = self._sso_get_token()
+                    consecutive_poll_errors = 0
+                except SsoStateInvalidException:
+                    raise
+                except SsoPendingException as exc:
+                    # Browser login still in flight; keep waiting until sso_timeout.
+                    logger.debug("SSO token not ready yet: %s", exc)
+                    token = None
+                    org_name = None
+                except (requests.exceptions.RequestException, ValueError) as exc:
+                    # ValueError covers both json and simplejson decode errors.
+                    # Retry network/parse blips; permanent errors (org mismatch) propagate.
+                    consecutive_poll_errors += 1
+                    if consecutive_poll_errors > SSO_POLL_MAX_CONSECUTIVE_ERRORS:
+                        logger.error(
+                            "Repeated network errors polling SSO token (%s consecutive): %s",
+                            consecutive_poll_errors, exc
+                        )
+                        raise
+                    logger.debug("Transient error polling SSO token, will retry: %s", exc)
+                    token = None
+                    org_name = None
+                if token:
+                    break
+                if elapsed_time % 10 == 1:
+                    count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
+                    print(count_down)
+                    # Display-only nicety: must never affect the sleep/timeout below (IPython is an optional dependency).
+                    if in_ipython():
+                        try:
                             from IPython.core.display import HTML
                             from IPython.display import display
                             display(HTML(f'<strong>{count_down}</strong>'))
-                        time.sleep(1)
-                        elapsed_time = elapsed_time + 1
-                        if elapsed_time > sso_timeout:
-                            raise SsoRetrieveTokenTimeoutException("[SSO] Get token timeout")
-                    else:
-                        break
-                except SsoRetrieveTokenTimeoutException as toe:
-                    logger.debug(toe, exc_info=1)
+                        except Exception as exc:
+                            logger.debug("Could not render SSO countdown in notebook: %s", exc)
+                time.sleep(1)
+                elapsed_time = elapsed_time + 1
+                if elapsed_time > sso_timeout:
+                    logger.debug("[SSO] Get token timeout after %s seconds", sso_timeout)
                     break
-                except Exception:
-                    token = None
             if token:
                 # set org_name to sso org
                 self.session.org_name = org_name
                 # finish, set back to None
                 self.session.sso_state = None
                 print("Successfully logged in")
+                # Verification is recorded only by a confirmed /switch/ (ArrowUploader._switch_org or switch_org()), never assumed here.
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
+                print("Timed out after {} seconds waiting for the SSO token.".format(sso_timeout))
                 print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
                 return None
         else:
-            # print("Start getting token ...")
-            # token = None
-            # for i in range(10):
-            #     token, org_name = self._sso_get_token()
-            #     if token:
-            #         # set org_name to sso org
-            #         self._config['org_name'] = org_name
-            #         print("Successfully logged in")
-            #         return self.api_token()
-            #     print("Keep trying to get token ...")
-            #     time.sleep(5)
-
             print("Please run graphistry.sso_get_token() to complete the authentication")
             return None
 
     def sso_get_token(self) -> Optional[str]:
         """ Get authentication token in SSO non-blocking mode"""
-        token, org_name = self._sso_get_token()
+        try:
+            token, org_name = self._sso_get_token()
+        except SsoPendingException:
+            raise  # login still in flight: keep the requested org for the next poll
+        except BaseException:
+            self.session.sso_requested_org_name = None
+            raise
+        if token:
+            self.session.sso_requested_org_name = None
         # set org_name to sso org
         self.session.org_name = org_name
         self._maybe_switch_org(org_name)
@@ -367,12 +410,14 @@ class GraphistryClient(AuthManagerProtocol):
             raise SsoStateInvalidException("[SSO] Invalid SSO state: NoneType encountered")
 
         # print("_sso_get_token : {}".format(state))
+        # Pass the SSO-requested org explicitly: self.session.org_name still holds the previous org mid-switch.
         arrow_uploader = ArrowUploader(
             client_session=self.session,
             server_base_path=self.protocol()
-            + "://"                   
-            + self.server(),  
+            + "://"
+            + self.server(),
             certificate_validation=self.certificate_validation(),
+            org_name=self.session.sso_requested_org_name,
         ).sso_get_token(state)
 
         try:
@@ -402,20 +447,24 @@ class GraphistryClient(AuthManagerProtocol):
             logger.debug("JWT refresh via token")
             if using_self_token:
                 self.session._is_authenticated = False
+            prior_token = self.api_token() if using_self_token else token
             token = (
                 ArrowUploader(
                     client_session=self.session,
                     server_base_path=self.protocol()
-                    + "://"                 
+                    + "://"
                     + self.server(),
                     certificate_validation=self.certificate_validation(),
                 )
-                .refresh(self.api_token() if using_self_token else token)
+                .refresh(prior_token)
                 .token
             )
             self.api_token(token)
             self.session._is_authenticated = True
-            self._maybe_switch_org(self.session.org_name)
+            refreshed_org = self.session.org_name
+            if refreshed_org and token != prior_token:
+                self.session.forget_verified_org(refreshed_org)
+            self._maybe_switch_org(refreshed_org)
             return self.api_token()
         except Exception as e:
 
@@ -518,18 +567,6 @@ class GraphistryClient(AuthManagerProtocol):
             self.session.api_token = value.strip()
             self.session._is_authenticated = False
         return value
-
-    # @staticmethod
-    # def api_token_refresh_ms(value=None):
-    #     """Set or get the API token refresh interval in milliseconds.
-    #     None and 0 interpreted as no refreshing."""
-
-    #     if value is None:
-    #         return PyGraphistry._config["api_token_refresh_ms"]
-
-    #     # setter
-    #     if value is not PyGraphistry._config["api_token_refresh_ms"]:
-    #         PyGraphistry._config["api_token_refresh_ms"] = int(value)
 
     def protocol(self, value: Optional[str] = None) -> str:
         """Set or get the protocol ('http' or 'https').
@@ -788,8 +825,7 @@ class GraphistryClient(AuthManagerProtocol):
         if not org_name:
             return
         token = self.api_token()
-        last = self.session._last_switched_org_token
-        if token and last == (org_name, token):
+        if self.session.is_org_verified(token, org_name):
             return
         try:
             self.switch_org(org_name)
@@ -2549,10 +2585,8 @@ class GraphistryClient(AuthManagerProtocol):
             extra,
         )
 
-    def _switch_org_url(self, org_name):
-        hostname = self.session.hostname
-        protocol = self.session.protocol
-        return "{}://{}/api/v2/o/{}/switch/".format(protocol, hostname, org_name)
+    def _base_url(self) -> str:
+        return "{}://{}".format(self.session.protocol, self.session.hostname)
 
 
     def layout_settings(self, 
@@ -2697,21 +2731,31 @@ class GraphistryClient(AuthManagerProtocol):
         self.session.personal_key_secret = value.strip()
 
     def switch_org(self, value: str):
-        # print(self._switch_org_url(value))
-        response = requests.post(
-            self._switch_org_url(value),
-            data={'slug': value},
-            headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
-            verify=self.session.certificate_validation,
-        )
-        log_requests_error(response)
-        result = self._handle_api_response(response)
+        org_name = value.strip()
+        token = self.api_token()
 
-        if result is True:
-            self.session.org_name = value.strip()
-            logger.info("Switched to organization: {}".format(value.strip()))
-        else:  # print the error message
-            raise Exception(result)
+        # Fast path 1: org_name already verified under the current token (a plain switch doesn't reissue the token) -- skip the round trip.
+        if self.session.is_org_verified(token, org_name):
+            self.session.org_name = org_name
+            logger.debug("Already switched to organization %s with current token; skipping request.", org_name)
+            return
+
+        # Fast path 2: swap back in an earlier, still-unexpired token verified for org_name -- same Hub user only, since the cache is per-org and login()/api_token() don't reset it.
+        cached_token = self.session.get_verified_token(org_name, same_user_as=token) if token else None
+        if cached_token:
+            # Direct assign: api_token()'s setter would clear _is_authenticated and force a needless refresh().
+            self.session.api_token = cached_token
+            self.session.org_name = org_name
+            logger.debug("Reusing previously-verified token for organization %s; skipping request.", org_name)
+            return
+
+        switch_org_request(
+            self._base_url(), org_name, token, self.session.certificate_validation  # type: ignore[arg-type]
+        )
+
+        self.session.org_name = org_name
+        self.session.mark_org_verified(token, org_name)
+        logger.info("Switched to organization: {}".format(org_name))
 
     def _handle_api_response(self, response):
         try:

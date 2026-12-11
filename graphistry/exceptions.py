@@ -7,13 +7,24 @@ class SsoException(Exception):
 
 class SsoRetrieveTokenTimeoutException(SsoException):
     """
-    Koa, 15 Sep 2022  Custom Exception to Sso retrieve token time out exception scenario
+    Deprecated: no longer raised (blocking SSO login now returns None on timeout).
+    Kept so existing `except SsoRetrieveTokenTimeoutException` imports keep working.
     """
     pass
+
 
 class SsoStateInvalidException(SsoException):
     """
     30 Jun 2025 Raised when the SSO state is missing, invalid, or not initialized during token retrieval.
+    """
+    pass
+
+
+class SsoPendingException(SsoException):
+    """
+    Raised while the SSO token is not ready yet: the browser login is still in
+    flight, so the token endpoint answers with a non-OK body status (typically
+    "State is invalid"). Retryable -- the poll loop keeps waiting on it.
     """
     pass
 
