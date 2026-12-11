@@ -93,6 +93,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **Experimental polars-gpu bounded Parquet hop**: `g.hop(seeds, engine="polars-gpu", limits=HopLimits(enable_gpu=True))` opts into GPU collection for bounded local Parquet scans. Unsupported GPU plan nodes raise instead of falling back to CPU.
+- **Experimental polars-gpu Parquet membership**: on Polars 1.44.2 / cudf-polars 26.10.02, the opt-in hop route executes Parquet scans with `col.is_in(pl.lit(ids).implode())` and the range predicate. The eager List-Series RHS (`col.is_in([Series])`) declines and remains pinned. `test_parquet_hop.py` passed on the tested GPU stack: 131 passed, 0 skipped.
+
 - **SciPy graph plugin**: added CSR conversion, sparse PageRank, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **GraphBLAS graph plugin**: added sparse PageRank and triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.
 - **NetworKit graph plugin**: added PageRank, betweenness, Louvain, triangle counts, GFQL and local Cypher calls, API documentation, and a runnable tutorial.

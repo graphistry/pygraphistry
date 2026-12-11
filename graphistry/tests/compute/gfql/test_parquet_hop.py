@@ -222,6 +222,277 @@ def test_unsupported_opt_in_declines_before_collection(
         g.hop(nodes.head(1), limits=HopLimits(), **case)
 
 
+def test_polars_gpu_parquet_requires_explicit_opt_in(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+
+    with pytest.raises(NotImplementedError, match=r"HopLimits\(enable_gpu=True\)"):
+        graph.hop(nodes.head(1), engine="polars-gpu", limits=HopLimits())
+
+
+def test_polars_gpu_parquet_declines_when_cudf_polars_is_missing(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    from importlib.machinery import ModuleSpec
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    real_find_spec = importlib.util.find_spec
+
+    def find_spec(name: str, package: str | None = None) -> ModuleSpec | None:
+        if name == "cudf_polars":
+            return None
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    limits = HopLimits(enable_gpu=True)
+    with pytest.raises(ImportError, match="requires the RAPIDS cudf_polars stack"):
+        graph.hop(nodes.head(1), engine="polars-gpu", limits=limits)
+
+
+def test_polars_gpu_parquet_does_not_fallback_after_gpu_collect_failure(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+    from importlib.machinery import ModuleSpec
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    real_find_spec = importlib.util.find_spec
+    def find_spec(name: str, package: str | None = None) -> ModuleSpec | None:
+        if name == "cudf_polars":
+            return ModuleSpec("cudf_polars", loader=None)
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", find_spec)
+    gpu_collects: list[object] = []
+    original_collect = pl.LazyFrame.collect
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        engine = kwargs.get("engine")
+        plan = frame.explain()
+        if isinstance(engine, pl.GPUEngine) and "Parquet SCAN" in plan:
+            gpu_collects.append(engine)
+            raise RuntimeError("GPU plan sentinel")
+        if "Parquet SCAN" in plan:
+            pytest.fail("GPU failure must not retry a Parquet scan with a CPU collector")
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    with pytest.raises(NotImplementedError, match="not fully GPU-executable") as error:
+        graph.hop(
+            nodes.head(1), engine="polars-gpu", limits=HopLimits(enable_gpu=True),
+        )
+
+    assert len(gpu_collects) == 1
+    assert isinstance(error.value.__cause__, RuntimeError)
+    assert str(error.value.__cause__) == "GPU plan sentinel"
+
+
+def _polars_gpu_probe_error() -> str | None:
+    try:
+        pl.DataFrame({"value": [1]}).lazy().select(pl.col("value")).collect(
+            engine=pl.GPUEngine(raise_on_fail=True),
+        )
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return None
+
+
+_POLARS_GPU_PROBE_ERROR = _polars_gpu_probe_error()
+
+
+def test_gpu_literal_parquet_membership_matches_cpu(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    _, edges = frames
+    path = tmp_path / "edges.parquet"
+    edges.write_parquet(path)
+    scan = pl.scan_parquet(path)
+    ids = pl.Series("src", [0, 3], dtype=pl.Int64)
+    cpu = scan.filter(hop_parquet._scan_membership("src", ids)).collect().sort("eid")
+    candidate = (
+        scan.filter(hop_parquet._scan_membership("src", ids, gpu_literal=True))
+        .collect().sort("eid")
+    )
+    assert_frame_equal(candidate, cpu)
+
+
+@pytest.mark.skipif(
+    _POLARS_GPU_PROBE_ERROR is not None,
+    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
+)
+def test_polars_gpu_membership_expression_bisect(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"],
+) -> None:
+    _, edges = frames
+    path = tmp_path / "edges.parquet"
+    edges.write_parquet(path)
+    edge_scan = pl.scan_parquet(path)
+    node_scan = pl.LazyFrame({"id": pl.Series("id", [0, 1, 2], dtype=pl.Int64)})
+    ids = pl.Series("src", [0, 1], dtype=pl.Int64)
+    destinations = pl.Series("dst", [0, 1], dtype=pl.Int64)
+    edge_ids = pl.Series("eid", [0, 1, 2], dtype=pl.Int64)
+    cpu_frontier = hop_parquet._frontier_predicate("src", ids) & pl.col("dst").is_not_null()
+    gpu_frontier = (
+        hop_parquet._scan_membership("src", ids, gpu_literal=True)
+        & pl.col("dst").is_not_null()
+    )
+    cpu_variants = {
+        "cpu_scan_membership_src": edge_scan.filter(hop_parquet._scan_membership("src", ids)),
+        "cpu_frontier_predicate_src": edge_scan.filter(hop_parquet._frontier_predicate("src", ids)),
+        "cpu_frontier_predicate_and_dst_not_null": edge_scan.filter(cpu_frontier),
+        "cpu_frontier_projection_limit_rows_plus_one": (
+            edge_scan.filter(cpu_frontier).select("src", "dst", "eid").limit(33)
+        ),
+        "cpu_node_lookup_membership_limit_rows_plus_one": (
+            node_scan.filter(hop_parquet._scan_membership("id", ids.rename("id")))
+            .select("id").limit(3)
+        ),
+        "cpu_edge_rehydrate_membership_limit_rows_plus_one": (
+            edge_scan.filter(hop_parquet._scan_membership("eid", edge_ids))
+            .select("eid").limit(4)
+        ),
+        "cpu_destination_membership_after_frontier_scan": (
+            edge_scan.filter(cpu_frontier).select("dst")
+            .filter(hop_parquet._scan_membership("dst", destinations)).limit(3)
+        ),
+    }
+    gpu_variants = {
+        "gpu_scan_membership_src": edge_scan.filter(
+            hop_parquet._scan_membership("src", ids, gpu_literal=True)
+        ),
+        "gpu_frontier_predicate_and_dst_not_null": edge_scan.filter(gpu_frontier),
+        "gpu_frontier_projection_limit_rows_plus_one": (
+            edge_scan.filter(gpu_frontier).select("src", "dst", "eid").limit(33)
+        ),
+        "gpu_node_lookup_membership_limit_rows_plus_one": (
+            node_scan.filter(
+                hop_parquet._scan_membership("id", ids.rename("id"), gpu_literal=True)
+            ).select("id").limit(3)
+        ),
+        "gpu_edge_rehydrate_membership_limit_rows_plus_one": (
+            edge_scan.filter(
+                hop_parquet._scan_membership("eid", edge_ids, gpu_literal=True)
+            ).select("eid").limit(4)
+        ),
+        "gpu_destination_membership_after_frontier_scan": (
+            edge_scan.filter(gpu_frontier).select("dst")
+            .filter(hop_parquet._scan_membership("dst", destinations, gpu_literal=True))
+            .limit(3)
+        ),
+    }
+    variants = {**cpu_variants, **gpu_variants}
+    outcomes: dict[str, str] = {}
+    plans: dict[str, str] = {}
+    engine = pl.GPUEngine(raise_on_fail=True)
+    expected_declines = set(cpu_variants) - {
+        "cpu_node_lookup_membership_limit_rows_plus_one",
+    }
+    for name, query in variants.items():
+        try:
+            plans[name] = query.explain()
+            result = query.collect(engine=engine)
+            outcomes[name] = f"ok rows={result.height}"
+        except Exception as error:
+            plans.setdefault(name, "explain failed")
+            leaf = error
+            while getattr(leaf, "exceptions", None):
+                leaf = leaf.exceptions[0]
+            outcomes[name] = f"declined sub-expression {name}: {type(leaf).__name__}: {leaf}"
+    print(f"polars-gpu exact CPU-expression bisect outcomes={outcomes} plans={plans}")
+    for name in expected_declines:
+        assert "is_in" in plans[name] and "Series" in plans[name], (
+            f"test no longer contains the imploded-Series membership node at {name}: "
+            f"{plans[name]}"
+        )
+        assert outcomes[name].startswith("declined"), (
+            f"expected the imploded membership literal to decline at {name}: "
+            f"{outcomes[name]}; plan={plans[name]}"
+        )
+        assert "Series cannot be converted to pylibcudf.Scalar" in outcomes[name], (
+            f"unexpected rejected node at {name}: {outcomes[name]}; plan={plans[name]}"
+        )
+    node_lookup = "cpu_node_lookup_membership_limit_rows_plus_one"
+    assert "is_in" in plans[node_lookup] and "Series" in plans[node_lookup]
+    assert outcomes[node_lookup].startswith("ok"), (
+        f"in-memory node lookup should accept the same membership expression: "
+        f"{outcomes[node_lookup]}; plan={plans[node_lookup]}"
+    )
+    assert all(
+        "Parquet SCAN" in plans[name]
+        for name in variants
+        if name not in {
+            "cpu_node_lookup_membership_limit_rows_plus_one",
+            "gpu_node_lookup_membership_limit_rows_plus_one",
+        }
+    )
+    assert "SELECTION:" in plans["cpu_frontier_projection_limit_rows_plus_one"]
+    for name in gpu_variants:
+        assert outcomes[name].startswith("ok"), (
+            f"expression-literal GPU membership should execute at {name}: "
+            f"{outcomes[name]}; plan={plans[name]}"
+        )
+        assert "is_in" in plans[name], f"GPU pin lost is_in at {name}: {plans[name]}"
+
+
+@pytest.mark.skipif(
+    _POLARS_GPU_PROBE_ERROR is not None,
+    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
+)
+def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
+    tmp_path: Path,
+    frames: tuple["pl.DataFrame", "pl.DataFrame"],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    graph = _scan_graph(tmp_path, nodes, edges)
+    starts = nodes.filter(pl.col("id").is_in([0, 6]))
+    limits = HopLimits(max_nodes=32, max_edges=32, enable_gpu=True)
+    cpu = graph.hop(starts, hops=2, engine="polars", limits=limits)
+    original_collect = pl.LazyFrame.collect
+    gpu_parquet_scans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        plan = frame.explain()
+        engine = kwargs.get("engine")
+        if isinstance(engine, pl.GPUEngine) and "Parquet SCAN" in plan:
+            gpu_parquet_scans.append(plan)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    try:
+        gpu = graph.hop(starts, hops=2, engine="polars-gpu", limits=limits)
+    except NotImplementedError as error:
+        cause = error.__cause__
+        rejected_node = (
+            f"{type(cause).__name__}: {cause}" if cause is not None else "no chained GPU cause"
+        )
+        pytest.fail(
+            "polars-gpu declined the bounded Parquet hop; rejected plan node/reason: "
+            f"{rejected_node}\nEdge scan plan:\n{graph._edges.explain()}"
+        )
+
+    assert cpu._nodes.height > 0 and cpu._edges.height > 0
+    assert gpu._nodes.height > 0 and gpu._edges.height > 0
+    assert gpu_parquet_scans, "polars-gpu returned rows without collecting a Parquet hop scan"
+    assert 6 not in cpu._nodes["id"].to_list()
+    assert any("SELECTION:" in plan and "is_between" in plan for plan in gpu_parquet_scans)
+    assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
+    assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
 def test_missing_seeds_and_existing_reverse_route(tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"]) -> None:
     from polars.testing import assert_frame_equal
 
@@ -437,12 +708,12 @@ def test_rehydration_rejects_a_missing_selected_identity(
 
     def rehydrate(
         source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-        limits: HopLimits, deadline: float,
+        limits: HopLimits, deadline: float, *, gpu: bool = False,
     ) -> "pl.DataFrame":
         # Reopen the new snapshot so stale reader metadata cannot mask the identity check.
         if key == "eid":
             source = pl.scan_parquet(changed_edges)
-        return original_rehydrate(source, schema, key, ids, limits, deadline)
+        return original_rehydrate(source, schema, key, ids, limits, deadline, gpu=gpu)
 
     monkeypatch.setattr(hop_parquet, "_rehydrate", rehydrate)
     with pytest.raises(ValueError, match="stable, unique identities"):

@@ -23,9 +23,12 @@ class HopLimits:
     boundaries. These limits do not cap scan I/O or process RSS, or interrupt a
     running scan.
 
-    Currently supported for CPU Polars with direct local Parquet scans. Pass
-    consistent schemas and keep the files immutable throughout the call. GFQL
-    accepts LazyFrames and does not verify provenance.
+    Currently supported for CPU Polars with direct local Parquet scans. The
+    experimental ``enable_gpu`` opt-in allows the same bounded scans to use the
+    polars-gpu target when ``engine="polars-gpu"`` is also passed; it defaults
+    off and GPU collection raises on unsupported plans instead of falling back
+    to CPU. Pass consistent schemas and keep the files immutable throughout the
+    call. GFQL accepts LazyFrames and does not verify provenance.
     """
 
     max_nodes: int = 100_000
@@ -34,6 +37,7 @@ class HopLimits:
     max_hops: int = 16
     timeout_seconds: float = 30.0
     cancel_event: Optional[Event] = None
+    enable_gpu: bool = False
 
     def __post_init__(self) -> None:
         for name, limit in (
@@ -47,3 +51,5 @@ class HopLimits:
             raise ValueError("timeout_seconds must be positive and finite")
         if self.cancel_event is not None and not isinstance(self.cancel_event, Event):
             raise TypeError("cancel_event must be a threading.Event")
+        if type(self.enable_gpu) is not bool:
+            raise TypeError("enable_gpu must be a bool")
