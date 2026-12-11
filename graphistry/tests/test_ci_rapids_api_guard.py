@@ -41,7 +41,7 @@ def test_dynamic_pylibcudf_imports_are_flagged(source):
 
 
 def test_dynamic_import_of_an_unrelated_module_passes():
-    source = 'from importlib import import_module\nimport_module("polars")\n'
+    source = 'from importlib import import_module\nimport_module("json")\n'
     assert GUARD.analyze_source(source, "sample.py") == []
 
 
