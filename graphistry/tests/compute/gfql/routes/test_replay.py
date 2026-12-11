@@ -84,7 +84,8 @@ def test_route_engagement_manifest_selects_affected_tests_and_rejects_stale_coll
     args = [sys.executable, "-m", "pytest", *tests, "-q", "-p", plugin,
             "-p", "no:cacheprovider", "-o", "addopts="]
     env = {key: value for key, value in os.environ.items()
-           if key not in {"GFQL_ROUTES_OFF", "GFQL_ROUTE_SELECT_MANIFEST", "GFQL_ROUTE_RECORD_DIR"}}
+           if key not in {"GFQL_ROUTES_OFF", "GFQL_ROUTE_SELECT_MANIFEST", "GFQL_ROUTE_RECORD_DIR",
+                          "TEST_CUDF", "TEST_POLARS_GPU"}}
     record_dir = tmp_path / "records"
     baseline = subprocess.run(args, cwd=root, env={**env, "GFQL_ROUTE_RECORD_DIR": str(record_dir)},
                               text=True, capture_output=True)

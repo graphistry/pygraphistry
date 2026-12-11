@@ -4,6 +4,7 @@ from graphistry.compute.ast import ASTEdge, ASTNode
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.index.api import record_fast_path_decision
 from graphistry.compute.gfql.same_path_types import (
     ComparisonOp,
     EQ_NEQ_WHERE_OPS,
@@ -263,7 +264,17 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
             if not (edge_semijoin_enabled or (edge_semijoin_auto and (edge_semijoin_pair_max is None or pair_est_value > edge_semijoin_pair_max))):
                 continue
 
-            left_eval, right_eval, mid_values = semijoin_eval_pairs(left_pairs, right_pairs, op, left_value="__left_val__", right_value="__right_val__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__left__", "__mid__", "__left_val__"], right_keep=["__mid__", "__right__", "__right_val__"])
+            semijoin_result = semijoin_eval_pairs(left_pairs, right_pairs, op, left_value="__left_val__", right_value="__right_val__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__left__", "__mid__", "__left_val__"], right_keep=["__mid__", "__right__", "__right_val__"])
+            if semijoin_result is None:
+                continue
+            left_eval, right_eval, mid_values = semijoin_result
+            if left_eval is not None or right_eval is not None or mid_values is not None:
+                record_fast_path_decision(
+                    path="edge_where_semijoin",
+                    served=True,
+                    reason="selected",
+                    engine=executor.inputs.engine,
+                )
             if left_eval is None or right_eval is None:
                 if mid_values is not None:
                     _set_empty_nodes(left_node_idx, right_node_idx)
