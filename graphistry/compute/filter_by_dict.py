@@ -418,6 +418,11 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
     """Filter an admitted scalar with native columns, preserving order and ownership."""
     import polars as pl
     series = df.get_column(column)
+    if isinstance(series.dtype, pl.Enum) and type(value) is str:
+        from graphistry.compute.gfql.lazy.engine.polars.predicates import _literal_admissibility_result
+
+        if _literal_admissibility_result(series.dtype, value) is False:
+            return df.head(0)
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
         from graphistry.compute.gfql.lazy.engine.polars.predicates import _parse_temporal_filter_scalar
         value = _parse_temporal_filter_scalar(value, series.dtype)
