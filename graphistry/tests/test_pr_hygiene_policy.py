@@ -39,7 +39,28 @@ def test_master_base_policy_for_fork_and_same_repository():
 def test_hotfix_reason_suppresses_master_base_problem():
     policy = _workflow_policy()
     assert policy["base_problem_for_pull_request"](True, "master", "Summary\nHotfix: released behavior fix") is None
-    assert policy["base_problem_for_pull_request"](False, "master", "Hotfix: urgent correction") is None
+    assert policy["base_problem_for_pull_request"](False, "master", "Hotfix: urgent correction") == (
+        "For a fork pull request, target develop or a stacked feature branch; master is reserved for maintainer releases and hotfixes."
+    )
+
+
+def test_bare_hotfix_prefix_does_not_suppress_master_base_problem():
+    policy = _workflow_policy()
+    assert policy["base_problem_for_pull_request"](True, "master", "Hotfix:") == (
+        policy["SAME_REPOSITORY_BASE_WARNING"]
+    )
+
+
+def test_unfilled_template_hotfix_placeholder_does_not_count():
+    policy = _workflow_policy()
+    template = Path(__file__).parents[2] / ".github/pull_request_template.md"
+    template_line = next(
+        line for line in template.read_text(encoding="utf-8").splitlines()
+        if line.startswith("- [ ] Base branch:")
+    )
+    assert policy["base_problem_for_pull_request"](True, "master", template_line) == (
+        policy["SAME_REPOSITORY_BASE_WARNING"]
+    )
 
 
 def test_same_repository_master_draft_is_not_skipped():
