@@ -5,6 +5,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 from packaging.version import Version
@@ -560,3 +561,53 @@ def test_sparse_relationship_return_uses_typed_scalar(tmp_path, monkeypatch, dty
     write_edges(edges.with_columns(pl.Series("id", [ids[0],ids[1],ids[0],*ids[3:]], dtype=type_)))
     with pytest.raises((ValueError, HopLimitError), match="rehydrat|identit"):
         graph_from_files().hop(starts, hops=1, limits=HopLimits())
+
+
+@pytest.mark.parametrize("edge_count,budget,node_value,edge_value,eligible", [
+    pytest.param(1, 4096, pl.Float32, pl.Boolean, False, id="single-edge"),
+    pytest.param(2, 238, pl.Float32, pl.Boolean, True, id="exact-budget"),
+    pytest.param(2, 237, pl.Float32, pl.Boolean, False, id="one-byte-short"),
+    pytest.param(16, 4096, pl.Float32, pl.Boolean, True, id="sixteen-edges"),
+    pytest.param(17, 4096, pl.Float32, pl.Boolean, False, id="seventeen-edges"),
+    pytest.param(2, 4096, pl.String, pl.Boolean, False, id="variable-width-node"),
+    pytest.param(2, 4096, pl.Float32, pl.String, False, id="variable-width-edge"),
+])
+def test_sparse_relationship_return_eligibility(
+    monkeypatch: pytest.MonkeyPatch, edge_count: int, budget: int,
+    node_value: type[pl.DataType], edge_value: type[pl.DataType], eligible: bool,
+) -> None:
+    nodes = pl.Schema({"id": pl.UInt64, "score": node_value})
+    edges = pl.Schema({"src": pl.UInt64, "dst": pl.UInt64, "eid": pl.Int32, "flag": edge_value})
+    # Three node rows and two edge rows need (3 * 2 + 2 * 4) * 17 = 238 bytes.
+    monkeypatch.setattr(pl, "__version__", "2.1.0")
+    assert hop_parquet._use_scalar_edge_ids(nodes, edges, 3, edge_count, budget) is eligible
+
+
+@pytest.mark.parametrize("key,uses_fallback", [
+    pytest.param("eid", False, id="literal"),
+    pytest.param(r"^\^.*$", True, id="regex-matching-its-own-name"),
+])
+def test_sparse_relationship_rehydration_preserves_uint64_rows(
+    tmp_path: Path, key: str, uses_fallback: bool,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    low, high = 2**63, 2**64 - 1
+    edges = pl.DataFrame({
+        key: pl.Series([high, None, low + 1, low], dtype=pl.UInt64),
+        "src": [4, 4, 5, 4], "dst": [9, 9, 8, 9], "weight": [None, 7.5, 0.0, 9.0],
+    })
+    path = tmp_path / "edges.parquet"
+    edges.write_parquet(path, row_group_size=1)
+    scan = pl.scan_parquet(path)
+    ids = pl.Series(key, [low, high], dtype=pl.UInt64)
+
+    with patch.object(hop_parquet, "_scan_membership", wraps=hop_parquet._scan_membership) as fallback:
+        actual = hop_parquet._rehydrate(
+            scan, scan.collect_schema(), key, ids, HopLimits(), deadline=float("inf"), scalar_ids=True,
+        )
+    assert_frame_equal(actual, edges[[0, 3]])
+    if uses_fallback:
+        fallback.assert_called_once_with(key, ids)
+    else:
+        fallback.assert_not_called()
