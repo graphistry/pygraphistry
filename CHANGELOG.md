@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars edge-property CALLs**: NetworkX edge procedures such as `graphistry.nx.edge_betweenness_centrality.write` now run on Polars graphs. Before, the call raised an error when it wrote the computed property back to the edges.
+
 ### Added
 
 - **NetworKit algorithm specifications** (#2611): declare the exposed algorithms with their parameter and graph constraints, and validate calls against those specifications.

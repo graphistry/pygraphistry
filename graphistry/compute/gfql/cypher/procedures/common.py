@@ -4,7 +4,7 @@ from typing import Any, NoReturn, Sequence, Tuple, cast
 
 import pandas as pd
 
-from graphistry.Engine import safe_merge
+from graphistry.Engine import drop_columns, ordered_left_join
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.typing import DataFrameT
@@ -62,11 +62,11 @@ def merge_node_property_rows(
     assert graph_with_nodes._node is not None
     node_col = graph_with_nodes._node
     nodes_df = graph_with_nodes._nodes
-    merge_base = cast(DataFrameT, nodes_df.drop(columns=[output_value_col])) if output_value_col in nodes_df.columns else nodes_df
+    merge_base = drop_columns(nodes_df, [output_value_col]) if output_value_col in nodes_df.columns else nodes_df
     projected_rows = rows_df.rename(columns={"nodeId": node_col, source_value_col: output_value_col})[
         [node_col, output_value_col]
     ]
-    merged_nodes = cast(DataFrameT, safe_merge(merge_base, projected_rows, on=node_col, how="left"))
+    merged_nodes = ordered_left_join(merge_base, projected_rows, on=node_col)
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -82,9 +82,9 @@ def merge_node_property_columns(
     node_col = graph_with_nodes._node
     nodes_df = graph_with_nodes._nodes
     existing_value_columns = [col for col in value_columns if col in nodes_df.columns]
-    merge_base = cast(DataFrameT, nodes_df.drop(columns=existing_value_columns)) if existing_value_columns else nodes_df
+    merge_base = drop_columns(nodes_df, existing_value_columns) if existing_value_columns else nodes_df
     projected_rows = rows_df.rename(columns={"nodeId": node_col})[[node_col, *value_columns]]
-    merged_nodes = cast(DataFrameT, safe_merge(merge_base, projected_rows, on=node_col, how="left"))
+    merged_nodes = ordered_left_join(merge_base, projected_rows, on=node_col)
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -112,11 +112,7 @@ def merge_edge_property_rows(
     source_col = graph_with_edges._source
     destination_col = graph_with_edges._destination
     edges_df = graph_with_edges._edges
-    merge_base = (
-        cast(DataFrameT, edges_df.drop(columns=[output_value_col]))
-        if output_value_col in edges_df.columns
-        else edges_df
-    )
+    merge_base = drop_columns(edges_df, [output_value_col]) if output_value_col in edges_df.columns else edges_df
     projected_rows = rows_df.rename(
         columns={
             "source": source_col,
@@ -124,8 +120,5 @@ def merge_edge_property_rows(
             source_value_col: output_value_col,
         }
     )[[source_col, destination_col, output_value_col]]
-    merged_edges = cast(
-        DataFrameT,
-        safe_merge(merge_base, projected_rows, on=[source_col, destination_col], how="left"),
-    )
+    merged_edges = ordered_left_join(merge_base, projected_rows, on=[source_col, destination_col])
     return graph_with_edges.edges(merged_edges, source_col, destination_col)
