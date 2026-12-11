@@ -1979,9 +1979,6 @@ def test_graphblas_hits_returns_two_node_scores_with_networkx_and_cypher_parity(
         schema_effect_for_procedure_output,
     )
 
-    # This graph has a unique dominant singular pair. The former diamond
-    # fixture gave the leading singular value multiplicity, so NetworkX could
-    # return different valid HITS vectors across runs.
     edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "c", "c"]})
     nodes = pd.DataFrame({"id": ["a", "b", "c", "isolated"]})
     graph = graphistry.edges(edges, "src", "dst").nodes(nodes, "id")
