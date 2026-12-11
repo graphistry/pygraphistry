@@ -358,6 +358,8 @@ column.
 | `dtype == "<pandas-name>"` (SUGGESTION) | `pd.api.types.is_*_dtype` or engine-aware helper |
 | Param typed `pd.DataFrame` instead of `DataFrameT` | Use `DataFrameT` |
 
+For deeper RAPIDS and GPU-engine review rules, use the linked [rapids-gfql skill](../rapids-gfql/SKILL.md). In brief: never inherit incidental order from merge/groupby/unique/concat; preserve nullable integer dtypes across unmatched merges; do not toggle or rely on cuDF's process-global pandas-compatible mode; state null/NaN behavior; keep version gates behind `cudf_compat.py`; keep `polars-gpu` executor choice explicit with `raise_on_fail=True`; and catch only verified cuGraph missing-source errors. Require a regression test for any relied-on ordering or engine/version behavior.
+
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 
 **Index engagement**: for property-index changes, verify an actual candidate gather through representative public queries and specialized execution paths that bypass canonical filters. Row parity alone can pass while every query still scans; explain receipts must describe the gather that really occurred. When adding shared-helper traces, check existing consumer-owned receipt fields and counts; preserve those contracts without hiding new gathers.
