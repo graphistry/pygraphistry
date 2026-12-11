@@ -26,8 +26,8 @@ from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
-from .dtypes import is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
-from .membership import is_in_values
+from .dtypes import is_int as _dtype_integer, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .membership import _integer_bounds, is_in_values
 
 if TYPE_CHECKING:
     import datetime
@@ -418,6 +418,9 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
 
     op = getattr(pred, "op", None)
     if op is not None and hasattr(pred, "val"):
+        admissible = _literal_admissibility_result(dtype, pred)
+        if admissible is not None:
+            return c.is_not_null() if admissible else pl.lit(False)
         expr = _cmp_expr(c, op, pred.val, dtype, col)
         if expr is not None:
             return expr
@@ -502,16 +505,24 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
             month = c.dt.month()
             if name == "IsMonthStart":
                 expr = day == 1
-            elif name == "IsMonthEnd":
-                expr = day == c.dt.days_in_month()
+            elif name in ("IsMonthEnd", "IsQuarterEnd", "IsYearEnd"):
+                from graphistry.compute.gfql.polars_compat import temporal_days_in_month_supported_here
+
+                if temporal_days_in_month_supported_here():
+                    last_day = c.dt.days_in_month()
+                else:
+                    # Polars <1.33 uses month_end().dt.day(); newer versions keep days_in_month().
+                    last_day = c.dt.month_end().dt.day()
+                if name == "IsMonthEnd":
+                    expr = day == last_day
+                elif name == "IsQuarterEnd":
+                    expr = (day == last_day) & month.is_in([3, 6, 9, 12])
+                else:  # IsYearEnd
+                    expr = (day == last_day) & (month == 12)
             elif name == "IsQuarterStart":
                 expr = (day == 1) & month.is_in([1, 4, 7, 10])
-            elif name == "IsQuarterEnd":
-                expr = (day == c.dt.days_in_month()) & month.is_in([3, 6, 9, 12])
-            elif name == "IsYearStart":
+            else:  # IsYearStart
                 expr = (day == 1) & (month == 1)
-            else:  # IsYearEnd
-                expr = (day == c.dt.days_in_month()) & (month == 12)
             return expr.fill_null(False)
         return None
 
@@ -619,6 +630,63 @@ def _supports_scalar_equality(dtype: object, expected: object) -> bool:
     )
 
 
+def _literal_admissibility_result(
+    dtype: "Optional[pl.DataType]", value: CmpValue,
+    op: "Callable[..., bool]" = operator.eq,
+) -> Optional[bool]:
+    """Return a constant comparison result when a Polars literal cannot fit its column.
+
+    `None` means the ordinary typed literal is admissible. A Boolean result is a
+    row-independent comparison result, before Polars tries to cast an out-of-range
+    Python integer. Null rows still follow Polars filter semantics at the call site.
+    """
+    import polars as pl
+
+    if isinstance(value, (ComparisonPredicate, NumericASTPredicate)):
+        op = value.op
+        value = value.val
+
+    if type(value) is int and _dtype_integer(dtype):
+        low, high = _integer_bounds(dtype)
+        if low <= value <= high:
+            return None
+        if op is operator.eq:
+            return False
+        if op is operator.ne:
+            return True
+        if op is operator.lt:
+            return value > high
+        if op is operator.le:
+            return value >= high
+        if op is operator.gt:
+            return value < low
+        if op is operator.ge:
+            return value <= low
+        return None
+
+    if op is operator.eq and type(value) is str and isinstance(dtype, pl.Enum):
+        from graphistry.compute.gfql.polars_compat import enum_absent_equality_supported_here
+
+        if not enum_absent_equality_supported_here() and value not in dtype.categories.to_list():
+            return False
+    return None
+
+
+def _literal_admissibility_expr(
+    column: str, dtype: "Optional[pl.DataType]", value: CmpValue,
+    op: "Callable[..., bool]" = operator.eq,
+) -> Optional["pl.Expr"]:
+    """Build a no-cast expression for a comparison proven constant by scalar metadata."""
+    import polars as pl
+
+    result = _literal_admissibility_result(dtype, value, op)
+    if result is None:
+        return None
+    if result:
+        return pl.col(column).is_not_null()
+    return pl.lit(False)
+
+
 def _filter_singleton_equalities(
     df: "Union[pl.DataFrame, pl.LazyFrame]", filter_dict: Optional[Mapping[str, object]],
 ) -> "Optional[pl.DataFrame]":
@@ -689,6 +757,10 @@ def _filter_eager_equalities(
     mask: Optional[pl.Series] = None
     for column, expected in filter_dict.items():
         dtype = schema.get(column)
+        if _literal_admissibility_result(dtype, expected) is False:
+            current = pl.Series(name=column, values=[False] * df.height, dtype=pl.Boolean)
+            mask = current if mask is None else mask & current
+            continue
         supported = _supports_scalar_equality(dtype, expected) or (
             dtype in (pl.Categorical, pl.Enum) and type(expected) is str
             or dtype in (pl.Float32, pl.Float64) and type(expected) in (int, float)
@@ -856,6 +928,12 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
         else:
             _eq_dtype = _dtype_of(resolved_col)
             _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
+            admissibility_expr = _literal_admissibility_expr(
+                resolved_col, _eq_dtype, resolved_val
+            )
+            if admissibility_expr is not None:
+                exprs.append(admissibility_expr)
+                continue
             if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
                 assert _eq_dtype is not None
                 parsed = _parse_temporal_filter_scalar(resolved_val, _eq_dtype)
