@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tu
 from graphistry.Engine import Engine, POLARS_ENGINES, is_polars_df, is_polars_series
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
 from graphistry.compute.gfql.identifiers import HIDDEN_ALIAS_COLUMN_PREFIX
-from graphistry.compute.typing import DataFrameT, DomainT
+from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
 
 def binding_join_columns(frame: DataFrameT) -> List[str]:
@@ -204,6 +204,12 @@ def ineq_eval_pairs(
     return left_eval, right_eval
 
 
+def _fill_null_mask_false(mask: SeriesT) -> SeriesT:
+    if is_polars_series(mask):
+        return mask.fill_null(False)
+    return mask.fillna(False)
+
+
 def semijoin_eval_pairs(
     left_pairs: DataFrameT,
     right_pairs: DataFrameT,
@@ -269,10 +275,7 @@ def semijoin_eval_pairs(
             right_only, on="__mid__", how="left"
         )
         left_differs = left_eval[right_only_col] != left_eval[left_value]
-        if is_polars_series(left_differs):
-            left_differs = left_differs.fill_null(False)
-        else:
-            left_differs = left_differs.fillna(False)
+        left_differs = _fill_null_mask_false(left_differs)
         left_eval = left_eval[
             (left_eval[right_unique_col] > 1)
             | left_eval[right_only_col].isna()
@@ -282,10 +285,7 @@ def semijoin_eval_pairs(
             left_only, on="__mid__", how="left"
         )
         right_differs = right_eval[left_only_col] != right_eval[right_value]
-        if is_polars_series(right_differs):
-            right_differs = right_differs.fill_null(False)
-        else:
-            right_differs = right_differs.fillna(False)
+        right_differs = _fill_null_mask_false(right_differs)
         right_eval = right_eval[
             (right_eval[left_unique_col] > 1)
             | right_eval[left_only_col].isna()
