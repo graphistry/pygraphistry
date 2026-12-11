@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
+    from graphistry.compute.gfql.lazy.engine.polars.parquet_source import _BoundParquetRead
 from typing_extensions import Literal
 from graphistry.io.types import ComplexEncodingsDict
 from graphistry.models.collections import CollectionsInput
@@ -256,6 +257,7 @@ class PlotterBase(Plottable):
     _gfql_index_policy: "IndexPolicy" = "use"
     _gfql_index_registry: Optional["GfqlIndexRegistry"] = None
     _gfql_indexed_bindings_handoff: Optional["IndexedBindingsHandoff"] = None
+    _gfql_parquet_read: Optional["_BoundParquetRead"] = None
     _gfql_rows_base_graph: Optional["Plottable"] = None
     _gfql_start_nodes: Optional["DataFrameT"] = None
     _gfql_preserve_start_node_multiplicity: bool = False
@@ -1849,7 +1851,12 @@ class PlotterBase(Plottable):
         if encoding_params_changed and not id_params_set:
             res._dataset_id = None
 
+        res._discard_changed_parquet_read()
         return res
+
+    def _discard_changed_parquet_read(self) -> None:
+        if self._gfql_parquet_read is not None and not self._gfql_parquet_read.matches(self):
+            self._gfql_parquet_read = None
 
     def copy(self) -> Plottable:
         return copy.copy(self)
@@ -1925,6 +1932,8 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('nodes', 'nodes', args, kwargs)
             res = copy.copy(base)
             res._nodes = nodes
+            if isinstance(res, PlotterBase):
+                res._discard_changed_parquet_read()
             res._gfql_search_any_categorical_columns = {
                 **self._gfql_search_any_categorical_columns, "nodes": frozenset(),
             }
@@ -2050,6 +2059,8 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('edges', 'edges', args, kwargs)
             res = copy.copy(base)
             res._edges = edges
+            if isinstance(res, PlotterBase):
+                res._discard_changed_parquet_read()
             res._gfql_search_any_categorical_columns = {
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }
