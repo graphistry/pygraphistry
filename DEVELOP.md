@@ -360,17 +360,12 @@ waiting for unfinished work while avoiding the overhead of a full Git-flow model
 
 ### Push and protection path
 
-- GitHub's default branch is `master`, so a PR opened without an explicit base
-  targets `master`. Open ordinary PRs with `gh pr create --base develop` (or
-  pick `develop` in the web form).
-- Before merging any PR, check its base (`gh pr view <PR> --json baseRefName`).
-  If the base is `master` and the description states no hotfix reason, do not
-  merge: retarget it to `develop` (`gh pr edit <PR> --base develop`) or get the
-  reason stated first.
-- After every merge into `master`, open the forwarding PR into `develop` at once
-  (Routine flow, step 4); do not leave it for release time. An unforwarded
-  `master` commit blocks the fast-forward promotion. Check with
-  `git rev-list --count origin/develop..origin/master`, which must print `0`.
+- GitHub's default branch is `master`, so set the base of an ordinary PR to
+  `develop` explicitly. Before merging any PR, check its base: `master` needs a
+  stated hotfix reason.
+- After every merge into `master`, open the forwarding PR into `develop` at
+  once (Routine flow, step 4); an unforwarded `master` commit blocks the
+  fast-forward promotion.
 - A maintainer merges ordinary feature PRs into `develop` with a merge commit
   after branch protection passes.
 - A maintainer merges hotfix PRs into `master` with a merge commit after branch
