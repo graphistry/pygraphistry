@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Literal, NamedTuple, Optional
+from typing import Literal, NamedTuple, Optional
 
 from graphistry.plugins.networkit._spec import NETWORKIT_ALGORITHM_SPECS
 
@@ -15,166 +15,42 @@ class NetworkitAlgorithm(NamedTuple):
     weight_meaning: Optional[str]
 
 
-NETWORKIT_REGISTRY: Dict[str, NetworkitAlgorithm] = {
-    "pagerank": NetworkitAlgorithm("node", "float64", "strength"),
-    "louvain": NetworkitAlgorithm("node", "int64", "strength"),
-    "triangles": NetworkitAlgorithm("node", "int64", None),
-    "connected_components": NetworkitAlgorithm("node", "int64", None),
-    "degree_centrality": NetworkitAlgorithm("node", "float64", None),
-    "core_number": NetworkitAlgorithm("node", "int64", None),
-    "normalized_core_number": NetworkitAlgorithm("node", "float64", None),
-    "forest_centrality": NetworkitAlgorithm("node", "float64", None),
-    "cut_clustering": NetworkitAlgorithm("node", "int64", None),
-    "spanning_edge_centrality": NetworkitAlgorithm("edge", "float64", None),
-    "articulation_points": NetworkitAlgorithm("node", "int64", None),
-    "louvain_map_equation": NetworkitAlgorithm("node", "int64", "strength"),
-    "spectral_coloring": NetworkitAlgorithm("node", "int64", None),
-    "approx_spanning_edge_centrality": NetworkitAlgorithm("edge", "float64", None),
-    "gedwalk": NetworkitAlgorithm("node", "int64", None),
-    "approximate_pagerank": NetworkitAlgorithm("node", "float64", None),
-    "clique_detect": NetworkitAlgorithm("node", "int64", "strength"),
-    "gce": NetworkitAlgorithm("node", "int64", None),
-    "lfm_local": NetworkitAlgorithm("node", "int64", None),
-    "local_t": NetworkitAlgorithm("node", "int64", None),
-    "local_tightness_expansion": NetworkitAlgorithm("node", "int64", "strength"),
-    "page_rank_nibble": NetworkitAlgorithm("node", "int64", None),
-    "tce": NetworkitAlgorithm("node", "int64", None),
-    "two_phase_l": NetworkitAlgorithm("node", "int64", None),
-    "stable_partition_nodes": NetworkitAlgorithm("node", "int64", None),
-    "closeness": NetworkitAlgorithm("node", "float64", None),
-    "harmonic_closeness": NetworkitAlgorithm("node", "float64", None),
-    "bfs": NetworkitAlgorithm("node", "float64", None),
-    "weakly_connected_components": NetworkitAlgorithm("node", "int64", None),
-    "strongly_connected_components": NetworkitAlgorithm("node", "int64", None),
-    "eigenvector_centrality": NetworkitAlgorithm("node", "float64", None),
-    "katz_centrality": NetworkitAlgorithm("node", "float64", None),
-    "parallel_leiden": NetworkitAlgorithm("node", "int64", "strength"),
-    "label_propagation": NetworkitAlgorithm("node", "int64", None),
-    "parallel_connected_components": NetworkitAlgorithm("node", "int64", None),
-    "local_clustering_coefficient": NetworkitAlgorithm("node", "float64", None),
-    "dijkstra": NetworkitAlgorithm("node", "float64", "distance"),
-    "topological_sort": NetworkitAlgorithm("node", "int64", None),
-    "sfigality": NetworkitAlgorithm("node", "float64", None),
-    "laplacian_centrality": NetworkitAlgorithm("node", "float64", None),
-    "local_square_clustering_coefficient": NetworkitAlgorithm("node", "float64", None),
-    "approx_electrical_closeness": NetworkitAlgorithm("node", "float64", None),
-    "approx_betweenness": NetworkitAlgorithm("node", "float64", None),
-    "kadabra_betweenness": NetworkitAlgorithm("node", "float64", None),
-    "local_partition_coverage": NetworkitAlgorithm("node", "float64", None),
-    "permanence_centrality": NetworkitAlgorithm("node", "float64", None),
-    "reverse_bfs": NetworkitAlgorithm("node", "float64", None),
-    "reachable_nodes": NetworkitAlgorithm("node", "int64", None),
-    "reachable_nodes_lower_bound": NetworkitAlgorithm("node", "int64", None),
-    "reachable_nodes_upper_bound": NetworkitAlgorithm("node", "int64", None),
-    "independent_set": NetworkitAlgorithm("node", "int64", None),
-    "k_path_centrality": NetworkitAlgorithm("node", "float64", None),
+def _row_kind(value: str) -> Literal["node", "edge", "graph_only", "node_or_graph"]:
+    if value in ("node", "edge", "graph_only", "node_or_graph"):
+        return value  # type: ignore[return-value]
+    raise ValueError(f"Unsupported NetworKit row kind: {value}")
+
+
+def _value_type(value: str) -> Literal["int64", "float64"]:
+    if value in ("int64", "float64"):
+        return value  # type: ignore[return-value]
+    raise ValueError(f"Unsupported NetworKit output type: {value}")
+
+
+NETWORKIT_REGISTRY = {
+    name: NetworkitAlgorithm(
+        _row_kind(spec.row_kind),
+        _value_type(spec.output_types[0]),
+        spec.weight_meaning,
+    )
+    for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
 }
-
-
-NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset({
-    "louvain",
-    "triangles",
-    "connected_components",
-    "core_number",
-    "normalized_core_number",
-    "harmonic_closeness",
-    "kadabra_betweenness",
-    "permanence_centrality",
-    "group_harmonic_closeness",
-    "group_closeness",
-    "group_closeness_local_swaps",
-    "forest_centrality",
-    "cut_clustering",
-    "spanning_edge_centrality",
-    "articulation_points",
-    "louvain_map_equation",
-    "spectral_coloring",
-    "approx_spanning_edge_centrality",
-    "gedwalk",
-    "clique_detect",
-    "gce",
-    "lfm_local",
-    "local_t",
-    "local_tightness_expansion",
-    "page_rank_nibble",
-    "tce",
-    "two_phase_l",
-    "stable_partition_nodes",
-    "parallel_leiden",
-    "label_propagation",
-    "parallel_connected_components",
-    "local_clustering_coefficient",
-    "sfigality",
-    "laplacian_centrality",
-    "local_square_clustering_coefficient",
-    "approx_closeness",
-    "approx_electrical_closeness",
-    "approx_betweenness",
-    "independent_set",
-    "spectral_partitioner",
-    "permanence_centrality",
-    "approx_group_betweenness",
-    "group_degree",
-    "group_closeness_local_swaps",
-})
-
-NETWORKIT_UNWEIGHTED_ALGORITHMS = frozenset({
-    "triangles",
-    "connected_components",
-    "degree_centrality",
-    "core_number",
-    "normalized_core_number",
-    "forest_centrality",
-    "cut_clustering",
-    "spanning_edge_centrality",
-    "approx_spanning_edge_centrality",
-    "gedwalk",
-    "approximate_pagerank",
-    "stable_partition_nodes",
-    "clique_detect",
-    "gce",
-    "lfm_local",
-    "local_t",
-    "local_tightness_expansion",
-    "page_rank_nibble",
-    "tce",
-    "two_phase_l",
-    "articulation_points",
-    "spectral_coloring",
-    "closeness",
-    "harmonic_closeness",
-    "bfs",
-    "reverse_bfs",
-    "reachable_nodes",
-    "reachable_nodes_lower_bound",
-    "reachable_nodes_upper_bound",
-    "independent_set",
-    "k_path_centrality",
-    "spectral_partitioner",
-    "weakly_connected_components",
-    "strongly_connected_components",
-    "eigenvector_centrality",
-    "katz_centrality",
-    "label_propagation",
-    "parallel_connected_components",
-    "local_clustering_coefficient",
-    "sfigality",
-    "laplacian_centrality",
-    "local_square_clustering_coefficient",
-    "approx_closeness",
-    "approx_electrical_closeness",
-    "approx_betweenness",
-    "kadabra_betweenness",
-    "local_partition_coverage",
-    "permanence_centrality",
-    "approx_group_betweenness",
-    "group_degree",
-    "group_harmonic_closeness",
-    "group_closeness",
-    "group_closeness_local_swaps",
-    "top_closeness",
-    "top_harmonic_closeness",
-})
+NETWORKIT_DEFAULT_UNDIRECTED_ALGORITHMS = frozenset(
+    name for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
+    if (
+        not spec.default_directed
+        if spec.default_directed is not None
+        else spec.directedness == "undirected"
+    )
+)
+NETWORKIT_UNWEIGHTED_ALGORITHMS = frozenset(
+    name for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
+    if (
+        spec.unweighted_input
+        if spec.unweighted_input is not None
+        else spec.weight_meaning is None or spec.allow_ignored_weights
+    )
+)
 
 NETWORKIT_SIMPLE_ALGORITHMS = frozenset({
     "triangles",
@@ -229,71 +105,11 @@ NETWORKIT_SIMPLE_ALGORITHMS = frozenset({
     "spectral_partitioner",
 })
 
-NETWORKIT_PARAM_ALLOWLISTS: Dict[str, set[str]] = {
-    "pagerank": {"weights", "damping", "tol", "max_iter"},
-    "louvain": {"weights"},
-    "triangles": set(),
-    "connected_components": set(),
-    "degree_centrality": {"normalized", "outDeg"},
-    "core_number": set(),
-    "normalized_core_number": set(),
-    "forest_centrality": {"eps", "kappa"},
-    "cut_clustering": {"alpha"},
-    "spanning_edge_centrality": {"tol"},
-    "articulation_points": set(),
-    "louvain_map_equation": {"hierarchical", "maxIterations", "parallelizationStrategy", "weights"},
-    "spectral_coloring": set(),
-    "approx_spanning_edge_centrality": {"eps"},
-    "gedwalk": {"k", "epsilon", "alpha", "bs", "gs", "spectralDelta"},
-    "approximate_pagerank": {"seed", "alpha", "epsilon"},
-    "clique_detect": {"seed"},
-    "gce": {"seed", "Q"},
-    "lfm_local": {"seed", "alpha"},
-    "local_t": {"seed"},
-    "local_tightness_expansion": {"seed", "alpha"},
-    "page_rank_nibble": {"seed", "alpha", "epsilon"},
-    "tce": {"seed", "refine", "useJaccard"},
-    "two_phase_l": {"seed"},
-    "stable_partition_nodes": {"partition"},
-    "closeness": {"normalized", "variant"},
-    "harmonic_closeness": {"normalized"},
-    "bfs": {"source"},
-    "reverse_bfs": {"source"},
-    "reachable_nodes": set(),
-    "reachable_nodes_lower_bound": set(),
-    "reachable_nodes_upper_bound": set(),
-    "independent_set": set(),
-    "k_path_centrality": {"alpha", "k"},
-    "weakly_connected_components": set(),
-    "strongly_connected_components": set(),
-    "eigenvector_centrality": {"tol"},
-    "katz_centrality": {"alpha", "beta", "tol"},
-    "parallel_leiden": {"randomize", "iterations", "gamma", "weights"},
-    "label_propagation": {"maxIterations", "updateThreshold"},
-    "parallel_connected_components": set(),
-    "local_clustering_coefficient": set(),
-    "dijkstra": {"source"},
-    "topological_sort": set(),
-    "sfigality": set(),
-    "laplacian_centrality": {"normalized"},
-    "local_square_clustering_coefficient": set(),
-    "approx_electrical_closeness": {"epsilon", "kappa"},
-    "approx_betweenness": {"epsilon", "delta", "universalConstant"},
-    "kadabra_betweenness": {"err", "delta", "deterministic", "k", "unionSample", "startFactor"},
-    "local_partition_coverage": {"partition"},
-    "permanence_centrality": {"partition"},
-}
-
-
-# The migrated slice has one source for result and parameter metadata.
-NETWORKIT_REGISTRY.update({
-    name: NetworkitAlgorithm(spec.row_kind, spec.output_types[0], spec.weight_meaning)
-    for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
-})
-NETWORKIT_PARAM_ALLOWLISTS.update({
+NETWORKIT_PARAM_ALLOWLISTS = {
     name: set(spec.params)
     for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
-})
+}
+
 
 compute_algs = tuple(NETWORKIT_REGISTRY)
 ALGORITHM_WEIGHT_MEANINGS = {
