@@ -117,6 +117,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
+
 - **Cypher guide heading underline** (#2504): the "Graph results for direct layouts" heading in `docs/source/api/gfql/cypher.rst` gets a full-length underline, so Sphinx no longer warns about it.
 - **Contributing guide: English as the shared working language** (#2596): `CONTRIBUTING.md`, the pull request template, `AGENTS.md` and the agent `contribute` skill now ask for English as the shared working language for issues and pull requests; machine translation is fine.
 - **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
