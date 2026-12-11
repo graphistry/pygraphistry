@@ -1022,20 +1022,19 @@ def safe_merge(
         right = df_to_engine(right, engine_concrete)
 
     if engine_concrete in POLARS_ENGINES:
-        # Polars uses ``join`` rather than pandas/cuDF's ``merge``. Match merge's
-        # default suffix contract for shared non-key columns before joining: pandas
-        # renames both sides to ``_x``/``_y``, while Polars only suffixes the right.
         def key_list(key: Optional[Union[str, List[str]]]) -> List[str]:
             if key is None:
                 return []
             return [key] if isinstance(key, str) else list(key)
 
+        left_columns = left.collect_schema().names()
+        right_columns = right.collect_schema().names()
         left_keys = key_list(on if on is not None else left_on)
         right_keys = key_list(on if on is not None else right_on)
         shared_join_keys = set(left_keys) & set(right_keys)
         overlaps = [
-            col for col in left.columns
-            if col in right.columns and col not in shared_join_keys
+            col for col in left_columns
+            if col in right_columns and col not in shared_join_keys
         ]
         left_rename = {col: f"{col}_x" for col in overlaps}
         right_rename = {col: f"{col}_y" for col in overlaps}
@@ -1044,7 +1043,9 @@ def safe_merge(
         if right_rename:
             right = right.rename(right_rename)
 
-        def renamed_key(key: Optional[Union[str, List[str]]], mapping: Dict[str, str]):
+        def renamed_key(
+            key: Optional[Union[str, List[str]]], mapping: Dict[str, str]
+        ) -> Optional[Union[str, List[str]]]:
             if key is None:
                 return None
             if isinstance(key, str):
@@ -1052,33 +1053,38 @@ def safe_merge(
             return [mapping.get(col, col) for col in key]
 
         how_polars = "full" if how == "outer" else how
-        maintain_order = {
+        maintain_order_by_how: Dict[str, str] = {
             "inner": "left",
             "left": "left",
             "right": "right",
-            # pandas outer merge sorts join keys; Polars `full` keeps left rows
-            # followed by right-only rows. The audited library callers use these
-            # results as keyed tables and do not rely on sorted-key row order.
             "full": "left_right",
-        }.get(how_polars)
-        join_kwargs: Dict[str, Any] = {"how": how_polars}
-        if maintain_order is not None:
-            join_kwargs["maintain_order"] = maintain_order
+        }
+        maintain_order = maintain_order_by_how.get(how_polars)
         if on is not None:
-            # Full joins otherwise retain a duplicate right-key column; pandas
-            # merge(on=...) exposes one coalesced key for every join kind.
-            join_kwargs["coalesce"] = True
-            result = left.join(right, on=on, **join_kwargs)
+            result = left.join(
+                right,
+                on=on,
+                how=how_polars,
+                maintain_order=maintain_order,
+                coalesce=True,
+                nulls_equal=True,
+            )
         else:
-            # Keep differently named keys separate; coalesce identical key names.
-            join_kwargs["coalesce"] = left_keys == right_keys
             result = left.join(
                 right,
                 left_on=renamed_key(left_on, left_rename),
                 right_on=renamed_key(right_on, right_rename),
-                **join_kwargs,
+                how=how_polars,
+                maintain_order=maintain_order,
+                coalesce=left_keys == right_keys,
+                nulls_equal=True,
             )
-        return result
+        left_output_columns = [left_rename.get(column, column) for column in left_columns]
+        right_output_columns = [right_rename.get(column, column) for column in right_columns]
+        output_columns = left_output_columns + [
+            column for column in right_output_columns if column not in left_output_columns
+        ]
+        return result.select(output_columns)
 
     # Both pandas and cuDF support the same merge API.
     if on is not None:
