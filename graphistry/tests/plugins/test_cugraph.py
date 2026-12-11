@@ -480,6 +480,36 @@ class Test_curaph_usage(NoAuthTestCase):
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
 
+    def test_connected_components_labels_isolate_as_singleton(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False)
+        labels = result._nodes.set_index('id')['connected_components']
+        assert labels['a'] == labels['b']
+        assert labels['z'] != labels['a']
+        assert labels.dtype.kind in 'iu'
+
+    def test_connected_components_labels_isolates_only(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'z']}), 'id').edges(
+            pd.DataFrame({'src': pd.Series(dtype='object'), 'dst': pd.Series(dtype='object')}),
+            'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False)
+        labels = result._nodes.set_index('id')['connected_components']
+        assert labels['a'] != labels['z']
+        assert labels.dtype.kind in 'iu'
+
+    def test_strongly_connected_components_labels_isolate_as_singleton(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a', 'b'], 'dst': ['b', 'a']}), 'src', 'dst'
+        )
+        result = graph.compute_cugraph('strongly_connected_components', directed=True)
+        labels = result._nodes.set_index('id')['strongly_connected_components']
+        assert labels['a'] == labels['b']
+        assert labels['z'] != labels['a']
+        assert labels.dtype.kind in 'iu'
+
     def test_graph_return_endpoint_column_collision(self):
         import cudf
 
