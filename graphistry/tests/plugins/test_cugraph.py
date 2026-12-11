@@ -481,14 +481,22 @@ class Test_curaph_usage(NoAuthTestCase):
 class Test_cugraph_compute(NoAuthTestCase):
 
     def test_connected_components_labels_isolate_as_singleton(self):
-        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
-            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        edges = pd.DataFrame({'src': ['a'], 'dst': ['b']})
+        nodes_with_edges = pd.DataFrame({'id': ['a', 'b']})
+        reference = graphistry.nodes(nodes_with_edges, 'id').edges(edges, 'src', 'dst').compute_cugraph(
+            'connected_components', directed=False, out_col='component'
         )
-        result = graph.compute_cugraph('connected_components', directed=False)
-        labels = result._nodes.set_index('id')['connected_components']
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z1', 'z2']}), 'id').edges(
+            edges, 'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False, out_col='component')
+        labels = result._nodes.set_index('id')['component']
+        reference_labels = reference._nodes.set_index('id')['component']
         assert labels['a'] == labels['b']
-        assert labels['z'] != labels['a']
-        assert labels.dtype.kind in 'iu'
+        assert labels['z1'] != labels['a'] and labels['z2'] != labels['a']
+        assert labels['z1'] != labels['z2']
+        assert labels['a'] == reference_labels['a'] and labels['b'] == reference_labels['b']
+        assert labels.dtype == reference_labels.dtype
 
     def test_connected_components_labels_isolates_only(self):
         graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'z']}), 'id').edges(

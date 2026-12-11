@@ -585,16 +585,26 @@ def compute_cugraph_core(
         if alg in ('connected_components', 'strongly_connected_components'):
             import cudf
             component_col = out_col
-            out[component_col] = out[component_col].astype('int64')
             missing_nodes = g._nodes.loc[
                 ~g._nodes[g._node].isin(out[g._node]), [g._node]
             ]
             if len(missing_nodes):
                 first_label = int(out[component_col].max()) + 1 if len(out) else 0
+                label_dtype = np.dtype(out[component_col].dtype)
+                label_info = np.iinfo(label_dtype)
+                last_label = first_label + len(missing_nodes) - 1
+                if last_label > label_info.max:
+                    if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
+                        label_dtype = np.dtype('uint64')
+                    elif last_label <= np.iinfo(np.int64).max:
+                        label_dtype = np.dtype('int64')
+                    else:
+                        raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+                    out[component_col] = out[component_col].astype(label_dtype)
                 missing_nodes = missing_nodes.reset_index(drop=True)
                 missing_nodes[component_col] = cudf.Series(
                     range(first_label, first_label + len(missing_nodes)),
-                    dtype='int64',
+                    dtype=label_dtype,
                 )
                 out = cudf.concat([out, missing_nodes], ignore_index=True)
         nodes_gdf = (g
