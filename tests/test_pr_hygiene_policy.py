@@ -11,10 +11,18 @@ def _workflow_policy():
     source = workflow.read_text(encoding="utf-8").split("python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     tree = ast.parse(textwrap.dedent(source))
     names = {"has_hotfix_reason", "base_problem_for_pull_request", "skip_same_repository_draft"}
+    constants = {"HOTFIX_REASON_LINE", "SAME_REPOSITORY_BASE_WARNING"}
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert {node.name for node in functions} == names
-    policy = {"re": re, "HOTFIX_REASON_LINE": re.compile(r"Hotfix:[ \t]*\S.*", re.IGNORECASE)}
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(workflow), "exec"), policy)
+    assignments = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id in constants for target in node.targets)
+    ]
+    assert {target.id for node in assignments for target in node.targets if isinstance(target, ast.Name)} >= constants
+    policy = {"re": re}
+    exec(compile(ast.Module(body=assignments + functions, type_ignores=[]), str(workflow), "exec"), policy)
     return policy
 
 
@@ -24,7 +32,7 @@ def test_master_base_policy_for_fork_and_same_repository():
         "For a fork pull request, target develop or a stacked feature branch; master is reserved for maintainer releases and hotfixes."
     )
     assert policy["base_problem_for_pull_request"](True, "master", "") == (
-        "This repository uses master for hotfixes to released behaviour; retarget to develop or state the hotfix reason."
+        policy["SAME_REPOSITORY_BASE_WARNING"]
     )
 
 
@@ -51,5 +59,5 @@ def test_develop_and_stacked_bases_have_no_base_problem():
 def test_hotfix_reason_inside_html_comment_does_not_count():
     policy = _workflow_policy()
     assert policy["base_problem_for_pull_request"](True, "master", "<!--\nHotfix: hidden reason\n-->") == (
-        "This repository uses master for hotfixes to released behaviour; retarget to develop or state the hotfix reason."
+        policy["SAME_REPOSITORY_BASE_WARNING"]
     )

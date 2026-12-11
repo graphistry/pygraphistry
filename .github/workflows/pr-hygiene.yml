@@ -35,6 +35,7 @@ jobs:
 
           MARKER = "<!-- pr-hygiene -->"
           FORK_CI_NOTE = "From a fork, CI workflows wait for maintainer approval — seeing 0 checks at first is expected, not a failure."
+          SAME_REPOSITORY_BASE_WARNING = "This repository uses master for hotfixes to released behaviour; retarget to develop or state the hotfix reason."
           HUMAN_GUIDANCE = "Humans: see CONTRIBUTING.md and join Discord at https://discord.gg/JAnyW3JqCD in #general or #gfql; async PR/issue discussion is preferred."
           AGENT_GUIDANCE = "Coding agents: read .agents/skills/contribute/SKILL.md and AGENTS.md; run ./bin/lint.sh and ./bin/check-gfql.sh, and see docs/contributing/gfql-gpu-colab.md for GPU checks."
           FEEDBACK_NOTE = "_Note: this hygiene bot is experimental — feedback on it and our contributor docs/skills is welcome here, in an issue, or on Discord._"
@@ -71,7 +72,7 @@ jobs:
               if base != "master" or has_hotfix_reason(body):
                   return None
               if same_repository:
-                  return "This repository uses master for hotfixes to released behaviour; retarget to develop or state the hotfix reason."
+                  return SAME_REPOSITORY_BASE_WARNING
               return "For a fork pull request, target develop or a stacked feature branch; master is reserved for maintainer releases and hotfixes."
 
           def skip_same_repository_draft(same_repository, is_draft, base_problem):
@@ -195,9 +196,6 @@ jobs:
               if not has_validation_section(body_without_comments):
                   problems.append("Add a Validation, Verification, Tests, or How I tested section with before-state failure proof and command output (for example, ./bin/lint.sh and ./bin/pytest.sh <path>, or ./bin/check-gfql.sh for GFQL).")
 
-          if skip_same_repository_draft(same_repository, is_draft, base_problem):
-              sys.exit(0)
-
           comment_query = (
               '.[] | select(.user.login == "github-actions[bot]" and '
               '.user.type == "Bot" and ((.body // "") | startswith("' + MARKER + '"))) | .id'
@@ -216,6 +214,35 @@ jobs:
               text=True,
           )
           existing = next((line.strip() for line in comments.stdout.splitlines() if line.strip().isdigit()), None)
+
+          if skip_same_repository_draft(same_repository, is_draft, base_problem):
+              if existing is not None:
+                  stale_base_query = (
+                      '.[] | select(.user.login == "github-actions[bot]" and '
+                      '.user.type == "Bot" and ((.body // "") | contains("' + SAME_REPOSITORY_BASE_WARNING + '"))) | .id'
+                  )
+                  stale_comments = subprocess.run(
+                      [
+                          "gh",
+                          "api",
+                          "--paginate",
+                          f"repos/{repository}/issues/{number}/comments",
+                          "--jq",
+                          stale_base_query,
+                      ],
+                      check=True,
+                      capture_output=True,
+                      text=True,
+                  )
+                  for stale_id in stale_comments.stdout.splitlines():
+                      if stale_id.strip().isdigit():
+                          subprocess.run(
+                              ["gh", "api", "--method", "DELETE", f"repos/{repository}/issues/comments/{stale_id.strip()}"],
+                              check=True,
+                              capture_output=True,
+                              text=True,
+                          )
+              sys.exit(0)
 
           if same_repository:
               if problems:
