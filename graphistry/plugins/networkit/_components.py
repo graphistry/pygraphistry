@@ -29,19 +29,7 @@ def run_networkit_components(
     normalized: bool,
 ) -> Optional[Sequence[object]]:
     nk = _networkit()
-    if alg == "connected_components":
-        values = nk.components.ConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "parallel_connected_components":
-        values = nk.components.ParallelConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "weakly_connected_components":
-        values = nk.components.WeaklyConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "strongly_connected_components":
-        values = nk.components.StronglyConnectedComponents(graph).run().getPartition().getVector()
-        return values
-    elif alg == "core_number":
+    if alg == "core_number":
         values = [int(value) for value in nk.centrality.CoreDecomposition(graph).run().scores()]
         return values
     elif alg == "independent_set":
@@ -56,8 +44,8 @@ def run_networkit_components(
         for component in components:
             for node in component:
                 membership_counts[int(node)] += 1
-        values = (membership_counts > 1).astype(np.int64)
-        return values.tolist()
+        values = [int(value) for value in membership_counts > 1]
+        return values
     elif alg == "spectral_coloring":
         if bool((data.pairs[:, 0] == data.pairs[:, 1]).any()):
             raise ValueError("NetworKit spectral_coloring does not support self-loops.")

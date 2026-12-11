@@ -1,6 +1,7 @@
 """Conformance checks for the first NetworKit spec migration slice."""
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -162,3 +163,15 @@ def test_networkit_spec_constraint_boundaries_on_three_node_graph(
     with pytest.raises(ValueError, match=message):
         validate_spec_params(algorithm, params)
         validate_spec_context(algorithm, params, node_count)
+
+
+def test_generic_native_dispatch_falls_back_for_unmapped_handler_family(monkeypatch):
+    from graphistry.plugins.networkit import _algorithms
+
+    spec = NETWORKIT_ALGORITHM_SPECS["louvain"]
+    monkeypatch.setitem(
+        _algorithms.NETWORKIT_ALGORITHM_SPECS,
+        "louvain",
+        replace(spec, handler_family="custom"),
+    )
+    assert _algorithms._run_native_spec("louvain", object(), None) is None

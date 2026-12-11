@@ -123,20 +123,14 @@ def run_networkit_centrality(
         if norm > 0.0:
             values = [float(value) / norm for value in values]
         return values
-    elif alg == "local_clustering_coefficient":
-        values = nk.centrality.LocalClusteringCoefficient(graph).run().scores()
+    elif alg == "laplacian_centrality":
+        values = nk.centrality.LaplacianCentrality(graph, normalized=normalized).run().scores()
         return values
     elif alg == "sfigality":
         values = [
             float(value) if np.isfinite(value) else 0.0
             for value in nk.centrality.Sfigality(graph).run().scores()
         ]
-        return values
-    elif alg == "laplacian_centrality":
-        values = nk.centrality.LaplacianCentrality(graph, normalized=normalized).run().scores()
-        return values
-    elif alg == "local_square_clustering_coefficient":
-        values = nk.centrality.LocalSquareClusteringCoefficient(graph).run().scores()
         return values
     elif alg == "approx_closeness":
         options = params or {}

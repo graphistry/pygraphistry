@@ -125,7 +125,7 @@ column defaults to the algorithm name and can be renamed with ``out_col``.
      - Required ``params.node1: Hashable`` and ``params.node2: Hashable`` in a DAG. Optional ``params.default: Hashable | None = None``. Requires ``directed=True``; rejects weights.
      - ``lowest_common_ancestor: bool``
    * - ``node_boundary``
-     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.mask: Collection[Hashable] | None = None``. Weights are not accepted.
+     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.nbunch2: Collection[Hashable] | None = None`` and ``params.mask: Collection[Hashable] | None = None``. Weights are not accepted.
      - ``node_boundary: bool``
    * - ``common_neighbors``
      - Required ``params.u: Hashable`` and ``params.v: Hashable``; requires ``directed=False`` and rejects weights.
@@ -203,7 +203,7 @@ result can be renamed with ``out_col``.
      - No algorithm parameters. Optional finite, non-negative weights. Rejects ``out_col`` because it returns two columns.
      - ``predecessor_index: int64``, ``distance: float64``
    * - ``edge_boundary``
-     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.nbunch2: Collection[Hashable] | None = None``. Weights are not accepted.
+     - Required ``params.nbunch1: Collection[Hashable]``. Optional ``params.nbunch2: Collection[Hashable] | None = None`` and ``params.is_weighted: bool = False``. ``is_weighted=True`` and edge weights are not accepted.
      - Selected original edge rows and columns; original dtypes
 
 Graph metric results
@@ -233,16 +233,16 @@ Use ``out_col`` to rename a single value column.
      - No algorithm parameters.
      - ``overall_reciprocity: float64``
    * - ``mutual_weight``
-     - Required ``params.u: Hashable`` and ``params.v: Hashable``. Optional weights select edge values.
+     - Required ``params.u: Hashable`` and ``params.v: Hashable`` select the node pair. Optional weights select edge values.
      - ``mutual_weight: float64``
    * - ``bellman_ford_path_length``
      - Required ``params.source: Hashable`` and ``params.target: Hashable``. Finite weights may be negative if no path-reachable negative cycle exists.
      - ``bellman_ford_path_length: float64``
    * - ``cut_size``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, ``mixing_expansion``
-     - Required ``params.S: Collection[Hashable]``; optional ``params.T: Collection[Hashable] | None = None`` defaults to the complement. Only ``cut_size`` accepts weights.
+     - Required ``params.S: Collection[Hashable]``; optional ``params.T: Collection[Hashable] | None = None`` defaults to the complement. ``cut_size`` also accepts ``params.is_weighted: bool | None = None`` when it matches the top-level ``weights`` argument. Only ``cut_size`` accepts weights.
      - Corresponding algorithm-named column: ``float64``
    * - ``volume``
-     - Required ``params.S: Collection[Hashable]``. Optional weights select weighted mode.
+     - Required ``params.S: Collection[Hashable]``. Optional ``params.weighted: bool | None = None`` must match whether top-level ``weights`` is supplied.
      - ``volume: float64``
    * - ``node_expansion``, ``boundary_expansion``
      - Required ``params.S: Collection[Hashable]``; unweighted.
