@@ -165,9 +165,10 @@ def analyze_source(source: str, relative_path: str) -> List[Finding]:
         return []
     try:
         tree = ast.parse(source, filename=normalized)
-    except (SyntaxError, ValueError) as exc:
-        line = getattr(exc, "lineno", None) or 1
-        return [Finding(normalized, line, "parse", "cannot parse product Python source")]
+    except SyntaxError as exc:
+        return [Finding(normalized, exc.lineno or 1, "parse", "cannot parse product Python source")]
+    except ValueError:
+        return [Finding(normalized, 1, "parse", "cannot parse product Python source")]
 
     modules, functions = _bindings(tree)
     key_names = _option_key_names(tree)

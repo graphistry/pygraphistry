@@ -1171,7 +1171,7 @@ jobs:
     name: cypher-frontend-ci-gates
     # Keep cypher frontend gates chained to strict typing + differential/parity
     # + surface guard + full-suite sentinel.
-    needs: [changes, test-minimal-python, cypher-frontend-strict-typing, cypher-frontend-differential-parity, cypher-frontend-surface-guard]
+    needs: [changes, test-minimal-python, cypher-frontend-strict-typing, cypher-frontend-differential-parity, cypher-frontend-surface-guard, rapids-api-boundary-guard]
     if: ${{ (needs.changes.outputs.cypher_frontend_ci == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1182,6 +1182,7 @@ jobs:
         echo "- cypher-frontend-strict-typing (py3.12)"
         echo "- cypher-frontend-differential-parity (py3.12)"
         echo "- cypher-frontend-surface-guard"
+        echo "- rapids-api-boundary-guard"
         echo "- test-minimal-python (lite sentinel gate)"
 
 
@@ -2706,6 +2707,7 @@ jobs:
       - cypher-frontend-differential-parity
       - gpu-gate-audit
       - cypher-frontend-surface-guard
+      - rapids-api-boundary-guard
       - test-networkx-scipy-policy
       - test-minimal-python
       - cypher-frontend-ci-gates

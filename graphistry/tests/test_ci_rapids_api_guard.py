@@ -66,6 +66,13 @@ def test_parse_errors_fail_closed_with_a_line():
     assert findings[0].line == 1
 
 
+def test_invalid_source_bytes_fail_closed_at_line_one():
+    findings = GUARD.analyze_source("\x00", "nul.py")
+    assert len(findings) == 1
+    assert findings[0].rule == "parse"
+    assert findings[0].line == 1
+
+
 def test_the_compatibility_seam_is_the_only_source_exception():
     source = "import pylibcudf as plc\nplc.join.left_join()\n"
     assert GUARD.analyze_source(source, "compute/gfql/cudf_compat.py") == []
