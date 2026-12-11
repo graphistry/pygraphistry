@@ -86,7 +86,7 @@ gh pr list --base <headRefName>
 
 3. If stacked, explicitly mark out-of-scope upstream/downstream work in `plan.md`.
 4. Set diff range reference: `origin/<base>...HEAD`.
-5. Resolve the branch role from `DEVELOP.md`: `master` reviews release/hotfix scope; `develop` reviews next-release scope; release/maintenance fixes must state their forwarding path.
+5. Resolve the branch role from `DEVELOP.md`: `master` reviews release/hotfix scope; `develop` reviews next-release scope; release/maintenance fixes must state their forwarding path. GitHub's default branch is `master`, so a PR opened without `--base develop` lands there by accident: a `master` base with no hotfix reason in the description is a `BLOCKER` (retarget to `develop`), and a merged `master` PR is not done until its forwarding PR into `develop` is open.
 6. Check for duplicate/competing work early: verify whether an issue already exists for the topic, whether another contributor noted they are working on it in the last ~7 days, and whether another open PR from the last ~7 days already addresses the same issue or topic (or if this PR intentionally picks up a stalled/incomplete item or explains an alternate approach).
 
 ## Phase 1: Research Criteria Before Findings
