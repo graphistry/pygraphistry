@@ -37,6 +37,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Relationship `WHERE` keeps parallel edges apart** (#2615): `MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t` returned a parallel edge whose `t` failed the filter because edges were pruned by endpoint pair only. Pruning now also matches the compared edge columns, on both the default path and the large-graph semijoin path.
 - **cuDF GFQL same-path `<>` semijoin**: nullable masks from left-joined singleton values no longer discard qualifying comparison rows when the edge-WHERE semijoin is enabled.
 - **Cypher named path aliases fail at validation** (#2616): `MATCH p = (a)-[r]->(b) RETURN count(p) AS c` and other row-expression uses of a fixed-length named path alias (`length(p)`, `nodes(p)`, `collect(p)`, `WHERE length(p) = 1`) passed validation and then failed inside execution with `unsupported token in row expression`. They now raise the same `GFQLValidationError` that variable-length named path aliases already raise. Unused path aliases and `shortestPath()` aliases are unaffected.
 - **GFQL supports the declared Polars 1.29 floor**: fix categorical index sketches, out-of-range and absent literals, month/quarter/year-end conditions, and Polars 1.32 `count(DISTINCT)` while preserving later-version behavior. Add a Polars 1.29 CI lane; yanked Polars 1.32.1 is unsupported.
