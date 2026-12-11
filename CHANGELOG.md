@@ -19,6 +19,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
 - **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.
 - **Contributor guidance: pull request base branch** (#2608, #2623): `CONTRIBUTING.md`, `AGENTS.md`, `DEVELOP.md` and the `contribute` and `review` skills state that pull requests target `develop`, not GitHub's default `master`, and that every `master` merge is forwarded into `develop` at once.
 - **polars-gpu test cases require `TEST_POLARS_GPU=1`** (#2600, #2602, thanks @Leeyuno0419): `graphistry/tests/conftest.py` makes `cudf_polars` unimportable for the session unless `TEST_POLARS_GPU=1`, so a run where `cudf_polars` is installed but not requested skips or declines the `engine="polars-gpu"` cases as a machine without it does. Before, modules that hard-code a `polars-gpu` parameter ran it anyway; with a RAPIDS 25.02 `cudf_polars`, which has no `in-memory` executor, they failed with `Unknown executor 'in-memory'`. With `TEST_POLARS_GPU=1`, one collect runs at startup on the GPU engine GFQL builds (`gpu_executor()`); failure raises `pytest.UsageError` rather than skipping the lane.
