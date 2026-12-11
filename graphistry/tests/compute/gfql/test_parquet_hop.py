@@ -547,7 +547,7 @@ def test_sparse_relationship_return_uses_typed_scalar(tmp_path, monkeypatch, dty
     out = graph.hop(starts, hops=1, limits=HopLimits())
     assert_frame_equal(out._edges, edges[[0,4]].with_columns(pl.col("value").fill_nan(None)))
     assert_frame_equal(out._nodes, nodes[:2])
-    if pl.__version__ == "2.1.0":
+    if Version("1.41.0") <= Version(pl.__version__) < Version("2.2.0"):
         assert len(literals) == 1 and sorted(literals[0]) == sorted([ids[0], ids[4]])
     else:
         assert not literals
@@ -581,6 +581,23 @@ def test_sparse_relationship_return_eligibility(
     # Three node rows and two edge rows need (3 * 2 + 2 * 4) * 17 = 238 bytes.
     monkeypatch.setattr(pl, "__version__", "2.1.0")
     assert hop_parquet._use_scalar_edge_ids(nodes, edges, 3, edge_count, budget) is eligible
+
+
+@pytest.mark.parametrize(
+    "version,eligible",
+    [
+        ("1.40.3", False),
+        ("1.41.0", True),
+        ("2.1.0", True),
+        ("2.1.9", True),
+        ("2.2.0", False),
+    ],
+)
+def test_sparse_relationship_return_version_gate(monkeypatch: pytest.MonkeyPatch, version: str, eligible: bool) -> None:
+    nodes = pl.Schema({"id": pl.UInt64, "score": pl.Float32})
+    edges = pl.Schema({"src": pl.UInt64, "dst": pl.UInt64, "eid": pl.Int32, "flag": pl.Boolean})
+    monkeypatch.setattr(pl, "__version__", version)
+    assert hop_parquet._use_scalar_edge_ids(nodes, edges, 3, 2, 4096) is eligible
 
 
 @pytest.mark.parametrize("key,uses_fallback", [
