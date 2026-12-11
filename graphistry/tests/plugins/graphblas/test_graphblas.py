@@ -476,6 +476,7 @@ def test_graphblas_matrix_conversion_preserves_general_signed_weights():
         for edge, weight in zip(edges.itertuples(index=False), [-1.0, 1.0, 1.0])
     }
     assert actual == expected
+    assert sorted(actual.values()) == [-1.0, 1.0, 1.0]
     with pytest.raises(ValueError, match="finite and non-negative"):
         graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
@@ -491,6 +492,7 @@ def test_graphblas_sandia_masked_triangle_counts():
     result = graph.compute_graphblas("triangles")
     counts = result._nodes.set_index("id")["triangles"].to_dict()
     assert counts == {"a": 1, "b": 1, "c": 1}
+    assert [counts[node_id] for node_id in ("a", "b", "c")] == [1.0, 1.0, 1.0]
     assert result._nodes["triangles"].dtype == "int64"
     effect = schema_effect_for_call("compute_graphblas", {"alg": "triangles"})
     assert effect is not None
@@ -2072,6 +2074,9 @@ def test_compute_graphblas_supports_cudf_frames():
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     ranked = graph.compute_graphblas("pagerank", directed=False)
     triangles = graph.compute_graphblas("triangles", directed=False)
+    assert isinstance(ranked._nodes, cudf.DataFrame)
+    assert isinstance(ranked._edges, cudf.DataFrame)
+    assert isinstance(triangles._nodes, cudf.DataFrame)
     from graphistry.tests.plugins._gpu_engine_roundtrip import (
         assert_graph_frame_family,
         assert_pagerank_result,

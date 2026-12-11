@@ -157,6 +157,7 @@ def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
     expected = g.compute_igraph("pagerank")
     result = g.compute_pagerank(backend="scipy")
     assert result._nodes is not None
+    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
     pd.testing.assert_series_equal(
         result._nodes.set_index("id")["pagerank"].sort_index(),
         expected._nodes.set_index("id")["pagerank"].sort_index(),
@@ -165,6 +166,7 @@ def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
 
     automatic = g.compute_pagerank()
     assert automatic._nodes is not None
+    assert automatic._nodes["pagerank"].sum() == pytest.approx(1.0)
     pd.testing.assert_series_equal(
         automatic._nodes.set_index("id")["pagerank"].sort_index(),
         expected._nodes.set_index("id")["pagerank"].sort_index(),
@@ -173,6 +175,7 @@ def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
 
     rows = g.gfql([call("compute_pagerank", {"backend": "scipy"})])
     assert rows._nodes is not None
+    assert rows._nodes["pagerank"].sum() == pytest.approx(1.0)
     pd.testing.assert_series_equal(
         rows._nodes.set_index("id")["pagerank"].sort_index(),
         expected._nodes.set_index("id")["pagerank"].sort_index(),
@@ -183,6 +186,7 @@ def test_compute_pagerank_uses_scipy_and_supports_local_cypher():
     assert cypher._nodes is not None and len(cypher._nodes) == 3
     assert set(cypher._nodes.columns) == {"nodeId", "pagerank"}
     cypher_scores = cypher._nodes.set_index("nodeId")["pagerank"].sort_index()
+    assert cypher_scores.sum() == pytest.approx(1.0)
     expected_scores = expected._nodes.set_index("id")["pagerank"].sort_index()
     pd.testing.assert_series_equal(
         cypher_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-6, rtol=1e-6,
@@ -231,6 +235,7 @@ def test_compute_pagerank_uses_igraph_supported_parameters():
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = g.compute_pagerank(backend="igraph")
     assert result._nodes is not None
+    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
     expected = g.compute_igraph("pagerank")
     pd.testing.assert_series_equal(
         result._nodes.set_index("id")["pagerank"].sort_index(),
@@ -260,6 +265,7 @@ def test_compute_pagerank_uses_each_explicit_cpu_backend(backend, dependency):
     g = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = g.compute_pagerank(backend=backend)
     assert result._nodes is not None
+    assert result._nodes["pagerank"].sum() == pytest.approx(1.0, rel=1e-5)
     expected = g.compute_igraph("pagerank")
     pd.testing.assert_series_equal(
         result._nodes.set_index("id")["pagerank"].sort_index(),
@@ -308,6 +314,7 @@ def test_compute_pagerank_polars_gfql_does_not_bridge(monkeypatch):
     monkeypatch.setattr(executor, "_bridge_graph_for_offengine_call", reject_bridge)
     result = g.gfql([call("compute_pagerank", {"backend": "scipy"})], engine="polars")
     assert isinstance(result._nodes, pl.DataFrame)
+    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
     expected = g.compute_igraph("pagerank")
     pd.testing.assert_series_equal(
         result._nodes.to_pandas().set_index("id")["pagerank"].sort_index(),
@@ -360,6 +367,7 @@ def test_bare_cypher_pagerank_projects_native_polars_frames():
         engine="polars",
     )
     assert isinstance(result._nodes, pl.DataFrame)
+    assert result._nodes["pagerank"].sum() == pytest.approx(1.0)
     expected = graph.compute_igraph("pagerank")
     pd.testing.assert_series_equal(
         result._nodes.to_pandas().set_index("nodeId")["pagerank"].sort_index(),
