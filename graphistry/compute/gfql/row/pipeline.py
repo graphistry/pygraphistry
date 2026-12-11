@@ -1938,7 +1938,10 @@ class RowPipelineMixin:
                     return True, None
                 if hasattr(inner, "astype"):
                     try:
-                        return True, series_sequence_len(inner)
+                        out = series_sequence_len(inner)
+                        if isinstance(out, pd.Series) and pd.api.types.is_float_dtype(out.dtype):
+                            out = out.astype("Int64")
+                        return True, out
                     except Exception as exc:
                         # Never fall through to len(series): that is the frame's height.
                         if not RowPipelineMixin._gfql_series_holds_no_typed_cell(inner):
@@ -2210,7 +2213,10 @@ class RowPipelineMixin:
                     out = self._gfql_broadcast_scalar(table_df, 0)
                     out = out.where(~gt, 1)
                     out = out.where(~lt, -1)
-                    return True, out.where(~null_mask, pd.NA)
+                    out = out.where(~null_mask, pd.NA)
+                    if isinstance(out, pd.Series) and pd.api.types.is_float_dtype(out.dtype):
+                        out = out.astype("Int64")
+                    return True, out
                 if is_null_scalar(inner):
                     return True, None
                 if inner > 0:
