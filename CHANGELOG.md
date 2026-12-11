@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Infra
 
 - **Review guidance for RAPIDS and GFQL** (#2632): add version-pinned notes for cuDF ordering, dtypes and nulls, cudf_polars plans and executors, and cuGraph error handling.
+- **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.
 - **Contributor guidance: pull request base branch** (#2608, #2623): `CONTRIBUTING.md`, `AGENTS.md`, `DEVELOP.md` and the `contribute` and `review` skills state that pull requests target `develop`, not GitHub's default `master`, and that every `master` merge is forwarded into `develop` at once.
 - **polars-gpu test cases require `TEST_POLARS_GPU=1`** (#2600, #2602, thanks @Leeyuno0419): `graphistry/tests/conftest.py` makes `cudf_polars` unimportable for the session unless `TEST_POLARS_GPU=1`, so a run where `cudf_polars` is installed but not requested skips or declines the `engine="polars-gpu"` cases as a machine without it does. Before, modules that hard-code a `polars-gpu` parameter ran it anyway; with a RAPIDS 25.02 `cudf_polars`, which has no `in-memory` executor, they failed with `Unknown executor 'in-memory'`. With `TEST_POLARS_GPU=1`, one collect runs at startup on the GPU engine GFQL builds (`gpu_executor()`); failure raises `pytest.UsageError` rather than skipping the lane.
 - **Lockfile generator fixes** (#2543): `bin/generate-lockfiles.sh` runs in strict mode, validates `COOLDOWN_DAYS`/`EXCLUDE_NEWER`, restores the previous lockfile if a run fails, and the `test-umap` profile no longer passes a flag the script rejected. Refreshing the committed lockfiles stays a maintainer task for now.
@@ -117,6 +118,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **Cypher guide heading underline** (#2504): the "Graph results for direct layouts" heading in `docs/source/api/gfql/cypher.rst` gets a full-length underline, so Sphinx no longer warns about it.
 - **Contributing guide: English as the shared working language** (#2596): `CONTRIBUTING.md`, the pull request template, `AGENTS.md` and the agent `contribute` skill now ask for English as the shared working language for issues and pull requests; machine translation is fine.
 - **GFQL CPU/GPU engine floors and RAPIDS platform notes** (#2563): document CPU acceleration guidance (Polars 1.32+/2.x, igraph/NetworKit/SciPy/NetworkX), floor-based RAPIDS and `polars-gpu` (`cudf-polars`) support (26.02+ recommended, tested through 26.10; consumer RTX 3080 and cloud T4 notes), upstream RAPIDS/Polars links, and issue-triangulated platform notes in `docs/source/install/extended.rst` and `docs/source/gfql/engines.rst`.
 
