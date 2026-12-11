@@ -10,6 +10,8 @@ Treat native Polars and `polars-gpu` as separate engines. Operator support, tran
 - In-memory execution is not out-of-core. Test each required plan shape with each supported executor and report unsupported combinations clearly.
 - Use small representative lazy scans to preflight translation and collection. A successful eager-frame test does not establish lazy-Parquet compatibility.
 
+The current GFQL GPU path builds its executor through [`gpu_executor`](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py) and selects the engine through [`_engine_for`](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py).
+
 RAPIDS 25.02 lacks the configured `in-memory` executor and has known `row_index` and group-by limitations. RAPIDS 25.12 and 26.02 expose in-memory and streaming executors. RAPIDS 26.10 has additional operator-specific translation declines. For 26.10 lazy Parquet, avoid assuming that an eager-Series `is_in(...implode())` literal shape is accepted; record the plan shape and test the supported expression form under the actual executor.
 
 Version-pinned references:
@@ -20,4 +22,4 @@ Version-pinned references:
 - [26.10 executor tests](https://github.com/rapidsai/cudf/blob/v26.10.00/python/cudf_polars/tests/test_executors.py#L13-L30)
 - [26.10 translation support and declines](https://github.com/rapidsai/cudf/blob/v26.10.00/python/cudf_polars/cudf_polars/dsl/translate.py#L221-L295)
 - [26.10 `is_in` and list expression lowering](https://github.com/rapidsai/cudf/blob/v26.10.00/python/cudf_polars/cudf_polars/dsl/expressions/boolean.py#L540-L569)
-- [GFQL executor configuration](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py#L269-L295) and [GPU engine/no-fallback construction](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py#L408-L441)
+- [GFQL lazy GPU route](https://github.com/graphistry/pygraphistry/blob/develop/graphistry/compute/gfql/lazy/__init__.py)
