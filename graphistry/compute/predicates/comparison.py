@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 class ComparisonPredicate(ASTPredicate):
     """Base class for comparison predicates that support both numeric and temporal values"""
+    op: ClassVar[Callable[..., Any]]
     
     def __init__(self, val: ComparisonInput) -> None:
         self.val = self._normalize_value(val)
