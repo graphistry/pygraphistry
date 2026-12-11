@@ -29,6 +29,23 @@ def test_low_level_pylibcudf_surface_is_flagged(source):
 
 
 @pytest.mark.parametrize("source", [
+    'import importlib\nimportlib.import_module("pylibcudf")\n',
+    'import importlib as il\nil.import_module("pylibcudf.join")\n',
+    'from importlib import import_module as load\nload("pylibcudf.join")\n',
+    '__import__("pylibcudf.join")\n',
+])
+def test_dynamic_pylibcudf_imports_are_flagged(source):
+    findings = GUARD.analyze_source(source, "sample.py")
+    assert len(findings) == 1
+    assert findings[0].rule == "pylibcudf"
+
+
+def test_dynamic_import_of_an_unrelated_module_passes():
+    source = 'from importlib import import_module\nimport_module("polars")\n'
+    assert GUARD.analyze_source(source, "sample.py") == []
+
+
+@pytest.mark.parametrize("source", [
     'import cudf\ncudf.set_option("mode.pandas_compatible", True)\n',
     'import cudf as cf\ncf.options.get_option("mode.pandas_compatible")\n',
     'from cudf import set_option as configure\nconfigure("mode.pandas_compatible", True)\n',
@@ -92,4 +109,4 @@ def test_repository_scan_excludes_tests_and_reports_product_paths(tmp_path):
     (root / "tests" / "test_bad.py").write_text("import pylibcudf\n", encoding="utf-8")
 
     findings = GUARD.scan_tree(root)
-    assert [(finding.path, finding.line) for finding in findings] == [("compute/gfql/bad.py", 1)]
+    assert [(finding.path, finding.line) for finding in findings] == [("graphistry/compute/gfql/bad.py", 1)]

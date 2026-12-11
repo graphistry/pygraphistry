@@ -21,6 +21,7 @@ EXCLUDED_DIRS = frozenset(("__pycache__", "tests"))
 OPTION_FUNCTIONS = frozenset(("set_option", "get_option", "option_context"))
 OPTION_KEY = "mode.pandas_compatible"
 CUDF_MODULES = frozenset(("cudf", "cudf.options"))
+PYLIBCUDF_IMPORT = "pylibcudf"
 
 
 @dataclass(frozen=True)
@@ -157,9 +158,10 @@ def _reads_or_writes_pandas_mode(
 
 
 def analyze_source(source: str, relative_path: str) -> List[Finding]:
-    """Return stable AST findings for one path relative to ``graphistry/``."""
+    """Return stable AST findings for a source path, preserving its supplied root."""
     normalized = relative_path.replace("\\", "/").lstrip("/")
-    is_compat_seam = normalized == COMPAT_SEAM
+    product_relative = normalized.removeprefix("graphistry/")
+    is_compat_seam = product_relative == COMPAT_SEAM
     parts = Path(normalized).parts
     if EXCLUDED_DIRS.intersection(parts):
         return []
@@ -171,6 +173,17 @@ def analyze_source(source: str, relative_path: str) -> List[Finding]:
         return [Finding(normalized, 1, "parse", "cannot parse product Python source")]
 
     modules, functions = _bindings(tree)
+    importlib_modules: Set[str] = set()
+    import_module_functions: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_modules.add(alias.asname or "importlib")
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            for alias in node.names:
+                if alias.name == "import_module":
+                    import_module_functions.add(alias.asname or alias.name)
     key_names = _option_key_names(tree)
     findings: List[Finding] = []
     for node in ast.walk(tree):
@@ -184,7 +197,25 @@ def analyze_source(source: str, relative_path: str) -> List[Finding]:
             findings.append(Finding(normalized, node.lineno, "pylibcudf", "import belongs in cudf_compat.py"))
         elif not is_compat_seam and isinstance(node, ast.Attribute) and node.attr in ("to_pylibcudf", "from_pylibcudf"):
             findings.append(Finding(normalized, node.lineno, "pylibcudf", "conversion belongs in cudf_compat.py"))
-        elif isinstance(node, ast.Call) and _reads_or_writes_pandas_mode(node, modules, functions, key_names):
+        elif not is_compat_seam and isinstance(node, ast.Call):
+            is_importlib_loader = (
+                isinstance(node.func, ast.Name) and node.func.id in import_module_functions
+            ) or (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "import_module"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in importlib_modules
+            )
+            is_builtin_loader = isinstance(node.func, ast.Name) and node.func.id == "__import__"
+            first_arg = node.args[0] if node.args else None
+            module_name = first_arg.value if isinstance(first_arg, ast.Constant) else None
+            if (
+                (is_importlib_loader or is_builtin_loader)
+                and isinstance(module_name, str)
+                and (module_name == PYLIBCUDF_IMPORT or module_name.startswith(PYLIBCUDF_IMPORT + "."))
+            ):
+                findings.append(Finding(normalized, node.lineno, "pylibcudf", "dynamic import belongs in cudf_compat.py"))
+        if isinstance(node, ast.Call) and _reads_or_writes_pandas_mode(node, modules, functions, key_names):
             findings.append(Finding(normalized, node.lineno, "pandas-compatible-mode", "do not read or mutate cuDF's global pandas-compatible mode"))
 
     return sorted(findings, key=lambda finding: (finding.line, finding.rule, finding.message))
@@ -203,7 +234,7 @@ def iter_source_files(root: Path) -> List[Path]:
 def scan_tree(root: Path) -> List[Finding]:
     findings: List[Finding] = []
     for path in iter_source_files(root):
-        relative = path.relative_to(root).as_posix()
+        relative = "graphistry/" + path.relative_to(root).as_posix()
         findings.extend(analyze_source(path.read_text(encoding="utf-8"), relative))
     return sorted(findings, key=lambda finding: (finding.path, finding.line, finding.rule))
 
