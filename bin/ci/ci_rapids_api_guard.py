@@ -160,7 +160,7 @@ def _reads_or_writes_pandas_mode(
 def analyze_source(source: str, relative_path: str) -> List[Finding]:
     """Return stable AST findings for a source path, preserving its supplied root."""
     normalized = relative_path.replace("\\", "/").lstrip("/")
-    product_relative = normalized.removeprefix("graphistry/")
+    product_relative = normalized[len("graphistry/"):] if normalized.startswith("graphistry/") else normalized
     is_compat_seam = product_relative == COMPAT_SEAM
     parts = Path(normalized).parts
     if EXCLUDED_DIRS.intersection(parts):
