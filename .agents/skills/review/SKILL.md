@@ -133,6 +133,17 @@ git diff origin/<base>...HEAD | \
 
 If any likely secret is found, raise `BLOCKER` and stop until surfaced.
 
+### Tooling and automation
+
+- Check whether a built-in option or declarative configuration covers the requirement. Compare
+  failure behavior and scope, including a legitimate empty selection where relevant.
+- Prefer direct, testable Python APIs when logic is necessary. Ask for a simpler implementation
+  when shell commands, child processes, temporary files or log parsing add avoidable risk.
+  Apply this to tests, hooks, CI and installation steps as well as production code.
+- For necessary execution, trace inputs, argument boundaries, inherited credentials, permissions,
+  network and file access, cleanup and exit status. Verify both a failure and a successful control.
+  Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).

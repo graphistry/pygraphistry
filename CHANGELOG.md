@@ -129,6 +129,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
+
 - **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
 
 - **Cypher guide heading underline** (#2504): the "Graph results for direct layouts" heading in `docs/source/api/gfql/cypher.rst` gets a full-length underline, so Sphinx no longer warns about it.
