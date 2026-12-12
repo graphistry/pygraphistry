@@ -242,7 +242,7 @@ def categorical_property_keys(
     """Reuse physical category codes; never coerce numeric labels to strings."""
     if engine in POLARS_ENGINES:
         import polars as pl
-        from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
+        import polars.selectors as cs
         eager = as_eager_polars_frame(frame)
         assert eager is not None
         decoded = eager.with_columns(cs.by_name(column, require_all=True).cast(pl.String))
@@ -351,8 +351,7 @@ def string_property_keys(
     if engine in POLARS_ENGINES:
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        # Polars Series wrappers build expressions using the Series name; assign a
-        # safe internal name so regex-like literal column names stay literal here too.
+        # Keep wrapper expressions literal for regex-like column names.
         values = eager.get_column(column).rename("__gfql_index_values__")
         keys = values.unique().sort()
         codes = _values_to_codes_polars(keys, values)

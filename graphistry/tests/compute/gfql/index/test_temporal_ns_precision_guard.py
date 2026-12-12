@@ -138,6 +138,26 @@ def test_year_2500_temporal_string_returns_empty_for_eager_lazy_and_indexed_fram
     assert indexed_result._nodes.height == 0
 
 
+def test_lazy_in_range_negative_microsecond_text_equality_is_exact():
+    pl = pytest.importorskip("polars")
+    frame = pl.DataFrame(
+        {
+            "id": [0, 1, 2],
+            "ts": pl.Series("ticks", [-1001, -1000, -999], dtype=pl.Int64).cast(
+                pl.Datetime("ns")
+            ),
+        }
+    )
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_expr_by_dict_polars
+
+    expr = filter_expr_by_dict_polars(
+        frame.lazy(), {"ts": "1969-12-31T23:59:59.999999"}
+    )
+    assert expr is not None
+    selected = frame.lazy().filter(expr).collect()
+    assert selected.get_column("id").to_list() == [1]
+
+
 @pytest.mark.parametrize("filter_dict", [
     {"ts": "1970-01-01T00:00:00", "category": 1},
     {"category": 1, "ts": "1970-01-01T00:00:00"},

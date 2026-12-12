@@ -143,7 +143,7 @@ def _parse_temporal_filter_scalar(
     return None
 
 
-def _temporal_ns_tick_count(value: object) -> Optional[int]:
+def _temporal_ns_tick_count(value: "datetime.datetime") -> Optional[int]:
     """Exact nanosecond epoch count for a naive Python datetime, if it fits int64."""
     import datetime as _dt
 
@@ -154,9 +154,9 @@ def _temporal_ns_tick_count(value: object) -> Optional[int]:
     return ticks if -(2**63) <= ticks <= 2**63 - 1 else None
 
 
-def _literal_polars_column(column: str) -> Any:
+def _literal_polars_column(column: str) -> "pl.Expr":
     """Polars selector for an exact column name, without regex expansion."""
-    from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
+    import polars.selectors as cs
 
     return cs.by_name(column, require_all=True)
 
@@ -304,6 +304,10 @@ def _temporal_str_cmp_expr(
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
     if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and op is operator.eq:
+        import datetime as _dt
+
+        if not isinstance(parsed, _dt.datetime):
+            return pl.lit(False)
         ticks = _temporal_ns_tick_count(parsed)
         if ticks is None:
             return pl.lit(False)
@@ -1003,8 +1007,7 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                         suggestion=f'Use a string value like {col}="value"',
                     )
             if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
-                # Empty frames still need a typed temporal literal; Polars rejects raw
-                # datetime-vs-string expressions even when there are no rows.
+                # Keep temporal literal typing valid for empty frames too.
                 exprs.append(
                     _temporal_str_cmp_expr(
                         resolved_col,

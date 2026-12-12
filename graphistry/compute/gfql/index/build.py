@@ -56,7 +56,7 @@ def _non_null_id_rows(
     """Remove unlinked null ids before conversion; retain original row positions."""
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
         import polars as pl
-        from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
+        import polars.selectors as cs
 
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
@@ -785,7 +785,7 @@ def build_temporal_text_fact(
     if engine != Engine.POLARS:
         return None
     import polars as pl
-    from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
+    import polars.selectors as cs
 
     from graphistry.compute.gfql.temporal.constructors import TEMPORAL_CALL_EXPR_RE
 
