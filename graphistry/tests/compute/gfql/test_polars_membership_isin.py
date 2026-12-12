@@ -25,7 +25,7 @@ from .polars_test_utils import edge_pair_set
 pl = pytest.importorskip("polars")
 from graphistry.compute.gfql.lazy.engine.polars import membership  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars.membership import (  # noqa: E402
-    IMPLODED_RHS_FLOOR, imploded_rhs_supported, is_in_ids,
+    IMPLODED_RHS_FLOOR, imploded_rhs_supported, is_in_ids, is_in_values,
 )
 
 
@@ -161,6 +161,40 @@ def test_is_in_ids_normalizes_only_lossless_cross_numeric_series(
     rhs = pl.Series("ids", rhs_values, dtype=rhs_dtype)
     got = frame.select(is_in_ids(pl.col("x"), rhs, lhs_dtype).alias("match")).get_column("match").to_list()
     assert got == expected
+
+
+@pytest.mark.parametrize("lhs_dtype,lhs_values,literals,expected", [
+    # 2**53 and 2**53+1 are distinct int literals; 1.5 is unrepresentable and dropped
+    (pl.Int64, [1, 2**53, 2**53 + 1, 2**53 + 2, None], [1.0, 1.5, 2**53, 2**53 + 1],
+     [True, True, True, False, None]),
+    # int 2**53+1 is not exactly representable as Float64, so it must not match the rounded 2**53
+    (pl.Float64, [1.0, float(2**53), float(2**53 + 2), None], [1, 2**53 + 1],
+     [True, False, False, None]),
+    # float 2**31 is out of Int32 range; the in-range endpoints still match
+    (pl.Int32, [-(2**31), 2**31 - 1], [-float(2**31), float(2**31), float(2**31 - 1)],
+     [True, True]),
+    # every member drops, so the whole membership is false (not an error)
+    (pl.Int64, [1, 2], [1.5], [False, False]),
+    # null lhs stays unknown after normalization
+    (pl.Int64, [None, 1], [1.0], [None, True]),
+])
+def test_is_in_values_normalizes_cross_numeric_literal_lists(
+    lhs_dtype, lhs_values, literals, expected,
+):
+    frame = pl.DataFrame({"x": pl.Series(lhs_values, dtype=lhs_dtype)})
+    got = frame.select(
+        is_in_values(pl.col("x"), literals, lhs_dtype).alias("match")
+    ).get_column("match").to_list()
+    assert got == expected
+
+
+def test_is_in_values_keeps_a_nan_literal_a_value():
+    """A NaN member is a value under ``is_in`` (as under ``=``), distinct from a null lhs."""
+    frame = pl.DataFrame({"x": pl.Series([float("nan"), 1.0, None], dtype=pl.Float64)})
+    got = frame.select(
+        is_in_values(pl.col("x"), [float("nan")], pl.Float64).alias("match")
+    ).get_column("match").to_list()
+    assert got == [True, False, None]
 
 
 @pytest.mark.parametrize("dtype,values,options,expected", [
@@ -412,3 +446,53 @@ def test_the_routing_lock_scans_the_engine_and_exempts_a_file_that_exists():
 def test_the_routing_lock_detects_the_shape_it_guards(src, caught):
     """The matcher itself, against the spellings it must and must not flag."""
     assert bool(_imploded_is_in_linenos(ast.parse(src))) is caught
+
+
+# --- cross-numeric IN against literal lists, end to end (#2473) -----------------------------
+#
+# Cypher and pandas treat 1 == 1.0, so a mixed int/float literal list is evaluated natively
+# instead of declining to pandas. The NOT/OR forms keep the membership on the row pipeline
+# (``_lower_in``) rather than the literal-filter seed, which is where the #2473 fix lives.
+
+_IN_NODES = pd.DataFrame({
+    "id": ["n1", "n2", "n3", "n4", "n5"],
+    "ival": pd.Series([1, 2, 2**53, 2**53 + 1, 2**53 + 2], dtype="int64"),
+    "fval": [1.0, 2.0, float(2**53), None, 3.5],  # None becomes the Cypher null / pandas NaN
+})
+_IN_EDGES = pd.DataFrame({"s": ["n1", "n2", "n3", "n4", "n5"], "d": ["n2", "n3", "n4", "n5", "n1"]})
+
+
+def _in_graph():
+    return graphistry.edges(_IN_EDGES, "s", "d").nodes(_IN_NODES, "id")
+
+
+def _in_answer(engine, predicate):
+    row = _in_graph().gfql(
+        f"MATCH (a)-[e]->(t) WHERE {predicate} RETURN t.id AS id", engine=engine
+    )._nodes["id"]
+    values = row.to_list() if hasattr(row, "to_list") else row.tolist()
+    return sorted(values)
+
+
+@pytest.mark.parametrize("predicate,expected", [
+    ("t.ival IN [1.0, 1.5, 9007199254740992]", ["n1", "n3"]),
+    ("t.ival IN [1.0, 2.5] OR t.id = 'n5'", ["n1", "n5"]),
+    ("NOT (t.ival IN [1.0, 1.5])", ["n2", "n3", "n4", "n5"]),
+    ("t.fval IN [1, 9007199254740993]", ["n1"]),
+    ("t.fval IN [1, 2]", ["n1", "n2"]),
+    ("NOT (t.fval IN [1.0])", ["n2", "n3", "n5"]),
+    ("t.ival IN [2.5]", []),
+])
+def test_cross_numeric_in_matches_pandas_and_does_not_decline(predicate, expected):
+    assert _in_answer("pandas", predicate) == expected
+    # a decline raises NotImplementedError here, so an unfixed engine fails rather than passes
+    assert _in_answer("polars", predicate) == expected
+
+
+def test_a_nan_expression_in_the_list_is_not_a_literal_and_still_declines():
+    """The Cypher grammar has no NaN literal: ``0.0/0.0`` is an expression, so ``_lower_in``
+    keeps declining it. A NaN *member* (helper-level) is covered above; only Literal members
+    are routed."""
+    with pytest.raises(NotImplementedError):
+        _in_graph().gfql(
+            "MATCH (a)-[e]->(t) WHERE t.fval IN [0.0/0.0] RETURN t.id AS id", engine="polars")
