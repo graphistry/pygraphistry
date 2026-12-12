@@ -55,16 +55,25 @@ def _non_null_id_rows(
 ) -> Tuple[DataFrameT, Optional[ArrayLike]]:
     """Remove unlinked null ids before conversion; retain original row positions."""
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
-        import polars as pl
-        import polars.selectors as cs
-
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
-        valid = frame.select(pl.all_horizontal(
-            cs.by_name(column, require_all=True).is_not_null()
-            & cs.by_name(column, require_all=True).is_not_nan() if exclude_nan
-            else cs.by_name(column, require_all=True).is_not_null() for column in columns
-        )).to_series()
+        # Build the mask from exact Series lookups. Polars 1.29 treats regex-like
+        # column labels in selectors as patterns, so a selector can silently test
+        # a decoy column or expand to multiple columns.
+        masks = []
+        for index, column in enumerate(columns):
+            # Series null operations also route through Polars' name selector;
+            # first rename to a literal safe label to bypass that second seam.
+            series = frame.get_column(column).alias(f"__gfql_non_null_{index}")
+            mask = series.is_not_null()
+            if exclude_nan:
+                mask = mask & series.is_not_nan()
+            masks.append(mask)
+        if not masks:
+            return frame, None
+        valid = masks[0]
+        for mask in masks[1:]:
+            valid = valid & mask
         if bool(valid.all()):
             return frame, None
         positions = xp.nonzero(valid.to_numpy())[0]

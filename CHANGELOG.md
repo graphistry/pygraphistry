@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL Polars temporal text equality**: nanosecond datetime strings now retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970.
+- **GFQL Polars temporal text equality**: microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
 
 ### Performance
 
