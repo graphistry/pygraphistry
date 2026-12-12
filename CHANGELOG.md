@@ -21,6 +21,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - NetworKit plugin: add seeded node-membership procedures for CliqueDetect, GCE, LFMLocal, LocalT, LocalTightnessExpansion, PageRankNibble, TCE, and TwoPhaseL.
 - NetworKit plugin: add `stable_partition_nodes` for supplied partition labels.
 
+### Docs
+
+- Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
+
 ### Infra
 
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
