@@ -857,10 +857,15 @@ jobs:
         source pygraphistry/bin/activate
         ./bin/lint.sh
 
-    - name: Type check
+    - name: Type check (project environment ratchet)
       run: |
         source pygraphistry/bin/activate
-        ./bin/typecheck.sh
+        # The guard runs the same ./bin/typecheck.sh -> ./bin/mypy.sh path as a
+        # local check: both prefer the activated venv's mypy and use uvx only as
+        # a bare-shell fallback. A separate `mypy` invocation here would bypass
+        # the per-file ratchet and reintroduce the stubless isolated environment
+        # (#2495).
+        python bin/ci/ci_mypy_guard.py
 
   python-pyright:
     name: python-pyright (py3.12)
