@@ -1,11 +1,12 @@
 """GFQL merge helpers that preserve integer payloads across unmatched rows."""
 
-from typing import Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, TypeVar, Union, cast
 
 from graphistry.Engine import Engine, EngineAbstract, df_to_engine, resolve_engine
 from graphistry.compute.typing import DataFrameT
 
 MergeHow = Literal["inner", "left", "right", "outer"]
+_DtypeT = TypeVar("_DtypeT")
 
 
 class _IntegerDtypeSchema(Protocol):
@@ -19,14 +20,14 @@ def _merge_output_name(col: str, other_columns: Set[str], other_keys: Set[str], 
 
 
 def _changed_integer_payloads(
-    payload_dtypes: Dict[str, object],
+    payload_dtypes: Dict[str, _DtypeT],
     other_columns: Set[str],
     other_keys: Set[str],
     merged_dtypes: Dict[str, object],
     suffix: str,
-) -> Dict[str, object]:
+) -> Dict[str, _DtypeT]:
     """Select source integer payloads whose merged output dtype was promoted."""
-    changed: Dict[str, object] = {}
+    changed: Dict[str, _DtypeT] = {}
     for col, dtype in payload_dtypes.items():
         out_col = _merge_output_name(col, other_columns, other_keys, suffix)
         if out_col in merged_dtypes and merged_dtypes[out_col] != dtype:
@@ -91,8 +92,8 @@ def gfql_merge_preserve_integer_payloads(
         left_keys = set([left_on] if isinstance(left_on, str) else left_on or [])
         right_keys = set([right_on] if isinstance(right_on, str) else right_on or [])
 
-    left_integer_payloads: Dict[str, Any] = {}
-    right_integer_payloads: Dict[str, Any] = {}
+    left_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
+    right_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
     if is_cudf:
         from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
 
