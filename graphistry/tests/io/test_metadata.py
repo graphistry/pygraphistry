@@ -12,17 +12,17 @@ def _graph():
     return graphistry.edges(edges, "src", "dst")
 
 
-def _round_trip(g):
-    return deserialize_plottable_metadata(serialize_plottable_metadata(g), _graph())
-
-
 def test_edge_id_binding_survives_round_trip():
-    out = _round_trip(_graph().bind(edge="eid"))
+    metadata = serialize_plottable_metadata(_graph().bind(edge="eid"))
+    assert metadata["bindings"]["edge"] == "eid"
+    out = deserialize_plottable_metadata(metadata, _graph())
 
     assert (out._source, out._destination, out._edge) == ("src", "dst", "eid")
 
 
 def test_graph_without_edge_id_binding_stays_unbound():
-    out = _round_trip(_graph())
+    metadata = serialize_plottable_metadata(_graph())
+    assert "edge" not in metadata["bindings"]
+    out = deserialize_plottable_metadata(metadata, _graph())
 
     assert (out._source, out._destination, out._edge) == ("src", "dst", None)
