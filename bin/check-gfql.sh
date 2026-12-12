@@ -72,15 +72,22 @@ run_step() {  # name, command...
   echo
   echo "=== $name: $*"
   if [ "$DRY" = 1 ]; then SUMMARY+=("dry   $name"); return 0; fi
-  "$@"
-  local rc=$?
+  local log; log="$(mktemp)"
+  "$@" 2>&1 | tee "$log"
+  local rc=${PIPESTATUS[0]}
+  # pytest exit 5 (no tests ran) is an empty selection only when pytest args
+  # were passed and no xdist worker went down: workers that fail at startup
+  # (e.g. GPU runtime init) also end in exit 5 with zero tests run.
   if [ "$rc" = 0 ]; then
     SUMMARY+=("ok    $name")
-  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then  # pytest steps only: no tests collected (e.g. a -k filter that matches nothing in this step)
+  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ] && [ ${#PYTEST_ARGS[@]} -gt 0 ] && ! grep -q '\] node down:' "$log"; then
     SUMMARY+=("none  $name (no tests matched)")
+  elif [ "$rc" = 5 ]; then
+    SUMMARY+=("FAIL  $name (no tests ran)"); FAILED+=("$name")
   else
     SUMMARY+=("FAIL  $name"); FAILED+=("$name")
   fi
+  rm -f "$log"
 }
 
 if [ "$WITH_LINT" = 1 ]; then
