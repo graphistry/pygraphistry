@@ -165,31 +165,36 @@ def cugraph_shortest_path_distances(
     import cudf
     import cugraph
 
-    def _build_graph() -> Any:
+    def _build_graph() -> Tuple[object, object]:
         edges_gdf = cudf.DataFrame({
             "src": step_pairs[WALK_FROM_COL],
             "dst": step_pairs[WALK_TO_COL],
         })
+        # Cache external IDs so membership matches BFS inputs after graph renumbering.
+        graph_vertices = cudf.concat(
+            [edges_gdf["src"], edges_gdf["dst"]], ignore_index=True
+        ).unique()
         graph = cugraph.Graph(directed=directed)
         graph.from_cudf_edgelist(edges_gdf, source="src", destination="dst")
-        return graph
+        return graph, graph_vertices
 
     graph_key = ("cugraph", cache_key, directed) if cache_key is not None else None
-    G = _get_or_build_cached_state(cache, graph_key, _build_graph)
+    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, _build_graph)
 
     # Pair table: one row per (source, target) request - stays on GPU
     pair_df = cudf.DataFrame({"__sp_source__": sources, "__sp_target__": targets})
 
-    # BFS once per unique source; collect distance slabs via cuDF joins
+    # Collect unique request sources and their graph-membership mask in bulk.
     unique_sources = pair_df["__sp_source__"].unique()
+    source_values = unique_sources.to_arrow().tolist()
+    present_sources = set(
+        unique_sources[unique_sources.isin(graph_vertices)].to_arrow().tolist()
+    )
+
+    # BFS once per present source; missing sources are unreachable, not BFS errors.
     slabs: list = []
-    for src in unique_sources.to_arrow().tolist():
-        try:
-            # cugraph.bfs() does not accept 'directed' with a Graph object;
-            # directionality is encoded in Graph(directed=...)
-            bfs_result = cugraph.bfs(G, start=src)
-        except Exception:
-            # Source not in graph — all targets unreachable
+    for src in source_values:
+        if src not in present_sources:
             tgts = pair_df.loc[pair_df["__sp_source__"] == src, "__sp_target__"]
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
@@ -197,6 +202,10 @@ def cugraph_shortest_path_distances(
                 "__sp_hops__": cudf.Series([None] * len(tgts), dtype="Int64"),
             }))
             continue
+
+        # cugraph.bfs() does not accept 'directed' with a Graph object;
+        # directionality is encoded in Graph(directed=...). Propagate real failures.
+        bfs_result = cugraph.bfs(G, start=src)
 
         # bfs_result columns: vertex, distance, predecessor
         # Join to keep only the targets requested for this source

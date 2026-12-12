@@ -183,6 +183,15 @@ class _FakeCudfSeries:
     def unique(self):
         return _FakeCudfSeries(dict.fromkeys(self._values))
 
+    def isin(self, other):
+        members = set(other._values)
+        return _FakeCudfSeries([value in members for value in self._values])
+
+    def __getitem__(self, mask):
+        if isinstance(mask, _FakeCudfSeries):
+            mask = mask._values
+        return _FakeCudfSeries([value for value, include in zip(self._values, mask) if include])
+
     def to_arrow(self):
         return _FakeArrow(self._values)
 
@@ -207,6 +216,9 @@ class TestCugraphGraphCache:
     def _fake_modules(self, build_log):
         cudf_mod = types.ModuleType("cudf")
         cudf_mod.DataFrame = _FakeCudfDataFrame  # type: ignore[attr-defined]
+        cudf_mod.concat = lambda series, ignore_index=False: _FakeCudfSeries(
+            value for part in series for value in part._values
+        )  # type: ignore[attr-defined]
         cugraph_mod = types.ModuleType("cugraph")
 
         class _FakeGraph:
@@ -313,6 +325,98 @@ def test_present_source_bfs_failure_preserves_explicit_error_and_auto_fallback(m
         assert result is None
 
     assert len(observed_graphs) == 1
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_missing_source_and_repeated_requests_keep_pair_multiplicity(monkeypatch):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "c"]})
+    sources = cudf.Series(["absent", "a", "a", "a"])
+    targets = cudf.Series(["c", "b", "b", "c"])
+    original_bfs = cugraph.bfs
+    observed_sources = []
+
+    def record_bfs(graph, start):
+        observed_sources.append(start)
+        return original_bfs(graph, start=start)
+
+    monkeypatch.setattr(cugraph, "bfs", record_bfs)
+    result = cugraph_shortest_path_distances(
+        step_pairs,
+        sources,
+        targets,
+        max_hops=None,
+        directed=True,
+    ).to_pandas()
+
+    assert observed_sources == ["a"]
+    assert len(result) == 4
+    assert result.loc[(result["__sp_source__"] == "absent"), "__sp_hops__"].isna().all()
+    assert result.loc[
+        (result["__sp_source__"] == "a") & (result["__sp_target__"] == "b"),
+        "__sp_hops__",
+    ].tolist() == [1, 1]
+    assert result.loc[
+        (result["__sp_source__"] == "a") & (result["__sp_target__"] == "c"),
+        "__sp_hops__",
+    ].tolist() == [2]
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_destination_only_vertex_is_a_present_source():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "destination-only"]})
+
+    result = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["destination-only"]),
+        cudf.Series(["destination-only"]),
+        min_hops=0,
+        max_hops=None,
+        directed=True,
+    ).to_pandas()
+
+    assert result["__sp_hops__"].tolist() == [0]
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_cache_keeps_membership_with_graph_across_requested_sources(monkeypatch):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "c"]})
+    original_graph = cugraph.Graph
+    graph_builds = []
+
+    def record_graph(*args, **kwargs):
+        graph_builds.append(1)
+        return original_graph(*args, **kwargs)
+
+    monkeypatch.setattr(cugraph, "Graph", record_graph)
+    cache = {}
+    first = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["a"]),
+        cudf.Series(["c"]),
+        max_hops=None,
+        directed=True,
+        cache=cache,
+        cache_key="same-graph",
+    ).to_pandas()
+    second = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["b"]),
+        cudf.Series(["c"]),
+        max_hops=None,
+        directed=True,
+        cache=cache,
+        cache_key="same-graph",
+    ).to_pandas()
+
+    assert graph_builds == [1]
+    assert first["__sp_hops__"].tolist() == [2]
+    assert second["__sp_hops__"].tolist() == [1]
 
 
 # ---------------------------------------------------------------------------
