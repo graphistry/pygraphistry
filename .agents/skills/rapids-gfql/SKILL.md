@@ -3,7 +3,7 @@ name: rapids-gfql
 description: |
   Hazards to check when changing or reviewing GFQL code that runs on cuDF,
   cudf_polars (polars-gpu), Polars, or cuGraph: silent dtype and order changes,
-  release differences that have hit GFQL, hidden copies, and executor behavior.
+  version matrix testing, hidden copies, and executor behavior.
 ---
 
 # RAPIDS and Polars hazards for GFQL
@@ -20,7 +20,9 @@ Supported RAPIDS images and their bundled Polars: 25.02 (1.21.0, below the CPU P
 - **Null and NaN are distinct on cuDF and Polars.** pandas float columns merge them. Polars `n_unique` counts null; pandas `nunique` does not. Check comparisons, counts, and null tests on both engines.
 - **Dtype tests are environment-dependent.** pandas 3 names string columns `str`; pandas 2 names them `object`. `pandas.api.types` predicates can raise on cuDF dtypes (observed: `is_integer_dtype`, 25.02). Check any dtype test by name or pandas predicate on a frame that may be cuDF.
 
-## Release differences that have hit GFQL
+## Test across the supported version matrix
+
+Run the same regression cases across the supported versions of each affected engine, including the Polars floor for CPU paths and each supported RAPIDS image for GPU paths. Check values, dtypes, nulls, and any promised ordering. Testing only the oldest and newest releases can miss a regression confined to an intermediate version, such as the Polars 1.32.x undercount below.
 
 The record is the version gates, each with its measured range: `graphistry/compute/gfql/cudf_compat.py` (also the only file where CI allows `pylibcudf`), `polars_compat.py`, and `lazy/engine/polars/membership.py`. A new gate belongs there. A clean upstream "breaking changes" list is not evidence: the 26.10 merge promotion is not on cuDF's.
 
