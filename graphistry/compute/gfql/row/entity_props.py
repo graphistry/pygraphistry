@@ -4,6 +4,7 @@ from typing import Any, Iterable, List, Literal, Optional, Sequence, Tuple, cast
 
 import pandas as pd
 
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.dataframe_utils import df_cons as template_df_cons
 from graphistry.Engine import is_polars_df
 from graphistry.compute.gfql.series_str_compat import series_str_contains, series_str_extract, series_str_match
@@ -561,7 +562,7 @@ def entity_keys_series(
     )
 
     base_rows = cast(DataFrameT, template_df_cons(df, {row_col: range(len(df))}))
-    merged = cast(DataFrameT, base_rows.merge(grouped, on=row_col, how="left", sort=False).sort_values(row_col))
+    merged = cast(DataFrameT, gfql_merge_preserve_integer_payloads(base_rows, grouped, on=row_col, how="left", sort=False).sort_values(row_col))
     out = cast(SeriesT, merged[key_col])
     missing_mask = cast(SeriesT, out.isna())
     if bool(missing_mask.any()):

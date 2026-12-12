@@ -219,3 +219,15 @@ def test_the_evaluator_returns_series_on_the_table_index(engine):
         assert ok is True, expr
         index = value.index.to_pandas() if hasattr(value.index, "to_pandas") else value.index
         assert list(index) == [0, 1, 3, 4], expr
+
+
+def test_list_column_equality_uses_native_pandas_merge_path():
+    table = pd.DataFrame({"left": [[1, 2], [3]], "right": [[1, 2], [4]]})
+
+    class _M(RowPipelineMixin):
+        pass
+
+    result = _M()._gfql_eval_list_comparison_op(table, table["left"], table["right"], "=")
+
+    assert result is not None
+    assert result.tolist() == [True, False]
