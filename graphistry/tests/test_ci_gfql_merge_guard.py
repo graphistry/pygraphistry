@@ -58,3 +58,41 @@ def test_repository_scan_ignores_tests_and_reports_repo_relative_paths(tmp_path)
     assert [(finding.path, finding.line, finding.how) for finding in findings] == [
         ("graphistry/compute/gfql/row/bad.py", 1, "left")
     ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_how"),
+    [
+        ('left.merge(right, how=how)\n', "dynamic"),
+        ('left.merge(right, how="inner" if keep_all else "left")\n', "left"),
+        ('left.merge(right, **kwargs)\n', "dynamic"),
+        ('left.merge(right, **{"how": "left"})\n', "left"),
+        ('left.merge(right, *args)\n', "dynamic"),
+        ('left.merge(right, "inner" if use_inner else "cross")\n', None),
+        ('pd.merge(left, right, "left")\n', "left"),
+        ('pd.merge(left, right, how=how)\n', "dynamic"),
+        ('pd.merge(left, right, **{"how": "outer"})\n', "outer"),
+        ('pd.merge(left, right, how="inner", **kwargs)\n', "dynamic"),
+        ('left.merge(right, **{mode_key: "left"})\n', "dynamic"),
+        ('left.merge(right, **{"h" + "ow": "outer"})\n', "outer"),
+    ],
+)
+def test_dynamic_and_module_merge_modes_are_classified(source, expected_how):
+    findings = GUARD.analyze_source(source, "graphistry/compute/gfql/sample.py")
+    if expected_how is None:
+        assert findings == []
+    else:
+        assert [(finding.line, finding.how) for finding in findings] == [(1, expected_how)]
+
+
+def test_literal_kwargs_default_and_safe_modes_pass():
+    for source in (
+        "left.merge(right)\n",
+        'left.merge(right, **{"how": "inner"})\n',
+        'left.merge(right, **{"how": "cross", "on": "k"})\n',
+        'left.merge(right, **{"cross": "cross", "on": "k"})\n',
+        'left.merge(right, **{"on": "k"})\n',
+        "pd.merge(left, right)\n",
+        'pd.merge(left, right, how="cross")\n',
+    ):
+        assert GUARD.analyze_source(source, "graphistry/compute/gfql/sample.py") == []
