@@ -23,7 +23,7 @@ from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
-    from graphistry.compute.gfql.expr_parser import ExprNode, FunctionCall
+    from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
     from graphistry.compute.ast import ASTObject
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
 
@@ -475,9 +475,8 @@ def _is_iso_temporal_literal(node: ExprNode) -> bool:
 def _utc_z_iso_temporal_literal_text(node: ExprNode) -> Optional[str]:
     """The literal text when ``node`` is an ISO temporal literal carrying a UTC 'Z'."""
     from graphistry.compute.gfql.expr_parser import Literal
-    if not _is_iso_temporal_literal(node):
+    if not (isinstance(node, Literal) and _is_iso_temporal_literal(node)):
         return None
-    assert isinstance(node, Literal)
     text = node.value
     if not isinstance(text, str):
         return None
@@ -497,7 +496,7 @@ def _is_utc_z_iso_temporal_text(value: object) -> bool:
 
 
 def _lower_utc_z_normalized_comparison(
-    node: ExprNode,
+    node: BinaryOp,
     columns: Sequence[str],
 ) -> Optional[tuple[pl.Expr, pl.Expr]]:
     """Z-normalized operands for ``<String column> <cmp> <Z-suffixed ISO literal>``.
@@ -512,15 +511,14 @@ def _lower_utc_z_normalized_comparison(
     above and ordinary string comparisons are untouched.
     """
     import polars as pl
-    from graphistry.compute.gfql.expr_parser import BinaryOp
-    assert isinstance(node, BinaryOp)
     left_text = _utc_z_iso_temporal_literal_text(node.left)
     right_text = _utc_z_iso_temporal_literal_text(node.right)
-    if (left_text is None) == (right_text is None):
+    if left_text is not None and right_text is None:
+        literal_text, other_node = left_text, node.right
+    elif right_text is not None and left_text is None:
+        literal_text, other_node = right_text, node.left
+    else:
         return None
-    literal_text = left_text if right_text is None else right_text
-    assert literal_text is not None
-    other_node = node.right if right_text is None else node.left
     other = lower_expr(other_node, columns)
     if other is None or _expr_output_dtype(other) != pl.String:
         return None
@@ -2225,7 +2223,8 @@ def group_by_polars(
             _group_by_decline()
             return None
         if active_target() == ExecutionTarget.GPU and func.lower() in ("collect", "collect_distinct"):
-            assert isinstance(expr, str)
+            if not isinstance(expr, str):  # pragma: no cover - _agg_expr returns None (declined above) for a non-str operand
+                raise TypeError(f"collect aggregate {alias!r} expected a column operand, got {expr!r}")
             collections.append((alias, expr, func.lower() == "collect_distinct"))
             continue
         if not key_cols and func.lower() in ("collect", "collect_distinct"):
