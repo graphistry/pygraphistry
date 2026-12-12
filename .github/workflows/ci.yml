@@ -1022,6 +1022,21 @@ jobs:
       run: |
         python bin/ci/ci_gpu_gate_audit.py
 
+  rapids-api-boundary-guard:
+    # This repo-wide policy guard must run even when path filters skip Python tests.
+    name: rapids-api-boundary-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Check the RAPIDS API boundary
+      run: |
+        python bin/ci/ci_rapids_api_guard.py
+
   cypher-frontend-surface-guard:
     name: cypher-frontend-surface-guard
     needs: [changes]
@@ -2017,7 +2032,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, all-off]
+        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, edge-where-semijoin, all-off]
 
     steps:
 
@@ -2691,6 +2706,7 @@ jobs:
       - cypher-frontend-differential-parity
       - gpu-gate-audit
       - cypher-frontend-surface-guard
+      - rapids-api-boundary-guard
       - test-networkx-scipy-policy
       - test-minimal-python
       - cypher-frontend-ci-gates
