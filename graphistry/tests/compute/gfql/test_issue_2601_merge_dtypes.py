@@ -112,6 +112,22 @@ def test_issue_2601_shared_helper_outer_join_preserves_both_integer_sides() -> N
         assert str(result[column].dtype) == "int64"
         assert result[column].isna().sum() == 1
         assert result[column].dropna().to_arrow().to_pylist() == [LARGE_INT]
+    assert str(left["left_value"].dtype) == "int64"
+    assert str(right["right_value"].dtype) == "int64"
+
+
+def test_issue_2601_shared_helper_left_join_preserves_nullable_integer_payload() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame({"id": [0, 1], "left_value": cudf.Series([LARGE_INT, LARGE_INT + 1], dtype="int64")})
+    right = cudf.DataFrame({"id": [0], "right_value": cudf.Series([LARGE_INT + 2], dtype="int64")})
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how="left")
+
+    assert str(result["right_value"].dtype) == "int64"
+    assert int(result["right_value"].isna().sum()) == 1
+    assert result["right_value"].dropna().to_arrow().to_pylist() == [LARGE_INT + 2]
+    assert str(left["left_value"].dtype) == "int64"
+    assert str(right["right_value"].dtype) == "int64"
 
 
 def test_issue_2601_shared_helper_right_join_preserves_left_integer_payload() -> None:
@@ -126,6 +142,8 @@ def test_issue_2601_shared_helper_right_join_preserves_left_integer_payload() ->
     assert str(result["left_value"].dtype) == "int64"
     assert int(result["left_value"].isna().sum()) == 1
     assert sorted(result["left_value"].dropna().to_arrow().to_pylist()) == [LARGE_INT, LARGE_INT + 1]
+    assert str(left["left_value"].dtype) == "int64"
+    assert str(right["id"].dtype) == "int64"
 
 
 def test_issue_2601_nullable_recovery_keeps_duplicate_key_payload_association() -> None:

@@ -23,8 +23,9 @@ def gfql_merge_preserve_integer_payloads(
     """Merge engine-native frames without losing integer precision to null promotion.
 
     cuDF 26.10 may promote integer payloads from the nullable side of left/outer/right
-    joins to float64. Run the native merge first; only promoted columns take a narrow
-    nullable-integer recovery merge. pandas and other engines keep their native merge.
+    joins to float64. Run the native merge first; only promoted columns take a second
+    full merge with nullable integer inputs, then restore source dtypes (int64 with a
+    null mask when unmatched). pandas and other engines keep their native merge.
     """
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
@@ -87,13 +88,7 @@ def gfql_merge_preserve_integer_payloads(
     if not is_cudf or (not changed_left and not changed_right):
         return cast(DataFrameT, merged)  # hygiene-ok: native merge preserves the resolved frame engine.
 
-    left_needed = set(left_keys) | set(changed_left)
-    right_needed = set(right_keys) | set(changed_right)
-    left_needed.update(col for col in right_needed if col in left.columns and col not in left_keys)
-    right_needed.update(col for col in left_needed if col in right.columns and col not in right_keys)
-    left_projection = left.loc[:, [col for col in left.columns if col in left_needed]].copy()
-    right_projection = right.loc[:, [col for col in right.columns if col in right_needed]].copy()
-    nullable_dtype = {
+    nullable_dtype_names = {
         "int8": "Int8",
         "int16": "Int16",
         "int32": "Int32",
@@ -103,18 +98,25 @@ def gfql_merge_preserve_integer_payloads(
         "uint32": "UInt32",
         "uint64": "UInt64",
     }
-    for col in changed_left:
-        left_projection[col] = left_projection[col].astype(nullable_dtype[str(left_integer_payloads[col])])
-    for col in changed_right:
-        right_projection[col] = right_projection[col].astype(nullable_dtype[str(right_integer_payloads[col])])
-    recovery = left_projection.merge(right_projection, **merge_args)
-    if len(recovery) != len(merged):
+    nullable_dtypes: Dict[Any, str] = {}
+    for dtype in list(changed_left.values()) + list(changed_right.values()):
+        if dtype not in nullable_dtypes:
+            nullable_dtypes[dtype] = nullable_dtype_names[str(dtype)]
+
+    left_recovery = left.copy(deep=False) if changed_left else left
+    right_recovery = right.copy(deep=False) if changed_right else right
+    for col, dtype in changed_left.items():
+        left_recovery[col] = left[col].astype(nullable_dtypes[dtype])
+    for col, dtype in changed_right.items():
+        right_recovery[col] = right[col].astype(nullable_dtypes[dtype])
+    recovered = left_recovery.merge(right_recovery, **merge_args)
+    if len(recovered) != len(merged):
         raise RuntimeError("cuDF merge recovery row count differed from native merge")
 
     for col, dtype in changed_left.items():
         out_col = output_name(col, right, right_keys, suffixes[0])
-        merged[out_col] = recovery[out_col].astype(dtype).reset_index(drop=True)
+        recovered[out_col] = recovered[out_col].astype(dtype)
     for col, dtype in changed_right.items():
         out_col = output_name(col, left, left_keys, suffixes[1])
-        merged[out_col] = recovery[out_col].astype(dtype).reset_index(drop=True)
-    return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native merge preserves the resolved input frame engine.
+        recovered[out_col] = recovered[out_col].astype(dtype)
+    return cast(DataFrameT, recovered)  # hygiene-ok: native merge preserves the resolved input frame engine.
