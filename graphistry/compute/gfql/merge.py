@@ -22,10 +22,9 @@ def gfql_merge_preserve_integer_payloads(
 ) -> DataFrameT:
     """Merge engine-native frames without losing integer precision to null promotion.
 
-    cuDF 26.10 promotes integer payloads from the nullable side of left/outer/right
-    joins to float64. Carry those payloads as decimal text across the join, then restore
-    the source integer schema. The conversion is columnar and schema-driven; pandas
-    behavior and all non-cuDF engines use their native merge unchanged.
+    cuDF 26.10 may promote integer payloads from the nullable side of left/outer/right
+    joins to float64. Run the native merge first; only promoted columns take a narrow
+    nullable-integer recovery merge. pandas and other engines keep their native merge.
     """
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
@@ -88,40 +87,34 @@ def gfql_merge_preserve_integer_payloads(
     if not is_cudf or (not changed_left and not changed_right):
         return cast(DataFrameT, merged)  # hygiene-ok: native merge preserves the resolved frame engine.
 
-    # Row positions let the recovery merge gather exact source values after promotion.
-    used_names = set(left.columns) | set(right.columns)
-    left_position = "__gfql_left_row_position__"
-    while left_position in used_names:
-        left_position += "_"
-    right_position = "__gfql_right_row_position__"
-    while right_position in used_names or right_position == left_position:
-        right_position += "_"
-
     left_needed = set(left_keys) | set(changed_left)
     right_needed = set(right_keys) | set(changed_right)
-    # Include overlapping names to preserve the native result's suffix rules.
     left_needed.update(col for col in right_needed if col in left.columns and col not in left_keys)
     right_needed.update(col for col in left_needed if col in right.columns and col not in right_keys)
     left_projection = left.loc[:, [col for col in left.columns if col in left_needed]].copy()
     right_projection = right.loc[:, [col for col in right.columns if col in right_needed]].copy()
-    left_projection[left_position] = range(len(left_projection))
-    right_projection[right_position] = range(len(right_projection))
+    nullable_dtype = {
+        "int8": "Int8",
+        "int16": "Int16",
+        "int32": "Int32",
+        "int64": "Int64",
+        "uint8": "UInt8",
+        "uint16": "UInt16",
+        "uint32": "UInt32",
+        "uint64": "UInt64",
+    }
+    for col in changed_left:
+        left_projection[col] = left_projection[col].astype(nullable_dtype[str(left_integer_payloads[col])])
+    for col in changed_right:
+        right_projection[col] = right_projection[col].astype(nullable_dtype[str(right_integer_payloads[col])])
     recovery = left_projection.merge(right_projection, **merge_args)
     if len(recovery) != len(merged):
         raise RuntimeError("cuDF merge recovery row count differed from native merge")
 
-    for col in changed_left:
+    for col, dtype in changed_left.items():
         out_col = output_name(col, right, right_keys, suffixes[0])
-        positions = recovery[left_position]
-        matched = positions.notna()
-        indices = positions.fillna(0).astype("int64")
-        gathered = left[col].take(indices).reset_index(drop=True)
-        merged[out_col] = gathered.where(matched.reset_index(drop=True))
-    for col in changed_right:
+        merged[out_col] = recovery[out_col].astype(dtype).reset_index(drop=True)
+    for col, dtype in changed_right.items():
         out_col = output_name(col, left, left_keys, suffixes[1])
-        positions = recovery[right_position]
-        matched = positions.notna()
-        indices = positions.fillna(0).astype("int64")
-        gathered = right[col].take(indices).reset_index(drop=True)
-        merged[out_col] = gathered.where(matched.reset_index(drop=True))
+        merged[out_col] = recovery[out_col].astype(dtype).reset_index(drop=True)
     return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native merge preserves the resolved input frame engine.

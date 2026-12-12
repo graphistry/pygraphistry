@@ -54,18 +54,47 @@ def test_issue_2601_native_merge_dtype_probe_with_and_without_unmatched_rows() -
     with_unmatched = cudf.DataFrame(
         {"id": [0, 1, 2], "payload": cudf.Series([LARGE_INT] * 3, dtype="int64")}
     )
+    outer_left = cudf.DataFrame(
+        {"id": [0, 1], "left_payload": cudf.Series([LARGE_INT] * 2, dtype="int64")}
+    )
+    outer_right = cudf.DataFrame(
+        {"id": [0, 2], "right_payload": cudf.Series([LARGE_INT] * 2, dtype="int64")}
+    )
+    right_left = cudf.DataFrame(
+        {"id": [0, 1, 2], "left_payload": cudf.Series([LARGE_INT] * 3, dtype="int64")}
+    )
+    right_keys = cudf.DataFrame({"id": [0, 1, 2, 3]})
 
     all_matched_result = left.merge(matched, on="id", how="left")
     unmatched_result = left.merge(with_unmatched, on="id", how="left")
+    outer_matched_result = outer_left.merge(
+        cudf.DataFrame(
+            {"id": [0, 1], "right_payload": cudf.Series([LARGE_INT] * 2, dtype="int64")}
+        ),
+        on="id",
+        how="outer",
+    )
+    outer_unmatched_result = outer_left.merge(outer_right, on="id", how="outer")
+    right_unmatched_result = right_left.merge(right_keys, on="id", how="right")
 
     print(
-        "native cuDF left-merge dtype probe: "
-        f"all-matched={all_matched_result['payload'].dtype}, "
-        f"one-unmatched={unmatched_result['payload'].dtype}"
+        "native cuDF merge dtype probe: "
+        f"left-all-matched={all_matched_result['payload'].dtype}, "
+        f"left-unmatched={unmatched_result['payload'].dtype}, "
+        f"outer-all-matched={outer_matched_result['left_payload'].dtype}/"
+        f"{outer_matched_result['right_payload'].dtype}, "
+        f"outer-unmatched={outer_unmatched_result['left_payload'].dtype}/"
+        f"{outer_unmatched_result['right_payload'].dtype}, "
+        f"right-unmatched={right_unmatched_result['left_payload'].dtype}"
     )
     assert str(all_matched_result["payload"].dtype) == "int64"
+    assert str(outer_matched_result["left_payload"].dtype) == "int64"
+    assert str(outer_matched_result["right_payload"].dtype) == "int64"
     assert len(unmatched_result) == len(left)
     assert str(unmatched_result["payload"].dtype) in ("int64", "float64")
+    assert str(outer_unmatched_result["left_payload"].dtype) in ("int64", "float64")
+    assert str(outer_unmatched_result["right_payload"].dtype) in ("int64", "float64")
+    assert str(right_unmatched_result["left_payload"].dtype) in ("int64", "float64")
 
 
 def test_issue_2601_shared_helper_outer_join_preserves_both_integer_sides() -> None:
@@ -83,6 +112,45 @@ def test_issue_2601_shared_helper_outer_join_preserves_both_integer_sides() -> N
         assert str(result[column].dtype) == "int64"
         assert result[column].isna().sum() == 1
         assert result[column].dropna().to_arrow().to_pylist() == [LARGE_INT]
+
+
+def test_issue_2601_shared_helper_right_join_preserves_left_integer_payload() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame(
+        {"id": [0, 1], "left_value": cudf.Series([LARGE_INT, LARGE_INT + 1], dtype="int64")}
+    )
+    right = cudf.DataFrame({"id": [0, 1, 2]})
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how="right")
+
+    assert str(result["left_value"].dtype) == "int64"
+    assert int(result["left_value"].isna().sum()) == 1
+    assert sorted(result["left_value"].dropna().to_arrow().to_pylist()) == [LARGE_INT, LARGE_INT + 1]
+
+
+def test_issue_2601_nullable_recovery_keeps_duplicate_key_payload_association() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame({"id": [1, 1, 2]})
+    right = cudf.DataFrame(
+        {
+            "id": [1, 1, 3],
+            "marker": ["first", "second", "right-only"],
+            "payload": cudf.Series([LARGE_INT, LARGE_INT + 1, LARGE_INT + 2], dtype="int64"),
+        }
+    )
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how="left")
+    matched = result.loc[result["id"] == 1, ["marker", "payload"]]
+    observed = sorted(zip(matched["marker"].to_arrow().to_pylist(), matched["payload"].to_arrow().to_pylist()))
+
+    assert str(result["payload"].dtype) == "int64"
+    assert int(result["payload"].isna().sum()) == 1
+    assert observed == [
+        ("first", LARGE_INT),
+        ("first", LARGE_INT),
+        ("second", LARGE_INT + 1),
+        ("second", LARGE_INT + 1),
+    ]
 
 
 def test_issue_2601_row_alias_property_reattach_keeps_int64_with_unmatched_alias() -> None:
