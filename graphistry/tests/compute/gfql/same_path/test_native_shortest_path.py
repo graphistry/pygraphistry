@@ -25,6 +25,7 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from graphistry.tests.test_compute import CGFull
 
 igraph = pytest.importorskip("igraph", reason="igraph not installed")
@@ -267,6 +268,51 @@ class TestCugraphGraphCache:
             )
         assert len(build_log) == 2
         assert set(cache) == {("cugraph", "g1", True), ("cugraph", "g2", True)}
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph failure semantics require TEST_CUDF=1")
+@pytest.mark.parametrize("backend", ["cugraph", "auto"])
+def test_present_source_bfs_failure_preserves_explicit_error_and_auto_fallback(monkeypatch, backend):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["source"], WALK_TO_COL: ["target"]})
+    sources = cudf.Series(["source"])
+    targets = cudf.Series(["target"])
+    injected_failure = RuntimeError()
+    observed_graphs = []
+
+    def fail_bfs(graph, start):
+        observed_graphs.append(graph)
+        assert start == "source"
+        raise injected_failure
+
+    monkeypatch.setattr(cugraph, "bfs", fail_bfs)
+
+    if backend == "cugraph":
+        with pytest.raises(RuntimeError) as exc_info:
+            try_native_shortest_path(
+                step_pairs,
+                sources,
+                targets,
+                max_hops=None,
+                directed=True,
+                engine=Engine.CUDF,
+                backend="cugraph",
+            )
+        assert exc_info.value is injected_failure
+    else:
+        result = try_native_shortest_path(
+            step_pairs,
+            sources,
+            targets,
+            max_hops=None,
+            directed=True,
+            engine=Engine.CUDF,
+            backend="auto",
+        )
+        assert result is None
+
+    assert len(observed_graphs) == 1
 
 
 # ---------------------------------------------------------------------------
