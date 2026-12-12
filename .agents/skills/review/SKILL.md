@@ -358,7 +358,7 @@ column.
 | `dtype == "<pandas-name>"` (SUGGESTION) | `pd.api.types.is_*_dtype` or engine-aware helper |
 | Param typed `pd.DataFrame` instead of `DataFrameT` | Use `DataFrameT` |
 
-For RAPIDS release details and the GFQL cuGraph BFS catch-all tracked in #2628, see the linked [rapids-gfql skill](../rapids-gfql/SKILL.md).
+For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids-gfql skill](../rapids-gfql/SKILL.md).
 
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 
