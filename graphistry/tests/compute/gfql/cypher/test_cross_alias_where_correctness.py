@@ -92,23 +92,25 @@ def test_cross_alias_preserves_parallel_edges(frame_engine, bind_edge, pattern):
         assert series_to_pylist(rows._nodes["id"]) == ["w", "w", "y"]
 
 
+@pytest.mark.parametrize("bind_edge", [True, False])
 @pytest.mark.parametrize("semijoin", ["0", "1"])
 @pytest.mark.parametrize(
     "query,expected",
     [
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN r1.eid AS eid", ["ab1"]),
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t <> r2.t RETURN r1.eid AS eid", ["ab2"]),
+        ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN r2.eid AS eid", ["bc"]),
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN count(DISTINCT r1.t) AS eid", [1]),
         ("MATCH (a)-[r]->(b) WHERE r.t = a.t RETURN r.eid AS eid", ["ab1"]),
     ],
 )
-def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, semijoin, query, expected):
+def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, bind_edge, semijoin, query, expected):
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
     g = _graph(
         frame_engine,
         {"id": ["a", "b", "c"], "t": [1, 2, 1]},
         {"s": ["a", "b", "a"], "d": ["b", "c", "b"], "t": [1, 1, 2], "eid": ["ab1", "bc", "ab2"]},
-        bind_edge=False,
+        bind_edge=bind_edge,
     )
     out = g.gfql(f"{query} ORDER BY eid", engine=_engine(frame_engine))
     assert series_to_pylist(out._nodes["eid"]) == expected
