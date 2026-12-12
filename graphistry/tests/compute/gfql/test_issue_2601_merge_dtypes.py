@@ -43,6 +43,31 @@ def _assert_nullable_int64_with_exact_large_value(series) -> None:
     }
 
 
+def test_issue_2601_native_merge_dtype_probe_with_and_without_unmatched_rows() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame(
+        {"id": [0, 1, 2, 3], "left_value": cudf.Series([10, 11, 12, 13], dtype="int64")}
+    )
+    matched = cudf.DataFrame(
+        {"id": [0, 1, 2, 3], "payload": cudf.Series([LARGE_INT] * 4, dtype="int64")}
+    )
+    with_unmatched = cudf.DataFrame(
+        {"id": [0, 1, 2], "payload": cudf.Series([LARGE_INT] * 3, dtype="int64")}
+    )
+
+    all_matched_result = left.merge(matched, on="id", how="left")
+    unmatched_result = left.merge(with_unmatched, on="id", how="left")
+
+    print(
+        "native cuDF left-merge dtype probe: "
+        f"all-matched={all_matched_result['payload'].dtype}, "
+        f"one-unmatched={unmatched_result['payload'].dtype}"
+    )
+    assert str(all_matched_result["payload"].dtype) == "int64"
+    assert len(unmatched_result) == len(left)
+    assert str(unmatched_result["payload"].dtype) in ("int64", "float64")
+
+
 def test_issue_2601_shared_helper_outer_join_preserves_both_integer_sides() -> None:
     cudf = pytest.importorskip("cudf")
     left = cudf.DataFrame(

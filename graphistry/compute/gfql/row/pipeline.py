@@ -256,7 +256,7 @@ def _gfql_anti_semi_rows(
         return _gfql_filter_rows_by_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
             left, matched
         )
-    merged = gfql_merge_preserve_integer_payloads(left,right_keys, on=list(join_columns), how="left", sort=False)
+    merged = gfql_merge_preserve_integer_payloads(left, right_keys, on=list(join_columns), how="left", sort=False)
     kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
     if order_column is not None:
         kept = _gfql_restore_order(kept, order_column)
@@ -282,7 +282,7 @@ def _gfql_semi_apply_rows(
         return _gfql_assign_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
             left, output_column, matched
         )
-    out = gfql_merge_preserve_integer_payloads(left,right_keys, on=list(join_columns), how="left", sort=False)
+    out = gfql_merge_preserve_integer_payloads(left, right_keys, on=list(join_columns), how="left", sort=False)
     if order_column is not None:
         out = _gfql_restore_order(out, order_column)
     out[output_column] = ~out[marker_column].isna()
@@ -1364,8 +1364,8 @@ class RowPipelineMixin:
             unknown_counts = non_null[[row_col]].iloc[0:0].copy()
             unknown_counts[unknown_col] = []
 
-        summary = gfql_merge_preserve_integer_payloads(base[[row_col, lhs_len_col, rhs_len_col]],match_counts, on=row_col, how="left", sort=False)
-        summary = gfql_merge_preserve_integer_payloads(summary,unknown_counts, on=row_col, how="left", sort=False)
+        summary = gfql_merge_preserve_integer_payloads(base[[row_col, lhs_len_col, rhs_len_col]], match_counts, on=row_col, how="left", sort=False)
+        summary = gfql_merge_preserve_integer_payloads(summary, unknown_counts, on=row_col, how="left", sort=False)
         summary = self._gfql_restore_row_order(summary, row_col)
         summary = summary.assign(
             **{
@@ -1418,6 +1418,7 @@ class RowPipelineMixin:
         return ok, value
 
     def _gfql_eval_expr_ast_values(self, table_df: Any, node: Any) -> Tuple[bool, Any]:
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
         parser_bundle = _gfql_expr_runtime_parser_bundle()
         if parser_bundle is None:
             return False, None
@@ -1496,7 +1497,7 @@ class RowPipelineMixin:
                 melted = melted.sort_values(by=[row_col, ord_col], kind="mergesort")
                 grouped = melted.groupby(row_col, sort=False)[val_col].agg(list).reset_index()
                 out = self._gfql_restore_row_order(
-                    gfql_merge_preserve_integer_payloads(base[[row_col]],grouped, on=row_col, how="left", sort=False),
+                    gfql_merge_preserve_integer_payloads(base[[row_col]], grouped, on=row_col, how="left", sort=False, engine=engine),
                     row_col,
                 )[val_col]
                 return True, out.reset_index(drop=True)
@@ -2678,7 +2679,7 @@ class RowPipelineMixin:
                 grouped["true_count"] = []
                 grouped["null_count"] = []
 
-            summary = gfql_merge_preserve_integer_payloads(base[[row_col, total_col]],grouped, on=row_col, how="left", sort=False)
+            summary = gfql_merge_preserve_integer_payloads(base[[row_col, total_col]], grouped, on=row_col, how="left", sort=False, engine=engine)
             summary = self._gfql_restore_row_order(summary, row_col)
             summary = summary.assign(
                 true_count=summary["true_count"].fillna(0),
@@ -2798,7 +2799,7 @@ class RowPipelineMixin:
                 grouped = non_null[[row_col]].iloc[0:0].copy()
                 grouped[out_col] = []
 
-            merged = gfql_merge_preserve_integer_payloads(base[[row_col, len_col]],grouped, on=row_col, how="left", sort=False)
+            merged = gfql_merge_preserve_integer_payloads(base[[row_col, len_col]], grouped, on=row_col, how="left", sort=False, engine=engine)
             merged = self._gfql_restore_row_order(merged, row_col)
             result = (
                 merged[out_col].copy()
@@ -4048,7 +4049,7 @@ class RowPipelineMixin:
         expanded = expanded.assign(**{out_col: expanded[start_col] + expanded[pos_col] * expanded[step_col]})
 
         grouped = expanded.groupby(row_col, sort=False)[out_col].agg(list).reset_index()
-        merged = gfql_merge_preserve_integer_payloads(base[[row_col]],grouped, on=row_col, how="left", sort=False)
+        merged = gfql_merge_preserve_integer_payloads(base[[row_col]], grouped, on=row_col, how="left", sort=False)
         merged = self._gfql_restore_row_order(merged, row_col)
         result = merged[out_col].copy()
         missing_mask = result.isna() if hasattr(result, "isna") else None
@@ -4436,7 +4437,7 @@ class RowPipelineMixin:
                     **{pos_col: expanded.groupby(row_col, sort=False).cumcount()}
                 )
                 bounds = non_null[[row_col, len_col, start_col, stop_col]]
-                expanded = gfql_merge_preserve_integer_payloads(expanded,bounds, on=row_col, how="left", sort=False)
+                expanded = gfql_merge_preserve_integer_payloads(expanded, bounds, on=row_col, how="left", sort=False)
                 keep_mask = (
                     (expanded[pos_col] < expanded[len_col])
                     & (expanded[pos_col] >= expanded[start_col])
@@ -4448,7 +4449,7 @@ class RowPipelineMixin:
                 grouped = non_null[[row_col]].iloc[0:0].copy()
                 grouped[out_col] = []
 
-            merged = gfql_merge_preserve_integer_payloads(base[[row_col, start_col, stop_col]],grouped, on=row_col, how="left", sort=False)
+            merged = gfql_merge_preserve_integer_payloads(base[[row_col, start_col, stop_col]], grouped, on=row_col, how="left", sort=False)
             merged = self._gfql_restore_row_order(merged, row_col)
             result = (
                 merged[out_col].copy()
@@ -4478,6 +4479,8 @@ class RowPipelineMixin:
         scalar_series: Any,
         prepend: bool = False,
     ) -> Any:
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
+
         def _python_fallback() -> Any:
             list_values = self._gfql_series_to_pylist(list_series)
             scalar_values = self._gfql_series_to_pylist(scalar_series)
@@ -4489,7 +4492,7 @@ class RowPipelineMixin:
                 seq = list(list_value) if isinstance(list_value, (list, tuple)) else [list_value]
                 scalar_item = None if is_null_scalar(scalar_value) else scalar_value
                 out_values.append(([scalar_item] + seq) if prepend else (seq + [scalar_item]))
-            if resolve_engine(EngineAbstract.AUTO, table_df) == Engine.CUDF:
+            if engine == Engine.CUDF:
                 try:
                     out = s_cons(Engine.CUDF)(out_values)
                     if hasattr(list_series, "name") and hasattr(out, "name"):
@@ -4507,7 +4510,7 @@ class RowPipelineMixin:
             return pd.Series(out_values)
 
         if (
-            resolve_engine(EngineAbstract.AUTO, table_df) == Engine.CUDF
+            engine == Engine.CUDF
             and RowPipelineMixin._gfql_series_bool_like(scalar_series)
         ):
             return _python_fallback()
@@ -4559,7 +4562,7 @@ class RowPipelineMixin:
                 grouped[val_col] = []
 
             out = self._gfql_restore_row_order(
-                gfql_merge_preserve_integer_payloads(base[[row_col, len_col]],grouped, on=row_col, how="left", sort=False),
+                gfql_merge_preserve_integer_payloads(base[[row_col, len_col]], grouped, on=row_col, how="left", sort=False, engine=engine),
                 row_col,
             )[val_col]
             out = self._gfql_mask_fill(out, null_mask, None)
@@ -5596,6 +5599,7 @@ class RowPipelineMixin:
                         on=node_id_col,
                         how="left",
                         sort=False,
+                        engine=engine,
                     )
                 alias_frames[node_alias] = next_nodes
 
@@ -5729,6 +5733,7 @@ class RowPipelineMixin:
             _reentry_hidden_column_name,
         )
 
+        engine = resolve_engine(EngineAbstract.AUTO, state_df)
         node_id = self._node
         if node_id is None:
             self._gfql_bindings_error(
@@ -5802,6 +5807,7 @@ class RowPipelineMixin:
                 right_on=node_id,
                 how="left",
                 suffixes=("", f"__{alias}_join__"),
+                engine=engine,
             )
             if order_cols:
                 bindings = bindings.sort_values(order_cols).drop(columns=order_cols)
@@ -6118,6 +6124,7 @@ class RowPipelineMixin:
         nodes = self._nodes
         if edges is None or nodes is None:
             return self._gfql_row_table(self._gfql_empty_frame())
+        engine = resolve_engine(EngineAbstract.AUTO, edges)
 
         node_id = self._node
         src_col = self._source
@@ -6137,6 +6144,7 @@ class RowPipelineMixin:
                 right_on=node_id,
                 how="left",
                 suffixes=("", f"__{alias}_join__"),
+                engine=engine,
             )
             # Drop the duplicate node_id column from the merge
             dup_col = f"{node_id}__{alias}_join__"
@@ -6990,6 +6998,7 @@ class RowPipelineMixin:
     ) -> "Plottable":
         """Vectorized grouped aggregations for row-table pipelines."""
         table_df = self._gfql_get_active_table()
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
         key_cols = [str(k) for k in keys]
         if key_prefixes:
             seen = set(key_cols)
@@ -7055,7 +7064,7 @@ class RowPipelineMixin:
 
         base = grouped.size().reset_index(name="__gfql_group_size__")
         group_order_df = grouped[group_order_col].min().reset_index(name=group_order_col)
-        base = gfql_merge_preserve_integer_payloads(base,group_order_df, on=key_cols, how="left", sort=False)
+        base = gfql_merge_preserve_integer_payloads(base, group_order_df, on=key_cols, how="left", sort=False, engine=engine)
         base = base.sort_values(by=[group_order_col]).reset_index(drop=True)
         out_df = base[key_cols + [group_order_col]].copy()
 
@@ -7160,7 +7169,7 @@ class RowPipelineMixin:
                             result_dtype = "float64"
                         agg_df = out_df[key_cols].iloc[0:0].copy()
                         agg_df[alias] = cudf.Series([], dtype=result_dtype)
-                        out_df = gfql_merge_preserve_integer_payloads(out_df,agg_df, on=key_cols, how="left", sort=False)
+                        out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
                         continue
                     all_null_numeric = False
                     if func in GFQL_NUMERIC_ONLY_AGGREGATIONS:
@@ -7191,7 +7200,7 @@ class RowPipelineMixin:
                         agg_df[alias] = self._gfql_broadcast_scalar(
                             agg_df, numeric_agg_all_null_value(func)
                         )
-                        out_df = gfql_merge_preserve_integer_payloads(out_df,agg_df, on=key_cols, how="left", sort=False)
+                        out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
                         continue
                     if func in {"min", "max"} and (
                         RowPipelineMixin._gfql_series_object_non_null_str_like(table_df[expr_col])
@@ -7211,7 +7220,7 @@ class RowPipelineMixin:
                         agg_df[alias], func,
                         str(table_df[expr_col].dtype).lower() in {"bool", "boolean"})})
 
-            out_df = gfql_merge_preserve_integer_payloads(out_df,agg_df, on=key_cols, how="left", sort=False)
+            out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
             if func in {"collect", "collect_distinct"}:
                 null_mask = out_df[alias].isna()
                 has_nulls = True

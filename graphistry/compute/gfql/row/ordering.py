@@ -387,7 +387,7 @@ def build_list_sort_columns(
             rename_map[col] = f"{key_prefix}_{int(col)}"
         key_wide = key_wide.rename(columns=rename_map)
         key_cols = [col for col in key_wide.columns if col != row_col]
-        key_frame = gfql_merge_preserve_integer_payloads(base[[row_col]],key_wide, on=row_col, how="left", sort=False)
+        key_frame = gfql_merge_preserve_integer_payloads(base[[row_col]], key_wide, on=row_col, how="left", sort=False)
         for col in key_cols:
             key_frame[col] = key_frame[col].fillna("")
 
