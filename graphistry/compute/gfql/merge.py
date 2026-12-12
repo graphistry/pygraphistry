@@ -112,14 +112,28 @@ def gfql_merge_preserve_integer_payloads(
         merge_args["right_on"] = right_on
     merged = left.merge(right, **merge_args)
 
-    merged_dtypes = {col: merged[col].dtype for col in merged.columns}
+    if not is_cudf:
+        return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native non-cuDF merge result.
+
+    left_columns = set(left.columns)
+    right_columns = set(right.columns)
+    merged_columns = set(merged.columns)
+    merged_dtypes: Dict[str, object] = {}
+    for col in left_integer_payloads:
+        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
+        if out_col in merged_columns:
+            merged_dtypes[out_col] = merged[out_col].dtype
+    for col in right_integer_payloads:
+        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
+        if out_col in merged_columns:
+            merged_dtypes[out_col] = merged[out_col].dtype
     changed_left = _changed_integer_payloads(
-        left_integer_payloads, set(right.columns), right_keys, merged_dtypes, suffixes[0]
+        left_integer_payloads, right_columns, right_keys, merged_dtypes, suffixes[0]
     )
     changed_right = _changed_integer_payloads(
-        right_integer_payloads, set(left.columns), left_keys, merged_dtypes, suffixes[1]
+        right_integer_payloads, left_columns, left_keys, merged_dtypes, suffixes[1]
     )
-    if not is_cudf or (not changed_left and not changed_right):
+    if not changed_left and not changed_right:
         return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- both inputs and native merge use the resolved engine.
 
     nullable_dtypes: Dict[Any, str] = {}
@@ -136,9 +150,9 @@ def gfql_merge_preserve_integer_payloads(
     recovered = left_recovery.merge(right_recovery, **merge_args)
 
     for col, dtype in changed_left.items():
-        out_col = _merge_output_name(col, set(right.columns), right_keys, suffixes[0])
+        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
         recovered[out_col] = recovered[out_col].astype(dtype)
     for col, dtype in changed_right.items():
-        out_col = _merge_output_name(col, set(left.columns), left_keys, suffixes[1])
+        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
         recovered[out_col] = recovered[out_col].astype(dtype)
     return cast(DataFrameT, recovered)  # hygiene-ok: explicit-cast -- recovery merge preserves the resolved engine.

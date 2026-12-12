@@ -56,6 +56,16 @@ def test_issue_2601_pandas_merge_helper_rejects_invalid_join_key_arguments() -> 
         gfql_merge_preserve_integer_payloads(left, right, left_on="id")
 
 
+@pytest.mark.parametrize("how", ["inner", "left"])
+def test_issue_2601_pandas_merge_helper_preserves_duplicate_non_key_columns(how: str) -> None:
+    left = pd.DataFrame([[1, 10, 11], [2, 20, 21]], columns=["id", "value", "value"])
+    right = pd.DataFrame({"id": [1], "payload": [100]})
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how=how)
+
+    pd.testing.assert_frame_equal(result, left.merge(right, on="id", how=how))
+
+
 def test_issue_2601_shared_merge_schema_helpers_cover_suffixes_and_promotion_decisions() -> None:
     assert _merge_output_name("value", {"key", "value"}, {"key"}, "_L") == "value_L"
     assert _merge_output_name("key", {"key"}, {"key"}, "_L") == "key"
