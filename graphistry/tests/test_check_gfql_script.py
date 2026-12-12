@@ -26,7 +26,7 @@ esac
 """
 
 
-def _run(tmp_path, lane, outcome, pytest_args):
+def _run(tmp_path, lane, outcome, pytest_args, extra_env=None):
     (tmp_path / "bin").mkdir()
     shutil.copy(REPO / "bin" / "check-gfql.sh", tmp_path / "bin" / "check-gfql.sh")
     (tmp_path / "bin" / "test-polars.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
@@ -34,7 +34,9 @@ def _run(tmp_path, lane, outcome, pytest_args):
     fake.write_text(FAKE_PYTHON, encoding="utf-8")
     for script in (fake, tmp_path / "bin" / "check-gfql.sh", tmp_path / "bin" / "test-polars.sh"):
         script.chmod(0o755)
-    env = {**os.environ, "PYTHON_BIN": fake.as_posix(), "FAKE_PYTEST": outcome}
+    # A GPU flag inherited from the parent would make the fake pandas step take the GPU outcome.
+    env = {key: value for key, value in os.environ.items() if key not in ("TEST_CUDF", "TEST_POLARS_GPU")}
+    env.update({"PYTHON_BIN": fake.as_posix(), "FAKE_PYTEST": outcome, **(extra_env or {})})
     args = [BASH, (tmp_path / "bin" / "check-gfql.sh").as_posix(), "--no-lint", lane]
     if pytest_args:
         args += ["--", *pytest_args]
@@ -50,9 +52,15 @@ def _run(tmp_path, lane, outcome, pytest_args):
         ("worker-down", ["-k", "nothing"], "FAIL  {name} (no tests ran)", 1),
         ("empty", [], "FAIL  {name} (no tests ran)", 1),
         ("empty", ["-k", "nothing"], "none  {name} (no tests matched)", 0),
+        ("empty", ["-knothing"], "none  {name} (no tests matched)", 0),
+        ("empty", ["-m", "nothing"], "none  {name} (no tests matched)", 0),
+        ("empty", ["--tb=short"], "FAIL  {name} (no tests ran)", 1),
         ("pass", [], "ok    {name}", 0),
     ],
-    ids=["worker-down", "worker-down-with-filter", "empty-without-filter", "unmatched-filter", "pass"],
+    ids=[
+        "worker-down", "worker-down-with-filter", "empty-without-filter", "unmatched-filter",
+        "unmatched-attached-filter", "unmatched-marker", "empty-with-non-filter-option", "pass",
+    ],
 )
 def test_gpu_lane_with_no_tests_run_fails_unless_a_filter_matched_nothing(
     tmp_path, lane, outcome, pytest_args, summary, rc
@@ -65,3 +73,26 @@ def test_gpu_lane_with_no_tests_run_fails_unless_a_filter_matched_nothing(
     assert result.returncode == rc, result.stdout + result.stderr
     if rc:
         assert f"first failing step: {name}" in lines
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash")
+@pytest.mark.parametrize("lane", ["--cudf", "--polars-gpu"])
+def test_unmatched_filter_fails_when_the_output_cannot_be_captured(tmp_path, lane):
+    """Without a capture there is no way to rule out a worker that went down."""
+    result = _run(tmp_path, lane, "empty", ["-k", "nothing"], {"TMPDIR": (tmp_path / "missing").as_posix()})
+
+    name = lane[2:]
+    lines = result.stdout.splitlines()
+    assert f"FAIL  {name} (no tests ran)" in lines, result.stdout
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="needs bash")
+def test_an_inherited_gpu_flag_does_not_reach_the_pandas_step(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_CUDF", "1")
+    monkeypatch.setenv("TEST_POLARS_GPU", "1")
+    result = _run(tmp_path, "--cudf", "worker-down", [])
+
+    lines = result.stdout.splitlines()
+    assert "ok    pandas" in lines, result.stdout
+    assert "FAIL  cudf (no tests ran)" in lines, result.stdout
