@@ -89,11 +89,12 @@ if [ "$WITH_LINT" = 1 ]; then
 fi
 NONE_OK=1 run_step "pandas" "$PYTHON_BIN" -B -m pytest -q -n auto "${GFQL_TESTS[@]}" "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}"
 NONE_OK=1 run_step "polars" ./bin/test-polars.sh "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}"
+# Keep GPU startup in the pytest process. A failed xdist worker can look like an empty selection.
 if [ "$CUDF" = 1 ]; then
-  NONE_OK=1 run_step "cudf" env TEST_CUDF=1 "$PYTHON_BIN" -B -m pytest -q -n 2 "${GFQL_TESTS[@]}" "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}"
+  NONE_OK=1 run_step "cudf" env TEST_CUDF=1 "$PYTHON_BIN" -B -m pytest -q "${GFQL_TESTS[@]}" "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}" -n 0
 fi
 if [ "$POLARS_GPU" = 1 ]; then
-  NONE_OK=1 run_step "polars-gpu" env TEST_POLARS_GPU=1 "$PYTHON_BIN" -B -m pytest -q -n 2 "${GFQL_TESTS[@]}" "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}"
+  NONE_OK=1 run_step "polars-gpu" env TEST_POLARS_GPU=1 "$PYTHON_BIN" -B -m pytest -q "${GFQL_TESTS[@]}" "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}" -n 0
 fi
 
 echo
