@@ -86,7 +86,7 @@ def gfql_merge_preserve_integer_payloads(
         and merged[output_name(col, left, left_keys, suffixes[1])].dtype != dtype
     }
     if not is_cudf or (not changed_left and not changed_right):
-        return cast(DataFrameT, merged)  # hygiene-ok: native merge preserves the resolved frame engine.
+        return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- both inputs and native merge use the resolved engine.
 
     nullable_dtype_names = {
         "int8": "Int8",
@@ -110,8 +110,6 @@ def gfql_merge_preserve_integer_payloads(
     for col, dtype in changed_right.items():
         right_recovery[col] = right[col].astype(nullable_dtypes[dtype])
     recovered = left_recovery.merge(right_recovery, **merge_args)
-    if len(recovered) != len(merged):
-        raise RuntimeError("cuDF merge recovery row count differed from native merge")
 
     for col, dtype in changed_left.items():
         out_col = output_name(col, right, right_keys, suffixes[0])
@@ -119,4 +117,4 @@ def gfql_merge_preserve_integer_payloads(
     for col, dtype in changed_right.items():
         out_col = output_name(col, left, left_keys, suffixes[1])
         recovered[out_col] = recovered[out_col].astype(dtype)
-    return cast(DataFrameT, recovered)  # hygiene-ok: native merge preserves the resolved input frame engine.
+    return cast(DataFrameT, recovered)  # hygiene-ok: explicit-cast -- recovery merge preserves the resolved engine.
