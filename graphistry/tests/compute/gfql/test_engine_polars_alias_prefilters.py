@@ -102,6 +102,9 @@ PREFILTER_CASES = {
     "endpoint_expr": ({"b": [{"kind": "expr", "text": "b.kind = 'end'"}]}, 3, ["a.id", "b"]),
     "edge_expr": ({"r": [{"kind": "expr", "text": "r.weight >= 20"}]}, 2, ["a.id", "b", "r.weight"]),
     "seed_search_any": ({"a": [{"kind": "search_any", "term": "seed"}]}, 3, ["a.id", "b"]),
+    # #2631: Cypher lowers date('2024-01-03') to ISO text; polars compares it to the Datetime column
+    "seed_temporal_expr": ({"a": [{"kind": "expr", "text": "a.t >= '2024-01-03'"}]}, 7, ["a.id", "b"]),
+    "seed_temporal_expr_literal_left": ({"a": [{"kind": "expr", "text": "'2024-01-02' = a.t"}]}, 2, ["a.id", "b"]),
 }
 
 
