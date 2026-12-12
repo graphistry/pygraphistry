@@ -200,16 +200,18 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 continue
 
             op: ComparisonOp = clause.op
+            left_value_col, right_value_col = clause.left.column, clause.right.column
             if left_pos > right_pos:
+                # Reorder by step; each property stays with its own step.
                 left_edge_idx, right_edge_idx = right_edge_idx, left_edge_idx
                 left_pos, right_pos = right_pos, left_pos
+                left_value_col, right_value_col = right_value_col, left_value_col
                 op = OP_FLIP.get(op, op)
 
             if op not in SUPPORTED_WHERE_OPS:
                 continue
 
             left_node_idx, mid_node_idx, right_node_idx = node_indices[left_pos], node_indices[left_pos + 1], node_indices[left_pos + 2]
-            left_value_col, right_value_col = clause.left.column, clause.right.column
 
             left_edges = _edges_for_step(left_edge_idx)
             right_edges = _edges_for_step(right_edge_idx)
