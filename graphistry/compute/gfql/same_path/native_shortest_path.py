@@ -195,7 +195,8 @@ def cugraph_shortest_path_distances(
     slabs: list = []
     for src in source_values:
         if src not in present_sources:
-            tgts = pair_df.loc[pair_df["__sp_source__"] == src, "__sp_target__"]
+            source_mask = pair_df["__sp_source__"] == src
+            tgts = pair_df["__sp_target__"][source_mask]
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
                 "__sp_target__": tgts.reset_index(drop=True),
