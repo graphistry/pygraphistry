@@ -156,9 +156,9 @@ def _temporal_ns_tick_count(value: "datetime.datetime") -> Optional[int]:
 
 def _literal_polars_column(column: str) -> "pl.Expr":
     """Polars selector for an exact column name, without regex expansion."""
-    import polars.selectors as cs
+    from graphistry.compute.gfql.polars_compat import literal_polars_column
 
-    return cs.by_name(column, require_all=True)
+    return literal_polars_column(column)
 
 
 def _raise_temporal_str_mismatch(col: str, dtype: "pl.DataType", val: str) -> None:

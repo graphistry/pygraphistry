@@ -242,10 +242,10 @@ def categorical_property_keys(
     """Reuse physical category codes; never coerce numeric labels to strings."""
     if engine in POLARS_ENGINES:
         import polars as pl
-        import polars.selectors as cs
+        from graphistry.compute.gfql.polars_compat import literal_polars_column
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        decoded = eager.with_columns(cs.by_name(column, require_all=True).cast(pl.String))
+        decoded = eager.with_columns(literal_polars_column(column).cast(pl.String))
         codes, dictionary = string_property_keys(
             cast(DataFrameT, decoded), column, engine,  # hygiene-ok: explicit-cast -- the eager Polars frame uses the shared engine-polymorphic frame vocabulary
         )
