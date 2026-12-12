@@ -30,8 +30,9 @@ AUDIT = _load_audit() if os.path.exists(AUDIT_PATH) else None
 @pytest.mark.parametrize("lane", ["cudf", "polars-gpu"])
 def test_local_gpu_checks_keep_startup_in_the_pytest_process(lane):
     with open(os.path.join(REPO_ROOT, "bin", "check-gfql.sh"), encoding="utf-8") as runner:
-        commands = [shlex.split(line) for line in runner if f'run_step "{lane}"' in line]
-    command, = commands
+        commands = [shlex.split(line, comments=True) for line in runner if f'run_step "{lane}"' in line]
+    (command,) = commands
+    assert "pytest" in command
     assert command[-2:] == ["-n", "0"]
 
 
