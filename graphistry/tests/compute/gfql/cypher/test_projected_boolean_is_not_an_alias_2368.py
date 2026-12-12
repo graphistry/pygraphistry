@@ -142,12 +142,8 @@ def test_a_dotted_property_read_of_a_projected_boolean_over_no_rows_is_empty(eng
     assert len(out) == 0
 
 
-def test_real_alias_temporal_comparison_keeps_its_engine_boundary(engine):
+def test_real_alias_temporal_comparison_matches_pandas_on_every_engine(engine):
     query = "MATCH (n) WITH n, n.flag AS t RETURN n.ts = '2026-01-01' AS v"
-    if engine in _POLARS:
-        with pytest.raises(NotImplementedError):
-            _run_temporal(engine, [True, False], query)
-        return
     out = _run_temporal(engine, [True, False], query)
     assert out["v"].tolist() == [True, True]
 

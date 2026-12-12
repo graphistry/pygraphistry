@@ -548,6 +548,37 @@ def _is_temporal_column_ref(node: ExprNode, columns: Sequence[str]) -> bool:
     return dt is not None and (isinstance(dt, pl.Datetime) or dt == pl.Date or dt == pl.Time)
 
 
+def _lower_temporal_literal_comparison(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
+    """``<temporal column> <cmp> <ISO literal>`` (``r.ts = date('2020-03-12')``) with the literal
+    parsed as pandas parses it, so both engines compare the same instant; None to decline."""
+    import polars as pl
+    from graphistry.compute.gfql.expr_parser import BinaryOp, Literal
+    from .predicates import _parse_temporal_filter_scalar
+    assert isinstance(node, BinaryOp)
+    literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
+    literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
+    if literal_on_left == literal_on_right:
+        return None
+    literal, column_node = (node.left, node.right) if literal_on_left else (node.right, node.left)
+    assert isinstance(literal, Literal) and isinstance(literal.value, str)
+    column = lower_expr(column_node, columns)
+    dtype = _expr_output_dtype(column) if column is not None else None
+    if column is None or dtype is None:
+        return None
+    parsed = _parse_temporal_filter_scalar(literal.value, dtype)
+    if parsed is None:
+        return None
+    if isinstance(dtype, pl.Datetime):
+        import datetime as _dt
+
+        if not isinstance(parsed, _dt.datetime):
+            return None
+        if dtype.time_unit == "ms" and parsed.microsecond % 1000:
+            return None
+    value = pl.lit(parsed, dtype=dtype)
+    return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
+
+
 def _expr_output_dtype(expr: pl.Expr) -> Optional[pl.DataType]:
     """Output dtype of a lowered expr under the active schema (None if unresolvable). Schema-only
     (empty LazyFrame, no data); catches what AST inference misses — int/int → Float (NaN-capable),
@@ -942,6 +973,10 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         # InvalidOperationError; pandas compares temporally. A String column holding ISO text is NOT
         # temporal here and still computes lexicographically. (The chain p.gt(date(...)) predicate
         # carries a typed value + schema dtype and IS lowered natively in predicates.py.)
+        if node.op in _NAN_GUARD_OPS:
+            temporal = _lower_temporal_literal_comparison(node, columns)
+            if temporal is not None:
+                return temporal
         if node.op in _NAN_GUARD_OPS and (
             (_is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns))
             or (_is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns))
