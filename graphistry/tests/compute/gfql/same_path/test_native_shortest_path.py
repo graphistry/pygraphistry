@@ -28,9 +28,6 @@ from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 from graphistry.tests.gpu_lanes import CUDF_LANE
 from graphistry.tests.test_compute import CGFull
 
-igraph = pytest.importorskip("igraph", reason="igraph not installed")
-
-
 # ---------------------------------------------------------------------------
 # Test graph helpers (mirrors pattern in test_lowering.py)
 # ---------------------------------------------------------------------------
@@ -82,6 +79,10 @@ def _hops(result, src, tgt):
 # ---------------------------------------------------------------------------
 
 class TestIgraphShortestPathDistances:
+    @pytest.fixture(autouse=True)
+    def _require_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
+
     @pytest.mark.parametrize(
         ("frm", "to", "sources", "targets", "kwargs", "expected"),
         [
@@ -125,6 +126,7 @@ class TestIgraphShortestPathDistances:
 class TestTryNativeShortestPath:
 
     def test_returns_result_on_pandas_with_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
         sp = _step_pairs([1, 2], [2, 3])
         result = try_native_shortest_path(
             sp, [1], [3], max_hops=None, directed=False, engine=Engine.PANDAS
@@ -133,6 +135,7 @@ class TestTryNativeShortestPath:
         assert _hops(result, 1, 3) == 2
 
     def test_reuses_igraph_graph_state_for_same_cache_key(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
         sp = _step_pairs([1, 2], [2, 3])
         cache = {}
         result1 = try_native_shortest_path(
@@ -469,6 +472,10 @@ def _mk_person_graph(node_ids, edges_src, edges_dst):
 
 
 class TestCypherShortestPathViaIgraph:
+    @pytest.fixture(autouse=True)
+    def _require_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
+
 
     def _run(self, g, a, b):
         result = g.gfql(_SP_QUERY, params={"a": a, "b": b})
