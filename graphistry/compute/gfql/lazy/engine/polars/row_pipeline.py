@@ -570,7 +570,14 @@ def _lower_temporal_literal_comparison(node: ExprNode, columns: Sequence[str]) -
     parsed = _parse_temporal_filter_scalar(literal.value, dtype)
     if parsed is None:
         return None
-    value = pl.lit(parsed)
+    if isinstance(dtype, pl.Datetime):
+        import datetime as _dt
+
+        if not isinstance(parsed, _dt.datetime):
+            return None
+        if dtype.time_unit == "ms" and parsed.microsecond % 1000:
+            return None
+    value = pl.lit(parsed, dtype=dtype)
     return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
 
 
