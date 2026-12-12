@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars temporal text equality**: microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
+
 ### Performance
 
 - Bounded CPU Parquet hop on Polars `>=1.41.0,<2.2.0` can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.

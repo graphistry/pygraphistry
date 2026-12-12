@@ -242,9 +242,10 @@ def categorical_property_keys(
     """Reuse physical category codes; never coerce numeric labels to strings."""
     if engine in POLARS_ENGINES:
         import polars as pl
+        from graphistry.compute.gfql.polars_compat import literal_polars_column
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        decoded = eager.with_columns(pl.col(column).cast(pl.String))
+        decoded = eager.with_columns(literal_polars_column(column).cast(pl.String))
         codes, dictionary = string_property_keys(
             cast(DataFrameT, decoded), column, engine,  # hygiene-ok: explicit-cast -- the eager Polars frame uses the shared engine-polymorphic frame vocabulary
         )
@@ -269,7 +270,7 @@ def timestamp_property_keys(frame: DataFrameT, column: str, engine: Engine) -> T
             # Canonical scalar casts require microsecond candidates; residuals retain exact ns equality.
             values = values.cast(pl.Datetime("us", timestamp_type.time_zone))
         return cast(  # hygiene-ok: explicit-cast -- Polars physical integer storage is a NumPy array compatible with the shared array protocol
-            ArrayLike, values.to_physical().to_numpy(),
+            ArrayLike, values.cast(pl.Int64).to_numpy(),
         ), values.dtype
     values = frame[column]
     if engine == Engine.PANDAS and isinstance(values.dtype, pd.ArrowDtype):
@@ -314,6 +315,8 @@ def _timestamp_query_values(
                 ticks = microseconds * 1000 if native_dtype.time_unit == "ns" else (
                     microseconds // 1000 if native_dtype.time_unit == "ms" else microseconds
                 )
+                if native_dtype.time_unit == "ns" and not -(2**63) <= ticks <= 2**63 - 1:
+                    return xp.zeros(0, dtype=xp.int64)
                 return xp.asarray([ticks], dtype=xp.int64)
             else:
                 encoded = pl.select(pl.lit(value).cast(native_dtype).to_physical()).to_series().to_numpy()
@@ -348,10 +351,12 @@ def string_property_keys(
     if engine in POLARS_ENGINES:
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        values = eager.get_column(column)
+        # Keep wrapper expressions literal for regex-like column names.
+        values = eager.get_column(column).rename("__gfql_index_values__")
         keys = values.unique().sort()
-        return _values_to_codes_polars(keys, values), cast(  # hygiene-ok: explicit-cast -- SeriesT is the engine-polymorphic stored column vocabulary
-            SeriesT, keys,
+        codes = _values_to_codes_polars(keys, values)
+        return codes, cast(  # hygiene-ok: explicit-cast -- SeriesT is the engine-polymorphic stored column vocabulary
+            SeriesT, keys.rename(column),
         )
     values = frame[column]
     keys = values.drop_duplicates().sort_values().reset_index(drop=True)
@@ -402,6 +407,7 @@ def bounded_string_key_positions(
     if keys is None or engine != Engine.POLARS:
         return None, 0
     native_keys = cast("pl.Series", keys)  # hygiene-ok: explicit-cast -- CPU Polars builders supply a native text dictionary
+    native_keys = native_keys.rename("__gfql_index_fence_keys__")
     # Query probes must not export source strings.
     stride = max(1, (len(native_keys) + 1023) // 1024)
     selected = native_keys if stride == 1 else native_keys.gather(list(range(0, len(native_keys), stride)))

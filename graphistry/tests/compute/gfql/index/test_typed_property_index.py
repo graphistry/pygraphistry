@@ -118,6 +118,13 @@ def test_native_polars_nanoseconds_match_canonical_cast(epoch, query_kind):
     member = {"timestamp": stamp, "numpy": np.datetime64(epoch, "ns"), "text": stamp.isoformat()}[query_kind]
     base = graphistry.nodes(frame, "id")
     indexed = base.create_index("node_prop", column="value", engine="polars")
+    if query_kind == "text":
+        for policy in ["off", "use", "force"]:
+            actual = with_index_policy(indexed, policy).filter_nodes_by_dict(
+                {"value": member}, engine="polars"
+            )._nodes
+            assert actual.get_column("id").to_list() == [0]
+        return
     for policy in ["use", "force"]:
         actual = with_index_policy(indexed, policy).filter_nodes_by_dict({"value": member}, engine="polars")._nodes
         scan = base.filter_nodes_by_dict({"value": member}, engine="polars")._nodes
@@ -187,6 +194,39 @@ def test_native_polars_category_dictionary_is_independent_of_label_order(dtype_k
         assert actual.equals(base.filter_nodes_by_dict({"value": predicate}, engine="polars")._nodes)
         assert actual["id"].to_list() == [7, 9]
         assert any(s.get("path") == "index" for s in steps)
+
+
+@pytest.mark.parametrize("column", ["category", "^category$"], ids=["plain-name", "regex-like"])
+def test_polars_categorical_index_supports_column_name(column, monkeypatch):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql import polars_compat
+
+    # Exercise the physical-code fallback used by supported Polars < 1.35.2.
+    monkeypatch.setattr(polars_compat, "categorical_approx_n_unique_supported_here", lambda: False)
+    labels = [f"label-{i:04d}" for i in range(1300)]
+    frame = pl.DataFrame({"id": range(len(labels)), column: pl.Series(labels, dtype=pl.Categorical)})
+    base = graphistry.nodes(frame, "id")
+    indexed = with_index_policy(base.create_index("node_prop", column=column, engine="polars"), "force")
+
+    actual = indexed.filter_nodes_by_dict({column: "label-1299"}, engine="polars")._nodes
+
+    assert actual.get_column("id").to_list() == [1299]
+
+
+@pytest.mark.parametrize(
+    ("column", "decoy"),
+    [("^ts$", "ts"), ("a.b", "axb"), ("name+", "name"), ("x[0]", "x0")],
+)
+def test_literal_polars_column_does_not_expand_regex_special_names(column, decoy):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import _literal_polars_column
+
+    frame = pl.DataFrame({"id": [0, 1], decoy: [1, 1], column: [1, 0]})
+
+    selected = frame.select(_literal_polars_column(column))
+
+    assert selected.columns == [column]
+    assert selected[column].to_list() == [1, 0]
 
 
 @pytest.mark.parametrize("dtype", ["category", "datetime64[ns]"])
