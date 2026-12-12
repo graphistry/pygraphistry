@@ -1008,6 +1008,18 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                         suggestion=f'Use a string value like {col}="value"',
                     )
             if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
+                if (
+                    _empty_eager
+                    and _parse_temporal_filter_scalar(resolved_val, _eq_dtype) is None
+                ):
+                    if isinstance(_eq_dtype, pl.Duration):
+                        # Historical eager-empty Duration behavior is a no-op. Keep this
+                        # narrow to the eager frame; a lazy schema cannot prove emptiness.
+                        continue
+                    # For eager-empty Datetime/Date/Time, retain Polars' native conversion
+                    # error instead of replacing it with GFQL's nonempty-schema E302.
+                    exprs.append(_literal_polars_column(resolved_col) == resolved_val)
+                    continue
                 # Keep temporal literal typing valid for empty frames too.
                 exprs.append(
                     _temporal_str_cmp_expr(
