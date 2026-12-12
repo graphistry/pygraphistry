@@ -442,7 +442,8 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
     Datetime column before lowering a DateValue comparison (else decline)."""
     import polars as pl
 
-    c = pl.col(col)
+    # Preserve literal matching for regex-like temporal schema names.
+    c = _literal_polars_column(col) if isinstance(dtype, pl.Datetime) else pl.col(col)
     name = type(pred).__name__
 
     op = getattr(pred, "op", None)

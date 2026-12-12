@@ -7,6 +7,7 @@ import importlib.util
 import pytest
 
 import graphistry
+from graphistry.compute import eq
 from graphistry.compute.gfql.index import with_index_policy
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 
@@ -109,6 +110,23 @@ def test_wildcard_property_name_is_resolved_literally(route, column_name):
         graph = with_index_policy(graph, "force")
 
     result = graph.filter_nodes_by_dict({column_name: "1970-01-01T00:00:00"}, engine="polars")
+
+    assert result._nodes.get_column("id").to_list() == [0]
+
+
+@pytest.mark.parametrize("route", ["canonical", "force"])
+def test_temporal_eq_predicate_keeps_regex_like_column_literal(route):
+    pl = pytest.importorskip("polars")
+    target = pl.Series("^ts$", [0, 1], dtype=pl.Int64).cast(pl.Datetime("ns"))
+    decoy = pl.Series("ts", [0, 0], dtype=pl.Int64).cast(pl.Datetime("ns"))
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1], "^ts$": target, "ts": decoy}), "id")
+    if route == "force":
+        graph = graph.create_index("node_prop", column="^ts$", engine="polars")
+        graph = with_index_policy(graph, "force")
+
+    result = graph.filter_nodes_by_dict(
+        {"^ts$": eq("1970-01-01T00:00:00")}, engine="polars"
+    )
 
     assert result._nodes.get_column("id").to_list() == [0]
 
