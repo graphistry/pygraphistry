@@ -103,6 +103,7 @@ def serialize_edge_bindings(g: 'Plottable') -> Dict[str, str]:
     return serialize_bindings(g, [
         ['_source', 'source'],
         ['_destination', 'destination'],
+        ['_edge', 'edge'],
         ['_edge_color', 'edge_color'],
         ['_edge_source_color', 'edge_source_color'],
         ['_edge_destination_color', 'edge_destination_color'],
