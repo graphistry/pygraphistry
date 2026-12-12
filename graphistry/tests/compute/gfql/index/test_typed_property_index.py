@@ -120,8 +120,10 @@ def test_native_polars_nanoseconds_match_canonical_cast(epoch, query_kind):
     indexed = base.create_index("node_prop", column="value", engine="polars")
     if query_kind == "text":
         for policy in ["off", "use", "force"]:
-            with pytest.raises(NotImplementedError, match="nanosecond"):
-                with_index_policy(indexed, policy).filter_nodes_by_dict({"value": member}, engine="polars")
+            actual = with_index_policy(indexed, policy).filter_nodes_by_dict(
+                {"value": member}, engine="polars"
+            )._nodes
+            assert actual.get_column("id").to_list() == [0]
         return
     for policy in ["use", "force"]:
         actual = with_index_policy(indexed, policy).filter_nodes_by_dict({"value": member}, engine="polars")._nodes
@@ -192,6 +194,18 @@ def test_native_polars_category_dictionary_is_independent_of_label_order(dtype_k
         assert actual.equals(base.filter_nodes_by_dict({"value": predicate}, engine="polars")._nodes)
         assert actual["id"].to_list() == [7, 9]
         assert any(s.get("path") == "index" for s in steps)
+
+
+def test_polars_categorical_index_supports_regex_like_column_name():
+    pl = pytest.importorskip("polars")
+    column = "^category$"
+    frame = pl.DataFrame({"id": [0, 1], column: pl.Series(["a", "b"], dtype=pl.Categorical)})
+    base = graphistry.nodes(frame, "id")
+    indexed = with_index_policy(base.create_index("node_prop", column=column, engine="polars"), "force")
+
+    actual = indexed.filter_nodes_by_dict({column: "a"}, engine="polars")._nodes
+
+    assert actual.get_column("id").to_list() == [0]
 
 
 @pytest.mark.parametrize("dtype", ["category", "datetime64[ns]"])

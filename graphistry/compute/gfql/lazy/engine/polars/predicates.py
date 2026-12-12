@@ -143,39 +143,22 @@ def _parse_temporal_filter_scalar(
     return None
 
 
-def _guard_ns_temporal_string_loss(
-    df: "Union[pl.DataFrame, pl.LazyFrame]",
-    column: str,
-    value: str,
-    dtype: "pl.DataType",
-) -> None:
-    """Decline only when ns-to-us coercion would create a false equality match."""
-    import polars as pl
+def _temporal_ns_tick_count(value: object) -> Optional[int]:
+    """Exact nanosecond epoch count for a naive Python datetime, if it fits int64."""
+    import datetime as _dt
 
-    if not isinstance(dtype, pl.Datetime) or dtype.time_unit != "ns":
-        return
-    parsed = _parse_temporal_filter_scalar(value, dtype)
-    if parsed is None:
-        return  # Existing typed temporal mismatch owns unparseable/over-precise text.
-    if isinstance(df, pl.LazyFrame):
-        return  # The caller uses a typed ns literal, so there is no lossy cast to guard.
-    ticks = pl.col(column).cast(pl.Int64)
-    coerced = pl.col(column).cast(pl.Datetime("us", dtype.time_zone))
-    target = pl.lit(parsed, dtype=pl.Datetime("us", dtype.time_zone))
-    lossy_match = ((coerced == target) & ((ticks % 1000) != 0)).fill_null(False).any()
-    try:
-        has_lossy_match = bool(df.select(lossy_match).item())
-    except pl.exceptions.PolarsError as exc:
-        raise NotImplementedError(
-            "polars cannot prove nanosecond temporal equality safe for this frame; "
-            "use engine='pandas' or engine='cudf' (no silent fallback; parity-or-error by design)"
-        ) from exc
-    if has_lossy_match:
-        raise NotImplementedError(
-            f"polars cannot safely compare nanosecond column {column!r} to this temporal string: "
-            "sub-microsecond values would become false equality matches; "
-            "use engine='pandas' or engine='cudf' (no silent fallback; parity-or-error by design)"
-        )
+    if not isinstance(value, _dt.datetime) or value.tzinfo is not None:
+        return None
+    delta = value - _dt.datetime(1970, 1, 1)
+    ticks = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1000
+    return ticks if -(2**63) <= ticks <= 2**63 - 1 else None
+
+
+def _literal_polars_column(column: str) -> Any:
+    """Polars selector for an exact column name, without regex expansion."""
+    from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
+
+    return cs.by_name(column, require_all=True)
 
 
 def _raise_temporal_str_mismatch(col: str, dtype: "pl.DataType", val: str) -> None:
@@ -313,7 +296,6 @@ def _temporal_str_cmp_expr(
     op: "Callable[[pl.Expr, pl.Expr], pl.Expr]",
     val: str,
     dtype: "pl.DataType",
-    df: "Union[pl.DataFrame, pl.LazyFrame]",
 ) -> "pl.Expr":
     """Temporal column vs string comparison: parse-and-compare in the SAFE subset,
     typed GFQLSchemaError otherwise — never a raw polars error."""
@@ -321,8 +303,13 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    _guard_ns_temporal_string_loss(df, col, val, dtype)
-    literal = pl.lit(parsed, dtype=dtype) if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" else pl.lit(parsed)
+    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and op is operator.eq:
+        ticks = _temporal_ns_tick_count(parsed)
+        if ticks is None:
+            return pl.lit(False)
+        literal = pl.lit(ticks).cast(pl.Int64).cast(dtype)
+    else:
+        literal = pl.lit(parsed)
     return op(col_expr, literal)
 
 
@@ -972,12 +959,6 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
             if admissibility_expr is not None:
                 exprs.append(admissibility_expr)
                 continue
-            if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
-                assert _eq_dtype is not None
-                parsed = _parse_temporal_filter_scalar(resolved_val, _eq_dtype)
-                if parsed is not None:
-                    exprs.append(pl.col(resolved_col) == pl.lit(parsed))
-                    continue
             if _eq_dtype == pl.Object and resolved_val is None:
                 # `== None` is all-null on every dtype, so no row matches; older Polars (e.g. 1.36) raises on Object instead.
                 exprs.append(pl.lit(False))
@@ -1025,7 +1006,11 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                     # Raw temporal `col == 'str'` raises at collect; parse-or-typed-error instead.
                     exprs.append(
                         _temporal_str_cmp_expr(
-                            resolved_col, pl.col(resolved_col), operator.eq, resolved_val, _eq_dtype, df
+                            resolved_col,
+                            _literal_polars_column(resolved_col),
+                            operator.eq,
+                            resolved_val,
+                            _eq_dtype,
                         )
                     )
                     continue

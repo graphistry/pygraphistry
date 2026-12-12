@@ -242,9 +242,10 @@ def categorical_property_keys(
     """Reuse physical category codes; never coerce numeric labels to strings."""
     if engine in POLARS_ENGINES:
         import polars as pl
+        from polars import selectors as cs  # type: ignore[reportAttributeAccessIssue]
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        decoded = eager.with_columns(pl.col(column).cast(pl.String))
+        decoded = eager.with_columns(cs.by_name(column, require_all=True).cast(pl.String))
         codes, dictionary = string_property_keys(
             cast(DataFrameT, decoded), column, engine,  # hygiene-ok: explicit-cast -- the eager Polars frame uses the shared engine-polymorphic frame vocabulary
         )
@@ -269,7 +270,7 @@ def timestamp_property_keys(frame: DataFrameT, column: str, engine: Engine) -> T
             # Canonical scalar casts require microsecond candidates; residuals retain exact ns equality.
             values = values.cast(pl.Datetime("us", timestamp_type.time_zone))
         return cast(  # hygiene-ok: explicit-cast -- Polars physical integer storage is a NumPy array compatible with the shared array protocol
-            ArrayLike, values.to_physical().to_numpy(),
+            ArrayLike, values.cast(pl.Int64).to_numpy(),
         ), values.dtype
     values = frame[column]
     if engine == Engine.PANDAS and isinstance(values.dtype, pd.ArrowDtype):
@@ -314,6 +315,8 @@ def _timestamp_query_values(
                 ticks = microseconds * 1000 if native_dtype.time_unit == "ns" else (
                     microseconds // 1000 if native_dtype.time_unit == "ms" else microseconds
                 )
+                if native_dtype.time_unit == "ns" and not -(2**63) <= ticks <= 2**63 - 1:
+                    return xp.zeros(0, dtype=xp.int64)
                 return xp.asarray([ticks], dtype=xp.int64)
             else:
                 encoded = pl.select(pl.lit(value).cast(native_dtype).to_physical()).to_series().to_numpy()

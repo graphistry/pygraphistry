@@ -425,14 +425,15 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
             return df.head(0)
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
         from graphistry.compute.gfql.lazy.engine.polars.predicates import (
-            _guard_ns_temporal_string_loss,
             _parse_temporal_filter_scalar,
+            _temporal_ns_tick_count,
         )
-        raw_value = value
-        value = _parse_temporal_filter_scalar(raw_value, series.dtype)
+        value = _parse_temporal_filter_scalar(value, series.dtype)
         if series.dtype.time_unit == "ns":
-            _guard_ns_temporal_string_loss(df, column, raw_value, series.dtype)
-            series = series.cast(pl.Datetime("us", series.dtype.time_zone))
+            ticks = _temporal_ns_tick_count(value) if value is not None else None
+            if ticks is None:
+                return df.head(0)
+            return df.filter(series.cast(pl.Int64) == ticks)
     mask = series == value
     return df_cons(Engine.POLARS)([series.filter(mask) for series in df.iter_columns()])
 
@@ -466,10 +467,10 @@ def _filter_property_candidates(
                         or isinstance(dtype, pl.Datetime) and type(value) is str
                         and _supports_native_property_scalar(eager, column, value)):
                     if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and type(value) is str:
-                        from graphistry.compute.gfql.lazy.engine.polars.predicates import (
-                            _guard_ns_temporal_string_loss,
-                        )
-                        _guard_ns_temporal_string_loss(eager, column, value, dtype)
+                        # Timestamp index keys are bucketed to microseconds. Keep the exact
+                        # ns residual over the narrowed candidate rows instead of returning
+                        # that coarse bucket as an exact match.
+                        return filter_by_dict(candidates, filter_dict, engine.value)
                     return candidates
     if engine == Engine.PANDAS and candidates is not original and filter_dict:
         if isinstance(candidates, pd.DataFrame) and len(filter_dict) == 1:
