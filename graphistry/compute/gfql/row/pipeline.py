@@ -6657,14 +6657,14 @@ class RowPipelineMixin:
                 left_df,
                 right_df[right_payload_cols],
                 on=join_cols,
-                how=how,
+                how="left",
                 sort=False,
             )
         else:
             joined = left_df.merge(
                 right_df[right_payload_cols],
                 on=join_cols,
-                how=how,
+                how="inner",
                 sort=False,
             )
         return self._gfql_row_table(joined)
