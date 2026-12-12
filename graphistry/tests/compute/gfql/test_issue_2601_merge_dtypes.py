@@ -6,6 +6,7 @@ from typing import Tuple
 
 from graphistry.Engine import Engine
 from graphistry.compute import e_forward, n
+from graphistry.compute.ast import join_apply, rows, with_
 from graphistry.compute.gfql.df_executor import DFSamePathExecutor, build_same_path_inputs
 from graphistry.compute.gfql.cypher.procedures.common import (
     merge_edge_property_rows,
@@ -641,3 +642,100 @@ def test_issue_2601_public_match_with_unmaterialized_endpoint_keeps_int64() -> N
     assert len(result._nodes) == 1
     assert str(result._nodes["value"].dtype) == "int64"
     assert result._nodes["value"].to_arrow().to_pylist() == [LARGE_INT]
+def test_issue_2601_join_apply_left_empty_right_keeps_left_rows(monkeypatch) -> None:
+    left_graph = CGFull().nodes(
+        pd.DataFrame({"id": ["a", "b"], "n.id": ["a", "b"]}), "id"
+    )
+    empty_right = CGFull().nodes(
+        pd.DataFrame(
+            {
+                "n.id": pd.Series(dtype="object"),
+                "right_value": pd.Series(dtype="int64"),
+            }
+        ),
+        "n.id",
+    )
+    monkeypatch.setattr(
+        pipeline_module._RowPipelineAdapter,
+        "_gfql_binding_ops_row_table",
+        lambda *_args, **_kwargs: empty_right,
+    )
+
+    result = left_graph.gfql(
+        [
+            rows(),
+            join_apply(
+                binding_ops=[{"type": "Node", "name": "n"}],
+                join_aliases=["n"],
+                how="left",
+            ),
+        ]
+    )
+
+    assert result._nodes["id"].tolist() == ["a", "b"]
+    assert result._nodes["right_value"].isna().all()
+
+
+
+def test_issue_2601_join_apply_pandas_inner_keeps_exact_right_integer() -> None:
+    nodes = pd.DataFrame(
+        {
+            "id": ["a", "b", "c"],
+            "pay": pd.Series([LARGE_INT, LARGE_INT + 1, LARGE_INT + 2], dtype="int64"),
+        }
+    )
+    graph = CGFull().nodes(nodes, "id")
+
+    result = graph.gfql(
+        [
+            rows(),
+            with_([("id", "id"), ("n", "id"), ("pay", "pay")], extend=True),
+            join_apply(
+                binding_ops=[{"type": "Node", "filter_dict": {"id": ["a", "c"]}, "name": "n"}],
+                join_aliases=["n"],
+                how="inner",
+            ),
+        ],
+        engine="pandas",
+    )
+
+    assert len(result._nodes) == 2
+    observed = dict(zip(result._nodes["id"], result._nodes["n.pay"]))
+    assert str(result._nodes["n.pay"].dtype) == "int64"
+    assert observed == {"a": LARGE_INT, "c": LARGE_INT + 2}
+
+
+def test_issue_2601_join_apply_cudf_left_keeps_exact_nullable_right_integer() -> None:
+    cudf = pytest.importorskip("cudf")
+    nodes = cudf.DataFrame(
+        {
+            "id": ["a", "b", "c"],
+            "pay": cudf.Series([LARGE_INT, LARGE_INT + 1, LARGE_INT + 2], dtype="int64"),
+        }
+    )
+    graph = CGFull().nodes(nodes, "id")
+
+    # Exercise the public correlated-binding path. The RHS node filter leaves
+    # b unmatched; left projection introduces the plain `n` join alias.
+    result = graph.gfql(
+        [
+            rows(),
+            with_([("id", "id"), ("n", "id"), ("pay", "pay")], extend=True),
+            join_apply(
+                binding_ops=[{"type": "Node", "filter_dict": {"id": ["a", "c"]}, "name": "n"}],
+                join_aliases=["n"],
+                how="left",
+            ),
+        ],
+        engine="cudf",
+    )
+
+    assert len(result._nodes) == 3
+    observed = dict(
+        zip(
+            result._nodes["id"].to_arrow().to_pylist(),
+            result._nodes["n.pay"].to_arrow().to_pylist(),
+        )
+    )
+    assert str(result._nodes["n.pay"].dtype) == "int64"
+    assert observed == {"a": LARGE_INT, "b": None, "c": LARGE_INT + 2}
