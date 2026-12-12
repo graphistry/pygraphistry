@@ -57,13 +57,9 @@ def _non_null_id_rows(
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
-        # Build the mask from exact Series lookups. Polars 1.29 treats regex-like
-        # column labels in selectors as patterns, so a selector can silently test
-        # a decoy column or expand to multiple columns.
         masks = []
         for index, column in enumerate(columns):
-            # Series null operations also route through Polars' name selector;
-            # first rename to a literal safe label to bypass that second seam.
+            # Polars 1.29 reinterprets regex-like labels in Series null checks.
             series = frame.get_column(column).alias(f"__gfql_non_null_{index}")
             mask = series.is_not_null()
             if exclude_nan:
