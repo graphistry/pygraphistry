@@ -1,11 +1,53 @@
 """GFQL merge helpers that preserve integer payloads across unmatched rows."""
 
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union, cast
+from typing import Any, Dict, List, Literal, Optional, Protocol, Set, Tuple, TypeVar, Union, cast
 
 from graphistry.Engine import Engine, EngineAbstract, df_to_engine, resolve_engine
 from graphistry.compute.typing import DataFrameT
 
 MergeHow = Literal["inner", "left", "right", "outer"]
+_DtypeT = TypeVar("_DtypeT")
+
+
+class _IntegerDtypeSchema(Protocol):
+    kind: str
+    itemsize: int
+
+
+def _merge_output_name(col: str, other_columns: Set[str], other_keys: Set[str], suffix: str) -> str:
+    """Return a payload's merged name using pandas/cuDF suffix rules."""
+    return col + suffix if col in other_columns and col not in other_keys else col
+
+
+def _changed_integer_payloads(
+    payload_dtypes: Dict[str, _DtypeT],
+    other_columns: Set[str],
+    other_keys: Set[str],
+    merged_dtypes: Dict[str, object],
+    suffix: str,
+) -> Dict[str, _DtypeT]:
+    """Select source integer payloads whose merged output dtype was promoted."""
+    changed: Dict[str, _DtypeT] = {}
+    for col, dtype in payload_dtypes.items():
+        out_col = _merge_output_name(col, other_columns, other_keys, suffix)
+        if out_col in merged_dtypes and merged_dtypes[out_col] != dtype:
+            changed[col] = dtype
+    return changed
+
+
+def _nullable_integer_dtype_name(dtype: _IntegerDtypeSchema) -> str:
+    """Return nullable integer spelling from the signedness and width schema."""
+    nullable_dtype_names = {
+        ("i", 1): "Int8",
+        ("i", 2): "Int16",
+        ("i", 4): "Int32",
+        ("i", 8): "Int64",
+        ("u", 1): "UInt8",
+        ("u", 2): "UInt16",
+        ("u", 4): "UInt32",
+        ("u", 8): "UInt64",
+    }
+    return nullable_dtype_names[(dtype.kind, dtype.itemsize)]
 
 
 def gfql_merge_preserve_integer_payloads(
@@ -50,8 +92,8 @@ def gfql_merge_preserve_integer_payloads(
         left_keys = set([left_on] if isinstance(left_on, str) else left_on or [])
         right_keys = set([right_on] if isinstance(right_on, str) else right_on or [])
 
-    left_integer_payloads: Dict[str, Any] = {}
-    right_integer_payloads: Dict[str, Any] = {}
+    left_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
+    right_integer_payloads: Dict[str, _IntegerDtypeSchema] = {}
     if is_cudf:
         from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
 
@@ -70,38 +112,34 @@ def gfql_merge_preserve_integer_payloads(
         merge_args["right_on"] = right_on
     merged = left.merge(right, **merge_args)
 
-    def output_name(col: str, other: DataFrameT, other_keys: Set[str], suffix: str) -> str:
-        return col + suffix if col in other.columns and col not in other_keys else col
+    if not is_cudf:
+        return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- native non-cuDF merge result.
 
-    changed_left = {
-        col: dtype
-        for col, dtype in left_integer_payloads.items()
-        if output_name(col, right, right_keys, suffixes[0]) in merged.columns
-        and merged[output_name(col, right, right_keys, suffixes[0])].dtype != dtype
-    }
-    changed_right = {
-        col: dtype
-        for col, dtype in right_integer_payloads.items()
-        if output_name(col, left, left_keys, suffixes[1]) in merged.columns
-        and merged[output_name(col, left, left_keys, suffixes[1])].dtype != dtype
-    }
-    if not is_cudf or (not changed_left and not changed_right):
+    left_columns = set(left.columns)
+    right_columns = set(right.columns)
+    merged_columns = set(merged.columns)
+    merged_dtypes: Dict[str, object] = {}
+    for col in left_integer_payloads:
+        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
+        if out_col in merged_columns:
+            merged_dtypes[out_col] = merged[out_col].dtype
+    for col in right_integer_payloads:
+        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
+        if out_col in merged_columns:
+            merged_dtypes[out_col] = merged[out_col].dtype
+    changed_left = _changed_integer_payloads(
+        left_integer_payloads, right_columns, right_keys, merged_dtypes, suffixes[0]
+    )
+    changed_right = _changed_integer_payloads(
+        right_integer_payloads, left_columns, left_keys, merged_dtypes, suffixes[1]
+    )
+    if not changed_left and not changed_right:
         return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- both inputs and native merge use the resolved engine.
 
-    nullable_dtype_names = {
-        "int8": "Int8",
-        "int16": "Int16",
-        "int32": "Int32",
-        "int64": "Int64",
-        "uint8": "UInt8",
-        "uint16": "UInt16",
-        "uint32": "UInt32",
-        "uint64": "UInt64",
-    }
     nullable_dtypes: Dict[Any, str] = {}
     for dtype in list(changed_left.values()) + list(changed_right.values()):
         if dtype not in nullable_dtypes:
-            nullable_dtypes[dtype] = nullable_dtype_names[str(dtype)]
+            nullable_dtypes[dtype] = _nullable_integer_dtype_name(dtype)
 
     left_recovery = left.copy(deep=False) if changed_left else left
     right_recovery = right.copy(deep=False) if changed_right else right
@@ -112,9 +150,9 @@ def gfql_merge_preserve_integer_payloads(
     recovered = left_recovery.merge(right_recovery, **merge_args)
 
     for col, dtype in changed_left.items():
-        out_col = output_name(col, right, right_keys, suffixes[0])
+        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
         recovered[out_col] = recovered[out_col].astype(dtype)
     for col, dtype in changed_right.items():
-        out_col = output_name(col, left, left_keys, suffixes[1])
+        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
         recovered[out_col] = recovered[out_col].astype(dtype)
     return cast(DataFrameT, recovered)  # hygiene-ok: explicit-cast -- recovery merge preserves the resolved engine.

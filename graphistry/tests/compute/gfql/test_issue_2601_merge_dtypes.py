@@ -15,12 +15,91 @@ from graphistry.compute.gfql.same_path import where_filter as where_filter_modul
 from graphistry.compute.gfql.same_path.where_filter import apply_edge_where_post_prune
 from graphistry.compute.gfql.same_path_types import PathState, col, compare
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
+from graphistry.compute.gfql.merge import (
+    _changed_integer_payloads,
+    _merge_output_name,
+    _nullable_integer_dtype_name,
+)
 from graphistry.compute.gfql.row import pipeline as pipeline_module
 from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 from graphistry.tests.test_compute import CGFull
 
 
 LARGE_INT = 2**53 + 1
+
+
+def test_issue_2601_pandas_merge_helper_preserves_native_overlap_and_suffix_behavior() -> None:
+    left = pd.DataFrame({"source_key": [1, 2], "value": [10, 20], "shared": ["l1", "l2"]})
+    right = pd.DataFrame({"target_key": [1, 3], "value": [100, 300], "shared": ["r1", "r3"]})
+    kwargs = {
+        "left_on": "source_key",
+        "right_on": "target_key",
+        "how": "outer",
+        "suffixes": ("_left", "_right"),
+    }
+
+    result = gfql_merge_preserve_integer_payloads(left, right, engine="pandas", **kwargs)
+
+    pd.testing.assert_frame_equal(result, left.merge(right, **kwargs))
+    assert list(result.columns) == [
+        "source_key", "value_left", "shared_left", "target_key", "value_right", "shared_right"
+    ]
+
+
+def test_issue_2601_pandas_merge_helper_rejects_invalid_join_key_arguments() -> None:
+    left = pd.DataFrame({"id": [1]})
+    right = pd.DataFrame({"id": [1]})
+
+    with pytest.raises(ValueError, match="Cannot specify both"):
+        gfql_merge_preserve_integer_payloads(left, right, on="id", left_on="id", right_on="id")
+    with pytest.raises(ValueError, match="Must specify either"):
+        gfql_merge_preserve_integer_payloads(left, right, left_on="id")
+
+
+@pytest.mark.parametrize("how", ["inner", "left"])
+def test_issue_2601_pandas_merge_helper_preserves_duplicate_non_key_columns(how: str) -> None:
+    left = pd.DataFrame([[1, 10, 11], [2, 20, 21]], columns=["id", "value", "value"])
+    right = pd.DataFrame({"id": [1], "payload": [100]})
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how=how)
+
+    pd.testing.assert_frame_equal(result, left.merge(right, on="id", how=how))
+
+
+def test_issue_2601_shared_merge_schema_helpers_cover_suffixes_and_promotion_decisions() -> None:
+    assert _merge_output_name("value", {"key", "value"}, {"key"}, "_L") == "value_L"
+    assert _merge_output_name("key", {"key"}, {"key"}, "_L") == "key"
+    assert _changed_integer_payloads(
+        {"value": "int64", "same": "int64", "absent": "int64"},
+        {"join_key", "value", "same"},
+        {"join_key"},
+        {"value_L": "float64", "same_L": "int64"},
+        "_L",
+    ) == {"value": "int64"}
+    dtype_names = (
+        "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
+    )
+    nullable_input_names = (
+        "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"
+    )
+    expected_nullable_names = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"]
+    for name, nullable_input, expected in zip(dtype_names, nullable_input_names, expected_nullable_names):
+        assert _nullable_integer_dtype_name(pd.api.types.pandas_dtype(name)) == expected
+        assert _nullable_integer_dtype_name(pd.api.types.pandas_dtype(nullable_input)) == expected
+
+
+def test_issue_2601_pandas_auto_engine_converts_only_the_mixed_engine_side() -> None:
+    pl = pytest.importorskip("polars")
+    left = pd.DataFrame({"source_key": [1, 2], "left_value": [10, 20]})
+    right = pl.DataFrame({"target_key": [1], "right_value": [100]})
+
+    result = gfql_merge_preserve_integer_payloads(
+        left, right, left_on="source_key", right_on="target_key", how="left"
+    )
+
+    assert isinstance(result, pd.DataFrame)
+    expected = left.merge(right.to_pandas(), left_on="source_key", right_on="target_key", how="left")
+    pd.testing.assert_frame_equal(result, expected)
 
 
 def _cudf_graph(cudf, nodes: pd.DataFrame, edges: pd.DataFrame):
@@ -146,6 +225,27 @@ def test_issue_2601_shared_helper_right_join_preserves_left_integer_payload() ->
     assert str(right["id"].dtype) == "int64"
 
 
+def test_issue_2601_shared_helper_preserves_nullable_integer_source_payloads_on_both_sides() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.from_pandas(
+        pd.DataFrame({"id": ["left-only"], "left_value": pd.Series([LARGE_INT], dtype="Int64")})
+    )
+    right = cudf.from_pandas(
+        pd.DataFrame({"id": ["right-only"], "right_value": pd.Series([LARGE_INT + 1], dtype="UInt64")})
+    )
+    original_left_dtype = str(left["left_value"].dtype)
+    original_right_dtype = str(right["right_value"].dtype)
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how="outer")
+
+    assert str(result["left_value"].dtype) == original_left_dtype
+    assert str(result["right_value"].dtype) == original_right_dtype
+    assert int(result["left_value"].isna().sum()) == 1
+    assert int(result["right_value"].isna().sum()) == 1
+    assert result["left_value"].dropna().to_arrow().to_pylist() == [LARGE_INT]
+    assert result["right_value"].dropna().to_arrow().to_pylist() == [LARGE_INT + 1]
+
+
 def test_issue_2601_nullable_recovery_keeps_duplicate_key_payload_association() -> None:
     cudf = pytest.importorskip("cudf")
     left = cudf.DataFrame({"id": [1, 1, 2]})
@@ -233,6 +333,22 @@ def test_issue_2601_procedure_node_property_columns_keeps_int64_with_unmatched_k
     )
 
     _assert_nullable_int64_with_exact_large_value(result._nodes["score"])
+
+
+def test_issue_2601_pandas_procedure_node_property_columns_matches_native_merge() -> None:
+    nodes = pd.DataFrame({"id": ["present", "unmatched"], "score": [5, 6], "keep": [10, 20]})
+    edges = pd.DataFrame({"src": ["present"], "dst": ["unmatched"]})
+    graph = CGFull().nodes(nodes, "id").edges(edges, "src", "dst")
+    produced_rows = pd.DataFrame({"nodeId": ["present"], "score": [7]})
+
+    result = merge_node_property_columns(graph, produced_rows, value_columns=["score"])
+
+    expected = nodes.drop(columns=["score"]).merge(
+        produced_rows.rename(columns={"nodeId": "id"})[["id", "score"]],
+        on="id",
+        how="left",
+    )
+    pd.testing.assert_frame_equal(result._nodes, expected)
 
 
 def test_issue_2601_procedure_edge_property_merge_keeps_int64_with_unmatched_key() -> None:
