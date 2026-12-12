@@ -211,7 +211,7 @@ class _FakeCudfDataFrame:
 class TestCugraphGraphCache:
     """The graph-build side of the cugraph backend is plain CPU logic; fake
     cudf/cugraph modules pin the build-once-per-cache-key contract without a GPU.
-    Requests are empty so the BFS loop (real cugraph behavior) never runs."""
+    Requests can also exercise the BFS error boundary with an injected backend."""
 
     def _fake_modules(self, build_log):
         cudf_mod = types.ModuleType("cudf")
@@ -229,6 +229,7 @@ class TestCugraphGraphCache:
                 build_log.append((edges_gdf, source, destination, self.directed))
 
         cugraph_mod.Graph = _FakeGraph  # type: ignore[attr-defined]
+        cugraph_mod.bfs = lambda graph, start: None  # type: ignore[attr-defined]
         return {"cudf": cudf_mod, "cugraph": cugraph_mod}
 
     def test_same_cache_key_builds_graph_once(self):
@@ -280,6 +281,35 @@ class TestCugraphGraphCache:
             )
         assert len(build_log) == 2
         assert set(cache) == {("cugraph", "g1", True), ("cugraph", "g2", True)}
+
+    def test_present_source_bfs_error_propagates_unchanged(self, monkeypatch):
+        build_log: list = []
+        bfs_sources: list = []
+        sentinel = RuntimeError("injected BFS backend failure")
+        modules = self._fake_modules(build_log)
+
+        def fail_bfs(graph, start):
+            bfs_sources.append(start)
+            raise sentinel
+
+        with patch.dict(sys.modules, modules):
+            import cugraph
+
+            monkeypatch.setattr(cugraph, "bfs", fail_bfs)
+            with pytest.raises(RuntimeError) as exc_info:
+                cugraph_shortest_path_distances(
+                    _step_pairs(["source"], ["target"]),
+                    ["source"],
+                    ["target"],
+                    max_hops=None,
+                    directed=True,
+                    cache={},
+                    cache_key="present-source-error",
+                )
+
+        assert exc_info.value is sentinel
+        assert bfs_sources == ["source"]
+        assert len(build_log) == 1
 
 
 @pytest.mark.skipif(not CUDF_LANE, reason="cuGraph failure semantics require TEST_CUDF=1")
