@@ -56,7 +56,8 @@ def ensure_nodes_polars(g: Plottable) -> Plottable:
     if g._nodes is not None:
         return g
     src, dst = g._source, g._destination
-    assert src is not None and dst is not None and g._edges is not None
+    if src is None or dst is None or g._edges is None:
+        raise ValueError("Missing edges or source/destination binding; set via .bind() or .edges()")
     node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
     ids = endpoint_ids(g._edges, src, dst, node_id).unique()
     return g.nodes(ids, node_id)
@@ -237,10 +238,10 @@ def hop_polars(
     node_col = g._node
     src = g._source
     dst = g._destination
-    assert node_col is not None and src is not None and dst is not None
-    assert g._edges is not None and g._nodes is not None
     edges = g._edges
     all_nodes = g._nodes
+    if node_col is None or src is None or dst is None or edges is None or all_nodes is None:
+        raise ValueError("hop requires edges plus node, source and destination bindings; set via .bind(), .nodes() or .edges()")
 
     if edge_match is not None:
         from graphistry.Engine import Engine
@@ -413,8 +414,7 @@ def hop_polars(
         hop_edges = pairs.join(frontier_iter.rename({NID: FROM}), on=FROM, how="semi")
 
         is_last = not to_fixed_point and resolved_max_hops is not None and current_hop >= resolved_max_hops
-        if target_final is not None:
-            assert target_intermediate is not None  # set together with target_final
+        if target_final is not None and target_intermediate is not None:  # set together
             gate = target_final if is_last else target_intermediate
             hop_edges = hop_edges.join(gate.rename({NID: TO}), on=TO, how="semi")
         if allowed_dest is not None:
@@ -470,8 +470,7 @@ def hop_polars(
     else:
         visited_edges = edges_idx.select(pl.col(EID)).clear()
 
-    if min_hops_active:
-        assert min_hops is not None
+    if min_hops_active and min_hops is not None:  # min_hops_active implies min_hops is set
         # visited_nodes here = the loop's cumulative reached-DEST accumulation = pandas
         # matches_nodes (hop.py:609-621). `reached` drives the seed-strip; `labeled` the attr carry.
         reached = visited_nodes
