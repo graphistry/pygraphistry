@@ -23,6 +23,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
 - **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
 - **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.
 - **Contributor guidance: pull request base branch** (#2608, #2623): `CONTRIBUTING.md`, `AGENTS.md`, `DEVELOP.md` and the `contribute` and `review` skills state that pull requests target `develop`, not GitHub's default `master`, and that every `master` merge is forwarded into `develop` at once.
@@ -42,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **GFQL nullable integer payloads survive unmatched merges** (#2601): one shared engine-aware merge helper preserves nullable integer dtypes and exact values above 2^53 across cuDF 25.02, 25.12, 26.02 and 26.10.
+- **Metadata keeps the edge-ID binding** (#2647): `serialize_edge_bindings` now writes `bind(edge=...)` as `edge`, which `deserialize_plottable_metadata` already reads, so a save and load no longer drops it. Edge encodings for uploads carry it too.
 - **Polars Cypher compares temporal columns with `date(...)` literals** (#2631): `WHERE r.FlightDate = date("2020-03-12")` on a Datetime or Date column raised `NotImplementedError` on the Polars engine. The ISO text that `date(...)` lowers to is now parsed the way pandas parses it and compared natively, so `=`, `<>`, `<`, `>`, `<=`, and `>=` return the pandas rows. Timezone-aware columns and timezone-suffixed text still decline.
 - **Relationship `WHERE` keeps parallel edges apart** (#2615): `MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t` returned a parallel edge whose `t` failed the filter because edges were pruned by endpoint pair only. Pruning now also matches the compared edge columns, on both the default path and the large-graph semijoin path.
 - **cuDF GFQL same-path `<>` semijoin**: nullable masks from left-joined singleton values no longer discard qualifying comparison rows when the edge-WHERE semijoin is enabled.
