@@ -433,7 +433,8 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
             ticks = _temporal_ns_tick_count(value) if value is not None else None
             if ticks is None:
                 return df.head(0)
-            return df.filter(series.cast(pl.Int64) == ticks)
+            mask = series.cast(pl.Int64) == ticks
+            return df_cons(Engine.POLARS)([column.filter(mask) for column in df.iter_columns()])
     mask = series == value
     return df_cons(Engine.POLARS)([series.filter(mask) for series in df.iter_columns()])
 
@@ -469,8 +470,9 @@ def _filter_property_candidates(
                     if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and type(value) is str:
                         # Timestamp index keys are bucketed to microseconds. Keep the exact
                         # ns residual over the narrowed candidate rows instead of returning
-                        # that coarse bucket as an exact match.
-                        return filter_by_dict(candidates, filter_dict, engine.value)
+                        # that coarse bucket as an exact match. Keep the residual native too:
+                        # DataFrame.filter changes the schema/ownership contract for dense scans.
+                        return _filter_native_property_scalar(eager, column, value)
                     return candidates
     if engine == Engine.PANDAS and candidates is not original and filter_dict:
         if isinstance(candidates, pd.DataFrame) and len(filter_dict) == 1:

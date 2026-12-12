@@ -196,16 +196,21 @@ def test_native_polars_category_dictionary_is_independent_of_label_order(dtype_k
         assert any(s.get("path") == "index" for s in steps)
 
 
-def test_polars_categorical_index_supports_regex_like_column_name():
+def test_polars_categorical_index_supports_regex_like_column_name(monkeypatch):
     pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql import polars_compat
+
+    # Exercise the physical-code fallback used by supported Polars < 1.35.2.
+    monkeypatch.setattr(polars_compat, "categorical_approx_n_unique_supported_here", lambda: False)
     column = "^category$"
-    frame = pl.DataFrame({"id": [0, 1], column: pl.Series(["a", "b"], dtype=pl.Categorical)})
+    labels = [f"label-{i:04d}" for i in range(1300)]
+    frame = pl.DataFrame({"id": range(len(labels)), column: pl.Series(labels, dtype=pl.Categorical)})
     base = graphistry.nodes(frame, "id")
     indexed = with_index_policy(base.create_index("node_prop", column=column, engine="polars"), "force")
 
-    actual = indexed.filter_nodes_by_dict({column: "a"}, engine="polars")._nodes
+    actual = indexed.filter_nodes_by_dict({column: "label-1299"}, engine="polars")._nodes
 
-    assert actual.get_column("id").to_list() == [0]
+    assert actual.get_column("id").to_list() == [1299]
 
 
 @pytest.mark.parametrize("dtype", ["category", "datetime64[ns]"])

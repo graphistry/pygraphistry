@@ -1002,18 +1002,19 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                         column_type=str(_eq_dtype),
                         suggestion=f'Use a string value like {col}="value"',
                     )
-                if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
-                    # Raw temporal `col == 'str'` raises at collect; parse-or-typed-error instead.
-                    exprs.append(
-                        _temporal_str_cmp_expr(
-                            resolved_col,
-                            _literal_polars_column(resolved_col),
-                            operator.eq,
-                            resolved_val,
-                            _eq_dtype,
-                        )
+            if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
+                # Empty frames still need a typed temporal literal; Polars rejects raw
+                # datetime-vs-string expressions even when there are no rows.
+                exprs.append(
+                    _temporal_str_cmp_expr(
+                        resolved_col,
+                        _literal_polars_column(resolved_col),
+                        operator.eq,
+                        resolved_val,
+                        _eq_dtype,
                     )
-                    continue
+                )
+                continue
             exprs.append(pl.col(resolved_col) == resolved_val)
 
     if not exprs:

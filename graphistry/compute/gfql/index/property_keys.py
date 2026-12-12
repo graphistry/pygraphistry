@@ -351,10 +351,13 @@ def string_property_keys(
     if engine in POLARS_ENGINES:
         eager = as_eager_polars_frame(frame)
         assert eager is not None
-        values = eager.get_column(column)
+        # Polars Series wrappers build expressions using the Series name; assign a
+        # safe internal name so regex-like literal column names stay literal here too.
+        values = eager.get_column(column).rename("__gfql_index_values__")
         keys = values.unique().sort()
-        return _values_to_codes_polars(keys, values), cast(  # hygiene-ok: explicit-cast -- SeriesT is the engine-polymorphic stored column vocabulary
-            SeriesT, keys,
+        codes = _values_to_codes_polars(keys, values)
+        return codes, cast(  # hygiene-ok: explicit-cast -- SeriesT is the engine-polymorphic stored column vocabulary
+            SeriesT, keys.rename(column),
         )
     values = frame[column]
     keys = values.drop_duplicates().sort_values().reset_index(drop=True)
@@ -405,6 +408,7 @@ def bounded_string_key_positions(
     if keys is None or engine != Engine.POLARS:
         return None, 0
     native_keys = cast("pl.Series", keys)  # hygiene-ok: explicit-cast -- CPU Polars builders supply a native text dictionary
+    native_keys = native_keys.rename("__gfql_index_fence_keys__")
     # Query probes must not export source strings.
     stride = max(1, (len(native_keys) + 1023) // 1024)
     selected = native_keys if stride == 1 else native_keys.gather(list(range(0, len(native_keys), stride)))
