@@ -355,8 +355,10 @@ column.
 | `df.apply(fn, axis=1)` (BLOCKER on cuDF lanes) | Vectorize |
 | `.to_pandas()` → pandas op → back | Round-trip = missing vectorization |
 | `is pd.NA` / `== pd.NA` | `s.isna()` |
-| `dtype == "<pandas-name>"` (SUGGESTION) | `pd.api.types.is_*_dtype` or engine-aware helper |
+| `dtype == "<pandas-name>"` (SUGGESTION) | Engine-aware helper; `pd.api.types.is_*_dtype` can raise on cuDF dtypes |
 | Param typed `pd.DataFrame` instead of `DataFrameT` | Use `DataFrameT` |
+
+For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids-gfql skill](../rapids-gfql/SKILL.md).
 
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 
