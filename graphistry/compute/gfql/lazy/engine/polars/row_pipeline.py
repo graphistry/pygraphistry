@@ -548,19 +548,19 @@ def _is_temporal_column_ref(node: ExprNode, columns: Sequence[str]) -> bool:
     return dt is not None and (isinstance(dt, pl.Datetime) or dt == pl.Date or dt == pl.Time)
 
 
-def _lower_temporal_literal_comparison(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
+def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -> Optional[pl.Expr]:
     """``<temporal column> <cmp> <ISO literal>`` (``r.ts = date('2020-03-12')``) with the literal
     parsed as pandas parses it, so both engines compare the same instant; None to decline."""
     import polars as pl
-    from graphistry.compute.gfql.expr_parser import BinaryOp, Literal
+    from graphistry.compute.gfql.expr_parser import Literal
     from .predicates import _parse_temporal_filter_scalar
-    assert isinstance(node, BinaryOp)
     literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
     literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
     if literal_on_left == literal_on_right:
         return None
     literal, column_node = (node.left, node.right) if literal_on_left else (node.right, node.left)
-    assert isinstance(literal, Literal) and isinstance(literal.value, str)
+    if not (isinstance(literal, Literal) and isinstance(literal.value, str)):  # pragma: no cover - _is_iso_temporal_literal already checked both
+        raise TypeError(f"temporal comparison expected an ISO string literal, got {literal!r}")
     column = lower_expr(column_node, columns)
     dtype = _expr_output_dtype(column) if column is not None else None
     if column is None or dtype is None:
