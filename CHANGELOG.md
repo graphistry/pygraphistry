@@ -23,6 +23,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **`bin/check-gfql.sh`: a GPU lane that runs no tests fails** (#2653): pytest's exit 5 (no tests ran) now counts as an empty selection only when pytest arguments were passed and no xdist worker went down. A `--cudf` or `--polars-gpu` run whose workers fail at startup is reported as `FAIL  <lane> (no tests ran)` instead of passing.
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
 - **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
 - **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.

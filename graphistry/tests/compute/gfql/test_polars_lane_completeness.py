@@ -52,6 +52,11 @@ NOT_POLARS_GATED: Dict[str, str] = {
     "graphistry/tests/test_compute_filter_by_dict.py": (
         "pandas oracle only; the sentence naming polars is a docstring cross-reference"
     ),
+    "graphistry/tests/test_check_gfql_script.py": (
+        "runs bin/check-gfql.sh against stub scripts in a temp dir: --polars-gpu, "
+        "TEST_POLARS_GPU and test-polars.sh are only a flag, an environment switch and a "
+        "stub file name; it imports no Polars runtime and builds no frame"
+    ),
     "graphistry/tests/test_ci_gpu_gate_audit.py": (
         "static AST audit of environment-switch policy only; it imports no Polars runtime "
         "and exercises no Polars engine"

@@ -67,20 +67,44 @@ fi
 
 FAILED=()
 SUMMARY=()
+has_test_filter() {  # true when the pytest args select by keyword or marker (-k / -m)
+  local arg
+  for arg in "${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}"; do
+    case "$arg" in -k|-k?*|-m|-m?*) return 0 ;; esac
+  done
+  return 1
+}
 run_step() {  # name, command...
   local name="$1"; shift
   echo
   echo "=== $name: $*"
   if [ "$DRY" = 1 ]; then SUMMARY+=("dry   $name"); return 0; fi
-  "$@"
-  local rc=$?
+  local log="" rc captured=0
+  if log="$(mktemp 2>/dev/null)"; then
+    "$@" 2>&1 | tee "$log"
+    local status=("${PIPESTATUS[@]}")
+    rc=${status[0]}
+    [ "${status[1]}" = 0 ] && [ -r "$log" ] && captured=1
+  else
+    log=""
+    "$@"
+    rc=$?
+  fi
+  # pytest exit 5 (no tests ran) is an empty selection only when a -k / -m
+  # filter was passed and the captured output shows no xdist worker went down:
+  # workers that fail at startup (e.g. GPU runtime init) also end in exit 5
+  # with zero tests run. Without a readable capture, it is a failure.
   if [ "$rc" = 0 ]; then
     SUMMARY+=("ok    $name")
-  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then  # pytest steps only: no tests collected (e.g. a -k filter that matches nothing in this step)
+  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ] && has_test_filter && [ "$captured" = 1 ] \
+      && { grep -q '\] node down:' "$log"; [ $? = 1 ]; }; then
     SUMMARY+=("none  $name (no tests matched)")
+  elif [ "$rc" = 5 ]; then
+    SUMMARY+=("FAIL  $name (no tests ran)"); FAILED+=("$name")
   else
     SUMMARY+=("FAIL  $name"); FAILED+=("$name")
   fi
+  [ -n "$log" ] && rm -f "$log"
 }
 
 if [ "$WITH_LINT" = 1 ]; then
