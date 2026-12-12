@@ -180,6 +180,16 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
         edges_out = edges_with_id[edges_with_id[edge_id_col].isin(edge_ids)].copy()
         return edges_out.drop(columns=[edge_id_col])
 
+    def _state_with_pruned_edges() -> PathState:
+        # alias frames read allowed_edges, so it must follow the pruned edges when an edge id is bound
+        allowed_edges: Dict[int, DomainT] = dict(state.allowed_edges)
+        edge_id_col = executor._edge_column
+        if edge_id_col:
+            allowed_edges.update(
+                {idx: series_values(df[edge_id_col]) for idx, df in pruned_edges.items() if edge_id_col in df.columns}
+            )
+        return PathState.from_mutable(local_allowed_nodes, allowed_edges, pruned_edges)
+
     def _edges_for_step(edge_idx: int) -> Optional[DataFrameT]:
         return pruned_edges.get(edge_idx, executor.edges_df_for_step(edge_idx, state))
 
@@ -321,7 +331,7 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 if any(domain_is_empty(local_allowed_nodes.get(idx)) for idx in node_indices):
                     _set_empty_nodes(*node_indices)
                     return PathState.from_mutable(local_allowed_nodes, {})
-                return PathState.from_mutable(local_allowed_nodes, {}, pruned_edges)
+                return _state_with_pruned_edges()
     paths_df = domain_to_frame(nodes_df_template, seed_nodes, f"n{node_indices[0]}")
     for edge_idx, left_node_idx, right_node_idx in zip(edge_indices, node_indices, node_indices[1:]):
         edges_df_step = _edges_for_step(edge_idx)
@@ -386,4 +396,4 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 edges_df_step = _merge_edges_with_pairs(edges_df_step, sem, valid_pairs, left_col, right_col, value_cols=value_cols)
                 pruned_edges[edge_idx] = edges_df_step
 
-    return PathState.from_mutable(local_allowed_nodes, {}, pruned_edges)
+    return _state_with_pruned_edges()
