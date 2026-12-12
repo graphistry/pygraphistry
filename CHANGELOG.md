@@ -21,10 +21,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - NetworKit plugin: add seeded node-membership procedures for CliqueDetect, GCE, LFMLocal, LocalT, LocalTightnessExpansion, PageRankNibble, TCE, and TwoPhaseL.
 - NetworKit plugin: add `stable_partition_nodes` for supplied partition labels.
 
-### Docs
-
-- Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
-
 ### Infra
 
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
@@ -132,6 +128,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
+
+- Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
 
 - **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
 
