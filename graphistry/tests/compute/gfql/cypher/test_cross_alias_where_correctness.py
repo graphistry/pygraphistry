@@ -129,6 +129,43 @@ def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     assert len(out._nodes) == 0
 
 
+@pytest.mark.parametrize("semijoin", ["0", "1"])
+@pytest.mark.parametrize(
+    "predicate,expected",
+    [
+        ("x.a = y.b", [31]),
+        ("y.b = x.a", [31]),
+        ("x.a <> y.b", [32]),
+        ("y.b <> x.a", [32]),
+        ("x.a < y.b", [32]),
+        ("y.b > x.a", [32]),
+        ("x.b < y.a", [31]),
+        ("y.a > x.b", [31]),
+        ("x.b >= y.a", [32]),
+        ("y.a <= x.b", [32]),
+    ],
+)
+def test_edge_semijoin_keeps_each_property_with_its_step(
+    frame_engine, monkeypatch, semijoin, predicate, expected
+):
+    """#2656: with the later relationship written first, each property must
+    still be read from its own relationship, not swapped with the other.
+    The edge id is left unbound: a bound one is #2648."""
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN_AUTO", "0")
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
+    g = _graph(
+        frame_engine,
+        {"id": [1, 2, 3]},
+        {"s": [1, 1, 2], "d": [2, 2, 3], "eid": [31, 32, 42], "a": [5, 4, 9], "b": [0, 9, 5]},
+        bind_edge=False,
+    )
+    out = g.gfql(
+        f"MATCH ()-[x]->()-[y]->() WHERE {predicate} RETURN x.eid AS k ORDER BY k",
+        engine=_engine(frame_engine),
+    )
+    assert series_to_pylist(out._nodes["k"]) == expected
+
+
 def test_native_chain_reversed_operand_order(frame_engine):
     g = _graph(
         frame_engine,
