@@ -6652,12 +6652,21 @@ class RowPipelineMixin:
                     out_df = out_df.assign(**{col: self._gfql_broadcast_scalar(out_df, None)})
             return self._gfql_row_table(out_df)
 
-        joined = left_df.merge(
-            right_df[right_payload_cols],
-            on=join_cols,
-            how=how,
-            sort=False,
-        )
+        if how == "left":
+            joined = gfql_merge_preserve_integer_payloads(
+                left_df,
+                right_df[right_payload_cols],
+                on=join_cols,
+                how="left",
+                sort=False,
+            )
+        else:
+            joined = left_df.merge(
+                right_df[right_payload_cols],
+                on=join_cols,
+                how="inner",
+                sort=False,
+            )
         return self._gfql_row_table(joined)
 
     def return_(self, items: List[Any]) -> "Plottable":
