@@ -398,6 +398,8 @@ def _pandas_series_to_int64(inner: pd.Series) -> pd.Series:
             _EXACT_INT64_STRING
         ).fillna(False).to_numpy(dtype=bool)
         unicode_exact_positions = remaining_positions[np.flatnonzero(unicode_exact_mask)]
+mux_client_request_session: session request failed: Session open refused by peer
+ControlSocket /home/lmeyerov/.ssh/cm-f83375359c1010c45462984654a9235f79978b0c already exists, disabling multiplexing
         if len(unicode_exact_positions):
             unicode_exact_values = _pandas_ascii_exact_text_to_int64(
                 text.iloc[unicode_exact_positions].str.translate(PANDAS_DIGIT_TRANSLATION)
@@ -4198,6 +4200,8 @@ class RowPipelineMixin:
                         index=getattr(base_value, "index", None),
                     )
                 except (
+mux_client_request_session: session request failed: Session open refused by peer
+ControlSocket /home/lmeyerov/.ssh/cm-f83375359c1010c45462984654a9235f79978b0c already exists, disabling multiplexing
                     TypeError,
                     ValueError,
                     RuntimeError,
@@ -6652,12 +6656,21 @@ class RowPipelineMixin:
                     out_df = out_df.assign(**{col: self._gfql_broadcast_scalar(out_df, None)})
             return self._gfql_row_table(out_df)
 
-        joined = left_df.merge(
-            right_df[right_payload_cols],
-            on=join_cols,
-            how=how,
-            sort=False,
-        )
+        if how == "left":
+            joined = gfql_merge_preserve_integer_payloads(
+                left_df,
+                right_df[right_payload_cols],
+                on=join_cols,
+                how=how,
+                sort=False,
+            )
+        else:
+            joined = left_df.merge(
+                right_df[right_payload_cols],
+                on=join_cols,
+                how=how,
+                sort=False,
+            )
         return self._gfql_row_table(joined)
 
     def return_(self, items: List[Any]) -> "Plottable":
