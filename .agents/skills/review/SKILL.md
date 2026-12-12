@@ -350,6 +350,8 @@ column.
 
 **cuDF compatibility** — flag IMPORTANT unless noted:
 
+- In GFQL, route left/outer/right merges through `gfql_merge_preserve_integer_payloads()`; direct `.merge()` calls bypass cuDF nullable-integer recovery.
+
 | Pattern | Fix |
 |---|---|
 | `df.apply(fn, axis=1)` (BLOCKER on cuDF lanes) | Vectorize |
