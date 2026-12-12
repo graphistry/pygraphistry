@@ -66,8 +66,8 @@ def main() -> int:
     if findings:
         for finding in findings:
             sys.stderr.write(
-                "%s:%d: direct .merge(how=%r) bypasses "
-                "gfql_merge_preserve_integer_payloads()\n" % (finding.path, finding.line, finding.how)
+                "%s:%d: direct .merge(how=%r) can widen nullable integer payloads; "
+                "use gfql_merge_preserve_integer_payloads()\n" % (finding.path, finding.line, finding.how)
             )
         return 1
     sys.stdout.write("GFQL merge guard OK (no direct left/outer/right .merge() calls).\n")
