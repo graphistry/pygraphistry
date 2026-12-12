@@ -14,22 +14,21 @@ class _IntegerDtypeSchema(Protocol):
     itemsize: int
 
 
-def _merge_output_name(col: str, other_columns: Set[str], other_keys: Set[str], suffix: str) -> str:
+def _merge_output_name(col: str, other_columns: Set[str], suffix: str) -> str:
     """Return a payload's merged name using pandas/cuDF suffix rules."""
-    return col + suffix if col in other_columns and col not in other_keys else col
+    return col + suffix if col in other_columns else col
 
 
 def _changed_integer_payloads(
     payload_dtypes: Dict[str, _DtypeT],
     other_columns: Set[str],
-    other_keys: Set[str],
     merged_dtypes: Dict[str, object],
     suffix: str,
 ) -> Dict[str, _DtypeT]:
     """Select source integer payloads whose merged output dtype was promoted."""
     changed: Dict[str, _DtypeT] = {}
     for col, dtype in payload_dtypes.items():
-        out_col = _merge_output_name(col, other_columns, other_keys, suffix)
+        out_col = _merge_output_name(col, other_columns, suffix)
         if out_col in merged_dtypes and merged_dtypes[out_col] != dtype:
             changed[col] = dtype
     return changed
@@ -48,6 +47,43 @@ def _nullable_integer_dtype_name(dtype: _IntegerDtypeSchema) -> str:
         ("u", 8): "UInt64",
     }
     return nullable_dtype_names[(dtype.kind, dtype.itemsize)]
+
+
+def _recover_promoted_integer_payloads(
+    left: DataFrameT,
+    right: DataFrameT,
+    merged: DataFrameT,
+    changed_left: Dict[str, _IntegerDtypeSchema],
+    changed_right: Dict[str, _IntegerDtypeSchema],
+    left_columns: Set[str],
+    right_columns: Set[str],
+    merge_args: Dict[str, Any],  # hygiene-ok: explicit-any -- engine-native merge kwargs are heterogeneous by API
+    suffixes: Tuple[str, str],
+) -> DataFrameT:
+    """Repeat an eligible merge with nullable integer inputs, then restore source dtypes."""
+    if not changed_left and not changed_right:
+        return merged
+
+    nullable_dtypes: Dict[_IntegerDtypeSchema, str] = {}
+    for dtype in list(changed_left.values()) + list(changed_right.values()):
+        if dtype not in nullable_dtypes:
+            nullable_dtypes[dtype] = _nullable_integer_dtype_name(dtype)
+
+    left_recovery = left.copy(deep=False) if changed_left else left
+    right_recovery = right.copy(deep=False) if changed_right else right
+    for col, dtype in changed_left.items():
+        left_recovery[col] = left[col].astype(nullable_dtypes[dtype])
+    for col, dtype in changed_right.items():
+        right_recovery[col] = right[col].astype(nullable_dtypes[dtype])
+    recovered = left_recovery.merge(right_recovery, **merge_args)
+
+    for col, dtype in changed_left.items():
+        out_col = _merge_output_name(col, right_columns, suffixes[0])
+        recovered[out_col] = recovered[out_col].astype(dtype)
+    for col, dtype in changed_right.items():
+        out_col = _merge_output_name(col, left_columns, suffixes[1])
+        recovered[out_col] = recovered[out_col].astype(dtype)
+    return recovered
 
 
 def gfql_merge_preserve_integer_payloads(
@@ -120,39 +156,27 @@ def gfql_merge_preserve_integer_payloads(
     merged_columns = set(merged.columns)
     merged_dtypes: Dict[str, object] = {}
     for col in left_integer_payloads:
-        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
+        out_col = _merge_output_name(col, right_columns, suffixes[0])
         if out_col in merged_columns:
             merged_dtypes[out_col] = merged[out_col].dtype
     for col in right_integer_payloads:
-        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
+        out_col = _merge_output_name(col, left_columns, suffixes[1])
         if out_col in merged_columns:
             merged_dtypes[out_col] = merged[out_col].dtype
     changed_left = _changed_integer_payloads(
-        left_integer_payloads, right_columns, right_keys, merged_dtypes, suffixes[0]
+        left_integer_payloads, right_columns, merged_dtypes, suffixes[0]
     )
     changed_right = _changed_integer_payloads(
-        right_integer_payloads, left_columns, left_keys, merged_dtypes, suffixes[1]
+        right_integer_payloads, left_columns, merged_dtypes, suffixes[1]
     )
-    if not changed_left and not changed_right:
-        return cast(DataFrameT, merged)  # hygiene-ok: explicit-cast -- both inputs and native merge use the resolved engine.
-
-    nullable_dtypes: Dict[Any, str] = {}
-    for dtype in list(changed_left.values()) + list(changed_right.values()):
-        if dtype not in nullable_dtypes:
-            nullable_dtypes[dtype] = _nullable_integer_dtype_name(dtype)
-
-    left_recovery = left.copy(deep=False) if changed_left else left
-    right_recovery = right.copy(deep=False) if changed_right else right
-    for col, dtype in changed_left.items():
-        left_recovery[col] = left[col].astype(nullable_dtypes[dtype])
-    for col, dtype in changed_right.items():
-        right_recovery[col] = right[col].astype(nullable_dtypes[dtype])
-    recovered = left_recovery.merge(right_recovery, **merge_args)
-
-    for col, dtype in changed_left.items():
-        out_col = _merge_output_name(col, right_columns, right_keys, suffixes[0])
-        recovered[out_col] = recovered[out_col].astype(dtype)
-    for col, dtype in changed_right.items():
-        out_col = _merge_output_name(col, left_columns, left_keys, suffixes[1])
-        recovered[out_col] = recovered[out_col].astype(dtype)
-    return cast(DataFrameT, recovered)  # hygiene-ok: explicit-cast -- recovery merge preserves the resolved engine.
+    return _recover_promoted_integer_payloads(
+        left,
+        right,
+        merged,
+        changed_left,
+        changed_right,
+        left_columns,
+        right_columns,
+        merge_args,
+        suffixes,
+    )

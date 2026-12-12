@@ -2,6 +2,7 @@
 
 import pandas as pd
 import pytest
+from typing import Tuple
 
 from graphistry.Engine import Engine
 from graphistry.compute import e_forward, n
@@ -19,6 +20,7 @@ from graphistry.compute.gfql.merge import (
     _changed_integer_payloads,
     _merge_output_name,
     _nullable_integer_dtype_name,
+    _recover_promoted_integer_payloads,
 )
 from graphistry.compute.gfql.row import pipeline as pipeline_module
 from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
@@ -67,15 +69,21 @@ def test_issue_2601_pandas_merge_helper_preserves_duplicate_non_key_columns(how:
 
 
 def test_issue_2601_shared_merge_schema_helpers_cover_suffixes_and_promotion_decisions() -> None:
-    assert _merge_output_name("value", {"key", "value"}, {"key"}, "_L") == "value_L"
-    assert _merge_output_name("key", {"key"}, {"key"}, "_L") == "key"
+    assert _merge_output_name("value", {"key", "value"}, "_L") == "value_L"
+    assert _merge_output_name("key", {"key"}, "_L") == "key_L"
     assert _changed_integer_payloads(
         {"value": "int64", "same": "int64", "absent": "int64"},
         {"join_key", "value", "same"},
-        {"join_key"},
         {"value_L": "float64", "same_L": "int64"},
         "_L",
     ) == {"value": "int64"}
+    assert _changed_integer_payloads(
+        {"a": "int64"}, {"a"}, {"a_y": "float64"}, "_y"
+    ) == {"a": "int64"}
+    assert _changed_integer_payloads(
+        {"b": "int64"}, {"b"}, {"b_left": "float64"}, "_left"
+    ) == {"b": "int64"}
+    assert _merge_output_name("a", {"a"}, "") == "a"
     dtype_names = (
         "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"
     )
@@ -86,6 +94,95 @@ def test_issue_2601_shared_merge_schema_helpers_cover_suffixes_and_promotion_dec
     for name, nullable_input, expected in zip(dtype_names, nullable_input_names, expected_nullable_names):
         assert _nullable_integer_dtype_name(pd.api.types.pandas_dtype(name)) == expected
         assert _nullable_integer_dtype_name(pd.api.types.pandas_dtype(nullable_input)) == expected
+
+
+def test_issue_2601_recovery_helper_roundtrips_nullable_large_integer_and_null() -> None:
+    left = pd.DataFrame(
+        {"a": pd.array(["match", "left-only"], dtype="string"), "left_value": pd.array([LARGE_INT, 7], dtype="Int64")}
+    )
+    right = pd.DataFrame(
+        {"b": pd.array(["match", "right-only"], dtype="string"), "a": pd.array([LARGE_INT, LARGE_INT + 1], dtype="Int64")}
+    )
+    merge_args = {"left_on": "a", "right_on": "b", "how": "outer", "sort": False, "suffixes": ("_x", "_y")}
+    left_before = left.copy(deep=True)
+    right_before = right.copy(deep=True)
+    native = left.merge(right, **merge_args)
+    promoted = native.copy()
+    promoted["a_y"] = promoted["a_y"].astype("float64")
+    changed_right = _changed_integer_payloads(
+        {"a": right["a"].dtype}, set(left.columns), dict(promoted.dtypes), "_y"
+    )
+    assert changed_right == {"a": right["a"].dtype}
+
+    recovered = _recover_promoted_integer_payloads(
+        left,
+        right,
+        promoted,
+        {},
+        changed_right,
+        set(left.columns),
+        set(right.columns),
+        merge_args,
+        ("_x", "_y"),
+    )
+
+    assert str(recovered["a_y"].dtype) == "Int64"
+    assert int(recovered["a_y"].isna().sum()) == 1
+    assert recovered.dropna(subset=["b"]).set_index("b")["a_y"].to_dict() == {
+        "match": LARGE_INT,
+        "right-only": LARGE_INT + 1,
+    }
+    pd.testing.assert_frame_equal(left, left_before)
+    pd.testing.assert_frame_equal(right, right_before)
+
+
+def test_issue_2601_recovery_helper_roundtrips_left_promoted_payload() -> None:
+    left = pd.DataFrame(
+        {"a": pd.array(["match", "left-only"], dtype="string"), "b": pd.array([LARGE_INT, LARGE_INT + 1], dtype="Int64")}
+    )
+    right = pd.DataFrame({"b": pd.array(["match", "right-only"], dtype="string")})
+    merge_args = {"left_on": "a", "right_on": "b", "how": "outer", "sort": False, "suffixes": ("_x", "_y")}
+    left_before = left.copy(deep=True)
+    right_before = right.copy(deep=True)
+    native = left.merge(right, **merge_args)
+    promoted = native.copy()
+    promoted["b_x"] = promoted["b_x"].astype("float64")
+    changed_left = _changed_integer_payloads(
+        {"b": left["b"].dtype}, set(right.columns), dict(promoted.dtypes), "_x"
+    )
+    assert changed_left == {"b": left["b"].dtype}
+
+    recovered = _recover_promoted_integer_payloads(
+        left,
+        right,
+        promoted,
+        changed_left,
+        {},
+        set(left.columns),
+        set(right.columns),
+        merge_args,
+        ("_x", "_y"),
+    )
+
+    assert str(recovered["b_x"].dtype) == "Int64"
+    assert int(recovered["b_x"].isna().sum()) == 1
+    assert recovered.dropna(subset=["a"]).set_index("a")["b_x"].to_dict() == {
+        "match": LARGE_INT,
+        "left-only": LARGE_INT + 1,
+    }
+    assert recovered.loc[recovered["a"].isna(), "b_x"].isna().all()
+    pd.testing.assert_frame_equal(left, left_before)
+    pd.testing.assert_frame_equal(right, right_before)
+
+
+def test_issue_2601_recovery_helper_noop_returns_native_result() -> None:
+    left = pd.DataFrame({"id": [1]})
+    right = pd.DataFrame({"id": [1]})
+    native = left.merge(right, on="id")
+
+    assert _recover_promoted_integer_payloads(
+        left, right, native, {}, {}, {"id"}, {"id"}, {"on": "id"}, ("_x", "_y")
+    ) is native
 
 
 def test_issue_2601_pandas_auto_engine_converts_only_the_mixed_engine_side() -> None:
@@ -244,6 +341,65 @@ def test_issue_2601_shared_helper_preserves_nullable_integer_source_payloads_on_
     assert int(result["right_value"].isna().sum()) == 1
     assert result["left_value"].dropna().to_arrow().to_pylist() == [LARGE_INT]
     assert result["right_value"].dropna().to_arrow().to_pylist() == [LARGE_INT + 1]
+
+
+@pytest.mark.parametrize(
+    ("suffixes", "right_payload_name"),
+    [(("_left", "_right"), "a_right"), (("_left", ""), "a")],
+)
+def test_issue_2601_opposite_key_payload_suffix_preserves_exact_integer(
+    suffixes: Tuple[str, str], right_payload_name: str
+) -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame(
+        {
+            "a": ["match", "left-only"],
+            "b": cudf.Series([LARGE_INT, LARGE_INT + 2], dtype="int64"),
+        }
+    )
+    right = cudf.DataFrame(
+        {
+            "b": ["match", "right-only"],
+            "a": cudf.Series([LARGE_INT + 1, LARGE_INT + 3], dtype="int64"),
+        }
+    )
+
+    result = gfql_merge_preserve_integer_payloads(
+        left,
+        right,
+        left_on="a",
+        right_on="b",
+        how="outer",
+        suffixes=suffixes,
+    )
+
+    assert right_payload_name in result.columns
+    assert str(result[right_payload_name].dtype) == "int64"
+    assert int(result[right_payload_name].isna().sum()) == 1
+    assert sorted(result[right_payload_name].dropna().to_arrow().to_pylist()) == [
+        LARGE_INT + 1,
+        LARGE_INT + 3,
+    ]
+    left_payload_name = "b_left"
+    assert str(result[left_payload_name].dtype) == "int64"
+    assert int(result[left_payload_name].isna().sum()) == 1
+    assert sorted(result[left_payload_name].dropna().to_arrow().to_pylist()) == [
+        LARGE_INT,
+        LARGE_INT + 2,
+    ]
+
+
+def test_issue_2601_same_name_paired_join_key_is_not_suffixed() -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame({"id": ["left-only"], "left_value": [LARGE_INT]})
+    right = cudf.DataFrame({"id": ["right-only"], "right_value": [LARGE_INT + 1]})
+
+    result = gfql_merge_preserve_integer_payloads(left, right, on="id", how="outer")
+
+    assert "id" in result.columns
+    assert "id_x" not in result.columns and "id_y" not in result.columns
+    assert sorted(result["left_value"].dropna().to_arrow().to_pylist()) == [LARGE_INT]
+    assert sorted(result["right_value"].dropna().to_arrow().to_pylist()) == [LARGE_INT + 1]
 
 
 def test_issue_2601_nullable_recovery_keeps_duplicate_key_payload_association() -> None:
