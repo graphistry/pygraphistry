@@ -2241,6 +2241,9 @@ def _materialize_split_alias_columns(
         ):
             continue
         mask = df[result_id_col].isin(frame[frame_id_col])
+        if binding.kind == "edge" and alias in df.columns:
+            # edge rows are per step: an edge in two roles has one row per step, keep each row's own step tag
+            mask = mask & df[alias].fillna(False).astype(bool)
         if binding.kind == "node":
             node_updates[alias] = mask
         else:

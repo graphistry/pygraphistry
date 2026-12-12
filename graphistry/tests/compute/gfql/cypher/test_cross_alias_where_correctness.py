@@ -116,6 +116,21 @@ def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, bi
     assert series_to_pylist(out._nodes["eid"]) == expected
 
 
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("alias,expected", [("r1", ["ab", "bc"]), ("r2", ["bc", "cd"])])
+def test_relationship_where_edge_in_two_roles_keeps_alias_rows(frame_engine, bind_edge, alias, expected):
+    # bc is r2 of (ab, bc) and r1 of (bc, cd): each alias must list it once
+    g = _graph(
+        frame_engine,
+        {"id": ["a", "b", "c", "d"]},
+        {"s": ["a", "b", "c"], "d": ["b", "c", "d"], "v": [7, 7, 7], "eid": ["ab", "bc", "cd"]},
+        bind_edge=bind_edge,
+    )
+    query = f"MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN {alias}.eid AS eid ORDER BY eid"
+    out = g.gfql(query, engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])
 def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     g = _graph(
