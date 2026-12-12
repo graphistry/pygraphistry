@@ -424,9 +424,14 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
         if _literal_admissibility_result(series.dtype, value) is False:
             return df.head(0)
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
-        from graphistry.compute.gfql.lazy.engine.polars.predicates import _parse_temporal_filter_scalar
-        value = _parse_temporal_filter_scalar(value, series.dtype)
+        from graphistry.compute.gfql.lazy.engine.polars.predicates import (
+            _guard_ns_temporal_string_loss,
+            _parse_temporal_filter_scalar,
+        )
+        raw_value = value
+        value = _parse_temporal_filter_scalar(raw_value, series.dtype)
         if series.dtype.time_unit == "ns":
+            _guard_ns_temporal_string_loss(df, column, raw_value, series.dtype)
             series = series.cast(pl.Datetime("us", series.dtype.time_zone))
     mask = series == value
     return df_cons(Engine.POLARS)([series.filter(mask) for series in df.iter_columns()])
@@ -460,6 +465,11 @@ def _filter_property_candidates(
                         or dtype == pl.Float64 and type(value) is float
                         or isinstance(dtype, pl.Datetime) and type(value) is str
                         and _supports_native_property_scalar(eager, column, value)):
+                    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and type(value) is str:
+                        from graphistry.compute.gfql.lazy.engine.polars.predicates import (
+                            _guard_ns_temporal_string_loss,
+                        )
+                        _guard_ns_temporal_string_loss(eager, column, value, dtype)
                     return candidates
     if engine == Engine.PANDAS and candidates is not original and filter_dict:
         if isinstance(candidates, pd.DataFrame) and len(filter_dict) == 1:

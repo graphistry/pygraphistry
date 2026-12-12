@@ -143,6 +143,41 @@ def _parse_temporal_filter_scalar(
     return None
 
 
+def _guard_ns_temporal_string_loss(
+    df: "Union[pl.DataFrame, pl.LazyFrame]",
+    column: str,
+    value: str,
+    dtype: "pl.DataType",
+) -> None:
+    """Decline only when ns-to-us coercion would create a false equality match."""
+    import polars as pl
+
+    if not isinstance(dtype, pl.Datetime) or dtype.time_unit != "ns":
+        return
+    parsed = _parse_temporal_filter_scalar(value, dtype)
+    if parsed is None:
+        return  # Existing typed temporal mismatch owns unparseable/over-precise text.
+    if isinstance(df, pl.LazyFrame):
+        return  # The caller uses a typed ns literal, so there is no lossy cast to guard.
+    ticks = pl.col(column).cast(pl.Int64)
+    coerced = pl.col(column).cast(pl.Datetime("us", dtype.time_zone))
+    target = pl.lit(parsed, dtype=pl.Datetime("us", dtype.time_zone))
+    lossy_match = ((coerced == target) & ((ticks % 1000) != 0)).fill_null(False).any()
+    try:
+        has_lossy_match = bool(df.select(lossy_match).item())
+    except pl.exceptions.PolarsError as exc:
+        raise NotImplementedError(
+            "polars cannot prove nanosecond temporal equality safe for this frame; "
+            "use engine='pandas' or engine='cudf' (no silent fallback; parity-or-error by design)"
+        ) from exc
+    if has_lossy_match:
+        raise NotImplementedError(
+            f"polars cannot safely compare nanosecond column {column!r} to this temporal string: "
+            "sub-microsecond values would become false equality matches; "
+            "use engine='pandas' or engine='cudf' (no silent fallback; parity-or-error by design)"
+        )
+
+
 def _raise_temporal_str_mismatch(col: str, dtype: "pl.DataType", val: str) -> None:
     from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
     raise GFQLSchemaError(
@@ -278,6 +313,7 @@ def _temporal_str_cmp_expr(
     op: "Callable[[pl.Expr, pl.Expr], pl.Expr]",
     val: str,
     dtype: "pl.DataType",
+    df: "Union[pl.DataFrame, pl.LazyFrame]",
 ) -> "pl.Expr":
     """Temporal column vs string comparison: parse-and-compare in the SAFE subset,
     typed GFQLSchemaError otherwise — never a raw polars error."""
@@ -285,7 +321,9 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    return op(col_expr, pl.lit(parsed))
+    _guard_ns_temporal_string_loss(df, col, val, dtype)
+    literal = pl.lit(parsed, dtype=dtype) if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" else pl.lit(parsed)
+    return op(col_expr, literal)
 
 
 def _raise_numeric_temporal_mismatch(
@@ -987,7 +1025,7 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                     # Raw temporal `col == 'str'` raises at collect; parse-or-typed-error instead.
                     exprs.append(
                         _temporal_str_cmp_expr(
-                            resolved_col, pl.col(resolved_col), operator.eq, resolved_val, _eq_dtype
+                            resolved_col, pl.col(resolved_col), operator.eq, resolved_val, _eq_dtype, df
                         )
                     )
                     continue

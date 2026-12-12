@@ -118,6 +118,11 @@ def test_native_polars_nanoseconds_match_canonical_cast(epoch, query_kind):
     member = {"timestamp": stamp, "numpy": np.datetime64(epoch, "ns"), "text": stamp.isoformat()}[query_kind]
     base = graphistry.nodes(frame, "id")
     indexed = base.create_index("node_prop", column="value", engine="polars")
+    if query_kind == "text":
+        for policy in ["off", "use", "force"]:
+            with pytest.raises(NotImplementedError, match="nanosecond"):
+                with_index_policy(indexed, policy).filter_nodes_by_dict({"value": member}, engine="polars")
+        return
     for policy in ["use", "force"]:
         actual = with_index_policy(indexed, policy).filter_nodes_by_dict({"value": member}, engine="polars")._nodes
         scan = base.filter_nodes_by_dict({"value": member}, engine="polars")._nodes
