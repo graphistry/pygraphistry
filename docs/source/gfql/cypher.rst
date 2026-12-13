@@ -340,7 +340,11 @@ and ``RETURN`` expressions:
   boolean or temporal column it is a type error and declines. The same
   applies to the list-walking forms ``any`` / ``all`` / ``none`` /
   ``single`` and list comprehensions.
-- Regex ``=~`` (see WHERE Forms above).
+- Regex ``=~`` (see WHERE Forms above). In a ``WITH`` / ``RETURN`` expression the
+  right operand of ``=~``, ``STARTS WITH``, ``ENDS WITH`` and ``CONTAINS`` may be a
+  column or any other expression, e.g. ``WITH n.name AS name, n.prefix AS p WHERE
+  name STARTS WITH p``; the result is null unless both sides are strings. A column
+  pattern for ``=~`` is not yet supported on the Polars engines.
 - ``searchAny(entity, term[, opts])`` — cross-column search predicate (WHERE
   position; GFQL extension for the viz filter pipeline): True where ANY of the
   entity's columns matches ``term``. Inspector semantics: OR across columns,
@@ -471,6 +475,20 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId``
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
+  - ``CALL graphistry.scipy.pagerank()``
+  - ``CALL graphistry.networkit.pagerank()`` / ``.write()``
+  - ``CALL graphistry.networkit.betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.louvain()`` / ``.write()``
+  - ``CALL graphistry.networkit.triangles()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_closeness()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.reverse_bfs()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_lower_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_upper_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.independent_set()`` / ``.write()``
+  - ``CALL graphistry.networkit.k_path_centrality()`` / ``.write()``
+  - ``CALL graphistry.networkit.spectral_partitioner()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:
@@ -483,6 +501,11 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.nx.edge_betweenness_centrality.write()``
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``
+  - ``CALL graphistry.scipy.pagerank.write()``
+  - ``CALL graphistry.networkit.pagerank.write()``
+  - ``CALL graphistry.networkit.betweenness.write()``
+  - ``CALL graphistry.networkit.louvain.write()``
+  - ``CALL graphistry.networkit.triangles.write()``
 
 - Bare procedures without ``.write()`` stay row-returning even when you omit
   ``YIELD ... RETURN ...``. For example, ``CALL graphistry.degree()`` projects
@@ -490,6 +513,10 @@ Procedure And Multi-Branch Forms
   ``_edges`` frame (for example, ``assert result._edges.empty``); use
   ``.write()`` when you want enrich-then-``MATCH`` graph workflows with
   traversable edges (for example, ``assert not result._edges.empty``).
+
+- GraphBLAS procedures follow the same ``graphistry.graphblas.<alg>`` naming
+  convention; see :ref:`graphblas` for the available
+  algorithms and result shapes. Append ``.write()`` for graph-shaped outputs.
 
 - For ``graphistry.igraph.<alg>()`` and node-oriented ``graphistry.cugraph.<alg>()``,
   row mode uses ``nodeId`` plus the algorithm output columns (for example,
@@ -528,6 +555,8 @@ Procedure And Multi-Branch Forms
   keys mirror ``compute_igraph()`` / ``compute_cugraph()`` options such as
   ``out_col``, ``directed``, ``kind``, ``use_vids``, and ``params``; any extra
   keys are forwarded into the nested algorithm ``params`` dictionary.
+  ``graphistry.scipy.pagerank`` accepts ``out_col`` and ``directed`` directly;
+  PageRank options such as ``damping`` go under ``params``.
 
 Component-labeling examples:
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from graphistry.Plottable import Plottable
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.util import generate_safe_column_name
 from .dtypes import endpoint_ids
@@ -56,7 +57,7 @@ def ensure_nodes_polars(g: Plottable) -> Plottable:
         return g
     src, dst = g._source, g._destination
     assert src is not None and dst is not None and g._edges is not None
-    node_id = g._node if g._node is not None else "id"
+    node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
     ids = endpoint_ids(g._edges, src, dst, node_id).unique()
     return g.nodes(ids, node_id)
 

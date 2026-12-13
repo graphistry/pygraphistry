@@ -522,15 +522,16 @@ def build_temporal_sort_columns(
             raise ValueError("date order_by duration support currently requires whole-day offsets")
         day_time_shift = nanosecond_shift // day_nanos
     else:
-        assert (
-            hour is not None
-            and minute is not None
-            and second is not None
-            and nanos is not None
-            and off_sign is not None
-            and off_hours is not None
-            and off_minutes is not None
-        )
+        if (  # pragma: no cover - every non-date mode parses time fields
+            hour is None
+            or minute is None
+            or second is None
+            or nanos is None
+            or off_sign is None
+            or off_hours is None
+            or off_minutes is None
+        ):
+            raise RuntimeError(f'temporal sort mode {mode!r} must parse time fields')
         sign_mult = off_sign.eq("-").astype("int64")
         sign_mult = sign_mult.where(sign_mult == 0, -1)
         sign_mult = sign_mult.where(sign_mult != 0, 1)
@@ -552,7 +553,8 @@ def build_temporal_sort_columns(
         out = work_df.assign(**{key_col: normalized_time_nanos.where(~null_mask, 9_223_372_036_854_775_000)})
         return out, [key_col]
 
-    assert year is not None and month is not None and day is not None
+    if year is None or month is None or day is None:
+        raise RuntimeError(f'temporal sort mode {mode!r} must parse date fields')
     if month_shift != 0:
         total_months = year * 12 + (month - 1) + month_shift
         year = total_months // 12

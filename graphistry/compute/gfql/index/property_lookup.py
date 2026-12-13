@@ -32,6 +32,42 @@ def _record_uncovered_property(
         })
 
 
+def _normalize_pandas_string_view_filter_columns(
+    frame: DataFrameT, filter_dict: Optional[Mapping[str, object]], engine: Engine,
+) -> DataFrameT:
+    if engine != Engine.PANDAS or not isinstance(frame, pd.DataFrame) or not filter_dict:
+        return frame
+    from .property_keys import is_arrow_string_view_dtype
+
+    columns = [
+        column for column in filter_dict
+        if column in frame.columns and is_arrow_string_view_dtype(frame[column].dtype)
+    ]
+    if not columns:
+        return frame
+    result = frame.copy()
+    for column in columns:
+        # PyArrow lacks string_view comparison and row-selection kernels.
+        values = frame[column].array.__arrow_array__().to_pylist()
+        result[column] = pd.Series(values, index=frame.index, dtype=object)
+    return result
+
+
+def _take_pandas_rows_with_string_view(
+    frame: pd.DataFrame, positions: ArrayLike, columns: list[str],
+) -> DataFrameT:
+    selected = take_rows(frame.drop(columns=columns), positions, Engine.PANDAS)
+    position_values = [int(position) for position in positions]
+    arrow_arrays = {column: frame[column].array.__arrow_array__() for column in columns}
+    for index, column in enumerate(frame.columns):
+        if column in arrow_arrays:
+            values = [arrow_arrays[column][position].as_py() for position in position_values]
+            selected.insert(
+                index, column, pd.Series(values, index=selected.index, dtype=object),
+            )
+    return selected
+
+
 def _empty_gather_changes_scalar_filter(
     frame: "pl.DataFrame", filter_dict: Mapping[str, object],
 ) -> bool:
@@ -206,11 +242,11 @@ def property_candidate_frame(
     g: Plottable, role: ColStatsRole, frame: DataFrameT,
     filter_dict: Optional[Mapping[str, object]], engine: Engine,
 ) -> DataFrameT:
-    """Candidate frame in original row order, or the original frame on a decline."""
+    """Candidate frame in row order; normalize pandas string_view keys for unsupported Arrow kernels."""
     # Off, force, tracing, stale indexes, and coercing literals retain canonical selection.
     registry, policy = get_registry(g), get_index_policy(g)
     if policy == "off" or not filter_dict or not registry.property_indexes(role) and not _trace_active():
-        return frame
+        return _normalize_pandas_string_view_filter_columns(frame, filter_dict, engine)
     if engine in (Engine.POLARS, Engine.POLARS_GPU) and filter_dict and len(filter_dict) == 1 and policy == "use" and registry.property_indexes(role) and not _trace_active():
         from graphistry.compute.filter_by_dict import _filter_native_property_scalar, _native_property_scalar_matches_dtype, _supports_native_property_scalar
         column, value = next(iter(filter_dict.items()))
@@ -231,4 +267,11 @@ def property_candidate_frame(
                 if engine == Engine.POLARS and index is not None and _supports_native_property_scalar(frame, column, value):
                     return _filter_native_property_scalar(frame, column, value)
     positions = property_candidate_positions(g, role, frame, filter_dict, engine)
-    return frame if positions is None else take_rows(frame, positions, engine)
+    if positions is None:
+        return _normalize_pandas_string_view_filter_columns(frame, filter_dict, engine)
+    if engine == Engine.PANDAS and isinstance(frame, pd.DataFrame):
+        from .property_keys import is_arrow_string_view_dtype
+        columns = [column for column in frame.columns if is_arrow_string_view_dtype(frame[column].dtype)]
+        if columns:
+            return _take_pandas_rows_with_string_view(frame, positions, columns)
+    return take_rows(frame, positions, engine)

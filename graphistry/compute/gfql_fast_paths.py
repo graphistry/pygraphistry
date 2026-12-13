@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import ColStatsFact, DegreeFact, NodeIdIndex, PartitionValue
     from graphistry.compute.typing import ArrayLike, ArrayNamespace
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, resolve_engine
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, serialize_binding_ops
 from .chain import Chain, chain as chain_impl
@@ -100,7 +101,7 @@ from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2
 from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter, is_row_pipeline_call
 from graphistry.compute.gfql.search_any import search_any_mask
 from graphistry.compute.typing import DataFrameT, FilterDict, ScalarFilterDict, SeriesT, NodeDtypes
-from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_all as _lazy_collect_all
+from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect, collect_all as _lazy_collect_all
 from graphistry.compute.util.generate_safe_column_name import generate_safe_column_name
 from graphistry.compute.validate.validate_schema import validate_chain_schema
 from graphistry.compute.gfql_validate import gfql_validate as gfql_preflight_validate
@@ -578,9 +579,9 @@ def _two_hop_equal_domain_degree_counts(
             filtered_edges.group_by(src_col).len(_TWO_HOP_OUT_COUNT_COL),
             filtered_edges.select((pl.col(src_col) == pl.col(dst_col)).sum().alias(_TWO_HOP_SELF_LOOP_COL)),
         ])
-        counts = (in_counts, out_counts, int(loops.item() or 0))  # type: ignore[assignment]  # polars frames; DataFrameT pins pandas
+        counts = (in_counts, out_counts, int(loops.item() or 0))  # polars frames; DataFrameT pins pandas
     else:
-        domain_ids = domain_nodes[node_col].drop_duplicates()
+        domain_ids = endpoint_membership_domain(domain_nodes[node_col].drop_duplicates(), engine)
         filtered_edges = edge_domain[edge_domain[src_col].isin(domain_ids) & edge_domain[dst_col].isin(domain_ids)]
         counts = (
             filtered_edges.groupby(dst_col, sort=False).size().reset_index(name=_TWO_HOP_IN_COUNT_COL),
@@ -812,11 +813,9 @@ def _connected_join_two_star_fused_polars(
     for _, prop in group_prop_refs:
         if prop not in nodes.columns:
             return None
-    lf_nodes = nodes.lazy()
-    lf_edges = edges.lazy()
-
+    # Branch-local scans avoid Polars 2.x CSE CACHE overhead (about 2x here).
     def _alias_nodes_lf(fds: List[Optional[dict]], r_alias: str) -> "pl.LazyFrame":
-        lf = lf_nodes
+        lf = nodes.lazy()
         for fd in fds:
             fe = filter_expr_by_dict_polars(nodes, fd)
             if fe is not None:
@@ -832,8 +831,8 @@ def _connected_join_two_star_fused_polars(
     second_leaf_ids_lf = second_leaf_lf.select(node_col).unique()
     fe1 = filter_expr_by_dict_polars(edges, first_edge_match)
     fe2 = filter_expr_by_dict_polars(edges, second_edge_match)
-    first_edges_lf = lf_edges.filter(fe1) if fe1 is not None else lf_edges
-    second_edges_lf = lf_edges.filter(fe2) if fe2 is not None else lf_edges
+    first_edges_lf = edges.lazy().filter(fe1) if fe1 is not None else edges.lazy()
+    second_edges_lf = edges.lazy().filter(fe2) if fe2 is not None else edges.lazy()
     # Left arm: no shared-domain semi-join -- subsumed by the final inner join on the shared key (pinned).
     left_arm_lf = first_edges_lf.join(first_leaf_ids_lf, left_on=dst_col, right_on=node_col, how="semi")
     left_counts_lf = left_arm_lf.group_by(src_col).len("__left_count__").rename({src_col: shared_alias})
@@ -867,12 +866,12 @@ def _connected_join_two_star_fused_polars(
             out_lf = out_lf.head(limit_value)
         if select_items is not None:
             out_lf = out_lf.select([pl.col(s_col).alias(d_col) for s_col, d_col in select_items])
-        out_df = _lazy_collect(out_lf)
+        out_df = _lazy_collect(out_lf, site=CpuCollectSite.CHAIN)
         if len(out_df) == 0:
             # 0x0 frame, matching the eager generic branch (pinned).
             out_df = out_df.select([])
     else:
-        joined = _lazy_collect(joined_lf)
+        joined = _lazy_collect(joined_lf, site=CpuCollectSite.CHAIN)
         if len(joined) == 0:
             # Empty-match parity probe: eager-lane left counts (WITH the shared-domain
             # restriction) decide n=0 single-row vs 0x0 frame (pinned).
@@ -1333,9 +1332,9 @@ def _connected_join_two_star_fast_grouped_count(
     first_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], first_edge.edge_match), engine=engine, cache_store=cache_store)
     second_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], second_edge.edge_match), engine=engine, cache_store=cache_store)
 
-    shared_ids = shared_nodes[node_col].drop_duplicates()
-    first_leaf_ids = first_leaf_nodes[node_col].drop_duplicates()
-    second_leaf_ids = second_leaf_nodes[node_col].drop_duplicates()
+    shared_ids = endpoint_membership_domain(shared_nodes[node_col].drop_duplicates(), engine)
+    first_leaf_ids = endpoint_membership_domain(first_leaf_nodes[node_col].drop_duplicates(), engine)
+    second_leaf_ids = endpoint_membership_domain(second_leaf_nodes[node_col].drop_duplicates(), engine)
     for _, prop in group_prop_refs:
         if prop not in second_leaf_nodes.columns:
             return None
@@ -1509,9 +1508,9 @@ def _connected_join_two_star_fast_rows(
     first_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], first_edge.edge_match), engine=engine, cache_store=cache_store)
     second_edges = _connected_join_cached_edge_filter(base_graph, edges, cast(Optional[dict], second_edge.edge_match), engine=engine, cache_store=cache_store)
 
-    shared_ids = shared_nodes[node_col].drop_duplicates()
-    first_leaf_ids = first_leaf_nodes[node_col].drop_duplicates()
-    second_leaf_ids = second_leaf_nodes[node_col].drop_duplicates()
+    shared_ids = endpoint_membership_domain(shared_nodes[node_col].drop_duplicates(), engine)
+    first_leaf_ids = endpoint_membership_domain(first_leaf_nodes[node_col].drop_duplicates(), engine)
+    second_leaf_ids = endpoint_membership_domain(second_leaf_nodes[node_col].drop_duplicates(), engine)
     second_props = [col for col in second_props_needed if col in second_leaf_nodes.columns]
 
     left_edges = first_edges[first_edges[src_col].isin(shared_ids) & first_edges[dst_col].isin(first_leaf_ids)]
@@ -1571,12 +1570,14 @@ def _self_loops_in_domains_indexable(
     *,
     node_col: str,
     src_col: str,
+    engine: Engine,
 ) -> int:
     """cudf arm of ``_self_loops_in_domains`` -- device-side hashing, no host round-trip."""
     for domain in domains:
         if len(loops) == 0:
             return 0
-        loops = loops[loops[src_col].isin(domain[node_col])]
+        ids = endpoint_membership_domain(domain[node_col], engine)
+        loops = loops[loops[src_col].isin(ids)]
     return int(len(loops))
 
 
@@ -1630,7 +1631,7 @@ def _self_loops_in_domains(
         return _self_loops_in_domains_pandas(
             loops, domains, node_col=node_col, src_col=src_col)
     return _self_loops_in_domains_indexable(
-        loops, domains, node_col=node_col, src_col=src_col)
+        loops, domains, node_col=node_col, src_col=src_col, engine=engine)
 
 
 def _self_loops_in_all_domains(
@@ -2233,31 +2234,38 @@ def _has_edge_destination_disambiguated_nodes(
     if engine in POLARS_ENGINES:
         import polars as pl
         tbl_dup = bool(_lazy_collect(
-            nodes.lazy()  # type: ignore[union-attr]
+            nodes.lazy()
             .select(pl.col(node_col).is_duplicated().any())
         ).item())
         if not tbl_dup:
             return None
-        start_ids = start_nodes.lazy().select(node_col).unique()  # type: ignore[union-attr]
+        start_ids = start_nodes.lazy().select(node_col).unique()
         cand_ids = (
-            edges.lazy()  # type: ignore[union-attr]
+            edges.lazy()
             .join(start_ids, left_on=src_col, right_on=node_col, how="semi")
             .select(pl.col(dst_col).alias(node_col))
             .unique()
         )
         cand_dup = bool(_lazy_collect(
-            nodes.lazy()  # type: ignore[union-attr]
+            nodes.lazy()
             .join(cand_ids, on=node_col, how="semi")
             .select(pl.col(node_col).is_duplicated().any())
         ).item())
         if not cand_dup:
             return None
-        return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))  # type: ignore[union-attr]
+        return nodes.filter(pl.col(label_col).fill_null(False).cast(pl.Boolean))
     if not bool(nodes[node_col].duplicated(keep=False).any()):
         return None
-    start_ids = start_nodes[node_col].drop_duplicates()
-    cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
-    cand = nodes[nodes[node_col].isin(cand_ids)]
+    start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), engine)
+    if engine is Engine.CUDF:
+        from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_single_match_mask_selection
+        if uses_legacy_cudf_single_match_mask_selection():
+            cand_ids = edges[dst_col][edges[src_col].isin(start_ids)].drop_duplicates()
+        else:
+            cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
+    else:
+        cand_ids = edges.loc[edges[src_col].isin(start_ids), dst_col].drop_duplicates()
+    cand = nodes[endpoint_isin(nodes[node_col], cand_ids, engine)]
     if not bool(cand[node_col].duplicated(keep=False).any()):
         return None
     return nodes[nodes[label_col].fillna(False).astype(bool)]
@@ -2555,8 +2563,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             out_nodes = out_nodes.head(limit_value)
         out_df = cast(DataFrameT, out_nodes)
     else:
-        start_ids = start_nodes[node_col].drop_duplicates()
-        end_ids = end_nodes[node_col].drop_duplicates()
+        start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), requested_engine)
+        end_ids = endpoint_membership_domain(end_nodes[node_col].drop_duplicates(), requested_engine)
         work = edges[edges[src_col].isin(start_ids) & edges[dst_col].isin(end_ids)][[src_col, dst_col]]
 
         def join_props_df(work_df: DataFrameT, alias: str, node_df: DataFrameT, edge_col: str) -> Optional[DataFrameT]:
@@ -3292,9 +3300,9 @@ def _execute_two_hop_count_fast_path(
                 engine=requested_engine,
             )
         else:
-            start_ids = start_nodes[node_col].drop_duplicates()
-            middle_ids = middle_nodes[node_col].drop_duplicates()
-            end_ids = end_nodes[node_col].drop_duplicates()
+            start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), requested_engine)
+            middle_ids = endpoint_membership_domain(middle_nodes[node_col].drop_duplicates(), requested_engine)
+            end_ids = endpoint_membership_domain(end_nodes[node_col].drop_duplicates(), requested_engine)
             in_edges = first_edges[first_edges[src_col].isin(start_ids) & first_edges[dst_col].isin(middle_ids)]
             out_edges = second_edges[second_edges[src_col].isin(middle_ids) & second_edges[dst_col].isin(end_ids)]
             in_counts = in_edges.groupby(dst_col, sort=False).size().reset_index(name=_TWO_HOP_IN_COUNT_COL)
@@ -3325,18 +3333,18 @@ def _seeded_typed_hop_bag_rows(
         return dst_rows
     if is_polars:
         import polars as pl
-        keys = edges.select(pl.col(to_col).alias(_SEEDED_BAG_KEY))  # type: ignore[union-attr]
-        keyed = dst_rows.with_columns(pl.col(node).alias(_SEEDED_BAG_KEY))  # type: ignore[union-attr]
-        return keys.join(keyed, on=_SEEDED_BAG_KEY, how="inner").drop(_SEEDED_BAG_KEY)  # type: ignore[no-any-return]
-    keys = edges[[to_col]].rename(columns={to_col: _SEEDED_BAG_KEY}).reset_index(drop=True)  # type: ignore[union-attr]
+        keys = edges.select(pl.col(to_col).alias(_SEEDED_BAG_KEY))
+        keyed = dst_rows.with_columns(pl.col(node).alias(_SEEDED_BAG_KEY))
+        return keys.join(keyed, on=_SEEDED_BAG_KEY, how="inner").drop(_SEEDED_BAG_KEY)
+    keys = edges[[to_col]].rename(columns={to_col: _SEEDED_BAG_KEY}).reset_index(drop=True)
     joined = keys.merge(dst_rows, left_on=_SEEDED_BAG_KEY, right_on=node, how="inner")
-    return joined.drop(columns=[_SEEDED_BAG_KEY]).reset_index(drop=True)  # type: ignore[no-any-return]
+    return joined.drop(columns=[_SEEDED_BAG_KEY]).reset_index(drop=True)
 
 
 def _seed_rows_have_duplicate_id(seed_rows: DataFrameT, node: str, *, is_polars: bool) -> bool:
     """Whether the matched seed rows retain more than one binding row per ID."""
     if is_polars:
-        return bool(seed_rows.get_column(node).is_duplicated().any())  # type: ignore[union-attr]
+        return bool(seed_rows.get_column(node).is_duplicated().any())
     return bool(seed_rows[node].duplicated().any())
 
 

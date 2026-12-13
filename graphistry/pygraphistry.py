@@ -1,7 +1,7 @@
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast, overload
 from typing_extensions import Literal
 from graphistry.privacy import Mode, ModeAction
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import explain_connection_error, log_requests_error
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.plugins_types.gexf_types import GexfEdgeViz, GexfNodeViz, GexfParseEngine
 from graphistry.client_session import (
@@ -248,7 +248,7 @@ class GraphistryClient(AuthManagerProtocol):
             self.api_token(token)
             self.session._is_authenticated = True
             self._maybe_switch_org(org_name or self.session.org_name)
-            arrow_uploader.token = None  # type: ignore[assignment]
+            arrow_uploader.token = None  # type: ignore[assignment, unused-ignore]
             return token
 
         except (Exception, TokenExpireException) as e:  # required to log on
@@ -739,6 +739,8 @@ class GraphistryClient(AuthManagerProtocol):
         # Reset token creds
         self.__reset_token_creds_in_memory()
 
+        has_personal_key = personal_key_id is not None and personal_key_secret is not None
+
         if not (username is None) and not (password is None):
             self.login(username, password, org_name)
             self.api_token(token or self.session.api_token)
@@ -746,7 +748,7 @@ class GraphistryClient(AuthManagerProtocol):
             self._maybe_switch_org(org_name)
         elif (username is None and not (password is None)):
             raise Exception(MSG_REGISTER_MISSING_USERNAME)
-        elif not (username is None) and password is None:
+        elif not (username is None) and password is None and not has_personal_key:
             raise Exception(MSG_REGISTER_MISSING_PASSWORD)
         elif not (personal_key_id is None) and not (personal_key_secret is None):
             self.pkey_login(personal_key_id, personal_key_secret, org_name=org_name)
@@ -1032,7 +1034,7 @@ class GraphistryClient(AuthManagerProtocol):
         from . import hyper
 
         return hyper.Hypergraph().hypergraph(
-            PyGraphistry,
+            self,
             raw_events,
             entity_types=entity_types,
             opts=opts,
@@ -1997,11 +1999,12 @@ class GraphistryClient(AuthManagerProtocol):
             raise ValueError("Missing API token: pass api_token or call graphistry.register()/login() first")
 
         endpoint = f"{self.protocol()}://{self.server()}/api/v2/upload/datasets/{dataset_id}"
-        response = requests.get(
-            endpoint,
-            headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
-            verify=self.certificate_validation(),
-        )
+        with explain_connection_error(endpoint):
+            response = requests.get(
+                endpoint,
+                headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
+                verify=self.certificate_validation(),
+            )
         log_requests_error(response)
         if not (200 <= response.status_code < 300):
             raise ValueError(
@@ -2097,6 +2100,7 @@ class GraphistryClient(AuthManagerProtocol):
         new_client = GraphistryClient()
         if inherit:
             new_client.session = self.session.copy()
+            new_client._config = new_client.session.as_proxy()
         return new_client
 
     def set_client_for(self, plotter: Plotter) -> Plotter:
@@ -2698,12 +2702,14 @@ class GraphistryClient(AuthManagerProtocol):
 
     def switch_org(self, value: str):
         # print(self._switch_org_url(value))
-        response = requests.post(
-            self._switch_org_url(value),
-            data={'slug': value},
-            headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
-            verify=self.session.certificate_validation,
-        )
+        url = self._switch_org_url(value)
+        with explain_connection_error(url):
+            response = requests.post(
+                url,
+                data={'slug': value},
+                headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
+                verify=self.session.certificate_validation,
+            )
         log_requests_error(response)
         result = self._handle_api_response(response)
 

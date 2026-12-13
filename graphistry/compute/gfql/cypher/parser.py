@@ -247,10 +247,13 @@ order_expr: expr
          | additive "+" multiplicative      -> add_op
          | additive MINUS multiplicative    -> sub_op
 
-?multiplicative: unary
-               | multiplicative "*" unary   -> mul_op
-               | multiplicative "/" unary   -> div_op
-               | multiplicative "%" unary   -> mod_op
+?multiplicative: power_expr
+               | multiplicative "*" power_expr   -> mul_op
+               | multiplicative "/" power_expr   -> div_op
+               | multiplicative "%" power_expr   -> mod_op
+
+?power_expr: unary
+           | power_expr "^" unary   -> pow_op
 
 ?unary: "+" unary                           -> uplus
       | MINUS unary                         -> uminus
@@ -603,8 +606,7 @@ def _parse_number_token(token: str) -> Union[int, float]:
     if lowered.startswith("0o"):
         return sign * int(lowered[2:], 8)
     if any(ch in body for ch in (".", "e", "E")):
-        value = float(token)
-        return 0.0 if value == 0.0 else value
+        return float(token)
     return int(token)
 
 
@@ -791,7 +793,7 @@ def _build_transformer(source: str) -> _TransformerLike:
             return self._relationship(meta, () if simple else items, direction=direction)
         return _rule
 
-    @v_args(meta=True)  # type: ignore[misc]
+    @v_args(meta=True)
     class _CypherAstBuilder(Transformer):  # type: ignore[valid-type,misc]
         def __default_token__(self, token: Any) -> Any:  # hygiene-ok: explicit-any -- Lark Token dynamic API
 
@@ -2103,18 +2105,27 @@ _PATTERN_EXISTENCE_RE = re.compile(
 _EXISTS_IN_GRAPH_PIPELINE_RE = re.compile(
     r"\A\s*GRAPH\b", re.IGNORECASE
 )
-_EXISTS_ANYWHERE_RE = re.compile(r"\bexists\s*(?:/\*[\s\S]*?\*/\s*)*\{", re.IGNORECASE)
+_EXISTS_ANYWHERE_RE = re.compile(r"\bexists\s*\{", re.IGNORECASE)
 
 # EXISTS { } in a PROJECTION (RETURN/WITH segment, i.e. before the next clause
 # keyword): unsupported — marker columns are only wired into WHERE. WHERE-position
 # EXISTS parses via the EXISTS_SUBQUERY token instead (viz-filter L1).
-_EXISTS_IN_PROJECTION_RE = re.compile(
-    r"\b(?:RETURN|WITH)\b(?:(?!\b(?:MATCH|WHERE|UNWIND|UNION|CALL)\b).)*?"
-    r"\bnot\s+exists\s*(?:/\*[\s\S]*?\*/\s*)*\{"
-    r"|\b(?:RETURN|WITH)\b(?:(?!\b(?:MATCH|WHERE|UNWIND|UNION|CALL)\b).)*?"
-    r"\bexists\s*(?:/\*[\s\S]*?\*/\s*)*\{",
-    re.IGNORECASE | re.DOTALL,
+_PROJECTION_CLAUSE_BOUNDARY_RE = re.compile(
+    r"\b(RETURN|WITH|MATCH|WHERE|UNWIND|UNION|CALL)\b", re.IGNORECASE
 )
+
+
+def _has_exists_in_projection(masked: str) -> bool:
+    """Return whether a RETURN/WITH clause contains an EXISTS subquery."""
+    is_projection = False
+    segment_start = 0
+    for boundary in _PROJECTION_CLAUSE_BOUNDARY_RE.finditer(masked):
+        segment = masked[segment_start : boundary.start()]
+        if is_projection and _EXISTS_ANYWHERE_RE.search(segment):
+            return True
+        is_projection = boundary.group(1).upper() in {"RETURN", "WITH"}
+        segment_start = boundary.end()
+    return is_projection and _EXISTS_ANYWHERE_RE.search(masked[segment_start:]) is not None
 
 
 def _mask_quoted_backticked_and_commented_for_scan(expr: str) -> str:
@@ -2176,7 +2187,7 @@ def _check_unsupported_syntax_patterns(query: str) -> None:
             field="expression",
             value="pattern_existence",
         )
-    if _EXISTS_IN_PROJECTION_RE.search(masked):
+    if _has_exists_in_projection(masked):
         raise _to_unsupported(
             "Pattern existence expressions (exists { ... }) are not yet supported in "
             "RETURN/WITH projections in the local Cypher compiler (WHERE position is supported)",

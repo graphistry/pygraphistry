@@ -1,5 +1,6 @@
+import builtins
 import logging
-from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING
+from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING, Literal
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, align_shared_column_dtypes, df_concat, df_cons, df_to_engine, resolve_engine, safe_map_series, safe_row_concat, s_na
 from graphistry.compute.dataframe_utils import dbg_df
 
@@ -14,6 +15,7 @@ from .util import generate_safe_column_name
 from .chain_specializations.hotpaths import _try_chain_fast_path
 from .chain_specializations.point_rows import _try_point_rows
 from .engine_coercion import ensure_local_engine_match
+from .endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.compute.validate.validate_schema import validate_chain_schema, validate_graph_shape
 from graphistry.compute.gfql.strictness import StrictInput
 from graphistry.compute.gfql.same_path_types import (
@@ -40,7 +42,21 @@ def _filter_edges_by_endpoint(
     if nodes_df is None or not node_id or not edge_col or edge_col not in edges_df.columns:
         return edges_df
     # isin() is set-membership, so the dropped .unique() is redundant (byte-identical).
-    return edges_df[edges_df[edge_col].isin(nodes_df[node_id])]
+    engine = resolve_engine(EngineAbstract.AUTO, edges_df)
+    return edges_df[endpoint_isin(edges_df[edge_col], nodes_df[node_id], engine)]
+
+
+def _stable_node_rows_for_merge(
+    frame: DataFrameT, node_id: str, kind: Literal['nodes', 'edges'], engine: Engine
+) -> DataFrameT:
+    """Keep the first duplicate node row before cuDF property merges."""
+    if (
+        kind == 'nodes'
+        and engine == Engine.CUDF
+        and not frame[node_id].is_unique
+    ):
+        return frame.drop_duplicates(subset=[node_id], keep='first')
+    return frame
 
 
 from .chain_lean_combine import (
@@ -214,7 +230,7 @@ class Chain(ASTSerializable):
 
 def combine_steps(
     g: Plottable,
-    kind: str,
+    kind: Literal['nodes', 'edges'],
     steps: List[Tuple[ASTObject, Plottable]],
     engine: Engine,
     label_steps: Optional[List[Tuple[ASTObject, Plottable]]] = None
@@ -230,6 +246,7 @@ def combine_steps(
         raise ValueError(f'Cannot combine steps with empty id for kind {kind}')
 
     logger.debug('combine_steps ops pre: %s', [op for (op, _) in steps])
+    membership_domain_cache: Dict[int, SeriesT] = {}
     if kind == 'edges':
         node_id = g._node
         src_col = g._source
@@ -265,8 +282,15 @@ def combine_steps(
 
                 if direction == 'undirected' and prev_nodes is not None and next_nodes is not None and node_id:
                     # isin() dedups internally -> the .unique() pass is redundant
-                    prev_ids = prev_nodes[node_id]
-                    next_ids = next_nodes[node_id]
+                    prev_key, next_key = builtins.id(prev_nodes), builtins.id(next_nodes)
+                    if prev_key not in membership_domain_cache:
+                        membership_domain_cache[prev_key] = endpoint_membership_domain(
+                            prev_nodes[node_id], engine)
+                    if next_key not in membership_domain_cache:
+                        membership_domain_cache[next_key] = endpoint_membership_domain(
+                            next_nodes[node_id], engine)
+                    prev_ids = membership_domain_cache[prev_key]
+                    next_ids = membership_domain_cache[next_key]
                     fwd_mask = edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(next_ids)
                     rev_mask = edges_df[dst_col].isin(prev_ids) & edges_df[src_col].isin(next_ids)
                     edges_df = edges_df[fwd_mask | rev_mask]
@@ -322,12 +346,10 @@ def combine_steps(
             kind == 'nodes'
             and idx > 0
             and isinstance(op, ASTNode)
-            and isinstance(label_steps[idx - 1][0], ASTEdge)
+            and isinstance(edge_op := label_steps[idx - 1][0], ASTEdge)
         ):
             prev_nodes = label_steps[idx - 2][1]._nodes
             prev_edges = label_steps[idx - 1][1]._edges
-            edge_op = label_steps[idx - 1][0]
-            assert isinstance(edge_op, ASTEdge)
             prev_carry_cols = (
                 [c for c in prev_nodes.columns if c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX)]
                 if prev_nodes is not None else []
@@ -423,7 +445,7 @@ def combine_steps(
                 if resolve_engine(EngineAbstract.AUTO, seed_ids) != resolve_engine(EngineAbstract.AUTO, out_df):
                     seed_ids = df_to_engine(seed_ids, resolve_engine(EngineAbstract.AUTO, out_df))
                 try:
-                    seed_mask = out_df[id].isin(seed_ids[id])
+                    seed_mask = endpoint_isin(out_df[id], seed_ids[id], engine)
                 except Exception:
                     seed_mask = None
                 if seed_mask is not None:
@@ -459,6 +481,7 @@ def combine_steps(
         if op._name is not None and isinstance(op, op_type):
             logger.debug('tagging kind [%s] name %s', op_type, op._name)
             step_df = (g_step._nodes if kind == "nodes" else g_step._edges)[[id, op._name]]
+            step_df = _stable_node_rows_for_merge(step_df, id, kind, engine)
             out_df = safe_merge(out_df, step_df, on=id, how='left', engine=engine)
             x_name, y_name = f'{op._name}_x', f'{op._name}_y'
             if x_name in out_df.columns and y_name in out_df.columns:
@@ -492,7 +515,8 @@ def combine_steps(
                         allowed_ids = None
 
                     if allowed_ids is not None and id in out_df.columns:
-                        out_df[op._name] = out_df[op._name] & out_df[id].isin(allowed_ids)
+                        out_df[op._name] = out_df[op._name] & endpoint_isin(
+                            out_df[id], allowed_ids, engine)
 
     if kind == 'nodes':
         hop_cols = [c for c in out_df.columns if 'hop' in c.lower()]
@@ -522,6 +546,7 @@ def combine_steps(
     # out_df. Pre-shrink g_df to the ids actually present (unmatched rows are
     # dropped by how='left' regardless) so the join runs small-vs-small.
     g_df_join = _lean_prefilter_right(out_df, g_df, id, engine) if id in out_df.columns else g_df
+    g_df_join = _stable_node_rows_for_merge(g_df_join, id, kind, engine)
     out_df = safe_merge(out_df, g_df_join, on=id, how='left', engine=engine)
 
     if logger.isEnabledFor(logging.DEBUG):
@@ -540,7 +565,7 @@ def combine_steps(
                 out_df = safe_merge(out_df, seeds_with_labels, on=id, how='outer', engine=engine)
             else:
                 if id in out_df.columns:
-                    mask = out_df[id].isin(seed_ids[id])
+                    mask = endpoint_isin(out_df[id], seed_ids[id], engine)
                     for col in label_cols:
                         if col in out_df.columns:
                             out_df[col] = out_df[col].where(~mask, s_na(engine))
@@ -744,42 +769,14 @@ def _plan_indexed_middle(
     comparable instead of two inline condition chains that drift.
     """
     from .gfql.index.handoff import IndexedBindingsHandoff
-    if not (middle and suffix) or prefix or start_nodes is not None or policy:
+    if prefix or start_nodes is not None or policy:
         return None
-    call = suffix[0]
-    if not isinstance(call, ASTCall) or call.function != "rows":
-        return None
-    if (
-        call.params.get("source") is not None
-        or call.params.get("alias_endpoints") is not None
-        or call.params.get("alias_prefilters")
-        # Serving the bypass SKIPS the canonical traversal, so the suffix runs against the
-        # PRE-traversal graph. That is sound for a bindings table (the path bag already is
-        # the answer) but not for `rows(table="edges")`, which would read the whole edge
-        # table instead of the traversal-narrowed one. Non-default `table` therefore keeps
-        # the scan path, for the same reason `source`/`alias_endpoints` do above. Compared
-        # against "nodes", not None: `rows()` defaults `table` to "nodes" and always emits
-        # it, so an `is None` test would disable the bypass outright — the same trap the
-        # named-middle rewrite's guard documents below.
-        or call.params.get("table", "nodes") != "nodes"
-        or not all(isinstance(op, (ASTNode, ASTEdge)) for op in middle)
-    ):
+    # Alias prefilters are not index-servable.
+    from .gfql.rows_skip_traversal import bindings_rows_call
+    call = bindings_rows_call(middle, suffix)
+    if call is None or call.params.get("alias_prefilters"):
         return None
     plan = serialize_binding_ops(middle)
-    # The bypass is only sound when the rows call actually consumes the WHOLE
-    # middle as binding ops: either it already carries them, or the named-middle
-    # rewrite installs exactly them. A rows call with no binding ops over an
-    # UNNAMED middle instead reads the traversal-narrowed node table, which the
-    # bypass would not produce.
-    if not (
-        call.params.get("binding_ops") == plan
-        or (
-            call.params.get("binding_ops") is None
-            and any(op._name is not None for op in middle
-                    if isinstance(op, (ASTNode, ASTEdge)))
-        )
-    ):
-        return None
 
     engine_concrete = resolve_engine(engine, g)  # type: ignore[arg-type]
     if engine_concrete not in (Engine.PANDAS, Engine.CUDF):
@@ -858,6 +855,9 @@ def _handle_boundary_calls(
     # module-scope import would be a cycle.
     from .gfql.index.handoff import attach_handoff, clear_handoff, read_handoff
     from .gfql.exec_context import attach_row_exec_context, clear_row_exec_context
+    from .gfql.rows_skip_traversal import (
+        may_skip_unread_middle_traversal, named_middle_rows_rewrite_applies, run_without_traversal,
+    )
 
     g_temp = self
     suffix_base_graph = g_temp
@@ -882,97 +882,91 @@ def _handle_boundary_calls(
     handoff = _plan_indexed_middle(
         self, prefix, middle, suffix, engine, policy, start_nodes,
     )
-    served = handoff is not None and handoff.state is not None
 
-    if served:
-        assert handoff is not None  # narrowed by `served`
-        g_temp = attach_handoff(self, handoff)
-        assert handoff.state is not None
-        if handoff.state.edge_template is not None:
-            g_temp = g_temp.edges(handoff.state.edge_template)
-    else:
-        if middle:
-            logger.debug('Executing middle operations: %s', middle)
+    def finish(g_temp: Plottable, suffix: List[ASTObject]) -> Plottable:
+        if suffix:
+            logger.debug('Executing boundary suffix calls: %s', suffix)
+            # #1786: per-execution state rides on an INTERNAL COPY. Without prefix/middle
+            # ops (or a handoff) nothing above rebuilt `g_temp`, so it is still the CALLER's
+            # graph -- assigning here left the WITH re-entry seed on the user's object and
+            # the next, unrelated query was answered against it (silent wrong count).
+            g_temp = attach_row_exec_context(
+                g_temp, start_nodes=start_nodes, rows_base_graph=suffix_base_graph
+            )
+            if named_middle_rows_rewrite_applies(middle, suffix):
+                # ADD binding_ops to the call the caller wrote; do not build a fresh one. The
+                # rewrite's job is to say WHERE the bindings come from, and every other param
+                # on `rows()` is still the caller's — `attach_prop_aliases` (the #1711
+                # projection pushdown) and the advisory `alias_prefilters` both survive into
+                # the binding_ops builder, which is the only place they are read. Rebuilding
+                # threw them away, so merely naming the middle silently attached every alias's
+                # properties. The excluded params above cannot be present here.
+                rows_call = suffix[0]
+                if not isinstance(rows_call, ASTCall):  # pragma: no cover - the rewrite gate requires rows()
+                    raise TypeError(f'rows rewrite expects an ASTCall suffix, got {type(rows_call)}')
+                prev_params = rows_call.params
+                attach_prop_columns = prev_params.get("attach_prop_columns")
+                if attach_prop_columns is None and suffix_base_graph._nodes is not None:
+                    attach_prop_columns = select_attach_prop_columns(
+                        middle, suffix, list(suffix_base_graph._nodes.columns), suffix_base_graph._node,
+                    )
+                suffix = [rows_fn(
+                    binding_ops=serialize_binding_ops(middle),
+                    alias_prefilters=prev_params.get("alias_prefilters"),
+                    attach_prop_aliases=prev_params.get("attach_prop_aliases"),
+                    attach_prop_columns=attach_prop_columns,
+                )] + list(suffix[1:])
             g_temp = _chain_impl(
                 g_temp,
-                middle,
+                suffix,
                 engine,
                 validate_schema,
                 policy,
                 context,
                 start_nodes
             )
-        if handoff is not None:
-            # attach (not mutate): `g_temp` may still be the caller's graph on
-            # paths where nothing rebuilt it, and this is internal plumbing.
-            g_temp = attach_handoff(g_temp, handoff)
 
-    if suffix:
-        logger.debug('Executing boundary suffix calls: %s', suffix)
-        # #1786: per-execution state rides on an INTERNAL COPY. Without prefix/middle
-        # ops (or a handoff) nothing above rebuilt `g_temp`, so it is still the CALLER's
-        # graph -- assigning here left the WITH re-entry seed on the user's object and
-        # the next, unrelated query was answered against it (silent wrong count).
-        g_temp = attach_row_exec_context(
-            g_temp, start_nodes=start_nodes, rows_base_graph=suffix_base_graph
+        # Each site that attaches the row context also detaches it: the suffix chain has run,
+        # so the context is spent, and a caller who queries THIS result must not inherit it.
+        result = clear_row_exec_context(g_temp)
+        if read_handoff(result) is not None:
+            result = result.bind()
+            clear_handoff(result)
+        return result
+
+    if handoff is not None and handoff.state is not None:
+        g_temp = attach_handoff(self, handoff)
+        if handoff.state.edge_template is not None:
+            g_temp = g_temp.edges(handoff.state.edge_template)
+        return finish(g_temp, suffix)
+
+    if not prefix and not policy and may_skip_unread_middle_traversal(g_temp, middle, suffix, engine):
+        if validate_schema:
+            validate_chain_schema(g_temp, middle, collect_all=False)
+        twin_answer = run_without_traversal(
+            g_temp, middle, engine,
+            traverse=lambda empty: _chain_impl(empty, middle, engine, False, None, context, None),
+            run_suffix=lambda twin: finish(attach_handoff(twin, handoff) if handoff is not None else twin, suffix),
         )
-        if (
-            middle
-            and any(op._name is not None for op in middle)
-            and isinstance(suffix[0], ASTCall)
-            and suffix[0].function == "rows"
-            and suffix[0].params.get("binding_ops") is None
-            and suffix[0].params.get("source") is None
-            and suffix[0].params.get("alias_endpoints") is None
-            # A NON-DEFAULT `table` names the table the caller wants. Rewriting that into a
-            # bindings table silently answers a different question — and on an even-length
-            # middle (a path ending on an EDGE, e.g. LDBC IS3's edge lookup) the rewritten
-            # op list is not an alternating node/edge path at all, so it hard-errors. Same
-            # reason `source` and `alias_endpoints` are excluded above.
-            # Tested against `"nodes"` rather than None because `rows()` DEFAULTS table to
-            # "nodes" and always emits it, so `is None` is never true and would disable the
-            # rewrite outright (measured: it breaks the IS6 bindings path). The cost is that
-            # an EXPLICIT `rows(table="nodes")` is indistinguishable from a bare `rows()` at
-            # the params level, so it still rewrites; only a non-default table opts out.
-            and suffix[0].params.get("table", "nodes") == "nodes"
-            and all(isinstance(op, (ASTNode, ASTEdge)) for op in middle)
-        ):
-            # ADD binding_ops to the call the caller wrote; do not build a fresh one. The
-            # rewrite's job is to say WHERE the bindings come from, and every other param
-            # on `rows()` is still the caller's — `attach_prop_aliases` (the #1711
-            # projection pushdown) and the advisory `alias_prefilters` both survive into
-            # the binding_ops builder, which is the only place they are read. Rebuilding
-            # threw them away, so merely naming the middle silently attached every alias's
-            # properties. The excluded params above cannot be present here.
-            prev_params = suffix[0].params
-            attach_prop_columns = prev_params.get("attach_prop_columns")
-            if attach_prop_columns is None and suffix_base_graph._nodes is not None:
-                attach_prop_columns = select_attach_prop_columns(
-                    middle, suffix, list(suffix_base_graph._nodes.columns), suffix_base_graph._node,
-                )
-            suffix = [rows_fn(
-                binding_ops=serialize_binding_ops(middle),
-                alias_prefilters=prev_params.get("alias_prefilters"),
-                attach_prop_aliases=prev_params.get("attach_prop_aliases"),
-                attach_prop_columns=attach_prop_columns,
-            )] + list(suffix[1:])
+        if twin_answer is not None:
+            return twin_answer
+
+    if middle:
+        logger.debug('Executing middle operations: %s', middle)
         g_temp = _chain_impl(
             g_temp,
-            suffix,
+            middle,
             engine,
             validate_schema,
             policy,
             context,
             start_nodes
         )
-
-    # Each site that attaches the row context also detaches it: the suffix chain has run,
-    # so the context is spent, and a caller who queries THIS result must not inherit it.
-    result = clear_row_exec_context(g_temp)
-    if read_handoff(result) is not None:
-        result = result.bind()
-        clear_handoff(result)
-    return result
+    if handoff is not None:
+        # attach (not mutate): `g_temp` may still be the caller's graph on
+        # paths where nothing rebuilt it, and this is internal plumbing.
+        g_temp = attach_handoff(g_temp, handoff)
+    return finish(g_temp, suffix)
 
 
 def _chain_otel_attrs(
@@ -1410,7 +1404,12 @@ def _chain_impl(
             if added_edge_index:
                 final_edges_df = g_out._edges.drop(columns=[g._edge])
                 called = g_out
-                g_out = self.nodes(g_out._nodes).edges(final_edges_df, edge=original_edge)
+                # Rebuild from the caller to remove the temporary edge binding,
+                # while carrying schema effects produced by the call.
+                result_schema = g_out._gfql_schema
+                g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
+                    final_edges_df, edge=original_edge
+                )
                 # A call such as create_index attaches an index registry to ITS result; rebuilding
                 # from `self` would lose it. Migrate it onto the de-indexed edge frame (same rows).
                 from graphistry.compute.gfql.index import get_registry, set_registry
@@ -1474,7 +1473,6 @@ def _chain_impl(
                         how='inner',
                         engine=engine_concrete
                     )
-                assert prev_loop_step._nodes is not None
 
                 use_fast_backward = (
                     isinstance(op, ASTEdge)
@@ -1487,22 +1485,28 @@ def _chain_impl(
                 )
 
                 if use_fast_backward:
-                    assert isinstance(op, ASTEdge)  # type narrowing for mypy
+                    if not isinstance(op, ASTEdge):  # pragma: no cover - use_fast_backward checks it
+                        raise TypeError(f'fast backward pass expects an ASTEdge, got {type(op)}')
                     edges_df = g_step._edges
                     node_id, src_col, dst_col = g._node, g._source, g._destination
-                    assert node_id is not None and src_col is not None and dst_col is not None
+                    if node_id is None or src_col is None or dst_col is None:  # pragma: no cover - checked above
+                        raise RuntimeError('fast backward pass requires node, source and destination bindings')
                     is_undirected = op.direction == 'undirected'
                     prev_ids = prev_wavefront_nodes[node_id] if prev_wavefront_nodes is not None else None
                     target_ids = target_wave_front_nodes[node_id] if target_wave_front_nodes is not None else None
 
                     if is_undirected:
                         if prev_ids is not None and target_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             mask = ((edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(target_ids))
                                     | (edges_df[src_col].isin(target_ids) & edges_df[dst_col].isin(prev_ids)))
                             edges_df = edges_df[mask]
                         elif prev_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
                         elif target_ids is not None:
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(target_ids) | edges_df[dst_col].isin(target_ids)]
                     else:
                         next_col, prev_col = (src_col, dst_col) if op.direction == 'reverse' else (dst_col, src_col)
@@ -1584,7 +1588,8 @@ def _chain_impl(
                     sort=False,
                 ).drop_duplicates(subset=[g_out._node])
                 endpoints = align_shared_column_dtypes(g_out._nodes, endpoints)
-                missing = endpoints[~endpoints[g_out._node].isin(g_out._nodes[g_out._node])]
+                missing = endpoints[~endpoint_isin(
+                    endpoints[g_out._node], g_out._nodes[g_out._node], engine)]
                 nodes_out = g_out._nodes
                 if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)
@@ -1627,8 +1632,8 @@ def _chain_impl(
             }
 
             if error is not None:
-                postchain_context['error'] = str(error)  # type: ignore
-                postchain_context['error_type'] = type(error).__name__  # type: ignore
+                postchain_context['error'] = str(error)
+                postchain_context['error_type'] = type(error).__name__
 
             try:
                 policy['postchain'](postchain_context)
@@ -1655,8 +1660,8 @@ def _chain_impl(
             }
 
             if error is not None:
-                policy_context['error'] = str(error)  # type: ignore
-                policy_context['error_type'] = type(error).__name__  # type: ignore
+                policy_context['error'] = str(error)
+                policy_context['error_type'] = type(error).__name__
 
             try:
                 policy['postload'](policy_context)

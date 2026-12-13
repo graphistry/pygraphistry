@@ -25,6 +25,7 @@ polars is allowed to decline and which words the message must contain, and
 :func:`_assert_value_or_named_decline` fails a shape that declines off-table AND
 a tabled shape that quietly starts serving.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 from typing import Dict, Tuple
 
@@ -48,7 +49,7 @@ except ImportError:
 
 polars_only = pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")
 cudf_only = pytest.mark.skipif(
-    "TEST_CUDF" not in os.environ, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)"
+    not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)"
 )
 
 ENGINES = [

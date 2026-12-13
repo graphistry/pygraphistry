@@ -61,7 +61,9 @@ from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.comparison import eq, ge, gt, isna, le, lt, ne, notna
 from graphistry.compute.predicates.is_in import is_in
 from graphistry.compute.predicates.logical import all_of
-from graphistry.compute.predicates.str import contains as str_contains, endswith, fullmatch, never_match, startswith
+from graphistry.compute.predicates.str import (
+    always_null, contains as str_contains, endswith, fullmatch, never_match, startswith,
+)
 from graphistry.compute.gfql.cypher.parser import _mask_quoted_backticked_and_commented_for_scan
 from graphistry.compute.gfql.cypher.aggregate_bindings import (
     aggregate_runtime_spec as _aggregate_runtime_spec,
@@ -511,6 +513,9 @@ class _BoundLoweringContext:
 _CYPHER_PARAM_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 _CYPHER_PARAM_TOKEN_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _CYPHER_ENTITY_KEYS_RE = re.compile(r"\bkeys\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)")
+_CYPHER_ENTITY_METADATA_RE = re.compile(
+    r"\b(?:keys|properties)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)"
+)
 _CYPHER_LABEL_PREDICATE_RE = re.compile(
     r"^\(\s*(?P<alias>[A-Za-z_][A-Za-z0-9_]*)((?::[A-Za-z_][A-Za-z0-9_]*)+)\s*\)$"
 )
@@ -1253,7 +1258,7 @@ def _rewrite_alias_properties_to_outputs(
         column=column,
     )
 
-    def _rewrite(node_in: ExprNode) -> ExprNode:
+    def _rewrite(node_in: ExprNode, shadowed_aliases: AbstractSet[str]) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
             alias_name, prop = _projection._qualified_ref_from_node(
                 node_in,
@@ -1262,14 +1267,40 @@ def _rewrite_alias_properties_to_outputs(
                 line=line,
                 column=column,
             )
-            if alias_name == source_alias and prop is not None:
+            if alias_name not in shadowed_aliases and alias_name == source_alias and prop is not None:
                 output_name = property_outputs.get(prop)
                 if output_name is not None:
                     return Identifier(output_name)
-            return PropertyAccessExpr(_rewrite(node_in.value), node_in.property)
-        return _rebuild_expr_node(node_in, rewrite=_rewrite, error_context="alias property rewrite")
+            return PropertyAccessExpr(
+                _rewrite(node_in.value, shadowed_aliases), node_in.property
+            )
+        if isinstance(node_in, QuantifierExpr):
+            nested_shadowed_aliases = shadowed_aliases | {node_in.var}
+            return QuantifierExpr(
+                node_in.fn,
+                node_in.var,
+                _rewrite(node_in.source, shadowed_aliases),
+                _rewrite(node_in.predicate, nested_shadowed_aliases),
+            )
+        if isinstance(node_in, ListComprehension):
+            nested_shadowed_aliases = shadowed_aliases | {node_in.var}
+            return ListComprehension(
+                node_in.var,
+                _rewrite(node_in.source, shadowed_aliases),
+                predicate=None if node_in.predicate is None else _rewrite(
+                    node_in.predicate, nested_shadowed_aliases
+                ),
+                projection=None if node_in.projection is None else _rewrite(
+                    node_in.projection, nested_shadowed_aliases
+                ),
+            )
+        return _rebuild_expr_node(
+            node_in,
+            rewrite=lambda child: _rewrite(child, shadowed_aliases),
+            error_context="alias property rewrite",
+        )
 
-    return _render_expr_node(_rewrite(node))
+    return _render_expr_node(_rewrite(node, frozenset()))
 
 
 def _rewrite_expr_to_output_names(
@@ -1574,7 +1605,8 @@ def _expr_match_alias_usage(
             return
         if isinstance(node_in, FunctionCall):
             child_aggregate = inside_aggregate or node_in.name in _CYPHER_AGGREGATES
-            for arg in node_in.args:
+            args = node_in.args[:1] if node_in.name in {"__node_keys__", "__edge_keys__"} else node_in.args
+            for arg in args:
                 _visit(arg, inside_aggregate=child_aggregate)
             return
         if isinstance(node_in, Wildcard):
@@ -1722,11 +1754,14 @@ def _row_expr_arg(
 ) -> Any:
     param_name = _whole_param_name(expr.text)
     if param_name is not None:
-        return _resolve_literal(
+        value = _resolve_literal(
             ParameterRef(name=param_name, span=expr.span),
             params=params,
             field=field,
         )
+        if isinstance(value, str):
+            return _cypher_literal_expr_text(value)  # a string parameter is a literal, never a column name or expression text
+        return value
     node = _parse_row_expr(
         expr.text,
         params=params,
@@ -1754,7 +1789,12 @@ def _row_expr_arg(
     # evaluators and the residual translator whichever equivalent spelling was
     # written. Runs AFTER the integer-division rewrite (order is load-bearing) and
     # only where every engine provably agrees — see expr_const_fold, criterion (E).
-    return _render_expr_node(fold_constants(rewritten))
+    folded = fold_constants(rewritten)
+    rendered = _render_expr_node(folded)
+    if isinstance(folded, ExprLiteral) and not isinstance(folded.value, str):
+        # Bare number/bool/null text can equal a column name; parentheses keep it an expression.
+        return f"({rendered})"
+    return rendered
 
 
 def _projected_source_replacement(binding: _StageColumnBinding) -> str:
@@ -3473,6 +3513,23 @@ def _binding_row_aliases_for_match(
     return set(alias_targets.keys())
 
 
+def _binding_row_aliases_for_entity_metadata(
+    clause: Optional[ReturnClause],
+    *,
+    alias_targets: Mapping[str, ASTObject],
+) -> Set[str]:
+    """Metadata needs the multiplicity-preserving binding view whenever an
+    entity alias shares a projection with others; otherwise merged columns leak
+    into the selected entity or the planner rejects the rewritten helper."""
+    if clause is None or len(alias_targets) <= 1:
+        return set()
+    for item in clause.items:
+        match = _CYPHER_ENTITY_METADATA_RE.search(item.expression.text)
+        if match is not None and match.group(1) in alias_targets:
+            return set(alias_targets.keys())
+    return set()
+
+
 def _binding_row_aliases_for_multi_alias_whole_row_node_projection(
     query: CypherQuery,
     *,
@@ -3867,11 +3924,17 @@ def _predicate_value(op: str, value: Any) -> Any:
     if op == "is_not_null":
         return notna()
     if op == "contains":
-        return never_match() if value is None else str_contains(str(value), regex=False, na=False)
+        if not isinstance(value, str):
+            return always_null()
+        return str_contains(value, regex=False, na=False, nonstring="null")
     if op == "starts_with":
-        return never_match() if value is None else startswith(str(value), na=False)
+        if not isinstance(value, str):
+            return always_null()
+        return startswith(value, na=False, nonstring="null")
     if op == "ends_with":
-        return never_match() if value is None else endswith(str(value), na=False)
+        if not isinstance(value, str):
+            return always_null()
+        return endswith(value, na=False, nonstring="null")
     if op == "regex":
         # openCypher/neo4j `=~`: Java-regex, full-string/anchored match → fullmatch.
         # Inline flags in the pattern (e.g. `(?i)`) are honored by the regex engine.
@@ -4431,6 +4494,12 @@ def _lower_projection_chain(
     alias_targets = _alias_target(lowered.query)
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     binding_row_aliases.update(
+        _binding_row_aliases_for_entity_metadata(
+            query.return_,
+            alias_targets=alias_targets,
+        )
+    )
+    binding_row_aliases.update(
         _binding_row_aliases_for_row_where(
             lowered.row_where,
             alias_targets=alias_targets,
@@ -4550,6 +4619,12 @@ def _build_initial_row_scope(
     merged_match = _merged_match_clause(query)
     relationship_count = _match_relationship_count(merged_match) if merged_match is not None else 0
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
+    binding_row_aliases.update(
+        _binding_row_aliases_for_entity_metadata(
+            stage_clause,
+            alias_targets=alias_targets,
+        )
+    )
     stage_aggregate_specs = _collect_aggregate_specs_for_clause(
         stage_clause,
         params=params,
@@ -6129,23 +6204,30 @@ def _variable_length_relationship_aliases(
     return out
 
 
-def _variable_length_path_aliases(query: CypherQuery) -> Set[str]:
+def _named_path_aliases(query: CypherQuery, *, variable_length_only: bool = False) -> Set[str]:
     out: Set[str] = set()
     for clause in query.matches + query.reentry_matches:
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
         pattern_kinds = _match_pattern_alias_kinds(clause)
         for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
-            if alias is None:
+            if alias is None or kind != "pattern":
                 continue
-            if kind != "pattern":
-                continue
-            if any(
+            if not variable_length_only or any(
                 isinstance(element, RelationshipPattern)
                 and _is_variable_length_relationship_pattern(element)
                 for element in pattern
             ):
                 out.add(alias)
     return out
+
+
+def _reentry_carried_aliases(query: CypherQuery) -> Set[str]:
+    if not query.reentry_matches or not query.with_stages:
+        return set()
+    from graphistry.compute.gfql.cypher.reentry.lowering_support import _is_bare_carry_with_item
+
+    names = (_is_bare_carry_with_item(item) for item in query.with_stages[0].clause.items)
+    return {name for name in names if name is not None}
 
 
 def _shortest_path_empty_result_seed_df(
@@ -6278,21 +6360,26 @@ def _check_query_projection_exprs(
                 )
 
 
-def _reject_variable_length_path_alias_references(
+def _reject_named_path_alias_references(
     query: CypherQuery,
     *,
     params: Optional[Mapping[str, Any]],
 ) -> None:
-    variable_length_path_aliases = _variable_length_path_aliases(query)
-    if not variable_length_path_aliases:
+    # Re-entry compilation rejects carried path aliases with a more specific message.
+    named_path_aliases = _named_path_aliases(query) - _reentry_carried_aliases(query)
+    if not named_path_aliases:
         return
+    # A fixed-length path carried bare through WITH is left to the WITH lowering.
+    bare_carry_allowed = named_path_aliases - _named_path_aliases(query, variable_length_only=True)
 
     alias_targets = {
         alias: cast(ASTObject, ASTNode(name=alias))
-        for alias in variable_length_path_aliases
+        for alias in named_path_aliases
     }
 
     def _check_expr(expr_text: str, *, field: str, line: int, column: int) -> None:
+        if field == "with" and expr_text.strip() in bare_carry_allowed:
+            return
         if not (_expr_match_aliases(
             expr_text,
             alias_targets=alias_targets,
@@ -6300,10 +6387,10 @@ def _reject_variable_length_path_alias_references(
             field=field,
             line=line,
             column=column,
-        ) & variable_length_path_aliases):
+        ) & named_path_aliases):
             return
         raise _unsupported(
-            "Cypher variable-length named path aliases cannot yet be projected or used in row expressions in the local compiler",
+            "Cypher named path aliases cannot yet be projected or used in row expressions in the local compiler",
             field=field,
             value=expr_text,
             line=line,
@@ -6703,7 +6790,7 @@ def lower_match_query(
     normalizer = ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
     _reject_unsupported_where_expr_forms(query)
-    _reject_variable_length_path_alias_references(query, params=params)
+    _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
     merged_match = _merged_match_clause(query)
     if merged_match is None:
@@ -7046,6 +7133,12 @@ def _lower_general_row_projection(
         non_aggregate_items.append(item)
 
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
+    binding_row_aliases.update(
+        _binding_row_aliases_for_entity_metadata(
+            query.return_,
+            alias_targets=alias_targets,
+        )
+    )
     forced_binding_row_aliases = False
     requires_bindings = _requires_aggregate_bindings(
         aggregate_specs=aggregate_specs,
@@ -9434,7 +9527,7 @@ def compile_cypher_query(
 
     normalizer = ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
-    _reject_variable_length_path_alias_references(query, params=params)
+    _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
 
     # Re-bind after normalization so scope and semantic metadata reflect the
@@ -9558,6 +9651,12 @@ def compile_cypher_query(
 
     if query.with_stages:
         binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
+        binding_row_aliases.update(
+            _binding_row_aliases_for_entity_metadata(
+                query.return_,
+                alias_targets=alias_targets,
+            )
+        )
         binding_row_aliases = _apply_bound_scope_membership(
             binding_row_aliases,
             alias_targets=alias_targets,
@@ -9644,6 +9743,12 @@ def compile_cypher_query(
 
     if merged_match is not None and not query.unwinds:
         binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
+        binding_row_aliases.update(
+            _binding_row_aliases_for_entity_metadata(
+                query.return_,
+                alias_targets=alias_targets,
+            )
+        )
         if not binding_row_aliases:
             binding_row_aliases.update(
                 _binding_row_aliases_for_multi_alias_whole_row_node_projection(

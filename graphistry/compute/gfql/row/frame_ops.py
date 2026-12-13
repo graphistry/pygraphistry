@@ -312,7 +312,7 @@ def rows(
             import polars as pl
             table_df = table_df.filter(pl.col(source).fill_null(False).cast(pl.Boolean))
         else:
-            table_df = table_df.loc[_alias_true_mask(table_df, source)]  # type: ignore[union-attr]
+            table_df = table_df.loc[_alias_true_mask(table_df, source)]
         table_df = _restore_alias_shadowed_user_column(ctx, table_df, table, source)
 
     out = row_table(ctx, table_df)
@@ -375,8 +375,9 @@ def count_table(
             count_expr = pl.len()
         res = table_df.select(count_expr.alias(alias))
         # eager DataFrame.select -> DataFrame (no collect); LazyFrame.select -> LazyFrame.
-        if hasattr(res, "collect"):
-            res = res.collect()
+        if isinstance(res, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect_cpu
+            res = collect_cpu(res)
         n = int(res.item())
         return row_table(ctx, pl.DataFrame({alias: [n]}))
 

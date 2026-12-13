@@ -429,6 +429,123 @@ Current categories include:
 .. note::
    For workloads taking 5 seconds to 5 hours on CPU, consider using :ref:`gfql-remote` to offload computation to a GPU-enabled server.
 
+compute_graphblas
+~~~~~~~~~~~~~~~~~
+
+Run sparse CPU graph algorithms with ``python-graphblas``. The base adapter
+supports PageRank, personalized PageRank, and triangle counts. The optional
+``graphblas-algorithms`` package adds centrality, clustering, reciprocity,
+connectivity, regularity, path checks, and k-truss. It uses function names and
+options found in NetworkX. Node results retain the input dataframe family.
+``common_neighbors`` adds a boolean column that marks nodes shared by two
+original node IDs in an undirected graph.
+``jaccard`` scores explicit original-node-ID pairs in an unweighted undirected
+graph and returns one edge row per pair.
+``core_number`` adds each node's int64 core number in an unweighted undirected
+graph.
+
+.. list-table:: GraphBLAS parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``alg``
+     - string
+     - ``pagerank``, ``personalized_pagerank``, ``triangles``, ``degree_centrality``, ``in_degree_centrality``, ``out_degree_centrality``, ``betweenness_centrality``, ``hits``, ``complement``, ``reverse``,
+       ``eigenvector_centrality``, ``katz_centrality``, ``clustering``, ``square_clustering``, ``reciprocity``, ``average_clustering``, ``transitivity``, ``s_metric``, ``efficiency``,
+       ``has_path``, ``is_simple_path``, ``negative_edge_cycle``, ``bellman_ford_path``, ``bellman_ford_path_length``, ``lowest_common_ancestor``, ``is_connected``, ``is_isolate``, ``is_dominating_set``, ``is_weakly_connected``, ``is_regular``, ``is_k_regular``, ``is_tournament``, ``is_triad``,
+       ``overall_reciprocity``, ``mutual_weight``, ``ancestors``, ``descendants``, ``descendants_at_distance``, ``node_connected_component``, ``isolates``, ``connected_components``, ``bfs_layers``, ``single_source_shortest_path_length``, ``single_target_shortest_path_length``, ``core_number``, ``all_pairs_shortest_path_length``, ``all_pairs_bellman_ford_path_length``, ``floyd_warshall``, ``floyd_warshall_predecessor_and_distance``, ``single_source_bellman_ford_path_length``, ``number_of_isolates``, ``total_triangles``, ``inter_community_edges``, ``intra_community_edges``, ``adjacency_matrix``, ``laplacian_matrix``, ``normalized_laplacian_matrix``, ``modularity_matrix``, ``directed_modularity_matrix``, ``bethe_hessian_matrix``, ``ego_graph``, ``common_neighbors``, ``jaccard``, ``cut_size``, ``volume``, ``normalized_cut_size``, ``conductance``, ``edge_expansion``, ``mixing_expansion``, ``node_expansion``, ``boundary_expansion``, or ``k_truss``.
+   * - ``out_col``
+     - string, algorithm name
+     - Name for a node or graph-metric output column; graph transforms do not add a column.
+   * - ``directed``
+     - boolean or ``None``, default ``None``
+     - ``None`` chooses directed PageRank, centrality and directed-predicate graphs; it chooses undirected triangle, clustering, ``is_connected``, ``node_connected_component``, ``connected_components``, ``core_number`` and k-truss graphs. Triangle counts, ``node_connected_component``, ``connected_components``, ``core_number`` and k-truss reject explicit ``True``.
+   * - ``damping``
+     - float, ``0.85``
+     - PageRank damping factor from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive PageRank convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional edge weights for weighted algorithms. Triangle counts reject weights.
+   * - ``params``
+     - mapping, ``None``
+     - Personalized PageRank requires a non-empty ``personalization`` map from original node IDs to finite non-negative preferences.
+       ``has_path`` takes ``source`` and ``target`` IDs. ``is_simple_path`` takes a ``nodes`` list.
+       ``mutual_weight`` takes ``u`` and ``v`` IDs. ``descendants_at_distance`` takes ``source`` and ``distance``.
+       ``common_neighbors`` takes ``u`` and ``v`` IDs and marks their shared neighbors in an unweighted undirected graph.
+       ``jaccard`` takes up to 1,000,000 distinct-node candidate pairs in ``ebunch`` and returns one edge row per unweighted, undirected pair.
+       ``core_number`` adds int64 core numbers for an unweighted undirected graph.
+       GraphBLAS cut metrics take original node IDs in ``params.S``; partition metrics also accept ``params.T``. ``weights`` selects weighted mode for ``cut_size`` and ``volume``.
+       ``ancestors`` and ``descendants`` take ``source`` and exclude it from their boolean node columns.
+       ``node_connected_component`` takes node ID ``n`` and returns a boolean node column.
+       ``connected_components`` adds an int64 node label; only equality within a component is meaningful.
+       ``bfs_layers`` takes a node ID or collection in ``params.sources`` and adds directed unweighted layer numbers, with ``-1`` for nodes outside the traversal.
+       ``hits`` returns separate float64 ``hubs`` and ``authorities`` node columns and does not accept ``out_col`` or edge weights.
+       ``single_source_shortest_path_length`` takes ``source`` and an optional non-negative ``cutoff``; it adds int64 directed, unweighted distances and uses ``-1`` for unreachable or beyond-cutoff nodes. It rejects weights.
+       ``single_target_shortest_path_length`` takes ``target`` and an optional non-negative ``cutoff``; it adds int64 directed distances to the target and uses ``-1`` for unreachable or beyond-cutoff nodes. It rejects weights.
+       ``all_pairs_shortest_path_length`` returns one edge row per ordered node pair with an int64 distance, using ``-1`` for unreachable or beyond-cutoff pairs. It accepts optional non-negative ``cutoff``, rejects weights, and is limited to 1,000,000 pairs.
+       ``all_pairs_bellman_ford_path_length`` returns one directed edge row per ordered node pair with float64 distances and positive infinity for unreachable pairs. It supports finite weights, including negative weights without negative cycles, and is limited to 1,000,000 pairs.
+       ``floyd_warshall`` returns directed pair edges with float64 distances and positive infinity for unreachable pairs. It supports unweighted graphs or non-negative edge weights and is limited to 1,000,000 pairs.
+       ``floyd_warshall_predecessor_and_distance`` returns pair edges with int64 ``predecessor_index`` (zero-based position in the bound node table, or ``-1``) and float64 ``distance``. It rejects ``out_col`` and is limited to 1,000,000 pairs.
+       ``single_source_bellman_ford_path_length`` takes ``source`` and optional finite numeric ``cutoff``; it adds float64 weighted directed distances and uses positive infinity for unreachable nodes. Negative weights are supported when they do not create a reachable negative cycle.
+       ``bellman_ford_path`` takes ``source`` and ``target`` and adds int64 zero-based path positions, using ``-1`` for nodes outside the path. ``bellman_ford_path_length`` returns a float64 weighted distance. ``negative_edge_cycle`` returns a boolean graph metric. These calls use directed edge weights.
+       ``lowest_common_ancestor`` takes ``node1`` and ``node2`` in a directed acyclic graph and adds a boolean node column marking the ancestor; optional original-node-ID ``default`` is selected when none exists. It rejects weights.
+       ``complement`` and ``reverse`` return graph transforms, preserve bound nodes, reject weights, and do not accept ``out_col``.
+       ``number_of_isolates`` returns an int64 graph-metric count.
+       ``is_isolate`` takes node ID ``n`` and returns a boolean graph-metric value.
+       ``is_dominating_set`` takes a node collection ``nbunch`` and requires an undirected graph.
+       ``isolates`` adds a boolean node column marking nodes with no incident edges.
+       ``square_clustering`` returns one score per node and requires ``directed=False`` without weights.
+       ``total_triangles`` returns an undirected graph-metric count and rejects weights.
+
+Triangle counts use a simple undirected graph. They ignore self-loops and
+parallel edges.
+
+.. doc-test: skip
+
+.. code-block:: python
+
+   g.gfql([call("compute_graphblas", {"alg": "pagerank", "directed": False})])
+   g.gfql([call("compute_graphblas", {"alg": "personalized_pagerank", "params": {"personalization": {"a": 1.0}}})])
+   g.gfql([call("compute_graphblas", {"alg": "triangles", "directed": False})])
+   g.gfql([call("compute_graphblas", {"alg": "common_neighbors", "params": {"u": "left", "v": "right"}})])
+   g.gfql([call("compute_graphblas", {"alg": "jaccard", "params": {"ebunch": [["a", "b"], ["a", "c"]]}})])
+   g.gfql([call("compute_graphblas", {"alg": "is_simple_path", "params": {"nodes": ["a", "b"]}})])
+
+Local Cypher supports row-returning calls and graph-preserving ``.write()`` calls:
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.pagerank({directed: false, params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.personalized_pagerank({params: {personalization: {a: 1.0}}})
+   YIELD nodeId, personalized_pagerank RETURN nodeId, personalized_pagerank
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.is_simple_path({params: {nodes: ['a', 'b']}})
+   YIELD nodeId, is_simple_path RETURN nodeId, is_simple_path
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.mutual_weight({weights: 'weight', params: {u: 'a', v: 'b'}})
+   YIELD nodeId, mutual_weight RETURN nodeId, mutual_weight
+
+.. code-block:: cypher
+
+   CALL graphistry.graphblas.triangles.write({directed: false})
+
 compute_igraph
 ~~~~~~~~~~~~~~
 
@@ -533,6 +650,208 @@ Current supported names include:
 
 .. note::
    For graphs with millions of edges, consider using ``compute_cugraph`` with a GPU, or :ref:`gfql-remote` if no local GPU is available.
+
+compute_scipy
+~~~~~~~~~~~~~
+
+Compute PageRank with SciPy's sparse CPU implementation. The call adds one
+score column to the bound node table and keeps the input dataframe family.
+
+.. list-table:: SciPy PageRank parameters
+   :header-rows: 1
+   :widths: 20 22 58
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``out_col``
+     - string, ``pagerank``
+     - Name for the output node column.
+   * - ``directed``
+     - boolean, ``True``
+     - Treat edges as directed. An undirected call uses a symmetric adjacency matrix.
+   * - ``damping``
+     - float, ``0.85``
+     - Probability of following an edge, from 0 through 1.
+   * - ``max_iter``
+     - integer, ``100``
+     - Maximum PageRank iterations.
+   * - ``tol``
+     - float, ``1e-6``
+     - Positive L1 convergence tolerance.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative edge weights.
+
+.. doc-test: skip
+
+.. code-block:: python
+
+   g.gfql([call("compute_scipy", {"alg": "pagerank", "directed": False})])
+
+The same options work through local Cypher. Bare procedures return node rows;
+``.write()`` keeps the enriched graph for later matching.
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.pagerank({params: {damping: 0.9}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
+   CALL graphistry.scipy.pagerank.write({out_col: 'score'})
+
+compute_networkit
+~~~~~~~~~~~~~~~~~
+
+Run CPU PageRank, betweenness, Louvain, Parallel Leiden, label-propagation, or
+parallel connected-components detection; compute per-node triangles or local
+clustering coefficients, Sfigality, Laplacian centrality, and local square clustering
+coefficients, or single-source Dijkstra distances with upstream
+NetworKit. For directed acyclic graphs, ``topological_sort`` adds each node's
+rank in a valid topological order. Node results keep the input dataframe family,
+including Polars frames.
+
+.. list-table:: NetworKit parameters
+   :header-rows: 1
+   :widths: 20 28 52
+
+   * - Parameter
+     - Type and default
+     - Description
+   * - ``alg``
+     - string
+     - ``pagerank``, ``betweenness``, ``dijkstra``, ``topological_sort``, ``sfigality``, ``laplacian_centrality``, ``local_square_clustering_coefficient``, ``louvain``, ``parallel_leiden``, ``label_propagation``, ``parallel_connected_components``, ``local_clustering_coefficient``, or ``triangles``.
+   * - ``out_col``
+     - string, algorithm name
+     - Name for the output node column.
+   * - ``directed``
+     - boolean or ``None``, default ``None``
+     - ``None`` selects ``True`` for PageRank and betweenness, and ``False`` for Louvain and triangle counts. Triangle counts, parallel connected components, and local clustering require ``False``; ``topological_sort`` requires ``True``.
+   * - ``damping``
+     - float, ``0.85``
+     - PageRank damping factor from 0 through 1.
+   * - ``tol``
+     - float, ``1e-9``
+     - Positive PageRank convergence tolerance.
+   * - ``max_iter``
+     - positive integer or ``None``
+     - Optional PageRank iteration limit.
+   * - ``k`` / ``nSamples``
+     - positive integer, optional
+     - Use sampled betweenness instead of the exact algorithm.
+   * - ``normalized``
+     - boolean, ``False``
+     - Normalize betweenness scores.
+   * - ``weights``
+     - column name or sequence
+     - Optional non-negative edge weights for supported algorithms.
+   * - ``params.source``
+     - node identifier
+     - Required source node for ``bfs`` and ``dijkstra``; Dijkstra uses optional ``weights`` as non-negative distances.
+
+Triangle counts use a simple undirected graph and ignore self-loops and
+parallel edges. Parallel connected components returns one label per component;
+local clustering returns the fraction of possible neighbor-neighbor edges.
+Conversion aggregates parallel edge weights for other algorithms.
+
+.. doc-test: skip
+
+.. code-block:: python
+
+   g.gfql([call("compute_networkit", {"alg": "pagerank", "directed": False})])
+   g.gfql([call("compute_networkit", {"alg": "betweenness", "params": {"k": 64}})])
+
+Local Cypher supports the same parameter map:
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.pagerank({params: {damping: 0.85, max_iter: 100}})
+   YIELD nodeId, pagerank RETURN nodeId, pagerank
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.betweenness({params: {nSamples: 64, normalized: true}})
+   YIELD nodeId, betweenness RETURN nodeId, betweenness
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.triangles.write({directed: false})
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.parallel_leiden({params: {randomize: false, iterations: 3, gamma: 1.0}})
+   YIELD nodeId, parallel_leiden RETURN nodeId, parallel_leiden
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.label_propagation({params: {maxIterations: 20}})
+   YIELD nodeId, label_propagation RETURN nodeId, label_propagation
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.parallel_connected_components()
+   YIELD nodeId, parallel_connected_components RETURN nodeId, parallel_connected_components
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.local_clustering_coefficient({directed: false})
+   YIELD nodeId, local_clustering_coefficient RETURN nodeId, local_clustering_coefficient
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.dijkstra({params: {source: 'node-1'}, weights: 'distance'})
+   YIELD nodeId, dijkstra RETURN nodeId, dijkstra
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.topological_sort()
+   YIELD nodeId, topological_sort RETURN nodeId, topological_sort
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.approx_closeness({directed: false, params: {nSamples: 64, epsilon: 0.1}})
+   YIELD nodeId, approx_closeness RETURN nodeId, approx_closeness
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.approx_betweenness({directed: false, params: {epsilon: 0.2, delta: 0.1}})
+   YIELD nodeId, approx_betweenness RETURN nodeId, approx_betweenness
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.reverse_bfs({params: {source: 'node-1'}})
+   YIELD nodeId, reverse_bfs RETURN nodeId, reverse_bfs
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.reachable_nodes()
+   YIELD nodeId, reachable_nodes RETURN nodeId, reachable_nodes
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.reachable_nodes_lower_bound()
+   YIELD nodeId, reachable_nodes_lower_bound RETURN nodeId, reachable_nodes_lower_bound
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.reachable_nodes_upper_bound()
+   YIELD nodeId, reachable_nodes_upper_bound RETURN nodeId, reachable_nodes_upper_bound
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.independent_set({directed: false})
+   YIELD nodeId, independent_set RETURN nodeId, independent_set
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.k_path_centrality({directed: false, params: {alpha: 0.2, k: 4}})
+   YIELD nodeId, k_path_centrality RETURN nodeId, k_path_centrality
+
+.. code-block:: cypher
+
+   CALL graphistry.networkit.spectral_partitioner({directed: false, params: {count: 2}})
+   YIELD nodeId, spectral_partitioner RETURN nodeId, spectral_partitioner
 
 get_degrees
 ~~~~~~~~~~~

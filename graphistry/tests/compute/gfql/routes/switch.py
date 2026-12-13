@@ -2,7 +2,12 @@
 from contextlib import contextmanager
 from typing import Iterable, Iterator, List, Tuple
 
-ROUTES = ("polars-point-rows", "point-rows", "native-fast", "polars-single-node", "polars-seeded", "polars-plain", "index-hop", "indexed-kernel", "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit")
+ROUTES = (
+    "polars-point-rows", "point-rows", "native-fast", "polars-single-node",
+    "polars-seeded", "polars-plain", "index-hop", "indexed-kernel",
+    "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
+    "bindings-skip-traversal", "edge-where-semijoin",
+)
 
 
 def _none(*a, **k):
@@ -48,8 +53,14 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
             "_execute_single_hop_grouped_aggregate_fast_path", "_execute_two_hop_count_fast_path")]
     if "cross-alias-or" in routes or "cypher-fast" in routes:
         out.append((or_bindings, "prepare_indexed_or_bindings"))
+    if "bindings-skip-traversal" in routes:
+        import graphistry.compute.gfql.rows_skip_traversal as rows_skip
+        out.append((rows_skip, "may_skip_unread_middle_traversal"))
     if "binding-limit" in routes or "cypher-fast" in routes:
         out.append((limit_bindings, "try_limited_bindings_state"))
+    if "edge-where-semijoin" in routes:
+        from graphistry.compute.gfql.same_path import multihop, where_filter
+        out += [(where_filter, "semijoin_eval_pairs"), (multihop, "semijoin_eval_pairs")]
     return out
 
 

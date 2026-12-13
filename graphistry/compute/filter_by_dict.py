@@ -2,6 +2,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Un
 from importlib import import_module
 from functools import lru_cache
 
+import numpy as np
 import pandas as pd
 
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_cons, df_to_engine, resolve_engine, s_cons
@@ -42,6 +43,27 @@ def _is_string_dtype_safe(dtype: Any) -> bool:
     return is_string_dtype_safe(dtype)
 
 
+def _pandas_eq_scalar(series: SeriesT, value: Any) -> SeriesT:  # hygiene-ok: explicit-any -- filter scalars are heterogeneous by contract
+    """``series == value``, except a string ``value`` on a pandas object column only compares
+    string cells.
+
+    Native object equality calls each cell's ``__eq__``: a numpy array cell raises (or, with
+    one element, matches by truthiness) and other cells may warn. Only a string can equal a
+    string, so every other cell is a non-match. An all-string column keeps the native compare;
+    the gate is one C-level type scan.
+    """
+    if (
+        isinstance(value, str)
+        and isinstance(series, pd.Series)
+        and isinstance(series.dtype, np.dtype)
+        and series.dtype.kind == "O"
+    ):
+        values = series.to_numpy()
+        if pd.api.types.infer_dtype(values, skipna=True) not in ("string", "empty"):
+            mask = np.fromiter((isinstance(cell, str) and cell == value for cell in values), dtype=bool, count=len(values))
+            return pd.Series(mask, index=series.index, name=series.name)
+    return series == value
+
 
 def _is_temporal_dtype(dtype: DType) -> bool:
     try:
@@ -49,7 +71,7 @@ def _is_temporal_dtype(dtype: DType) -> bool:
             pd.api.types.is_datetime64_any_dtype(dtype)
             or pd.api.types.is_timedelta64_dtype(dtype)
         )
-    except (TypeError, ValueError):
+    except (NotImplementedError, TypeError, ValueError):
         return False
 
 
@@ -145,7 +167,7 @@ def _label_series_contains(series: Any, label: str) -> Any:
     if hasattr(series, "to_pandas") and series.__class__.__module__.startswith("cudf"):
         mask_pd = series.to_pandas().apply(lambda value: label in _normalize_labels_cell(value))
         try:
-            import cudf  # type: ignore
+            import cudf
             return cudf.Series(mask_pd.tolist(), index=series.index, dtype="bool")
         except Exception:
             return mask_pd
@@ -278,7 +300,7 @@ def _prepare_filter_dict(
             # Validate predicates for appropriate column types
             from .predicates.numeric import NumericASTPredicate, Between
             from .predicates.is_in import IsIn
-            from .predicates.str import Contains, Startswith, Endswith, Match
+            from .predicates.str import Contains, Startswith, Endswith, Match, string_predicate_raises_on_nonstring
 
             col_dtype = df[resolved_col].dtype
 
@@ -300,8 +322,8 @@ def _prepare_filter_dict(
                     suggestion='Use string predicates like contains() or startswith() for string columns'
                 )
 
-            # Check string predicates on non-string columns
-            if isinstance(resolved_val, (Contains, Startswith, Endswith, Match)) and not _is_string_dtype_safe(col_dtype):
+            # A native string predicate on a non-string column is a typed error; Cypher-lowered ones are null (nonstring='null').
+            if string_predicate_raises_on_nonstring(resolved_val) and not _is_string_dtype_safe(col_dtype):
                 raise GFQLSchemaError(
                     ErrorCode.E302,
                     f'Type mismatch: string predicate used on non-string column "{resolved_col}"',
@@ -347,7 +369,7 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 # otherwise matches a null cell against a None/NaN list element.
                 mask = df[resolved_col].isin(list(resolved_val)) & df[resolved_col].notna()
             else:
-                mask = df[resolved_col] == resolved_val
+                mask = _pandas_eq_scalar(df[resolved_col], resolved_val)
             if hits is None:
                 mask.name = "x" if mask.name == "x" else None
                 hits = mask
@@ -396,6 +418,11 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
     """Filter an admitted scalar with native columns, preserving order and ownership."""
     import polars as pl
     series = df.get_column(column)
+    if isinstance(series.dtype, pl.Enum) and type(value) is str:
+        from graphistry.compute.gfql.lazy.engine.polars.predicates import _literal_admissibility_result
+
+        if _literal_admissibility_result(series.dtype, value) is False:
+            return df.head(0)
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
         from graphistry.compute.gfql.lazy.engine.polars.predicates import _parse_temporal_filter_scalar
         value = _parse_temporal_filter_scalar(value, series.dtype)
@@ -453,8 +480,9 @@ def _filter_property_candidates(
                         or native_string_residual):
                     if not filter_validated:
                         _prepare_filter_dict(candidates, filter_dict)
-                    # The native array owns scalar comparison semantics.
-                    comparison = series.array == value
+                    # The native array owns scalar comparison semantics; object cells compare as in filter_mask_by_dict.
+                    object_cells = isinstance(dtype, np.dtype) and dtype.kind == "O"
+                    comparison = _pandas_eq_scalar(series, value).array if object_cells else series.array == value
                     mask = (comparison.to_numpy(dtype=bool, na_value=False)
                             if isinstance(comparison, pd.arrays.BooleanArray) else np.asarray(comparison))
                     if mask.dtype.kind == "b":

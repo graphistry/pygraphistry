@@ -220,7 +220,7 @@ def build_node_type_segment(
     )
     if engine == Engine.CUDF and isinstance(type_value, str):
         # cupy cannot encode text; registry keys drive lookup, not keys_sorted.
-        import cudf  # type: ignore[import]
+        import cudf
 
         keys = cast(ArrayLike, cudf.Series([type_value]))
     else:
@@ -313,7 +313,16 @@ def build_property_index(
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp, exclude_nan=True)
         keys = float_property_keys(valid_nodes, column, engine)
     elif is_string_property(nodes, column, engine):
-        valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
+        key_source = nodes
+        if engine == Engine.PANDAS:
+            import pandas as pd
+            from .property_keys import is_arrow_string_view_dtype
+            if is_arrow_string_view_dtype(nodes[column].dtype):
+                # PyArrow lacks `take`/`filter` kernels for string_view; materialize only this key column.
+                key_source = nodes.copy()
+                values = nodes[column].array.__arrow_array__().to_pylist()
+                key_source[column] = pd.Series(values, index=nodes.index, dtype=object)
+        valid_nodes, original_rows = _non_null_id_rows(key_source, (column,), engine, xp)
         keys, dictionary = string_property_keys(valid_nodes, column, engine)
     elif is_bool_property(nodes, column, engine):
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
@@ -441,7 +450,7 @@ def _dtype_kind(series: SeriesT) -> str:
     RAISE ``TypeError`` on cudf ``ListDtype`` (measured), which is precisely the
     exotic dtype this module must DECLINE cleanly rather than crash on.
     """
-    return str(series.dtype.kind)  # type: ignore[union-attr]  # engine seam: every backend dtype has .kind
+    return str(series.dtype.kind)  # engine seam: every backend dtype has .kind
 
 
 def _column_to_pylist(series: SeriesT, engine: Engine) -> List[PartitionValue]:
@@ -453,8 +462,8 @@ def _column_to_pylist(series: SeriesT, engine: Engine) -> List[PartitionValue]:
     object for a ``to_arrow`` attribute.
     """
     if engine == Engine.CUDF:
-        return list(series.to_arrow().to_pylist())  # type: ignore[union-attr]  # engine seam: cudf only
-    return list(series.tolist())  # type: ignore[union-attr]  # engine seam: pandas only
+        return list(series.to_arrow().to_pylist())  # engine seam: cudf only
+    return list(series.tolist())  # engine seam: pandas only
 
 
 def _type_column_is_scalar(frame: DataFrameT, type_column: str, engine: Engine) -> bool:
@@ -668,16 +677,23 @@ def build_category_index(
     if column not in frame.columns:
         return None
     try:
-        series = frame.get_column(column)  # type: ignore[operator]
+        series = frame.get_column(column)
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
     dtype = series.dtype
     if not (dtype == pl.Boolean or dtype.is_integer() or dtype in (pl.String, pl.Categorical)):
         return None
     _, backend = array_namespace(engine)
+    # Sketch physical categorical codes below 1.35.2; exact uniques still decide the cap.
+    sketch_series = series
+    if dtype == pl.Categorical:
+        from graphistry.compute.gfql.polars_compat import categorical_approx_n_unique_supported_here
+
+        if not categorical_approx_n_unique_supported_here():
+            sketch_series = series.to_physical()
     # Everything near the cap is still decided by the exact pass below.
     try:
-        if int(series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
+        if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
             return None
     except (AttributeError, TypeError, ValueError):
         pass
@@ -691,7 +707,7 @@ def build_category_index(
     mapping = pl.DataFrame(
         {column: pl.Series(values, dtype=dtype), "__gfql_code__": list(range(len(values)))}
     )
-    joined = frame.select([column]).join(mapping, on=column, how="left")  # type: ignore[operator]
+    joined = frame.select([column]).join(mapping, on=column, how="left")
     code_series = joined.get_column("__gfql_code__").fill_null(null_code)
     codes = code_series.to_numpy().astype("uint16" if null_code > 254 else "uint8")
     return CategoryIndex(
@@ -770,7 +786,7 @@ def build_temporal_text_fact(
     from graphistry.compute.gfql.temporal.constructors import TEMPORAL_CALL_EXPR_RE
 
     try:
-        schema = frame.schema  # type: ignore[union-attr]
+        schema = frame.schema
     except (AttributeError, TypeError):
         return None
     columns = [str(name) for name, dtype in schema.items() if dtype == pl.String]
@@ -778,7 +794,7 @@ def build_temporal_text_fact(
     verdicts = {}
     if columns:
         try:
-            row = frame.select(  # type: ignore[operator]
+            row = frame.select(
                 [pl.col(column).str.contains(pattern).any().alias(column) for column in columns]
             ).row(0)
         except Exception:

@@ -45,6 +45,7 @@ KNOWN_UNCOVERED: dict[str, str] = {
     # --- logical / categorical combinators (compositional; matrix asserts leaves) ---
     "AllOf": "logical AND-combinator over sub-predicates; compositional, not yet asserted in the matrix. TODO: add a nested-predicate conformance case.",
     "Duplicated": "categorical duplicate-row predicate; not yet asserted for parity/NIE. TODO: add a chain+dag conformance case.",
+    "AlwaysNull": "unknown (null) for every row; emitted by the Cypher lowering for a non-string operand of a string predicate; covered by dedicated tests in test_string_predicate_nonstring_2335.py and test_string_predicate_families_2335.py (not via _predicate_queries).",
 
     # --- string char-class predicates (.str.is*) ---
     "IsNumeric": "str .is_numeric char-class predicate; not yet asserted (native-or-NIE undecided). TODO.",
@@ -155,6 +156,10 @@ CALL_KNOWN_UNCOVERED: dict[str, str] = {
     "hop": "Plottable-method; native hop is the polars chain surface, call()/DAG hop is pandas-only -> polars no-bridge NIE. TODO.",
     "compute_cugraph": "GPU cuGraph algo; cuDF-only, polars no-bridge NIE (honest). TODO.",
     "compute_igraph": "igraph algo; pandas-only, polars no-bridge NIE (honest). TODO.",
+    "compute_scipy": "SciPy CPU backend; optional-dependency, cross-engine behavior is pinned by tests/plugins/scipy/test_scipy.py rather than this Polars-only matrix.",
+    "compute_graphblas": "GraphBLAS CPU backend; optional-dependency, cross-engine behavior is pinned by tests/plugins/test_graphblas.py rather than this Polars-only matrix.",
+    "compute_networkit": "NetworKit CPU backend; optional-dependency, cross-engine behavior is pinned by tests/plugins/networkit/test_networkit_algorithms.py rather than this Polars-only matrix.",
+    "compute_pagerank": "Backend dispatcher; routing, parameter validation, and engine errors are covered by tests/plugins/dispatch/test_dispatch.py, not this generic call-consistency list.",
     "layout_cugraph": "GPU layout; cuDF-only, polars no-bridge NIE (honest). TODO.",
     "layout_igraph": "igraph layout; pandas-only, polars no-bridge NIE (honest). TODO.",
     "layout_graphviz": "graphviz layout; pandas-only, polars no-bridge NIE (honest). TODO.",
@@ -201,8 +206,8 @@ CALL_KNOWN_UNCOVERED: dict[str, str] = {
 ROW_OP_KNOWN_UNCOVERED: dict[str, str] = {
     "fill_empty_row": "ungrouped-aggregate identity fill; native on pandas/cuDF/polars, exercised (and mutation-killed) via the post-aggregate WHERE cypher cases in test_aggregate_identity_row_semantics.py; no labeled rowop subject in this matrix.",
     # honest NIE — correlated-subquery ops with no native polars lowering (_try_native_row_op returns None)
-    "semi_apply_mark": "native single-join-alias polars lowering (viz-filter L1); multi-alias correlation still declines NIE; exercised via cypher EXISTS cases, no labeled rowop subject.",
-    "anti_semi_apply": "native single-join-alias polars lowering (viz-filter L1); multi-alias correlation still declines NIE; exercised via cypher NOT-EXISTS case, no labeled rowop subject.",
+    "semi_apply_mark": "native polars lowering (viz-filter L1 single join alias; multi-alias correlation joins the pair bindings, `neq` there declines NIE); exercised via cypher EXISTS cases, no labeled rowop subject.",
+    "anti_semi_apply": "native polars lowering (viz-filter L1 single join alias; multi-alias correlation joins the pair bindings, `neq` there declines NIE); exercised via cypher NOT-EXISTS case, no labeled rowop subject.",
     "join_apply": "honest NIE — correlated join op has no native polars lowering. TODO: add an explicit NIE-assertion case.",
 }
 

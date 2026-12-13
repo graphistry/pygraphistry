@@ -1,4 +1,5 @@
 """Cross-alias filtering must preserve operands, physical edges and empty schemas."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -13,7 +14,7 @@ from graphistry.compute.gfql.same_path_types import col, compare
 
 @pytest.fixture(params=["pandas", "cudf", "polars"])
 def frame_engine(request):
-    if request.param == "cudf" and os.environ.get("TEST_CUDF") != "1":
+    if request.param == "cudf" and not CUDF_LANE:
         pytest.skip("cuDF coverage requires TEST_CUDF=1")
     if request.param != "pandas":
         pytest.importorskip(request.param)
@@ -89,6 +90,28 @@ def test_cross_alias_preserves_parallel_edges(frame_engine, bind_edge, pattern):
             engine=_engine(frame_engine),
         )
         assert series_to_pylist(rows._nodes["id"]) == ["w", "w", "y"]
+
+
+@pytest.mark.parametrize("semijoin", ["0", "1"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN r1.eid AS eid", ["ab1"]),
+        ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t <> r2.t RETURN r1.eid AS eid", ["ab2"]),
+        ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN count(DISTINCT r1.t) AS eid", [1]),
+        ("MATCH (a)-[r]->(b) WHERE r.t = a.t RETURN r.eid AS eid", ["ab1"]),
+    ],
+)
+def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, semijoin, query, expected):
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
+    g = _graph(
+        frame_engine,
+        {"id": ["a", "b", "c"], "t": [1, 2, 1]},
+        {"s": ["a", "b", "a"], "d": ["b", "c", "b"], "t": [1, 1, 2], "eid": ["ab1", "bc", "ab2"]},
+        bind_edge=False,
+    )
+    out = g.gfql(f"{query} ORDER BY eid", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
 
 
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])

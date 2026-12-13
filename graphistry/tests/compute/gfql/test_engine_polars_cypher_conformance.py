@@ -9,6 +9,9 @@ import pytest
 
 import graphistry
 
+from .polars_test_utils import to_pandas_any
+from .test_endpoint_closure_matrix import ALL_ENGINES, _bind, _require_engine
+
 pl = pytest.importorskip("polars")
 
 
@@ -91,6 +94,10 @@ def _assert_parity(g, query):
 CORPUS = [
     # property projection
     "MATCH (n) RETURN n.val",
+    "MATCH (n) RETURN labels(n) AS labels",
+    "MATCH (n) WHERE size(labels(n)) > 0 RETURN n.name AS name",
+    "MATCH (n) RETURN DISTINCT labels(n) AS labels",
+    "MATCH (n) RETURN labels(n) AS labels, count(*) AS count",
     "MATCH (n) RETURN n.val, n.kind, n.score",
     "MATCH (n) RETURN n.val AS v, n.name AS nm",
     "MATCH (n) RETURN DISTINCT n.kind",
@@ -223,6 +230,223 @@ def test_chain_dtype_mismatched_endpoints_no_crash(edges, chain_cypher):
     nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     _assert_parity(g, chain_cypher)
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH (n) WHERE EXISTS { (n)-[]->(m) } RETURN n.id",
+    "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",
+])
+def test_exists_apply_matches_integer_nodes_to_float_endpoints(query):
+    """EXISTS/NOT EXISTS preserve exact results with mixed numeric endpoint dtypes."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64)})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), query)
+
+
+TWO_ALIAS_EXISTS = [
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[r]->(b) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE NOT EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE NOT (b)-[]->(a) RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[]->()-[]->(b) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a), (b) WHERE EXISTS { (a)-[]->(b) } RETURN a.id AS a, b.id AS b",
+]
+
+
+def _duplicate_edge_frames():
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pd.DataFrame({
+        "s": [1, 1, 2, 2, 3, 1, 4, 4],
+        "d": [2, 2, 1, 3, 1, 3, 4, 4],
+        "w": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+    })
+    return nodes, edges
+
+
+def _duplicate_edge_graph():
+    return _bind("pandas", *_duplicate_edge_frames())
+
+
+def _null_id_frames():
+    nodes = pd.DataFrame({"id": [1.0, 2.0, None]})
+    edges = pd.DataFrame({"s": [1.0, None, 2.0, 1.0], "d": [None, 1.0, 1.0, 2.0], "w": [0.1, 0.2, 0.3, 0.4]})
+    return nodes, edges
+
+
+def _float_endpoint_frames():
+    # Int64 node ids against Float64 endpoints once converted to polars / cuDF
+    nodes = pd.DataFrame({"id": pd.Series([1, 2, 3], dtype="int64")})
+    edges = pd.DataFrame({"s": [1.0, 2.0, 2.0], "d": [2.0, 1.0, 3.0], "w": [0.1, 0.2, 0.3]})
+    return nodes, edges
+
+
+def _shape_frames():
+    """Reverse pairs, a duplicate edge, a self-loop, a triangle and two-hop paths, with a node property ``k``."""
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4, 5], "k": [1, 2, 3, 2, 3]})
+    edges = pd.DataFrame({
+        "s": [1, 2, 2, 3, 1, 3, 4, 4, 5, 1],
+        "d": [2, 1, 3, 1, 3, 4, 4, 5, 2, 2],
+        "w": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+    })
+    return nodes, edges
+
+
+def _base_frames():
+    return BASE._nodes, BASE._edges
+
+
+def _assert_engine_matches_pandas(nodes, edges, query, engine):
+    """Rows and their order on ``engine`` equal pandas on the same tables (no sorting)."""
+    _require_engine(engine)
+    expected = _to_pd(_bind("pandas", nodes, edges).gfql(query, engine="pandas")._nodes).reset_index(drop=True)
+    actual = to_pandas_any(_bind(engine, nodes, edges).gfql(query, engine=engine)._nodes).reset_index(drop=True)
+    assert list(actual.columns) == list(expected.columns), f"cols differ for {query!r} on {engine}"
+    assert len(actual) == len(expected), f"row count differs for {query!r} on {engine}: {len(actual)} vs {len(expected)}"
+    if len(expected) == 0:
+        return
+    expected, actual = _normalize_nulls(_round_floats(expected)), _normalize_nulls(_round_floats(actual))
+    pd.testing.assert_frame_equal(actual.astype(str), expected.astype(str), check_dtype=False)
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("make_frames", [_base_frames, _duplicate_edge_frames, _null_id_frames, _float_endpoint_frames],
+                         ids=["random", "duplicate-edges", "null-ids", "float-endpoints"])
+@pytest.mark.parametrize("query", TWO_ALIAS_EXISTS)
+def test_two_alias_exists_matches_pandas(make_frames, query, engine):
+    """#2578: EXISTS / NOT EXISTS correlated on two outer aliases runs natively on polars
+    with the pandas rows, multiplicity and order (it used to raise the semi-apply NIE)."""
+    _assert_engine_matches_pandas(*make_frames(), query, engine)
+
+
+EXISTS_SHAPES = [
+    # three outer variables, two of them correlated
+    "MATCH (a)-->(b)-->(c) WHERE EXISTS { (a)-->(c) } RETURN a.id AS a, b.id AS b, c.id AS c",
+    # three join variables
+    "MATCH (a)-->(b)-->(c) WHERE EXISTS { (a)-->(b)-->(c) } RETURN a.id AS a, b.id AS b, c.id AS c",
+    # inner node property map
+    "MATCH (a)-->(b) WHERE EXISTS { (a)-->(b {k: 2}) } RETURN a.id AS a, b.id AS b",
+    # undirected inner pattern
+    "MATCH (a)-->(b) WHERE EXISTS { (a)--(b) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-[e]->(b) WHERE EXISTS { (b)--(a) } RETURN a.id AS a, e.w AS w, b.id AS b",
+    # EXISTS combined with AND / OR
+    "MATCH (a)-->(b) WHERE EXISTS { (b)-->(a) } AND a.id <> b.id RETURN a.id AS a, b.id AS b",
+    "MATCH (a)-->(b) WHERE EXISTS { (b)-->(a) } OR a.k = 3 RETURN a.id AS a, b.id AS b",
+    # self-loop
+    "MATCH (a)-->(b) WHERE a.id = b.id AND EXISTS { (a)-->(b) } RETURN a.id AS a, b.id AS b",
+    # count(*) after EXISTS
+    "MATCH (a)-->(b) WHERE EXISTS { (b)-->(a) } RETURN count(*) AS n",
+    "MATCH (a)-->(b) WHERE NOT EXISTS { (b)-->(a) } RETURN count(*) AS n",
+    # empty outer match
+    "MATCH (a {k: 99})-->(b) WHERE EXISTS { (b)-->(a) } RETURN a.id AS a, b.id AS b",
+    "MATCH (a {k: 99})-->(b) WHERE NOT EXISTS { (b)-->(a) } RETURN count(*) AS n",
+]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("query", EXISTS_SHAPES)
+def test_exists_shapes_match_pandas(query, engine):
+    """#2585 review: harder EXISTS shapes give the pandas rows and order on every engine."""
+    _assert_engine_matches_pandas(*_shape_frames(), query, engine)
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_two_alias_exists_keeps_outer_row_order(engine):
+    """#2578: the multi-key semi-apply keeps the order of the outer MATCH rows."""
+    _require_engine(engine)
+    g = _bind(engine, *_duplicate_edge_frames())
+    outer = to_pandas_any(g.gfql("MATCH (a)-[e]->(b) RETURN a.id AS a, e.w AS w, b.id AS b", engine=engine)._nodes)
+    edges = to_pandas_any(g._edges)
+    back = set(zip(edges["d"].to_list(), edges["s"].to_list()))
+    rows = list(zip(outer["a"].to_list(), outer["w"].to_list(), outer["b"].to_list()))
+    for query, keep in [
+        ("MATCH (a)-[e]->(b) WHERE EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b", True),
+        ("MATCH (a)-[e]->(b) WHERE NOT EXISTS { (b)-[r]->(a) } RETURN a.id AS a, e.w AS w, b.id AS b", False),
+    ]:
+        out = to_pandas_any(g.gfql(query, engine=engine)._nodes)
+        expected = [r for r in rows if ((r[0], r[2]) in back) == keep]
+        assert list(zip(out["a"].to_list(), out["w"].to_list(), out["b"].to_list())) == expected
+
+
+def test_two_alias_exists_with_inner_inequality_still_declines():
+    """The multi-key path does not serve ``neq``: still an honest NIE, never a bridge."""
+    with pytest.raises(NotImplementedError, match="semi_apply_mark"):
+        _duplicate_edge_graph().gfql(
+            "MATCH (a)-[e]->(b) WHERE EXISTS { (a)-[]-(b) WHERE a <> b } RETURN a.id AS a",
+            engine="polars",
+        )
+
+
+def test_seeded_typed_hop_matches_integer_nodes_to_float_endpoints():
+    """The seeded typed-hop fast path keeps exact equality across numeric endpoint dtypes."""
+    nodes = pl.DataFrame({"id": pl.Series([1, 2, 3], dtype=pl.Int64), "name": ["a", "b", "c"]})
+    edges = pl.DataFrame({
+        "s": pl.Series([1.0, 2.0], dtype=pl.Float64),
+        "d": pl.Series([2.0, 3.0], dtype=pl.Float64),
+    })
+    _assert_parity(
+        graphistry.nodes(nodes, "id").edges(edges, "s", "d"),
+        "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",
+    )
+
+
+@pytest.mark.parametrize("cypher", [
+    None,  # the AST chain from the issue
+    "MATCH (p {name: 'a'})-[]->(q) RETURN q.id",  # seeded typed-hop fast path
+    "MATCH (p)-[e]->(q) RETURN count(*) AS c",  # pure-call chain: rows(binding_ops) carries the edge
+    "MATCH (n) WHERE EXISTS { (n)-[]->(m) } RETURN n.id",  # semi_apply_mark(binding_ops) carries the edge
+    "MATCH (n) WHERE NOT EXISTS { (n)-[]->(m) } RETURN n.id",  # negated correlated subquery
+])
+@pytest.mark.parametrize("node_ids,endpoints,id_dtype,endpoint_dtype", [
+    ([1, 2], ["1", "2"], "Int64", "String"),  # string endpoints, integer node ids
+    (["1", "2"], [1, 2], "String", "Int64"),  # the reverse
+])
+def test_rows_string_vs_numeric_endpoint_dtypes_raise_typed_error(node_ids, endpoints, id_dtype, endpoint_dtype, cypher):
+    """#2367: a string-vs-numeric endpoint/node-id dtype mismatch is a typed E302 naming the
+    columns, dtypes and the cast — raised before rows work starts (no polars warnings), not
+    the rows builder's NotImplementedError."""
+    import warnings
+    from graphistry.compute.ast import e_forward, n, rows, select
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    nodes = pl.DataFrame({"id": node_ids, "name": ["a", "b"]})
+    edges = pl.DataFrame({"s": endpoints[:1], "d": endpoints[1:]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = cypher or [n({"name": "a"}, name="p"), e_forward(), n(name="q"), rows(), select([("q", "q.id")])]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(GFQLSchemaError) as exc_info:
+            g.gfql(query, engine="polars")
+    err = exc_info.value
+    assert err.code == ErrorCode.E302
+    msg = str(err)
+    for token in ('"s"', '"d"', '"id"', id_dtype, endpoint_dtype, "cast"):
+        assert token in msg, (token, msg)
+
+
+def test_rows_endpoint_dtype_check_ignores_node_only_queries():
+    """The #2367 check only guards edge traversals: a node-only rows query never joins endpoints."""
+    nodes = pl.DataFrame({"id": [1, 2], "val": [10, 20]})
+    edges = pl.DataFrame({"s": ["1"], "d": ["2"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = _to_pd(g.gfql("MATCH (n) RETURN n.val ORDER BY n.val", engine="polars")._nodes)
+    assert out["n.val"].tolist() == [10, 20]
+
+
+@pytest.mark.parametrize("node_dtype", [pl.Categorical, pl.Enum(["1", "2"])], ids=["categorical", "enum"])
+def test_rows_categorical_and_enum_node_id_suggest_string_cast(node_dtype):
+    """Categorical/Enum node ids suggest casting numeric endpoints to pl.String rather than dumping enum reprs."""
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    nodes = pl.DataFrame({"id": pl.Series(["1", "2"], dtype=node_dtype), "name": ["a", "b"]})
+    edges = pl.DataFrame({"s": [1], "d": [2]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with pytest.raises(GFQLSchemaError) as exc_info:
+        g.gfql("MATCH (p {name: 'a'})-[]->(q) RETURN q.id", engine="polars")
+    err = exc_info.value
+    assert err.code == ErrorCode.E302
+    assert "cast(pl.String)" in str(err)
+    assert "cast(pl.Categorical" not in str(err) and "cast(pl.Enum" not in str(err)
 
 
 def test_chain_otel_decorator_on_public_chain():

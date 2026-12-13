@@ -11,6 +11,7 @@ Engine agreement is not used as evidence.
 """
 import ast
 import functools
+import math
 import pathlib
 import warnings
 from typing import List
@@ -135,6 +136,77 @@ def test_is_in_ids_keeps_callers_fill_null_contract():
     raw = df.select(is_in_ids(pl.col("x"), ids).alias("m")).get_column("m").to_list()
     filled = df.select(is_in_ids(pl.col("x"), ids).fill_null(False).alias("m")).get_column("m").to_list()
     assert raw == [None, True] and filled == [False, True]
+
+
+@pytest.mark.parametrize("lhs_dtype,lhs_values,rhs_dtype,rhs_values,expected", [
+    (pl.Int64, [-(2**63), -1, 0, 2**53 + 1, 2**63 - 1, None], pl.Float64,
+     [-float(2**63), -1.0, 0.0, float(2**53), float(2**63), float("nan"), float("inf")],
+     [True, True, True, False, False, None]),
+    (pl.Float64, [1.0, 1.5, float(2**53), float(2**53 + 2), None], pl.Int64,
+     [1, 2, 2**53, 2**53 + 1, 2**53 + 2, 2**63 - 1],
+     [True, False, True, True, None]),
+    (pl.UInt64, [0, 2**53, 2**53 + 1, 2**64 - 1], pl.Float64,
+     [0.0, float(2**53), float(2**64)], [True, True, False, False]),
+    (pl.Int32, [-(2**31), 2**31 - 1], pl.Float64,
+     [-float(2**31), float(2**31)], [True, False]),
+    (pl.Float32, [1.0, float(2**24), 1.5], pl.Int64,
+     [1, 2**24 + 1, 2], [True, False, False]),
+    (pl.Int64, [1, 2], pl.Float64, [], [False, False]),
+    (pl.Int64, [1, 2], pl.Float64, [None, None], [False, False]),
+])
+def test_is_in_ids_normalizes_only_lossless_cross_numeric_series(
+    lhs_dtype, lhs_values, rhs_dtype, rhs_values, expected,
+):
+    frame = pl.DataFrame({"x": pl.Series(lhs_values, dtype=lhs_dtype)})
+    rhs = pl.Series("ids", rhs_values, dtype=rhs_dtype)
+    got = frame.select(is_in_ids(pl.col("x"), rhs, lhs_dtype).alias("match")).get_column("match").to_list()
+    assert got == expected
+
+
+@pytest.mark.parametrize("dtype,values,options,expected", [
+    (pl.Int64, [1, 2, 2**53, 2**53 + 1, None], [1.0, 1.5, float(2**53)], [1, 2**53]),
+    (pl.Int64, [-(2**63), -1, 0, 2**63 - 1], [-float(2**63), -1.0, float(2**63 - 1), float(2**63)],
+     [-(2**63), -1]),
+    (pl.Int32, [-(2**31), -1, 0, 2**31 - 1], [-float(2**31), float(2**31 - 1), float(2**31)],
+     [-(2**31), 2**31 - 1]),
+    (pl.UInt64, [2**53, 2**53 + 1, 2**64 - 1], [float(2**53), 2**64 - 1],
+     [2**53, 2**64 - 1]),
+    (pl.Float64, [1.0, 1.5, float(2**53), float(2**53 + 2), None],
+     [1, 2, 2**53, 2**53 + 1, 2**53 + 2], [1.0, float(2**53), float(2**53 + 2)]),
+    (pl.Float32, [1.0, float(2**24), None], [1, 2**24 + 1], [1.0]),
+    (pl.UInt8, [0, 255, 1], [-1, 256, 255.0], [255]),
+    (pl.Int64, [1, 2], [1.0, float("nan"), float("inf"), -float("inf")], [1]),
+    (pl.Float64, [1.0], [1, 10**1000], [1.0]),
+    (pl.Float32, [1.0], [1, 10**1000], [1.0]),
+    (pl.Float32, [1.0], [1, 10**40], [1.0]),
+    (pl.Int64, [1, 2, 3], [None, None], []),
+    (pl.Int64, [1, 2, 3], [], []),
+    (pl.Float64, [float("nan"), float("inf"), -float("inf"), 0.0, None],
+     [float("nan"), float("inf"), -float("inf"), 1e300],
+     [float("nan"), float("inf"), -float("inf")]),
+    (pl.Float32, [float("inf"), -float("inf"), 1.5, 1.6],
+     [float("inf"), -float("inf"), 1.5], [float("inf"), -float("inf"), 1.5]),
+])
+def test_numeric_filter_membership_is_exact_across_int_and_float(dtype, values, options, expected):
+    """Cross-numeric membership follows Python equality without Float64-rounding large ints."""
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    frame = pl.DataFrame({"x": pl.Series(values, dtype=dtype)})
+    got = filter_by_dict_polars(frame, {"x": options}).get_column("x").to_list()
+    assert len(got) == len(expected)
+    for actual, want in zip(got, expected):
+        if isinstance(want, float) and math.isnan(want):
+            assert isinstance(actual, float) and math.isnan(actual)
+        else:
+            assert actual == want
+
+
+def test_float_membership_keeps_nan_distinct_from_null():
+    """NaN remains a value under the existing Polars contract; null-left remains unknown."""
+    frame = pl.DataFrame({"x": pl.Series([float("nan"), 1.0, None], dtype=pl.Float64)})
+    ids = pl.Series("ids", [float("nan")], dtype=pl.Float64)
+    got = frame.select(is_in_ids(pl.col("x"), ids).alias("match")).get_column("match").to_list()
+    assert got == [True, False, None]
 
 
 def test_is_in_ids_on_a_lazyframe_and_a_large_universe():

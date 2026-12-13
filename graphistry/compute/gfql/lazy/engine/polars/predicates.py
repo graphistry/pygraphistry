@@ -12,13 +12,22 @@ from __future__ import annotations
 import operator
 import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar, Union
-
+from graphistry.compute.predicates.comparison import (
+    Between as ComparisonBetween,
+    ComparisonPredicate,
+)
+from graphistry.compute.predicates.logical import AllOf
+from graphistry.compute.predicates.numeric import (
+    Between as NumericBetween,
+    NumericASTPredicate,
+)
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.is_in import IsIn
-from graphistry.compute.predicates.str import Contains, Endswith, Fullmatch, Match, Startswith
+from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
-from .dtypes import is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .dtypes import is_int as _dtype_integer, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .membership import _integer_bounds, is_in_values
 
 if TYPE_CHECKING:
     import datetime
@@ -160,6 +169,47 @@ def _raise_temporal_member_mismatch(col: str, dtype: "pl.DataType", value: objec
     )
 
 
+def _is_object_unsupported_predicate(pred: ASTPredicate) -> bool:
+    """Whether a predicate performs comparison or membership on column values."""
+    if isinstance(
+        pred,
+        (
+            ComparisonPredicate,
+            NumericASTPredicate,
+            ComparisonBetween,
+            NumericBetween,
+            IsIn,
+        ),
+    ):
+        return True
+
+    if isinstance(pred, AllOf):
+        return any(
+            _is_object_unsupported_predicate(child)
+            for child in pred.predicates
+        )
+
+    return False
+
+
+def _raise_object_predicate_error(
+    col: str,
+    dtype: "pl.DataType",
+    value: "Union[ASTPredicate, List[Union[int, float, str, bool, None]]]",
+) -> None:
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+
+    raise GFQLSchemaError(
+        ErrorCode.E302,
+        f'Type mismatch: column "{col}" has Polars dtype Object, '
+        "which cannot be used for comparison or membership predicates",
+        field=col,
+        value=value,
+        column_type=str(dtype),
+        suggestion="Cast the column to a concrete dtype such as pl.String, or use engine='pandas'",
+    )
+
+
 def _temporal_membership_expr(
     col: str, values: List[object], dtype: "Optional[pl.DataType]",
 ) -> "pl.Expr":
@@ -171,7 +221,7 @@ def _temporal_membership_expr(
     from graphistry.compute.filter_by_dict import _coerce_temporal_filter_scalar
 
     if not isinstance(dtype, pl.Datetime):
-        return pl.col(col).is_in(values)
+        return is_in_values(pl.col(col), values, dtype)
     if dtype.time_zone is None:
         pandas_dtype = pd.api.types.pandas_dtype(f"datetime64[{dtype.time_unit}]")
     else:
@@ -368,6 +418,9 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
 
     op = getattr(pred, "op", None)
     if op is not None and hasattr(pred, "val"):
+        admissible = _literal_admissibility_result(dtype, pred)
+        if admissible is not None:
+            return c.is_not_null() if admissible else pl.lit(False)
         expr = _cmp_expr(c, op, pred.val, dtype, col)
         if expr is not None:
             return expr
@@ -403,7 +456,7 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
         # on a cross-type list ([1, 'a'] over Int), so mixed/empty declines (NIE) — matching the
         # row-pipeline _lower_in discipline.
         if opts and _homogeneous_scalar_category(opts) is not None:
-            return c.is_in(opts)
+            return is_in_values(c, opts, dtype)
         return None
 
     if name == "AllOf" and hasattr(pred, "predicates"):
@@ -452,18 +505,29 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
             month = c.dt.month()
             if name == "IsMonthStart":
                 expr = day == 1
-            elif name == "IsMonthEnd":
-                expr = day == c.dt.days_in_month()
+            elif name in ("IsMonthEnd", "IsQuarterEnd", "IsYearEnd"):
+                from graphistry.compute.gfql.polars_compat import temporal_days_in_month_supported_here
+
+                if temporal_days_in_month_supported_here():
+                    last_day = c.dt.days_in_month()
+                else:
+                    # Polars <1.33 uses month_end().dt.day(); newer versions keep days_in_month().
+                    last_day = c.dt.month_end().dt.day()
+                if name == "IsMonthEnd":
+                    expr = day == last_day
+                elif name == "IsQuarterEnd":
+                    expr = (day == last_day) & month.is_in([3, 6, 9, 12])
+                else:  # IsYearEnd
+                    expr = (day == last_day) & (month == 12)
             elif name == "IsQuarterStart":
                 expr = (day == 1) & month.is_in([1, 4, 7, 10])
-            elif name == "IsQuarterEnd":
-                expr = (day == c.dt.days_in_month()) & month.is_in([3, 6, 9, 12])
-            elif name == "IsYearStart":
+            else:  # IsYearStart
                 expr = (day == 1) & (month == 1)
-            else:  # IsYearEnd
-                expr = (day == c.dt.days_in_month()) & (month == 12)
             return expr.fill_null(False)
         return None
+
+    if dtype in (pl.Categorical, pl.Enum):
+        c = c.cast(pl.String)  # string accessors only: comparisons and membership keep the dictionary compare above
 
     if name == "Contains" and hasattr(pred, "pat") and isinstance(pred.pat, str):
         case = getattr(pred, "case", True)
@@ -566,6 +630,63 @@ def _supports_scalar_equality(dtype: object, expected: object) -> bool:
     )
 
 
+def _literal_admissibility_result(
+    dtype: "Optional[pl.DataType]", value: CmpValue,
+    op: "Callable[..., bool]" = operator.eq,
+) -> Optional[bool]:
+    """Return a constant comparison result when a Polars literal cannot fit its column.
+
+    `None` means the ordinary typed literal is admissible. A Boolean result is a
+    row-independent comparison result, before Polars tries to cast an out-of-range
+    Python integer. Null rows still follow Polars filter semantics at the call site.
+    """
+    import polars as pl
+
+    if isinstance(value, (ComparisonPredicate, NumericASTPredicate)):
+        op = value.op
+        value = value.val
+
+    if type(value) is int and _dtype_integer(dtype):
+        low, high = _integer_bounds(dtype)
+        if low <= value <= high:
+            return None
+        if op is operator.eq:
+            return False
+        if op is operator.ne:
+            return True
+        if op is operator.lt:
+            return value > high
+        if op is operator.le:
+            return value >= high
+        if op is operator.gt:
+            return value < low
+        if op is operator.ge:
+            return value <= low
+        return None
+
+    if op is operator.eq and type(value) is str and isinstance(dtype, pl.Enum):
+        from graphistry.compute.gfql.polars_compat import enum_absent_equality_supported_here
+
+        if not enum_absent_equality_supported_here() and value not in dtype.categories.to_list():
+            return False
+    return None
+
+
+def _literal_admissibility_expr(
+    column: str, dtype: "Optional[pl.DataType]", value: CmpValue,
+    op: "Callable[..., bool]" = operator.eq,
+) -> Optional["pl.Expr"]:
+    """Build a no-cast expression for a comparison proven constant by scalar metadata."""
+    import polars as pl
+
+    result = _literal_admissibility_result(dtype, value, op)
+    if result is None:
+        return None
+    if result:
+        return pl.col(column).is_not_null()
+    return pl.lit(False)
+
+
 def _filter_singleton_equalities(
     df: "Union[pl.DataFrame, pl.LazyFrame]", filter_dict: Optional[Mapping[str, object]],
 ) -> "Optional[pl.DataFrame]":
@@ -636,6 +757,10 @@ def _filter_eager_equalities(
     mask: Optional[pl.Series] = None
     for column, expected in filter_dict.items():
         dtype = schema.get(column)
+        if _literal_admissibility_result(dtype, expected) is False:
+            current = pl.Series(name=column, values=[False] * df.height, dtype=pl.Boolean)
+            mask = current if mask is None else mask & current
+            continue
         supported = _supports_scalar_equality(dtype, expected) or (
             dtype in (pl.Categorical, pl.Enum) and type(expected) is str
             or dtype in (pl.Float32, pl.Float64) and type(expected) in (int, float)
@@ -669,10 +794,10 @@ def filter_by_dict_polars(df: "PolarsFrameT", filter_dict: "Optional[Dict[str, A
     """Return rows of polars ``df`` matching all entries in ``filter_dict`` via one filter."""
     small = _filter_small_equalities(df, filter_dict)
     if small is not None:
-        return small  # type: ignore[return-value]  # The helper admits only eager frames.
+        return small  # The helper admits only eager frames.
     eager = _filter_eager_equalities(df, filter_dict)
     if eager is not None:
-        return eager  # type: ignore[return-value]  # The helper admits only eager frames.
+        return eager  # The helper admits only eager frames.
     combined = filter_expr_by_dict_polars(df, filter_dict)
     if combined is None:
         return df
@@ -718,21 +843,40 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
             # String predicate on a non-`String` column: pandas/cuDF raise a clean
             # GFQLSchemaError (E302) at schema validation, but polars would build `.str.<op>` and
             # raise an OPAQUE `InvalidOperationError` ("expected String type, got: cat") at collect
-            # on a Categorical/Enum/numeric column. Raise the SAME clean, typed error so all three
-            # engines agree (categorical is treated as non-string here, exactly as filter_by_dict).
-            if isinstance(resolved_val, (Contains, Startswith, Endswith, Match)):
+            # on a Categorical/Enum/numeric column. Raise the SAME clean, typed error so all
+            # engines agree (a native predicate treats categorical as non-string, exactly as filter_by_dict;
+            # a Cypher-lowered one decodes a categorical of strings and matches).
+            if isinstance(resolved_val, AlwaysNull):
+                exprs.append(pl.lit(None, dtype=pl.Boolean))
+                continue
+            if isinstance(resolved_val, (Contains, Startswith, Endswith, Match, Fullmatch)):
                 _col_dtype = _dtype_of(resolved_col)
                 if _col_dtype is not None and _col_dtype != pl.String:
-                    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
-                    raise GFQLSchemaError(
-                        ErrorCode.E302,
-                        f'Type mismatch: string predicate used on non-string column "{resolved_col}"',
-                        field=col,
-                        value=f"{resolved_val.__class__.__name__}(...)",
-                        column_type=str(_col_dtype),
-                        suggestion='Use numeric predicates like gt() or lt() for numeric columns',
-                    )
+                    if string_predicate_raises_on_nonstring(resolved_val):  # the same rule as filter_by_dict and validate_schema
+                        from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+                        raise GFQLSchemaError(
+                            ErrorCode.E302,
+                            f'Type mismatch: string predicate used on non-string column "{resolved_col}"',
+                            field=col,
+                            value=f"{resolved_val.__class__.__name__}(...)",
+                            column_type=str(_col_dtype),
+                            suggestion='Use numeric predicates like gt() or lt() for numeric columns',
+                        )
+                    if _col_dtype not in (pl.Categorical, pl.Enum):
+                        exprs.append(pl.lit(None, dtype=pl.Boolean))
+                        continue
             resolved_dtype = _dtype_of(resolved_col)
+            _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
+
+            if (
+                resolved_dtype == pl.Object
+                and _is_object_unsupported_predicate(resolved_val)
+            ):
+                if _empty_eager:
+                    exprs.append(pl.lit(False))
+                    continue
+                _raise_object_predicate_error(resolved_col, resolved_dtype, resolved_val)
+
             if isinstance(resolved_val, IsIn) and _dtype_is_temporal(resolved_dtype):
                 expr = _temporal_membership_expr(
                     resolved_col,
@@ -752,8 +896,19 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                 )
             exprs.append(expr)
         elif _is_membership(resolved_val):
+            _membership_dtype = _dtype_of(resolved_col)
+            _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
+
+            if _membership_dtype == pl.Object:
+                if _empty_eager:
+                    exprs.append(pl.lit(False))
+                    continue
+                _raise_object_predicate_error(
+                    resolved_col, _membership_dtype, list(resolved_val)
+                )
+
             exprs.append(_temporal_membership_expr(
-                resolved_col, list(resolved_val), _dtype_of(resolved_col)
+                resolved_col, list(resolved_val), _membership_dtype
             ))
         elif isinstance(_dtype_of(resolved_col), pl.List):
             if resolved_col == "labels":
@@ -773,14 +928,38 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
         else:
             _eq_dtype = _dtype_of(resolved_col)
             _empty_eager = isinstance(df, pl.DataFrame) and df.height == 0
+            admissibility_expr = _literal_admissibility_expr(
+                resolved_col, _eq_dtype, resolved_val
+            )
+            if admissibility_expr is not None:
+                exprs.append(admissibility_expr)
+                continue
             if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
                 assert _eq_dtype is not None
                 parsed = _parse_temporal_filter_scalar(resolved_val, _eq_dtype)
                 if parsed is not None:
                     exprs.append(pl.col(resolved_col) == pl.lit(parsed))
                     continue
+            if _eq_dtype == pl.Object and resolved_val is None:
+                # `== None` is all-null on every dtype, so no row matches; older Polars (e.g. 1.36) raises on Object instead.
+                exprs.append(pl.lit(False))
+                continue
+            if _eq_dtype == pl.Object and _empty_eager:
+                # Empty Object columns cannot compare against scalar literals in Polars; preserve empty result.
+                exprs.append(pl.lit(False))
+                continue
             if _eq_dtype is not None and not _empty_eager:
                 from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+                if _eq_dtype == pl.Object:
+                    # Polars has no equality for Object cells; it fails casting them to the literal's type.
+                    raise GFQLSchemaError(
+                        ErrorCode.E302,
+                        f'Type mismatch: column "{resolved_col}" has Polars dtype Object, which cannot be compared to a scalar',
+                        field=col,
+                        value=resolved_val,
+                        column_type=str(_eq_dtype),
+                        suggestion="Cast the column to a concrete dtype such as pl.String, or use engine='pandas'",
+                    )
                 _numeric = _eq_dtype.is_numeric() or _eq_dtype == pl.Boolean
                 if _numeric and isinstance(resolved_val, str):
                     raise GFQLSchemaError(

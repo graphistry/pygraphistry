@@ -184,8 +184,12 @@ def _node_universe_scans(plan: str) -> int:
 def test_node_rows_are_materialized_in_one_pass_over_the_node_table():
     """The output node set is (step ids) UNION (surviving edge endpoints). Unioning the two ID
     sides first means one scan of the node table; materializing the step rows and then fetching
-    the endpoint rows the first pass missed means two."""
+    the endpoint rows the first pass missed means two. Lazy inputs exercise the general combine,
+    while eager simple one-hop inputs use the dedicated responder."""
     _, g_pl = _pair(*_clean_frames())
+    g_pl = g_pl.nodes(g_pl._nodes.lazy(), g_pl._node).edges(
+        g_pl._edges.lazy(), g_pl._source, g_pl._destination, edge=g_pl._edge
+    )
     captured = []
     import graphistry.compute.gfql.lazy as lazy_mod
     orig = lazy_mod.collect_all
@@ -196,7 +200,11 @@ def test_node_rows_are_materialized_in_one_pass_over_the_node_table():
 
     lazy_mod.collect_all = spy
     try:
-        g_pl.chain([n({"id": "a"}, name="m"), e_forward(name="r"), n(name="p")], engine="polars")
+        g_pl.chain(
+            [n({"id": "a"}, name="m"), e_forward(name="r"), n(name="p"),
+             e_forward(name="r2"), n(name="q")],
+            engine="polars",
+        )
     finally:
         lazy_mod.collect_all = orig
 
