@@ -8,8 +8,13 @@ THE CONTRACT
 
   * a matched integer is returned exactly, whatever the other rows do;
   * an unmatched row keeps a missing payload;
-  * every result that was already exact keeps the dtype it had: ``float64``
-    with NaN while the column fits float64, ``int64`` when no row is unmatched.
+  * on pandas, the switch to a nullable dtype is decided on the whole
+    right-hand payload column, not on the returned values: a column with any
+    value outside +-2**53 comes back ``Int64``/``UInt64`` when the join leaves
+    a row unmatched, even if that value is ``2**53 + 2`` (exact in float64)
+    or sits on a right-hand row that matches nothing;
+  * otherwise the dtype is unchanged: ``float64`` with NaN while the column
+    fits float64, ``int64`` when no row is unmatched.
 
 Oracles are literals computed by hand from the three-row table below.
 The engines are the two that implement ``join_apply``: pandas and cuDF.
@@ -24,11 +29,11 @@ ENGINES = ["pandas", "cudf"]
 BIG = 2**53 + 1  # the first integer float64 cannot hold
 
 
-def _run(engine: str, pay: pd.Series, keep=(1, 0, 1), how: str = "left") -> pd.DataFrame:
-    """Rows a, b, c joined to the rows with ``keep == 1``; b is the miss."""
+def _run(engine: str, pay: pd.Series, keep=(1, 0, 1), how: str = "left", join_ids=("a", "b", "c")) -> pd.DataFrame:
+    """Rows a, b, c joined on ``n.id`` to the rows with ``keep == 1``; b is the miss."""
     nodes = pd.DataFrame({
         "id": ["a", "b", "c"],
-        "n.id": ["a", "b", "c"],
+        "n.id": list(join_ids),
         "keep": list(keep),
         "pay": pay,
     })
@@ -87,6 +92,26 @@ def test_pandas_left_join_that_fits_float64_keeps_float64(values) -> None:
     assert int(out.at["a", "n.pay"]) == values[0]
     assert pd.isna(out.at["b", "n.pay"])
     assert int(out.at["c", "n.pay"]) == values[2]
+
+
+def test_pandas_left_join_switches_for_a_matched_value_float64_holds_exactly() -> None:
+    # 2**53 + 2 survives float64, but the column has a value past 2**53.
+    out = _run("pandas", pd.Series([2**53 + 2, 11, 13], dtype="int64"))
+
+    assert str(out["n.pay"].dtype) == "Int64"
+    assert out.at["a", "n.pay"] == 2**53 + 2
+    assert out.at["b", "n.pay"] is pd.NA
+    assert out.at["c", "n.pay"] == 13
+
+
+def test_pandas_left_join_switches_for_a_large_value_on_an_unmatched_right_row() -> None:
+    # Left row c joins on "x", so right row c (the only large value) matches nothing.
+    out = _run("pandas", pd.Series([11, 13, BIG], dtype="int64"), join_ids=("a", "b", "x"))
+
+    assert str(out["n.pay"].dtype) == "Int64"
+    assert out.at["a", "n.pay"] == 11
+    assert out.at["b", "n.pay"] is pd.NA
+    assert out.at["c", "n.pay"] is pd.NA
 
 
 def test_pandas_left_join_converts_only_the_column_that_needs_it() -> None:

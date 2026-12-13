@@ -6667,6 +6667,7 @@ class RowPipelineMixin:
         if how == "left":
             exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(right_payload, joined, join_cols)
             if exact_dtypes:
+                del joined  # release the rounded frame before the second merge
                 joined = left_df.merge(right_payload.astype(exact_dtypes), on=join_cols, how=how, sort=False)
         return self._gfql_row_table(joined)
 
