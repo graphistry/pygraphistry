@@ -2978,10 +2978,10 @@ def _gfql_with_strictness(
                 params=params,
             )
             if isinstance(compiled_query, CompiledCypherGraphQuery):
-                return _execute_graph_query(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                return _execute_graph_query(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
             if isinstance(compiled_query, CompiledCypherQuery):
                 if compiled_query.graph_bindings or compiled_query.use_ref:
-                    return _execute_query_with_graph_context(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                    return _execute_query_with_graph_context(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
                 query = compiled_query.chain
 
         if isinstance(query, dict) and query.get("type") == "Let":

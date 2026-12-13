@@ -7268,6 +7268,7 @@ class _RowPipelineAdapter(RowPipelineMixin):
         self._gfql_rows_edge_aliases = g._gfql_rows_edge_aliases
         self._gfql_rows_node_aliases = g._gfql_rows_node_aliases
         self._gfql_indexed_bindings_handoff = read_handoff(g)
+        self._gfql_shortest_path_backend = g._gfql_shortest_path_backend
         self._nodes = g._nodes
         self._edges = g._edges
         self._node = g._node
