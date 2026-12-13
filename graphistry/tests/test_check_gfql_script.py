@@ -23,6 +23,10 @@ def _fixture_repo(tmp_path: Path) -> Path:
     bin_dir.mkdir(parents=True)
     compute_dir.mkdir(parents=True)
 
+    # The Polars lane is stubbed below, so only satisfy the script's import
+    # preflight without requiring the optional dependency in minimal CI jobs.
+    (repo / "polars.py").write_text("", encoding="utf-8")
+
     check_script = bin_dir / "check-gfql.sh"
     shutil.copyfile(CHECK_SCRIPT, check_script)
     check_script.chmod(0o755)
