@@ -1,4 +1,5 @@
 """Small CPU filters preserve expression filtering, including errors and fallback."""
+import datetime
 import warnings
 
 import pytest
@@ -313,3 +314,15 @@ def test_cypher_edge_property_filter_does_not_warn_on_lazy_candidates():
         warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
         result = g.gfql("MATCH (n)-[e {w: 5}]->(m) WHERE m.v > 1 RETURN m.id AS id", engine="polars")
     assert result._nodes["id"].to_list() == [2]
+
+
+@pytest.mark.parametrize("day", [datetime.datetime, datetime.date])
+def test_cypher_temporal_relationship_filter_does_not_warn_on_lazy_candidates(day):
+    """#2364: a temporal relationship property filter reaches resolve_filter_column on a LazyFrame."""
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pl.DataFrame({"s": [1, 2, 3], "d": [2, 3, 4], "t": [day(2020, 3, 11), day(2020, 3, 12), day(2020, 3, 13)]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        result = g.gfql('MATCH (a)-[r {t: date("2020-03-12")}]->(b) WHERE b.id > 1 RETURN b.id AS id, r.t AS t', engine="polars")
+    assert result._nodes.to_dicts() == [{"id": 3, "t": day(2020, 3, 12)}]
