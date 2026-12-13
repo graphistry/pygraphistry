@@ -40,6 +40,7 @@ COPY demos/data ./demos/data
 ENV \
     RAPIDS=1 \
     TEST_CUDF=1 \
+    TEST_POLARS_GPU=1 \
     TEST_DASK=1 \
     TEST_DASK_CUDF=1 \
     TEST_PANDAS=1 \

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -11,7 +11,6 @@ from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
 from graphistry.plugins._cpu_graph_substrate import (
-    DenseGraphInput,
     guard_output_columns,
     prepare_dense_graph_input,
     simple_undirected_pairs,
@@ -22,13 +21,13 @@ from graphistry.plugins.graphblas._algorithms import (
 from graphistry.plugins.graphblas._conversion import (
     _graphblas,
     _to_graphblas_with_data,
-    to_graphblas,
+    to_graphblas as to_graphblas,
 )
 from graphistry.plugins.graphblas._registry import (
-    ALGORITHM_COLUMNS,
     COMPUTE_ALGS,
-    UNDIRECTED_DEFAULT_ALGORITHMS,
+    GRAPHBLAS_ALGORITHM_SPECS,
 )
+from graphistry.plugins.graphblas._validation import validate_graphblas_call_spec
 
 if TYPE_CHECKING:
     import graphblas as gb  # type: ignore[import-not-found]
@@ -121,18 +120,25 @@ def compute_graphblas(
     """
     if alg not in compute_algs:
         raise ValueError(f"Unsupported GraphBLAS algorithm {alg!r}.")
-    if weights is not None and params is not None and "weights" in params:
-        raise ValueError("GraphBLAS weights cannot be specified both at top level and in params.")
-    if directed is None:
-        directed = alg not in UNDIRECTED_DEFAULT_ALGORITHMS
-    if alg in ALGORITHM_COLUMNS and alg not in {"pagerank", "triangles"}:
-        if not isinstance(directed, bool):
-            raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
-        if not isinstance(out_col, (str, type(None))) or out_col == "":
-            raise ValueError("GraphBLAS out_col must be a non-empty string or None.")
-        algorithm_params = dict(params or {})
-        if "weights" in algorithm_params:
-            weights = algorithm_params.pop("weights")
+    (
+        algorithm_route,
+        directed,
+        weights,
+        algorithm_params,
+        damping,
+        max_iter,
+        tol,
+    ) = validate_graphblas_call_spec(
+        GRAPHBLAS_ALGORITHM_SPECS[alg],
+        params=params,
+        directed=directed,
+        out_col=out_col,
+        weights=weights,
+        damping=damping,
+        max_iter=max_iter,
+        tol=tol,
+    )
+    if algorithm_route:
         result = run_graphblas_algorithm(
             self,
             alg,
@@ -144,48 +150,6 @@ def compute_graphblas(
         from graphistry.compute.engine_coercion import restore_engine
 
         return restore_engine(result, self._nodes, self._edges)
-    if params is not None:
-        supported_params = {"damping", "max_iter", "tol", "weights"}
-        unsupported = set(params) - supported_params
-        if unsupported:
-            raise ValueError(
-                f"unsupported GraphBLAS parameters: {sorted(unsupported)}; remove them or use damping, max_iter, tol, and weights for PageRank."
-            )
-        param_damping = params.get("damping", damping)
-        if not isinstance(param_damping, (int, float)) or isinstance(param_damping, bool):
-            raise ValueError("GraphBLAS PageRank damping must be a non-bool number; pass a value from 0 through 1.")
-        damping = float(param_damping)
-        param_max_iter = params.get("max_iter", max_iter)
-        if not isinstance(param_max_iter, int) or isinstance(param_max_iter, bool):
-            raise ValueError("GraphBLAS PageRank max_iter must be an integer; pass a positive iteration count.")
-        max_iter = param_max_iter
-        param_tol = params.get("tol", tol)
-        if not isinstance(param_tol, (int, float)) or isinstance(param_tol, bool):
-            raise ValueError("GraphBLAS PageRank tol must be a non-bool number; pass a positive finite tolerance.")
-        tol = float(param_tol)
-        param_weights = params.get("weights", weights)
-        if param_weights is not None and not isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series)):
-            raise ValueError(
-                "GraphBLAS PageRank weights must be an edge-column name or one value per edge; pass weights=None for unweighted PageRank."
-            )
-        weights = param_weights
-    if alg == "triangles" and (weights is not None or params):
-        raise ValueError(
-            "GraphBLAS triangles do not accept PageRank parameters or weights; remove those arguments, or call pagerank for weighted/damped computation."
-        )
-    if not isinstance(out_col, (str, type(None))) or out_col == "":
-        raise ValueError("GraphBLAS out_col must be a non-empty string or None; choose a separate output column name.")
-    if not isinstance(directed, bool):
-        raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
-    if alg == "pagerank":
-        if not isinstance(damping, (int, float)) or isinstance(damping, bool) or not 0 <= damping <= 1:
-            raise ValueError("GraphBLAS PageRank damping must be between 0 and 1; pass a value in that range.")
-        if not isinstance(max_iter, int) or isinstance(max_iter, bool) or max_iter <= 0:
-            raise ValueError("GraphBLAS PageRank max_iter must be a positive integer; increase it or use the default.")
-        if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not np.isfinite(tol) or tol <= 0:
-            raise ValueError("GraphBLAS PageRank tol must be positive and finite; pass a finite value greater than zero.")
-    if alg == "triangles" and directed:
-        raise ValueError("GraphBLAS triangles require directed=False; pass directed=False for undirected triangle counts.")
 
     original_nodes, original_edges = self._nodes, self._edges
     if alg == "triangles":

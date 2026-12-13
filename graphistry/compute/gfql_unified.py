@@ -89,7 +89,11 @@ from graphistry.compute.gfql.ir.compilation import PhysicalPlan, PlanContext
 from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
-from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter, is_row_pipeline_call
+from graphistry.compute.gfql.row.pipeline import (
+    _RowPipelineAdapter,
+    is_row_pipeline_call,
+)
+from graphistry.compute.gfql.row.order_helpers import assemble_optional_gather
 from graphistry.compute.gfql.search_any import search_any_mask
 from graphistry.compute.typing import DataFrameT, FilterDict, SeriesT, NodeDtypes
 from graphistry.compute.util.generate_safe_column_name import (
@@ -103,6 +107,36 @@ from graphistry.compute.gfql.strictness import StrictInput, StrictLevel
 from graphistry.otel import otel_traced, otel_detail_enabled
 
 logger = setup_logger(__name__)
+
+
+def _gfql_cudf_optional_match_gather(
+    joined: DataFrameT,
+    optional_rows: DataFrameT,
+    optional_columns: Sequence[str],
+    join_columns: Sequence[str],
+) -> DataFrameT:
+    """Restore cuDF optional order by sorting narrow libcudf join maps."""
+    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+    from graphistry.compute.gfql.cudf_compat import (  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        cudf_left_join_sorted_positions,
+    )
+
+    left_positions, right_positions = cudf_left_join_sorted_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        joined[list(join_columns)], optional_rows[list(join_columns)]
+    )
+    return assemble_optional_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        joined,
+        optional_rows,
+        optional_columns,
+        join_columns,
+        left_positions,
+        right_positions,
+        where=cupy.where,
+        logical_or=cupy.logical_or,
+        concat=cudf.concat,
+    )
 
 
 def _is_duplicate_carried_rows_reentry_error(exc: GFQLValidationError) -> bool:
@@ -362,7 +396,12 @@ def _semi_join_prune_arm_rows_to_base_keys(
         if len(join_cols) == 1:
             # polars-stub gap: ``is_polars_df`` cannot narrow the eager-or-lazy union.
             return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))
-        return opt_rows_df.join(joined.select(join_cols).unique(), on=join_cols, how="inner")
+        return opt_rows_df.join(
+            joined.select(join_cols).unique(maintain_order=True),
+            on=join_cols,
+            how="inner",
+            maintain_order="left",
+        )
     if len(join_cols) == 1:
         return opt_rows_df[opt_rows_df[join_cols[0]].isin(joined[join_cols[0]])]
     return opt_rows_df.merge(joined[join_cols].drop_duplicates(), on=join_cols, how="inner")
@@ -672,10 +711,20 @@ def _apply_connected_optional_match(
             ]
 
         if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
+            is_cudf_optional_match = resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF
             opt_only_cols = [c for c in opt_rows_df.columns if c not in joined.columns or c in join_cols]
             opt_rows_df = _semi_join_prune_arm_rows_to_base_keys(opt_rows_df, joined, join_cols)
             if is_polars_df(joined):
-                joined = joined.join(opt_rows_df.select(opt_only_cols), on=join_cols, how="left")
+                joined = joined.join(
+                    opt_rows_df.select(opt_only_cols),
+                    on=join_cols,
+                    how="left",
+                    maintain_order="left_right",
+                )
+            elif is_cudf_optional_match:
+                joined = _gfql_cudf_optional_match_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+                    joined, opt_rows_df, opt_only_cols, join_cols
+                )
             else:
                 joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
         else:

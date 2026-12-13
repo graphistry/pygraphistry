@@ -429,6 +429,26 @@ def test_the_cardinality_cap_is_decided_exactly_at_its_own_boundary(dtype, disti
         assert len(index.value_codes) == distinct
 
 
+def test_categorical_physical_codes_are_one_to_one_with_category_values():
+    """The old-Polars sketch pre-check can use physical codes without changing cardinality."""
+    series = pl.Series("c", ["雪", "x", None, "雪", "y", "x"], dtype=pl.Categorical)
+    physical = series.to_physical()
+    assert physical.dtype == pl.UInt32
+
+    value_codes = {}
+    code_values = {}
+    for value, code in zip(series.to_list(), physical.to_list()):
+        if value is None:
+            assert code is None
+            continue
+        value_codes.setdefault(value, set()).add(code)
+        code_values.setdefault(code, set()).add(value)
+
+    assert all(len(codes) == 1 for codes in value_codes.values())
+    assert all(len(values) == 1 for values in code_values.values())
+    assert len(value_codes) == len(code_values) == series.n_unique() - int(series.null_count() > 0)
+
+
 @engagement_pin
 def test_an_all_null_column_declines_rather_than_coding_a_value_it_has_not_got():
     """An all-null column has no value to take a type from, so it cannot answer at all.

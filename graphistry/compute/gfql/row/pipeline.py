@@ -43,7 +43,7 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.str import _str_ops_series
 from graphistry.compute.gfql.row.prefilter import AliasPrefilters
-from graphistry.compute.typing import DataFrameT, SeriesT
+from graphistry.compute.typing import ArrayLike, DataFrameT, SeriesT
 from graphistry.utils.json import JSONVal
 from graphistry.compute.gfql.row.order_expr import (
     extract_temporal_duration_sort_ast,
@@ -121,6 +121,10 @@ from graphistry.compute.gfql.row.ordering import (
     parse_stringified_list_series,
     validate_order_series_vector_safe,
 )
+from graphistry.compute.gfql.row.order_helpers import (
+    join_key_columns,
+    match_mask_from_positions,
+)
 from graphistry.compute.gfql.temporal.durations import (
     parse_duration_calendar_components,
     parse_temporal_sort_duration_components,
@@ -134,10 +138,160 @@ from graphistry.compute.gfql.row.integer_text import (
     normalize_supported_decimal_digits,
 )
 
+
+def _gfql_add_order_column(
+    frame: DataFrameT, column: str, positions: Sequence[int]
+) -> DataFrameT:
+    """Attach a caller-provided row ordinal using dataframe-neutral operations."""
+    return frame.assign(**{column: positions})
+
+
+def _gfql_restore_order(frame: DataFrameT, column: str) -> DataFrameT:
+    """Restore row order from a temporary ordinal and remove that column."""
+    return _gfql_sort_by_order(frame, column).drop(columns=[column])
+
+
+def _gfql_sort_by_order(frame: DataFrameT, column: str) -> DataFrameT:
+    """Sort a dataframe by a temporary ordinal without changing its schema."""
+    return frame.sort_values(column)
+
+
+def _gfql_order_spec(
+    frame: DataFrameT, base_column: str, positions: Optional[Sequence[int]]
+) -> Tuple[Optional[str], Optional[Sequence[int]]]:
+    """Choose a collision-safe scratch ordinal name when positions are supplied."""
+    if positions is None:
+        return None, None
+    return RowPipelineMixin._gfql_fresh_col_name(frame.columns, base_column), positions
+
+
+def _gfql_cudf_positions(
+    frame: DataFrameT, engine: Engine
+) -> Optional["cupy.ndarray"]:
+    """Create GPU row positions only for cuDF; CPU callers retain the shared path."""
+    if engine != Engine.CUDF:
+        return None
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+    return cupy.arange(len(frame), dtype=cupy.int64)  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+
+def _gfql_cudf_left_semi_mask(
+    left: DataFrameT, right: DataFrameT, join_columns: Sequence[str]
+) -> ArrayLike:
+    """Build an input-order match mask from libcudf's left-semi row map."""
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+    from graphistry.compute.gfql.cudf_compat import (  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        cudf_left_semi_join_positions,
+    )
+
+    left_keys, right_keys = join_key_columns(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        left, right, join_columns
+    )
+    match_positions = cudf_left_semi_join_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        left_keys, right_keys
+    )
+    return match_mask_from_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        len(left),
+        match_positions,
+        zeros=cupy.zeros,
+        put=cupy.put,
+        bool_dtype=cupy.bool_,
+    )
+
+
+def _gfql_filter_rows_by_match_mask(frame: DataFrameT, matched: ArrayLike) -> DataFrameT:
+    """Filter rows through a backend boolean mask while preserving source rows."""
+    return frame.loc[~matched].copy()
+
+
+def _gfql_assign_match_mask(
+    frame: DataFrameT, output_column: str, matched: ArrayLike
+) -> DataFrameT:
+    """Attach a backend boolean match mask without changing source columns."""
+    return frame.copy().assign(**{output_column: matched})
+
+
+def _gfql_positional_cartesian_parts(
+    left: DataFrameT,
+    right: DataFrameT,
+    left_positions: Sequence[int],
+    right_positions: Sequence[int],
+) -> Tuple[DataFrameT, DataFrameT]:
+    """Take a Cartesian product in left-major order, preserving overlapping names."""
+    suffixes = ("_x", "_y")
+    shared = set(left.columns).intersection(right.columns)
+    left_names = {col: f"{col}{suffixes[0]}" for col in shared}
+    right_names = {col: f"{col}{suffixes[1]}" for col in shared}
+    left_part = (
+        left.take(left_positions)
+        .rename(columns=left_names)
+        .reset_index(drop=True)
+    )
+    right_part = (
+        right.take(right_positions)
+        .rename(columns=right_names)
+        .reset_index(drop=True)
+    )
+    return left_part, right_part
+
+
+def _gfql_anti_semi_rows(
+    left: DataFrameT,
+    right_keys: DataFrameT,
+    join_columns: Sequence[str],
+    marker_column: str,
+    order_column: Optional[str] = None,
+    positions: Optional[Sequence[int]] = None,
+) -> DataFrameT:
+    """Filter left rows without matches, restoring input order when requested."""
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
+        left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, right_keys, join_columns
+        )
+        return _gfql_filter_rows_by_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, matched
+        )
+    merged = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
+    if order_column is not None:
+        kept = _gfql_restore_order(kept, order_column)
+    return kept
+
+
+def _gfql_semi_apply_rows(
+    left: DataFrameT,
+    right_keys: DataFrameT,
+    join_columns: Sequence[str],
+    marker_column: str,
+    output_column: str,
+    order_column: Optional[str] = None,
+    positions: Optional[Sequence[int]] = None,
+) -> DataFrameT:
+    """Mark left rows with matches, restoring input order when requested."""
+    if order_column is not None and positions is not None and not is_cudf_obj(left):
+        left = _gfql_add_order_column(left, order_column, positions)
+    if positions is not None and is_cudf_obj(left):
+        matched = _gfql_cudf_left_semi_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, right_keys, join_columns
+        )
+        return _gfql_assign_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+            left, output_column, matched
+        )
+    out = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    if order_column is not None:
+        out = _gfql_restore_order(out, order_column)
+    out[output_column] = ~out[marker_column].isna()
+    return out.drop(columns=[marker_column])
+
 #: Cypher's two numeric kinds; a Literal so a typo'd branch is a type error, not a silent miss.
 CypherNumericKind = Literal["int", "float"]
 
 if TYPE_CHECKING:
+    import cupy
     from graphistry.Plottable import Plottable
     from graphistry.compute.typing import DataFrameT
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
@@ -4802,6 +4956,8 @@ class RowPipelineMixin:
         max_hops: Optional[int],
         to_fixed_point: bool,
         avoid_immediate_backtrack: bool = False,
+        order_varlen_cudf: bool = False,
+        edge_order_stride: int = 0,
         hop_column: Optional[str] = None,
         trail_cols: Optional[List[str]] = None,
         ident_col: str = DEFAULT_ROW_EDGE_IDENTITY_COL,
@@ -4809,6 +4965,23 @@ class RowPipelineMixin:
         reachable: List[Any] = []
         current = state_df.copy()
         prev_col = WALK_PREV_COL
+        cudf_order_cols: Optional[Tuple[str, str, str]] = None
+        if order_varlen_cudf:
+            frontier_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_frontier_order__", list(current.columns) + list(step_pairs.columns)
+            )
+            edge_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_edge_order__", list(current.columns) + list(step_pairs.columns) + [frontier_order_col]
+            )
+            packed_order_col = generate_safe_column_name_from(
+                "__gfql_varlen_packed_order__",
+                list(current.columns) + list(step_pairs.columns) + [frontier_order_col, edge_order_col],
+            )
+            cudf_order_cols = (frontier_order_col, edge_order_col, packed_order_col)
+            edge_order = step_pairs[ident_col] if ident_col in step_pairs.columns else range(len(step_pairs))
+            ordered_step_pairs = step_pairs.assign(**{edge_order_col: edge_order})
+        else:
+            ordered_step_pairs = step_pairs
         shortest_path_mode = is_shortest_path_hops_column(hop_column)
         # A relationship binds at most once per path; shortestPath is exempt (BFS never reuses one).
         trail_tracking = (
@@ -4838,7 +5011,23 @@ class RowPipelineMixin:
         max_iters = max_hops if max_hops is not None else max(len(step_pairs), 1) + 1
         exhausted = False
         for hop in range(1, max_iters + 1):
-            current = current.merge(step_pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+            if cudf_order_cols is not None:
+                frontier_order_col, edge_order_col, packed_order_col = cudf_order_cols
+                current = current.assign(**{frontier_order_col: range(len(current))})
+                current = current.merge(
+                    ordered_step_pairs,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=WALK_FROM_COL,
+                    how="inner",
+                )
+                current[packed_order_col] = (
+                    current[frontier_order_col] * edge_order_stride + current[edge_order_col]
+                )
+                current = current.sort_values(packed_order_col).drop(
+                    columns=[frontier_order_col, edge_order_col, packed_order_col]
+                )
+            else:
+                current = current.merge(step_pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
             if len(current) == 0:
                 exhausted = True
                 break
@@ -5314,6 +5503,8 @@ class RowPipelineMixin:
                     max_hops=max_hops,
                     to_fixed_point=bool(edge_op.to_fixed_point),
                     avoid_immediate_backtrack=sem.is_undirected and shortest_path_mode,
+                    order_varlen_cudf=engine == Engine.CUDF,
+                    edge_order_stride=len(base_edges_frame) if base_edges_frame is not None else len(step_pairs),
                     hop_column=edge_op.label_node_hops,
                     trail_cols=trail_cols,
                     ident_col=ident_col,
@@ -5857,7 +6048,33 @@ class RowPipelineMixin:
                 frame = matched_nodes[[node_id]].copy().rename(columns={node_id: anon_col})
                 anonymous_cols.append(anon_col)
             frame[join_col] = 1
-            bindings = frame if bindings is None else bindings.merge(frame, on=join_col, how="inner", sort=False)
+            if bindings is None:
+                bindings = frame
+            elif engine == Engine.CUDF:
+                from graphistry.compute.gfql.cudf_compat import uses_cudf_native_cross_join
+
+                right = frame.drop(columns=[join_col])
+                if uses_cudf_native_cross_join():
+                    bindings = bindings.merge(right, how="cross")
+                else:
+                    # Native cuDF cross merge starts at 25.12; 25.02 uses this fallback.
+                    import cupy
+                    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+                    left_rows = len(bindings)
+                    right_rows = len(right)
+                    left_positions = cupy.repeat(
+                        cupy.arange(left_rows, dtype=cupy.int64), right_rows
+                    )
+                    right_positions = cupy.tile(
+                        cupy.arange(right_rows, dtype=cupy.int64), left_rows
+                    )
+                    left_part, right_part = _gfql_positional_cartesian_parts(
+                        bindings, right, left_positions, right_positions
+                    )
+                    bindings = cudf.concat([left_part, right_part], axis=1)
+            else:
+                bindings = bindings.merge(frame, on=join_col, how="inner", sort=False)
 
         if bindings is None:
             return self._gfql_row_table(self._gfql_empty_frame(base_nodes))
@@ -6288,8 +6505,15 @@ class RowPipelineMixin:
         right_keys = right_df[join_cols].drop_duplicates()
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_anti_semi_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
-        merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
-        kept = merged.loc[merged[marker_col].isna()].drop(columns=[marker_col])
+        engine = resolve_engine(EngineAbstract.AUTO, left_df)
+        order_col, order_positions = _gfql_order_spec(
+            left_df,
+            "__gfql_anti_semi_order__",
+            _gfql_cudf_positions(left_df, engine),
+        )
+        kept = _gfql_anti_semi_rows(
+            left_df, right_keys, join_cols, marker_col, order_col, order_positions
+        )
         return self._gfql_row_table(kept)
 
     def semi_apply_mark(
@@ -6349,9 +6573,21 @@ class RowPipelineMixin:
         right_keys = right_df[join_cols].drop_duplicates()
         marker_col = RowPipelineMixin._gfql_fresh_col_name(left_df.columns, "__gfql_semi_apply_hit__")
         right_keys = right_keys.assign(**{marker_col: True})
-        merged = left_df.merge(right_keys, on=join_cols, how="left", sort=False)
-        out_df = merged.drop(columns=[marker_col])
-        out_df[out_col] = ~merged[marker_col].isna()
+        engine = resolve_engine(EngineAbstract.AUTO, left_df)
+        order_col, order_positions = _gfql_order_spec(
+            left_df,
+            "__gfql_semi_apply_order__",
+            _gfql_cudf_positions(left_df, engine),
+        )
+        out_df = _gfql_semi_apply_rows(
+            left_df,
+            right_keys,
+            join_cols,
+            marker_col,
+            out_col,
+            order_col,
+            order_positions,
+        )
         return self._gfql_row_table(out_df)
 
     def join_apply(

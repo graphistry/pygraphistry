@@ -1,4 +1,7 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import math
+import os
+import sys
 from importlib import metadata
 
 import pandas as pd
@@ -124,6 +127,7 @@ def test_compute_networkx_k_core_projects_graph_and_preserves_attrs():
     assert set(g2._edges["edge_attr"]) == {10, 20, 30}
 
 
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 def test_compute_networkx_cudf_input_restores_cudf_engine():
     cudf = pytest.importorskip("cudf")
     g = graphistry.edges(cudf.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"]}), "s", "d").materialize_nodes()
@@ -160,3 +164,14 @@ def test_compute_networkx_rejects_out_col_for_multi_and_graph_results():
 
 def test_compute_networkx_exported_allowlist_includes_gfql_networkx_surface():
     assert set(compute_algs) == set(NETWORKX_PROCEDURES)
+
+
+def test_compute_networkx_missing_dependency_names_published_distribution(monkeypatch):
+    monkeypatch.setitem(sys.modules, "networkx", None)
+    g = _graph(pd.DataFrame({"s": ["a"], "d": ["b"]}))
+
+    with pytest.raises(ImportError) as excinfo:
+        g.compute_networkx("degree_centrality")
+
+    assert "install graphistry[networkx]" in str(excinfo.value)
+    assert "pygraphistry[" not in str(excinfo.value)

@@ -1,4 +1,5 @@
-from typing import Any, Callable, Iterable, List, Optional, Set, Union, TYPE_CHECKING, cast
+from datetime import date, timedelta
+from typing import Any, Callable, Dict, Hashable, Iterable, List, Mapping, Optional, Set, TypeVar, Union, TYPE_CHECKING, cast
 import os, pandas as pd
 from .Plottable import Plottable
 try:
@@ -14,19 +15,51 @@ except:
     Edge = Any
     Path = Any
     1
+if TYPE_CHECKING:
+    from gremlin_python.structure.graph import Edge as GremlinEdge, Path as GremlinPath, Vertex as GremlinVertex
 
 from .util import setup_logger
 logger = setup_logger(__name__)
 
-def clean_str(v):
+
+# Map values stay `object`: gremlinpython decodes an open set of types and these helpers only test and copy them.
+
+#: Key type of a vertex or edge map: strings, or gremlinpython ``T`` / ``Direction`` tokens.
+K = TypeVar('K', bound=Hashable)
+
+#: A flattened vertex or edge, keyed by output column name, ready for ``pd.DataFrame``.
+FlatRow = Dict[str, object]
+
+#: A scalar cell of a nodes or edges table row (``DataFrame.iterrows()``); ``pd.isna`` must return a bool.
+TableCell = Union[None, bool, int, float, complex, str, bytes, date, timedelta]
+TableRow = Mapping[str, TableCell]
+
+
+def clean_str(v: Hashable) -> str:
     if isinstance(v, str):
         return v.replace('"', r'\"')
     return str(v)
 
 
+def element_id(item: Mapping[K, object]) -> Optional[Hashable]:
+    """
+    Id of a vertex or edge in dict form: ``T.id`` (Neptune), else ``id``, else None.
+    Ids are kept in seen-sets, so an unhashable id raises TypeError like a set lookup would.
+    """
+    by_name: Dict[Hashable, object] = {k: v for k, v in item.items() if k == 'T.id' or k == 'id'}
+    if 'T.id' in by_name:
+        raw = by_name['T.id']
+    elif 'id' in by_name:
+        raw = by_name['id']
+    else:
+        return None
+    hash(raw)
+    return raw
+
+
 # ####
 
-def ensure_imports():
+def ensure_imports() -> None:
     try:
         from gremlin_python.driver.client import Client
     except Exception as e:
@@ -36,7 +69,7 @@ def ensure_imports():
 # ####
 
 def node_to_query(
-    d: dict, type_col: Optional[str] = None, untyped: bool = False, keys: List[str] = []
+    d: TableRow, type_col: Optional[str] = None, untyped: bool = False, keys: List[str] = []
 ) -> str:
     """
     Convert node dictionary to gremlin node add string
@@ -45,6 +78,8 @@ def node_to_query(
 
     if untyped:
         base = 'g.addV()'
+    elif type_col is None:
+        raise ValueError('node_to_query needs type_col unless untyped=True')
     else:
         base = f'g.addV(\'{clean_str(d[type_col])}\')'
 
@@ -55,7 +90,7 @@ def node_to_query(
     return base
 
 
-def nodes_to_queries(g, type_col: Optional[str] = None, untyped: bool = False) -> Iterable[str]:
+def nodes_to_queries(g: Plottable, type_col: Optional[str] = None, untyped: bool = False) -> Iterable[str]:
     """
     Convert graphistry object to stream of gremlin node add strings:
     * If type is None, try to default to fields  'category' or 'type'. Skip via untyped=True.
@@ -86,22 +121,24 @@ def nodes_to_queries(g, type_col: Optional[str] = None, untyped: bool = False) -
 # ####
 
 
-def edge_to_query(d: dict, from_col: str, to_col: str, type_col: Optional[str] = None, untyped: bool = False) -> str:
+def edge_to_query(d: TableRow, from_col: str, to_col: str, type_col: Optional[str] = None, untyped: bool = False) -> str:
     """
     Assumes properties from, to, type
     * If type is None, try to default to fields  'edgeType', 'category', or 'type'. Skip via untyped=True.
     """
-    if (not untyped) and (type_col is None):
-        if 'edgeType' in d:
-            type_col = 'edgeType'
-        elif 'category' in d:
-            type_col = 'category'
-        elif 'type' in d:
-            type_col = 'type'
-        else:
-            raise Exception('Must specify edge type_col or provide edge column edgeType, category, or type')
-    
-    addE = f'addE(\'{clean_str(d[type_col])}\')' if not untyped else 'addE()'
+    if untyped:
+        addE = 'addE()'
+    else:
+        if type_col is None:
+            if 'edgeType' in d:
+                type_col = 'edgeType'
+            elif 'category' in d:
+                type_col = 'category'
+            elif 'type' in d:
+                type_col = 'type'
+            else:
+                raise Exception('Must specify edge type_col or provide edge column edgeType, category, or type')
+        addE = f'addE(\'{clean_str(d[type_col])}\')'
     base = f'g.v(\'{clean_str(d[from_col])}\').{addE}.to(g.v(\'{clean_str(d[to_col])}\'))'
     if True:
         skiplist = [from_col, to_col, type_col]
@@ -111,7 +148,7 @@ def edge_to_query(d: dict, from_col: str, to_col: str, type_col: Optional[str] =
     return base
 
 
-def edges_to_queries(g, type_col: Optional[str] = None, untyped: bool = False) -> Iterable[str]:
+def edges_to_queries(g: Plottable, type_col: Optional[str] = None, untyped: bool = False) -> Iterable[str]:
     """
     Return stream of edge add queries
     * If type is None, try to default to fields  'edgeType', 'category', or 'type'. Skip via untyped=True.
@@ -120,18 +157,22 @@ def edges_to_queries(g, type_col: Optional[str] = None, untyped: bool = False) -
     if g._edges is None:
         raise ValueError('No edges bound to graph yet, try calling g.edges(df)')
 
+    src_col, dst_col = g._source, g._destination
+    if src_col is None or dst_col is None:
+        raise ValueError('No edge source/destination bound yet, try calling g.edges(df, source, destination)')
+
     if type_col is not None:
         if type_col not in g._edges:
             raise ValueError(f'type_col="{type_col}" specified yet not in data')
 
-    return (edge_to_query(row, g._source, g._destination, type_col, untyped) for index, row in g._edges.iterrows())
+    return (edge_to_query(row, src_col, dst_col, type_col, untyped) for index, row in g._edges.iterrows())
 
 
 # ####
 
 
 #https://github.com/graphistry/graph-app-kit/blob/master/src/python/neptune_helper/gremlin_helper.py
-def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'label') -> dict:
+def flatten_vertex_dict(vertex: Mapping[K, object], id_col: str = 'id', label_col: str = 'label') -> FlatRow:
     """
     Convert gremlin vertex (in dict form) to flat dict appropriate for pandas
     - Metadata names take priority over property names
@@ -140,8 +181,9 @@ def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'labe
     - id_col and label_col define output column name for metadata entries
     """
 
-    d = {}
-    props = {}
+    d: FlatRow = {}
+    props: FlatRow = {}
+    by_name: Dict[Hashable, object] = {k: v for k, v in vertex.items()}
     for k in vertex.keys():
 
         if k == 'type':
@@ -152,7 +194,7 @@ def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'labe
             continue
 
         if k == 'label' or k == 'T.label':
-            d[label_col] = vertex[label_col]
+            d[label_col] = by_name[label_col]
             continue
 
         v = vertex[k]
@@ -180,17 +222,13 @@ def flatten_vertex_dict(vertex: dict, id_col: str = 'id', label_col: str = 'labe
     return d
 
 def flatten_vertex_dict_adder(
-    nodes: List, nodes_hits: Set[str],
-    item: dict, id_col: str = 'id', label_col: str = 'label'
-) -> Optional[dict]:
+    nodes: List[FlatRow], nodes_hits: Set[Hashable],
+    item: Mapping[K, object], id_col: str = 'id', label_col: str = 'label'
+) -> Optional[FlatRow]:
     """
     Return item when added as fresh
     """
-    id = None
-    if 'T.id' in item:
-        id = item['T.id']
-    elif 'id' in item: 
-        id = item['id']
+    id = element_id(item)
     if id is None or (id not in nodes_hits):
         d = flatten_vertex_dict(item, id_col, label_col)
         nodes.append(d)
@@ -202,10 +240,10 @@ def flatten_vertex_dict_adder(
 
 #https://github.com/apache/tinkerpop/blob/master/gremlin-python/src/main/python/gremlin_python/structure/graph.py
 def flatten_edge_structure(
-    edge: Edge,
+    edge: 'GremlinEdge',
     src_col: str = 'src', dst_col: str = 'dst',
     label_col: str = 'label', id_col: str = 'id'
-) -> dict:
+) -> FlatRow:
     return {
         id_col: edge.id,
         label_col: edge.label,
@@ -214,11 +252,11 @@ def flatten_edge_structure(
     }
 
 def flatten_edge_structure_adder(
-    edges: List, edges_hits: Set[str],
-    edge: Edge,
+    edges: List[FlatRow], edges_hits: Set[Hashable],
+    edge: 'GremlinEdge',
     src_col: str = 'src', dst_col: str = 'dst',
     label_col: str = 'label', id_col: str = 'id'
-) -> Optional[dict]:
+) -> Optional[FlatRow]:
     """
     Return item when added as fresh
     """
@@ -231,17 +269,17 @@ def flatten_edge_structure_adder(
 
 
 #https://github.com/apache/tinkerpop/blob/master/gremlin-python/src/main/python/gremlin_python/structure/graph.py
-def flatten_vertex_structure(vertex: Vertex, id_col: str = 'id', label_col: str = 'label') -> dict:
+def flatten_vertex_structure(vertex: 'GremlinVertex', id_col: str = 'id', label_col: str = 'label') -> FlatRow:
     return {
         id_col: vertex.id,
         label_col: vertex.label
     }
 
 def flatten_vertex_structure_adder(
-    nodes: List,
-    nodes_hits: Set[str],
-    vertex: Vertex, id_col: str = 'id', label_col: str = 'label'
-) -> Optional[dict]:
+    nodes: List[FlatRow],
+    nodes_hits: Set[Hashable],
+    vertex: 'GremlinVertex', id_col: str = 'id', label_col: str = 'label'
+) -> Optional[FlatRow]:
     """
     Return item when added as fresh
     """
@@ -254,7 +292,7 @@ def flatten_vertex_structure_adder(
 
 
 #https://github.com/graphistry/graph-app-kit/blob/master/src/python/neptune_helper/gremlin_helper.py
-def flatten_edge_dict(edge, src_col: str = 'src', dst_col: str = 'dst'):
+def flatten_edge_dict(edge: Mapping[K, object], src_col: str = 'src', dst_col: str = 'dst') -> FlatRow:
     """
     Convert gremlin vertex (in dict form) to flat dict appropriate for pandas
     - Metadata names take priority over property names
@@ -263,30 +301,31 @@ def flatten_edge_dict(edge, src_col: str = 'src', dst_col: str = 'dst'):
     - src_col and dst_col define output column name for metadata entries
     """
 
-    d = {}
-    props = {}
+    d: FlatRow = {}
+    props: FlatRow = {}
     for k in edge.keys():
 
         if k == 'type':
             continue
 
+        v = edge[k]
+
         if k == 'inV':
-            d[src_col] = edge[k]
+            d[src_col] = v
             continue
 
         if k == 'outV':
-            d[dst_col] = edge[k]
+            d[dst_col] = v
             continue
 
-        if k == 'IN' and isinstance(edge[k], dict):
-            d[src_col] = edge[k]['id']
+        if k == 'IN' and isinstance(v, dict):
+            d[src_col] = v['id']
             continue
 
-        if k == 'OUT' and isinstance(edge[k], dict):
-            d[dst_col] = edge[k]['id']
+        if k == 'OUT' and isinstance(v, dict):
+            d[dst_col] = v['id']
             continue
 
-        v = edge[k]
         if isinstance(v, list):
             d[str(k)] = v[0]
             continue
@@ -311,9 +350,9 @@ def flatten_edge_dict(edge, src_col: str = 'src', dst_col: str = 'dst'):
     return d
 
 def flatten_edge_dict_adder(
-    edges: List, edges_hits: Set[str],
-    item: dict, src_col: str = 'src', dst_col: str = 'dst'
-):
+    edges: List[FlatRow], edges_hits: Set[Hashable],
+    item: Mapping[K, object], src_col: str = 'src', dst_col: str = 'dst'
+) -> Optional[FlatRow]:
     """
     Return item when added as fresh
     """
@@ -324,11 +363,7 @@ def flatten_edge_dict_adder(
     #if ('OUT' in item) and isinstance(item['OUT'], dict):
     #    flatten_vertex_dict_adder(nodes, nodes_hits, item['OUT'])
 
-    id = None
-    if 'T.id' in item: 
-        id = item['T.id']
-    elif 'id' in item:
-        id = item['id']
+    id = element_id(item)
     if id is None or (id not in edges_hits):
         d = flatten_edge_dict(item, src_col, dst_col)
         edges.append(d)
@@ -338,9 +373,9 @@ def flatten_edge_dict_adder(
     return None
 
 def resultset_to_g_structured_item(
-    edges: List, edges_hits: Set[str],
-    nodes: List, nodes_hits: Set[str],
-    item, ignore_errors
+    edges: List[FlatRow], edges_hits: Set[Hashable],
+    nodes: List[FlatRow], nodes_hits: Set[Hashable],
+    item: object, ignore_errors: bool  # hygiene-ok: object-annotation -- any value a result set yields; narrowed by isinstance
 ) -> bool:
     """
     Return true if matched
@@ -564,10 +599,10 @@ class GremlinMixin(Plottable):
         if isinstance(resultsets, ResultSet):
             resultsets = [resultsets]
         
-        nodes_hits: Set[str] = set()
-        nodes: List[dict] = []
-        edges_hits: Set[str] = set()
-        edges: List[dict] = []
+        nodes_hits: Set[Hashable] = set()
+        nodes: List[FlatRow] = []
+        edges_hits: Set[Hashable] = set()
+        edges: List[FlatRow] = []
         for resultset in resultsets:
             if verbose:
                 logger.debug('resultset: %s :: %s', resultset, type(resultset))

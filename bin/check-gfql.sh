@@ -35,6 +35,18 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Exit 5 is only an expected empty selection when the caller supplied a
+# pytest selector. The output check in run_step also excludes xdist startup
+# and pytest internal errors before accepting that result.
+PYTEST_FILTERED=0
+for arg in "${PYTEST_ARGS[@]}"; do
+  case "$arg" in
+    -k|--keyword|-m|--markexpr|--ignore|--ignore-glob|--deselect|-k?*|-m?*|--keyword=*|--markexpr=*|--ignore=*|--ignore-glob=*|--deselect=*)
+      PYTEST_FILTERED=1
+      ;;
+  esac
+done
+
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
   if command -v python >/dev/null 2>&1; then PYTHON_BIN=python; else PYTHON_BIN=python3; fi
@@ -72,15 +84,25 @@ run_step() {  # name, command...
   echo
   echo "=== $name: $*"
   if [ "$DRY" = 1 ]; then SUMMARY+=("dry   $name"); return 0; fi
-  "$@"
-  local rc=$?
+  local output_file
+  output_file="$(mktemp)"
+  "$@" 2>&1 | tee "$output_file"
+  local -a pipeline_status=("${PIPESTATUS[@]}")
+  local rc="${pipeline_status[0]}"
   if [ "$rc" = 0 ]; then
     SUMMARY+=("ok    $name")
-  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then  # pytest steps only: no tests collected (e.g. a -k filter that matches nothing in this step)
-    SUMMARY+=("none  $name (no tests matched)")
+  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then
+    if [ "$PYTEST_FILTERED" = 1 ] && ! grep -Eiq 'pytest\.UsageError|UsageError|INTERNALERROR|node down:|worker.*(crash|failed|error|down)' "$output_file"; then
+      SUMMARY+=("none  $name (no tests matched)")
+    else
+      echo "ERROR $name: pytest exited 5 without a safe empty selection; check for missing filters or worker/internal errors" >&2
+      SUMMARY+=("FAIL  $name")
+      FAILED+=("$name")
+    fi
   else
     SUMMARY+=("FAIL  $name"); FAILED+=("$name")
   fi
+  rm -f "$output_file"
 }
 
 if [ "$WITH_LINT" = 1 ]; then

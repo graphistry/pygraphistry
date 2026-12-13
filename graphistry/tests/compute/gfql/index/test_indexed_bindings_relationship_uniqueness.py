@@ -5,6 +5,7 @@ bindings paths must return exactly the canonical rows for repeated-type, untyped
 mixed-direction and undirected multi-hop patterns, including self-loops and
 parallel edges; distinct-type hops skip the reuse filter.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 import random
 from typing import Any, List
@@ -24,7 +25,7 @@ def _engines() -> List[str]:
         engines.append("polars")
     except ImportError:
         pass
-    if os.environ.get("TEST_CUDF") == "1":
+    if CUDF_LANE:
         engines.append("cudf")
     return engines
 

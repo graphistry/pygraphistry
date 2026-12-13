@@ -33,6 +33,9 @@ from .constants import SRC, DST, NODE
 from .plugins.igraph import to_igraph, from_igraph, compute_igraph, layout_igraph
 from .plugins.scipy import to_scipy, compute_scipy
 from .plugins.graphblas import to_graphblas, compute_graphblas
+from .plugins.networkit import to_networkit, compute_networkit
+from .plugins.dispatch import compute_pagerank
+from .plugins.backends import available_backends
 from .plugins.gexf import from_gexf, to_gexf
 from .plugins.graphviz import layout_graphviz, render_graphviz
 from .plugins.networkx import compute_networkx
@@ -2617,6 +2620,10 @@ class PlotterBase(Plottable):
     compute_scipy = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_scipy)
     to_graphblas = to_graphblas
     compute_graphblas = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_graphblas)
+    to_networkit = to_networkit
+    compute_networkit = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_networkit)
+    compute_pagerank = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_pagerank)
+    available_backends = staticmethod(available_backends)  # type: ignore[assignment, unused-ignore]
 
 
     def pandas2igraph(self, edges: pd.DataFrame, directed: bool = True) -> Any:

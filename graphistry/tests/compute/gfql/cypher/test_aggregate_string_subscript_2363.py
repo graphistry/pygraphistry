@@ -1,4 +1,6 @@
 """An aggregate over a string subscript (count(a['name'])) answers exactly like the dotted spelling (#2363)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -13,11 +15,11 @@ from graphistry.tests.compute.gfql.cypher._null_assertions import assert_null_aw
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     elif request.param == "polars":
         pytest.importorskip("polars")

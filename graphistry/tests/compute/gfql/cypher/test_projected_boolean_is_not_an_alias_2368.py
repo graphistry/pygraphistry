@@ -1,4 +1,6 @@
 """A boolean value projected in a WITH is a value, never a node/relationship alias (#2368)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -12,11 +14,11 @@ from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLValidation
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     elif request.param == "polars":
         pytest.importorskip("polars")
@@ -140,12 +142,8 @@ def test_a_dotted_property_read_of_a_projected_boolean_over_no_rows_is_empty(eng
     assert len(out) == 0
 
 
-def test_real_alias_temporal_comparison_keeps_its_engine_boundary(engine):
+def test_real_alias_temporal_comparison_matches_pandas_on_every_engine(engine):
     query = "MATCH (n) WITH n, n.flag AS t RETURN n.ts = '2026-01-01' AS v"
-    if engine in _POLARS:
-        with pytest.raises(NotImplementedError):
-            _run_temporal(engine, [True, False], query)
-        return
     out = _run_temporal(engine, [True, False], query)
     assert out["v"].tolist() == [True, True]
 
