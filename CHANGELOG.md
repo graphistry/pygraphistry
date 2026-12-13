@@ -8,10 +8,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
-
-- **GFQL Polars temporal text equality**: microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
-
 ### Performance
 
 - **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
@@ -47,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Polars temporal text equality**: microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
 - **Metadata keeps the edge-ID binding** (#2647): `serialize_edge_bindings` now writes `bind(edge=...)` as `edge`, which `deserialize_plottable_metadata` already reads, so a save and load no longer drops it. Edge encodings for uploads carry it too.
 - **Polars Cypher compares temporal columns with `date(...)` literals** (#2631): `WHERE r.FlightDate = date("2020-03-12")` on a Datetime or Date column raised `NotImplementedError` on the Polars engine. The ISO text that `date(...)` lowers to is now parsed the way pandas parses it and compared natively, so `=`, `<>`, `<`, `>`, `<=`, and `>=` return the pandas rows. Timezone-aware columns and timezone-suffixed text still decline.
 - **Relationship `WHERE` keeps parallel edges apart** (#2615): `MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t` returned a parallel edge whose `t` failed the filter because edges were pruned by endpoint pair only. Pruning now also matches the compared edge columns, on both the default path and the large-graph semijoin path.

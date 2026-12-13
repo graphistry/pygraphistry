@@ -284,5 +284,7 @@ def test_singleton_ns_native_filter_routes_match_scan(
     else:
         result = _filter_native_property_scalar(frame, "ts", literal)
 
+    if call_route == "direct-helper" and expected_ids:
+        assert result is frame
     assert result.get_column("id").to_list() == scan.get_column("id").to_list()
     assert result.schema == scan.schema == frame.schema
