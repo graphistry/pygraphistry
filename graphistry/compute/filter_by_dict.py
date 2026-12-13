@@ -133,8 +133,21 @@ def _coerce_temporal_filter_members(values: Iterable[FilterValue], dtype: DType,
     ]
 
 
-def _looks_like_edge_dataframe(df: DataFrameT) -> bool:
-    cols = {str(col) for col in df.columns}
+def _lazy_frame_columns(df: DataFrameT) -> Optional[List[str]]:
+    """Column names of a polars LazyFrame, read once from its schema (``.columns`` on a
+    LazyFrame resolves the plan and emits ``PerformanceWarning``); None for other frames,
+    which keep native ``col in df.columns`` membership."""
+    from graphistry.Engine import is_polars_df
+
+    if is_polars_df(df):
+        from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
+        if is_lazy(df):
+            return df.collect_schema().names()
+    return None
+
+
+def _looks_like_edge_dataframe(df: DataFrameT, columns: Optional[Iterable[object]] = None) -> bool:
+    cols = {str(col) for col in (df.columns if columns is None else columns)}
     return {"s", "d"} <= cols or {"src", "dst"} <= cols or "edge_id" in cols
 
 
@@ -175,18 +188,20 @@ def _label_series_contains(series: Any, label: str) -> Any:
 
 
 def resolve_filter_column(df: DataFrameT, col: str, val: Any) -> Tuple[str, Any]:
-    if col in df.columns:
+    lazy_columns = _lazy_frame_columns(df)
+    columns = df.columns if lazy_columns is None else lazy_columns
+    if col in columns:
         return col, val
 
     if col.startswith("label__") and val is True:
         label = col[len("label__") :]
-        if "labels" in df.columns:
+        if "labels" in columns:
             return "labels", label
-        if "type" in df.columns and not _looks_like_edge_dataframe(df):
+        if "type" in columns and not _looks_like_edge_dataframe(df, columns):
             return "type", label
 
     # mirror of the rewrite above, for frames carrying labels as per-label boolean columns
-    if col in ("type", "labels") and isinstance(val, str) and f"label__{val}" in df.columns:
+    if col in ("type", "labels") and isinstance(val, str) and f"label__{val}" in columns:
         return f"label__{val}", True
 
     from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
@@ -196,7 +211,7 @@ def resolve_filter_column(df: DataFrameT, col: str, val: Any) -> Tuple[str, Any]
         f'Column "{col}" does not exist in dataframe',
         field=col,
         value=val,
-        suggestion=f'Available columns: {", ".join(df.columns[:10])}{"..." if len(df.columns) > 10 else ""}'
+        suggestion=f'Available columns: {", ".join(columns[:10])}{"..." if len(columns) > 10 else ""}'
     )
 
 
