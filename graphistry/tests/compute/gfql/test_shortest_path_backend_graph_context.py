@@ -8,23 +8,36 @@ import pytest
 import graphistry
 from graphistry.compute import gfql_unified
 from graphistry.compute.gfql.same_path import native_shortest_path
+from graphistry.tests.gpu_lanes import CUDF_LANE
+
+ENGINES = [
+    "pandas",
+    pytest.param(
+        "cudf",
+        marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"),
+    ),
+]
 
 
-def _graph():
-    return graphistry.nodes(
-        pd.DataFrame({"id": ["p1", "p2", "p3"], "label__Person": [True] * 3}),
-        "id",
-    ).edges(
-        pd.DataFrame(
-            {
-                "s": ["p1", "p2"],
-                "d": ["p2", "p3"],
-                "type": ["KNOWS", "KNOWS"],
-            }
-        ),
-        "s",
-        "d",
+def _graph(engine: str):
+    nodes = pd.DataFrame({"id": ["p1", "p2", "p3"], "label__Person": [True] * 3})
+    edges = pd.DataFrame(
+        {
+            "s": ["p1", "p2"],
+            "d": ["p2", "p3"],
+            "type": ["KNOWS", "KNOWS"],
+        }
     )
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _records(frame, engine: str) -> list[dict]:
+    if engine == "cudf":
+        frame = frame.to_pandas()
+    return frame.to_dict(orient="records")
 
 
 def _record_backend(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -38,8 +51,11 @@ def _record_backend(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
-def test_graph_query_constructor_preserves_bfs_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    graph = _graph()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_graph_query_constructor_preserves_bfs_backend(
+    engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph = _graph(engine)
     seen: list[str] = []
     execute_graph_query = gfql_unified._execute_graph_query
 
@@ -51,7 +67,7 @@ def test_graph_query_constructor_preserves_bfs_backend(monkeypatch: pytest.Monke
 
     graph.gfql(
         "GRAPH { MATCH path = shortestPath((a:Person {id:'p1'})-[:KNOWS*]-(b:Person {id:'p3'})) }",
-        engine="pandas",
+        engine=engine,
         shortest_path_backend="bfs",
     )
 
@@ -62,8 +78,11 @@ def test_graph_query_constructor_preserves_bfs_backend(monkeypatch: pytest.Monke
     assert graph._gfql_shortest_path_backend == "auto"
 
 
-def test_graph_binding_and_use_preserve_bfs_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    graph = _graph()
+@pytest.mark.parametrize("engine", ENGINES)
+def test_graph_binding_and_use_preserve_bfs_backend(
+    engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph = _graph(engine)
     seen = _record_backend(monkeypatch)
 
     result = graph.gfql(
@@ -74,10 +93,10 @@ def test_graph_binding_and_use_preserve_bfs_backend(monkeypatch: pytest.MonkeyPa
         OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]-(b))
         RETURN length(path) AS hops
         """,
-        engine="pandas",
+        engine=engine,
         shortest_path_backend="bfs",
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"hops": 2}]
+    assert _records(result._nodes, engine) == [{"hops": 2}]
     assert seen == ["bfs"]
     assert graph._gfql_shortest_path_backend == "auto"
