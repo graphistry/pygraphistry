@@ -483,9 +483,9 @@ def _in_answer(engine, predicate):
     ("NOT (t.fval IN [1.0])", ["n2", "n3", "n5"]),
     ("t.ival IN [2.5]", []),
 ])
-def test_cross_numeric_in_matches_pandas_and_does_not_decline(predicate, expected):
-    assert _in_answer("pandas", predicate) == expected
-    # a decline raises NotImplementedError here, so an unfixed engine fails rather than passes
+def test_cross_numeric_in_matches_exact_expected_rows_and_does_not_decline(predicate, expected):
+    # Keep Polars checked against exact IDs; pandas has an independent mixed-numeric IN defect
+    # tracked in #2664 and is not an oracle for these cases.
     assert _in_answer("polars", predicate) == expected
 
 
