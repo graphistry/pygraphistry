@@ -13,6 +13,31 @@ from .ASTPredicate import ASTPredicate
 from .types import NormalizedIsInElement, NormalizedNumeric, NormalizedScalar
 
 
+def integer_column_isin_options(
+    s: SeriesT, options: List['NormalizedIsInElement']
+) -> List['NormalizedIsInElement']:
+    """Keep float options from widening a pandas integer column to float64.
+
+    pandas compares a mixed int/float list in float64, which merges integers
+    above 2**53. A float equals an integer only when it is integral, so those
+    become exact ints and the rest (fractions, NaN, inf, out of range) drop.
+    """
+    if not (
+        isinstance(s, pd.Series)
+        and pd.api.types.is_integer_dtype(s.dtype)
+        and any(isinstance(opt, (float, np.floating)) for opt in options)
+    ):
+        return options
+    bounds = np.iinfo(str(s.dtype).lower())  # Int64/UInt64 name their numpy dtype
+    exact: List['NormalizedIsInElement'] = []
+    for opt in options:
+        if not isinstance(opt, (float, np.floating)):
+            exact.append(opt)
+        elif np.isfinite(opt) and float(opt).is_integer() and bounds.min <= int(opt) <= bounds.max:
+            exact.append(int(opt))
+    return exact
+
+
 class IsIn(ASTPredicate):
     def __init__(self, options: List[IsInElementInput]) -> None:
         self.options = self._normalize_options(options)
@@ -85,7 +110,7 @@ class IsIn(ASTPredicate):
                 else:
                     return time_matches
 
-        return s.isin(self.options)
+        return s.isin(integer_column_isin_options(s, self.options))
 
     def _validate_fields(self) -> None:
         """Validate predicate fields."""
