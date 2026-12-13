@@ -43,7 +43,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL Polars temporal text equality**: microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
+- **GFQL Polars temporal text equality** (#2663): microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
+- **GFQL checks report xdist worker startup failures** (#2653): `bin/check-gfql.sh` only treats pytest exit 5 as an unmatched filter when a filter was supplied and no worker or internal error was reported.
 - **Metadata keeps the edge-ID binding** (#2647): `serialize_edge_bindings` now writes `bind(edge=...)` as `edge`, which `deserialize_plottable_metadata` already reads, so a save and load no longer drops it. Edge encodings for uploads carry it too.
 - **Polars Cypher compares temporal columns with `date(...)` literals** (#2631): `WHERE r.FlightDate = date("2020-03-12")` on a Datetime or Date column raised `NotImplementedError` on the Polars engine. The ISO text that `date(...)` lowers to is now parsed the way pandas parses it and compared natively, so `=`, `<>`, `<`, `>`, `<=`, and `>=` return the pandas rows. Timezone-aware columns and timezone-suffixed text still decline.
 - **Relationship `WHERE` keeps parallel edges apart** (#2615): `MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t` returned a parallel edge whose `t` failed the filter because edges were pruned by endpoint pair only. Pruning now also matches the compared edge columns, on both the default path and the large-graph semijoin path.
@@ -130,6 +131,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL native Polars `labels(n)` projection and guarded constant-string property subscripts**: `MATCH (n) RETURN labels(n)` for a declared node binding runs natively on `engine='polars'` and `engine='polars-gpu'` instead of raising the Polars parity-or-error `NotImplementedError`, including in `WHERE`, `ORDER BY`, `WITH`, aggregates and `DISTINCT`. Relationship bindings, list-backed `labels`, non-boolean flags and non-string `type` stay declined. Constant-string subscripts resolve entity properties; arbitrary map/Struct columns and dynamic keys remain declined where the Polars row pipeline cannot prove entity-property provenance.
 
 ### Docs
+
+- Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
 
 - **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
 
