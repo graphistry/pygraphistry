@@ -593,7 +593,7 @@ def compute_cugraph_core(
                 label_dtype = np.dtype(out[component_col].dtype)
                 label_info = np.iinfo(label_dtype)
                 last_label = first_label + len(missing_nodes) - 1
-                singleton_labels = range(first_label, first_label + len(missing_nodes))
+                singleton_labels: Union[range, List[int]] = range(first_label, first_label + len(missing_nodes))
                 if last_label > label_info.max:
                     if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
                         label_dtype = np.dtype('uint64')
@@ -604,7 +604,7 @@ def compute_cugraph_core(
                             int(label)
                             for label in out[component_col].to_pandas().dropna().tolist()
                         }
-                        singleton_labels_list = []
+                        singleton_labels_list: List[int] = []
                         next_label = 0
                         while len(singleton_labels_list) < len(missing_nodes):
                             if next_label not in used_labels:
