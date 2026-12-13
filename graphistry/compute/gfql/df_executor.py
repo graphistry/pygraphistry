@@ -128,9 +128,8 @@ class DFSamePathExecutor:
                     target_wave_front=None,
                     engine=self.inputs.engine,
                 )
-                marker = self.step_markers.get(getattr(op, "_name", None) or "")
-                if marker is not None and g_step._edges is not None:
-                    g_step = g_step.edges(g_step._edges.assign(**{marker: True}))
+                if isinstance(op, ASTEdge) and op._name in self.step_markers and g_step._edges is not None:
+                    g_step = g_step.edges(g_step._edges.assign(**{self.step_markers[op._name]: True}))
                 self.forward_steps.append(g_step)
                 self._capture_alias_frame(op, g_step, idx)
             self._apply_forward_where_pruning()
