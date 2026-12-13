@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
 - Bounded CPU Parquet hop on Polars `>=1.41.0,<2.2.0` can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.
 
 ### Added
@@ -42,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Polars temporal text equality** (#2663): microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
 - **GFQL checks report xdist worker startup failures** (#2653): `bin/check-gfql.sh` only treats pytest exit 5 as an unmatched filter when a filter was supplied and no worker or internal error was reported.
 - **Metadata keeps the edge-ID binding** (#2647): `serialize_edge_bindings` now writes `bind(edge=...)` as `edge`, which `deserialize_plottable_metadata` already reads, so a save and load no longer drops it. Edge encodings for uploads carry it too.
 - **Polars Cypher compares temporal columns with `date(...)` literals** (#2631): `WHERE r.FlightDate = date("2020-03-12")` on a Datetime or Date column raised `NotImplementedError` on the Polars engine. The ISO text that `date(...)` lowers to is now parsed the way pandas parses it and compared natively, so `=`, `<>`, `<`, `>`, `<=`, and `>=` return the pandas rows. Timezone-aware columns and timezone-suffixed text still decline.
