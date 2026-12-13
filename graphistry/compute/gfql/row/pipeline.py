@@ -5072,6 +5072,7 @@ class RowPipelineMixin:
                         on=key_cols,
                         how="left",
                         sort=False,
+                        right_non_payload_columns={seen_flag},
                     )
                     current = current[current[seen_flag].isna()].drop(columns=[seen_flag])
                 if len(current) == 0:
@@ -5808,6 +5809,8 @@ class RowPipelineMixin:
                 how="left",
                 suffixes=("", f"__{alias}_join__"),
                 engine=engine,
+                left_non_payload_columns=set(order_cols[:1]),
+                right_non_payload_columns=set(order_cols[1:]),
             )
             if order_cols:
                 bindings = bindings.sort_values(order_cols).drop(columns=order_cols)

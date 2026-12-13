@@ -307,6 +307,34 @@ def test_issue_2601_shared_helper_left_join_preserves_nullable_integer_payload()
     assert str(right["right_value"].dtype) == "int64"
 
 
+def test_issue_2601_internal_integer_marker_does_not_trigger_recovery(monkeypatch) -> None:
+    cudf = pytest.importorskip("cudf")
+    left = cudf.DataFrame({"id": [1, 2]})
+    right = cudf.DataFrame(
+        {"id": [1], "__gfql_internal_seen_flag__": cudf.Series([1], dtype="int64")}
+    )
+    original_merge = cudf.DataFrame.merge
+    merge_calls = []
+
+    def count_merge(self, *args, **kwargs):
+        merge_calls.append(None)
+        return original_merge(self, *args, **kwargs)
+
+    monkeypatch.setattr(cudf.DataFrame, "merge", count_merge)
+    result = gfql_merge_preserve_integer_payloads(
+        left,
+        right,
+        on="id",
+        how="left",
+        right_non_payload_columns={"__gfql_internal_seen_flag__"},
+    )
+
+    assert len(merge_calls) == 1
+    marker = result["__gfql_internal_seen_flag__"]
+    assert marker.isna().to_arrow().to_pylist() == [False, True]
+    assert marker.dropna().to_arrow().to_pylist() == [1]
+
+
 def test_issue_2601_shared_helper_right_join_preserves_left_integer_payload() -> None:
     cudf = pytest.importorskip("cudf")
     left = cudf.DataFrame(
@@ -605,7 +633,18 @@ def test_issue_2601_public_optional_match_alias_reattach_keeps_int64(monkeypatch
             and kwargs.get("right_on") == "id"
         ):
             value = merged["b.value"]
-            captured.append((len(left), len(right), str(value.dtype), int(value.isna().sum())))
+            captured.append(
+                (
+                    len(left),
+                    len(right),
+                    str(value.dtype),
+                    int(value.isna().sum()),
+                    {col for col in left.columns if "binding_order" in str(col)}
+                    <= set(kwargs.get("left_non_payload_columns", ())),
+                    {col for col in right.columns if "lookup_order" in str(col)}
+                    <= set(kwargs.get("right_non_payload_columns", ())),
+                )
+            )
         return merged
 
     monkeypatch.setattr(pipeline_module, "gfql_merge_preserve_integer_payloads", capture_alias_merge)
@@ -618,7 +657,7 @@ def test_issue_2601_public_optional_match_alias_reattach_keeps_int64(monkeypatch
     _assert_nullable_int64_with_exact_large_value(result._nodes["value"])
     # The null-extended optional row is produced outside this reattach merge;
     # only the matched alias reaches the property lookup.
-    assert captured == [(1, 1, "int64", 0)]
+    assert captured == [(1, 1, "int64", 0, True, True)]
 
 
 def test_issue_2601_public_match_with_unmaterialized_endpoint_keeps_int64() -> None:
@@ -642,6 +681,68 @@ def test_issue_2601_public_match_with_unmaterialized_endpoint_keeps_int64() -> N
     assert len(result._nodes) == 1
     assert str(result._nodes["value"].dtype) == "int64"
     assert result._nodes["value"].to_arrow().to_pylist() == [LARGE_INT]
+
+
+def test_issue_2601_unmatched_alias_order_marker_does_not_remerge(monkeypatch) -> None:
+    cudf = pytest.importorskip("cudf")
+    nodes = cudf.DataFrame({"id": ["root", "present"], "label": ["root", "leaf"]})
+    edges = cudf.DataFrame(
+        {"src": ["root", "root"], "dst": ["present", "unmaterialized"], "t": ["R", "R"]}
+    )
+    graph = CGFull().nodes(nodes, "id").edges(edges, "src", "dst")
+
+    merge_calls = 0
+    alias_merge_calls = []
+    original_df_merge = cudf.DataFrame.merge
+    original_helper = pipeline_module.gfql_merge_preserve_integer_payloads
+
+    def count_merge(self, *args, **kwargs):
+        nonlocal merge_calls
+        merge_calls += 1
+        return original_df_merge(self, *args, **kwargs)
+
+    def capture_alias_merge(left, right, *args, **kwargs):
+        before = merge_calls
+        merged = original_helper(left, right, *args, **kwargs)
+        if (
+            kwargs.get("left_on") == "b"
+            and kwargs.get("right_on") == "id"
+            and "b.label" in right.columns
+        ):
+            left_markers = {
+                col for col in left.columns if "binding_order" in str(col)
+            }
+            right_markers = {
+                col for col in right.columns if "lookup_order" in str(col)
+            }
+            alias_merge_calls.append(
+                (
+                    merge_calls - before,
+                    left_markers,
+                    right_markers,
+                    set(kwargs.get("left_non_payload_columns", ())),
+                    set(kwargs.get("right_non_payload_columns", ())),
+                )
+            )
+        return merged
+
+    monkeypatch.setattr(cudf.DataFrame, "merge", count_merge)
+    monkeypatch.setattr(pipeline_module, "gfql_merge_preserve_integer_payloads", capture_alias_merge)
+
+    result = graph.gfql(
+        "MATCH (a)-[{t:'R'}]->(b) RETURN b.label AS label",
+        engine="cudf",
+    )
+
+    assert len(result._nodes) == 1
+    assert result._nodes["label"].to_arrow().to_pylist() == ["leaf"]
+    assert len(alias_merge_calls) == 1
+    merge_count, left_markers, right_markers, ignored_left, ignored_right = alias_merge_calls[0]
+    assert left_markers <= ignored_left
+    assert len(right_markers) == 1 and right_markers <= ignored_right
+    assert merge_count == 1
+
+
 def test_issue_2601_join_apply_left_empty_right_keeps_left_rows(monkeypatch) -> None:
     left_graph = CGFull().nodes(
         pd.DataFrame({"id": ["a", "b"], "n.id": ["a", "b"]}), "id"
