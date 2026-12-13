@@ -43,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Unweighted GraphBLAS Katz centrality applies beta to every node** (#2670): scalar beta now contributes to every node, including isolates.
 - **GFQL Polars temporal text equality** (#2663): microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
 - **GFQL checks report xdist worker startup failures** (#2653): `bin/check-gfql.sh` only treats pytest exit 5 as an unmatched filter when a filter was supplied and no worker or internal error was reported.
 - **Metadata keeps the edge-ID binding** (#2647): `serialize_edge_bindings` now writes `bind(edge=...)` as `edge`, which `deserialize_plottable_metadata` already reads, so a save and load no longer drops it. Edge encodings for uploads carry it too.
