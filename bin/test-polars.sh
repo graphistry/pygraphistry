@@ -21,6 +21,13 @@ python -m pytest --version
 # `graphistry/tests/compute/gfql/test_polars_lane_completeness.py` parses this array and
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
+    # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
+    graphistry/tests/plugins/scipy/test_polars_amplification.py
+    graphistry/tests/plugins/networkit/test_networkit_algorithms.py
+    # Dispatch branch Polars-shape regression suites.
+    graphistry/tests/plugins/dispatch/test_dispatch.py
+    graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
+    graphistry/tests/plugins/dispatch/test_dispatch_polars_shape_amplification.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
@@ -47,6 +54,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
+    graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
+    graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
@@ -65,6 +74,8 @@ POLARS_TEST_FILES=(
     # native polars aggregate guard and the raw-polars-exception wrap are exercised
     graphistry/tests/compute/gfql/test_aggregate_type_contract.py
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
+    graphistry/tests/compute/gfql/test_polars_compat.py
+    graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
     # polars, and the polars params (native size() lowering must keep declining a
     # non-sequence operand) only ever run here
@@ -74,6 +85,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
+    graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     graphistry/tests/compute/gfql/cypher/test_null_equality_conjunction.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_2262.py
     # #2318 empty-map patterns are engine-parametrized; polars params only run here
@@ -151,6 +163,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
     graphistry/tests/compute/gfql/test_polars_indexed_join_helpers.py
     graphistry/tests/compute/chain_specializations/test_native_admission.py
     graphistry/tests/compute/chain_specializations/test_point_rows.py
@@ -225,6 +238,7 @@ POLARS_TEST_FILES=(
     # polars params (Z-suffix text-temporal compare, IN [datetime(...)], mixed-type UNION
     # decline) only run here
     graphistry/tests/compute/gfql/test_temporal_and_union_semantics_1915.py
+    graphistry/tests/compute/gfql/test_temporal_literal_boundary_2631.py
     graphistry/tests/compute/gfql/test_temporal_param_zoned_iso_1949.py
     # #1915 B-5/B-7/B-8/A-4 + #1880 temporal-half pins: the polars cells (literal
     # temporal fold, temporal-vs-string parse-or-E302, union name alignment) only run here
@@ -288,6 +302,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
+    # #2600 polars-gpu lane gate: the startup-probe tests collect on a Polars GPUEngine
+    graphistry/tests/test_polars_gpu_lane_gate.py
     # bridge_polars_graph contract and the igraph/cuGraph methods on Polars-bound graphs
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py

@@ -1377,6 +1377,7 @@ class ASTCall(ASTObject):
             'compute_igraph': ['out_col'],
             'compute_scipy': ['out_col'],
             'compute_graphblas': ['out_col'],
+            'compute_networkit': ['out_col'],
             'encode_point_color': ['column'],
             'encode_edge_color': ['column'],
             'encode_point_size': ['column'],

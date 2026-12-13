@@ -1,4 +1,5 @@
 """Remote result decoding must preserve server-side values or decline loudly."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 import os
@@ -12,7 +13,7 @@ from graphistry.compute.ast import n
 
 
 skip_gpu = pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1"
 )
 

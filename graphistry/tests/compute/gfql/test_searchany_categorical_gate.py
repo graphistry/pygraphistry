@@ -1,4 +1,6 @@
 """searchAny and categorical columns: the automatic column gate skips every categorical on pandas and cuDF alike, and an explicit integer categorical is answered by all four query engines."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -71,11 +73,11 @@ def _mask(df, term, *, engine="pandas", categorical_columns=(), **kw):
 def query_engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     elif request.param == "polars":
         pytest.importorskip("polars")
@@ -239,14 +241,14 @@ def test_an_explicit_integer_categorical_is_answered_by_every_query_engine(query
 @pytest.mark.parametrize("engine", FRAME_ENGINES)
 def test_the_automatic_gate_query_ignores_an_integer_categorical_on_pandas_and_cudf(engine):
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif engine == "polars":
         pytest.importorskip("polars")
     elif engine == "polars-gpu":
         pytest.importorskip("polars")
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     query = "MATCH (n) WHERE searchAny(n, '1') RETURN n.id AS id ORDER BY id"
     out = graphistry.nodes(_nodes(engine), "id").gfql(query, engine=engine)._nodes
@@ -303,7 +305,7 @@ def test_polars_explicit_datetime_categorical_declines_for_rendering_variants(en
     pytest.importorskip("polars")
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     if variant == "midnight":
         values = pd.to_datetime(["2021-01-01", "2022-02-02", "2021-01-01"])
@@ -405,7 +407,7 @@ def test_with_match_reentry_keeps_explicit_datetime_categorical_decline(engine):
     pytest.importorskip("polars")
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     pdf = pd.DataFrame({"id": [0, 1, 2], "cat": CATEGORICALS["datetime"]})
     query = (
@@ -425,7 +427,7 @@ def test_polars_coercion_captures_pandas_node_and_edge_categoricals(engine):
     target = Engine.POLARS
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
         target = Engine.POLARS_GPU
     nodes = pd.DataFrame({"id": [0, 1, 2], "cat": CATEGORICALS["int"]})
@@ -450,7 +452,7 @@ def test_polars_reentry_collect_preserves_source_categorical_metadata(engine):
     target = Engine.POLARS
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
         target = Engine.POLARS_GPU
     nodes = pd.DataFrame({"id": [0, 1, 2], "cat": CATEGORICALS["int"]})

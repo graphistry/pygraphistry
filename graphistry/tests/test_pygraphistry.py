@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import unittest, pytest
+import unittest.mock
 try:
     from mock import patch  # type: ignore
 except ImportError:  # pragma: no cover - stdlib fallback

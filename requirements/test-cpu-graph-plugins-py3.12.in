@@ -2,7 +2,7 @@
 scipy
 python-graphblas
 graphblas-algorithms==2023.10.0
-networkit
+networkit==11.3
+networkx
 igraph
 polars
-networkx

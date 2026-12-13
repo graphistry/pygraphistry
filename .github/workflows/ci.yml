@@ -381,6 +381,11 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
+          '^graphistry/plugins/' \
+          '^graphistry/compute/gfql/cypher/procedures/' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -435,6 +440,9 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -1014,6 +1022,21 @@ jobs:
       run: |
         python bin/ci/ci_gpu_gate_audit.py
 
+  rapids-api-boundary-guard:
+    # This repo-wide policy guard must run even when path filters skip Python tests.
+    name: rapids-api-boundary-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Check the RAPIDS API boundary
+      run: |
+        python bin/ci/ci_rapids_api_guard.py
+
   cypher-frontend-surface-guard:
     name: cypher-frontend-surface-guard
     needs: [changes]
@@ -1555,7 +1578,7 @@ jobs:
     # PR hygiene only: combine coverage collected by existing CPU test jobs and
     # gate executable package lines touched by this PR. Historical uncovered
     # lines outside the diff are intentionally ignored.
-    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins]
+    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins, test-graphviz, test-full-ai]
     if: ${{ always() && github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1612,6 +1635,20 @@ jobs:
         path: build/changed-line-coverage/artifacts/cpu-plugins
         merge-multiple: true
 
+    - name: Download optional Graphviz coverage
+      if: ${{ needs.test-graphviz.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/graphviz
+
+    - name: Download optional full AI coverage
+      if: ${{ needs.test-full-ai.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/ai
+
     - name: Changed-line coverage gate
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1627,6 +1664,12 @@ jobs:
         )
         if [[ -f build/changed-line-coverage/artifacts/cpu-plugins/.coverage ]]; then
           coverage_inputs+=(build/changed-line-coverage/artifacts/cpu-plugins/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/graphviz/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/graphviz/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/ai/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/ai/.coverage)
         fi
         python -m coverage combine "${coverage_inputs[@]}"
         python bin/ci/changed_line_coverage.py \
@@ -1904,7 +1947,23 @@ jobs:
     - name: Graphviz tests
       run: |
         source pygraphistry/bin/activate
-        ./bin/test-graphviz.sh
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          # One cell reports coverage, so changed-line-coverage sees plugin lines only this lane runs (#2499)
+          mkdir -p build/graphviz-coverage
+          COVERAGE_FILE=build/graphviz-coverage/.coverage ./bin/test-graphviz.sh --cov=graphistry/plugins --cov-report=
+        else
+          ./bin/test-graphviz.sh
+        fi
+
+    - name: Upload Graphviz coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/graphviz-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   gfql-route-manifest:
     # One normal Polars-enabled pass records which tests actually call each route.
@@ -1973,7 +2032,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, all-off]
+        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, edge-where-semijoin, all-off]
 
     steps:
 
@@ -2095,6 +2154,49 @@ jobs:
         name: polars-coverage-py3.12
         path: build/polars-coverage/
         retention-days: 14
+
+  test-polars-floor:
+    needs: [changes, test-minimal-python, generate-lockfiles]
+    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        lfs: true
+        persist-credentials: false
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Install Polars test dependencies
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
+        uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
+        uv pip install -e . --no-deps
+        python -m pip uninstall -y polars polars-runtime-32
+        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-floor-py3.12.lock
+        python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
+
+    - name: Full GFQL Polars floor lane
+      env:
+        TEST_POLARS: '1'
+        POLARS_MAX_THREADS: '10'
+      run: |
+        source pygraphistry/bin/activate
+        python -m pytest -q -n 2 graphistry/tests/compute/gfql
 
   test-core-umap:
     needs: [changes, test-minimal-python, test-gfql-core, generate-lockfiles]
@@ -2304,12 +2406,29 @@ jobs:
     - name: Full AI tests (rich featurize)
       run: |
         source pygraphistry/bin/activate
-        python -B -m pytest -vv -n auto \
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          mkdir -p build/ai-coverage
+          export COVERAGE_FILE=build/ai-coverage/.coverage
+          cov_args=(--cov=graphistry --cov-report=)
+        else
+          cov_args=()
+        fi
+        python -B -m pytest -vv -n auto "${cov_args[@]}" \
           --durations=50 \
           graphistry/tests/test_compute_cluster.py \
           graphistry/tests/test_feature_utils.py \
           graphistry/tests/test_text_utils.py \
           graphistry/tests/test_umap_utils.py
+
+    - name: Upload full AI coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/ai-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   test-dgl-cpu:
     needs: [changes, test-minimal-python]
@@ -2506,6 +2625,46 @@ jobs:
       run: |
         cd docs && ./ci.sh
 
+  test-cpu-backend-doc-examples:
+    needs: [changes, generate-lockfiles]
+    if: ${{ needs.changes.outputs.docs_test == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install --require-hashes -r requirements/test-cpu-graph-plugins-py3.12.lock
+
+    - name: Execute CPU backend documentation examples
+      run: |
+        source pygraphistry/bin/activate
+        python -B docs/test_cpu_backend_examples.py --pages igraph scipy graphblas networkit guide
+
   
   test-readme:
     needs: [changes]
@@ -2547,6 +2706,7 @@ jobs:
       - cypher-frontend-differential-parity
       - gpu-gate-audit
       - cypher-frontend-surface-guard
+      - rapids-api-boundary-guard
       - test-networkx-scipy-policy
       - test-minimal-python
       - cypher-frontend-ci-gates
@@ -2560,6 +2720,7 @@ jobs:
       - gfql-route-manifest
       - gfql-routes-off
       - test-polars
+      - test-polars-floor
       - test-core-umap
       - test-full-ai
       - test-dgl-cpu
@@ -2569,6 +2730,7 @@ jobs:
       - test-cpu-graph-plugins
       - docs-latex-unicode-guard
       - test-docs
+      - test-cpu-backend-doc-examples
       - test-readme
     runs-on: ubuntu-24.04
     timeout-minutes: 2

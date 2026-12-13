@@ -1,4 +1,6 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 import pandas as pd
@@ -23,11 +25,11 @@ def _records(frame: Any) -> list[dict[str, Any]]:
 ENGINES = [
     "pandas",
     pytest.param("cudf", marks=pytest.mark.skipif(
-        os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"
+        not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"
     )),
     "polars",
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+        not POLARS_GPU_LANE, reason="requires actual polars-gpu"
     )),
 ]
 

@@ -7,6 +7,7 @@ a brute-force path enumeration on seeded random multigraphs with parallel edges,
 self-loops and null properties, using Cypher null rules (sum/avg/min/max/count(expr)
 and collect skip nulls).
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import math
 import os
 import random
@@ -177,7 +178,7 @@ def test_whole_row_group_counts_paths_on_pandas() -> None:
 
 @pytest.mark.parametrize("engine", [
     "pandas",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="TEST_CUDF GPU test lane")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="TEST_CUDF GPU test lane")),
 ])
 def test_relationship_row_aggregate_combined_aliases_matches_path_oracle(engine: str) -> None:
     nodes = pd.DataFrame({"id": ["a", "b", "c"]})

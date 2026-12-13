@@ -1,4 +1,6 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from collections import Counter
 import hashlib
 import inspect
@@ -32,9 +34,9 @@ def _point_rows_off():
 @pytest.fixture(params=[
     "pandas",
     "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
+        not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
 ])
 def engine(request):
     if request.param != "pandas":
@@ -282,10 +284,10 @@ def _variable_length_cases():
                 marks = []
                 if engine == "cudf":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))
+                        not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))
                 if engine == "polars-gpu":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
+                        not POLARS_GPU_LANE, reason="requires actual polars-gpu"))
                 query_id = "zero-to-two" if "[*0..2]" in query else "one-to-three"
                 case_id = f"{route_context}-{engine}-{query_id}"
                 yield pytest.param(engine, route_context, query, marks=marks, id=case_id)
@@ -365,7 +367,7 @@ def test_variable_length_ordering_branch_sorts_by_frontier_then_edge_row():
 
 
 @pytest.mark.parametrize("engine", [pytest.param(
-    "cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))])
+    "cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))])
 def test_cudf_variable_length_order_digest_is_stable_on_a_filtered_larger_graph(engine):
     cons = df_cons(Engine(engine))
     rng = np.random.default_rng(2564)
@@ -514,9 +516,44 @@ def _cells(frame):
     return repr(rows)
 
 
+_LIBRARY_DIRS = tuple(
+    os.path.normcase(os.path.dirname(module.__file__)) + os.sep for module in (np, __import__("pandas"))
+)
+
+
+def _is_library_deprecation(w):
+    """A DeprecationWarning raised inside NumPy or pandas: how often it fires depends on their versions and internal calls, not on the traversal."""
+    return issubclass(w.category, DeprecationWarning) and os.path.normcase(os.path.abspath(w.filename)).startswith(_LIBRARY_DIRS)
+
+
 def _warnings(caught):
-    """Every warning a caller's filter would see, every category, duplicates included."""
-    return sorted((w.category.__name__, str(w.message)) for w in caught)
+    """Every warning a caller's filter would see, every category, duplicates included, minus NumPy/pandas internal deprecations."""
+    return sorted((w.category.__name__, str(w.message)) for w in caught if not _is_library_deprecation(w))
+
+
+def test_warning_comparison_drops_only_numpy_and_pandas_internal_deprecations():
+    import warnings
+
+    import pandas as pd
+
+    def caught(category, module_file, message):
+        return warnings.WarningMessage(category(message), category, module_file, 1)
+
+    numpy_file = os.path.join(os.path.dirname(np.__file__), "_core", "fromnumeric.py")
+    pandas_file = os.path.join(os.path.dirname(pd.__file__), "core", "internals", "concat.py")
+    assert _warnings([
+        caught(DeprecationWarning, pandas_file, "generic timedelta unit"),
+        caught(DeprecationWarning, numpy_file, "numpy internal"),
+        caught(FutureWarning, pandas_file, "pandas future"),
+        caught(UserWarning, numpy_file, "numpy user"),
+        caught(DeprecationWarning, __file__, "chain() is deprecated"),
+        caught(DeprecationWarning, graphistry.__file__, "graphistry deprecation"),
+    ]) == [
+        ("DeprecationWarning", "chain() is deprecated"),
+        ("DeprecationWarning", "graphistry deprecation"),
+        ("FutureWarning", "pandas future"),
+        ("UserWarning", "numpy user"),
+    ]
 
 
 def _signature(frame):

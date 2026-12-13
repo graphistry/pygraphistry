@@ -1,4 +1,6 @@
 """properties()/keys() of one-hop aliases render only that alias's own fields (#2396)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -36,11 +38,11 @@ def _prop_entries(text):
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     elif request.param == "polars":
         pytest.importorskip("polars")

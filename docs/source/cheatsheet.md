@@ -241,6 +241,13 @@ It is easy to turn arbitrary data into insightful graphs. PyGraphistry comes wit
     G3 = g.to_cugraph()
     ```
 
+* Choose a PageRank backend from the dataframe engine or explicitly
+
+    ```python
+    g.compute_pagerank(backend='auto')                  # CPU prefers GraphBLAS, SciPy, NetworKit, then igraph
+    g.compute_pagerank(backend='cugraph', engine='cudf') # GPU
+    ```
+
 * [Apache Arrow](https://arrow.apache.org/)
 
     ```python

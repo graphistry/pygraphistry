@@ -12,7 +12,7 @@ Say each step to the person as you do it.
 ## Flow
 
 1. **Check for existing work & coordinate**: before coding, check whether an issue already exists on the topic, whether anyone commented they are working on it in the last ~7 days, and whether an open pull request from the last ~7 days already addresses it. If someone is actively working on it, tell the person before duplicating work (picking up a stalled ~7+ day or incompletely handled item, or forking/opening an alternate PR when you disagree with an existing approach, is totally legit—just explain why on the issue/PR). Otherwise, draft a comment for the person to post on the issue stating they are working on it and sharing their plan. Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.
-2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`.
+2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`; GitHub's default base is `master`, so set the base explicitly.
 3. **Small**: keep core code changes focused, usually about 400 changed lines or 10 files at most. Tests, infrastructure, and documentation may be much larger when the work needs it. Some changes should be bigger or split into a stack of pull requests; explain the shape in the proposal.
 4. **Test first**: write the test that fails before your change and passes after it. Include proof of the before-state failure in the pull request and name the test.
 5. **Check, cheapest first** (the cost ladder):
@@ -31,7 +31,7 @@ Say each step to the person as you do it.
 
    No GPU: a free Colab T4 runs the GPU engines, [GPU guide](../../../docs/contributing/gfql-gpu-colab.md). If you cannot run them, say so in the pull request; maintainers cover them. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
 7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
-8. **Open the pull request as a draft**, fill the template completely, add a `CHANGELOG.md` line, and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
+8. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line, and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
 
 ## What to paste in the pull request
 
