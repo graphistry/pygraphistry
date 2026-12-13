@@ -518,6 +518,43 @@ class Test_cugraph_compute(NoAuthTestCase):
         assert labels['z'] != labels['a']
         assert labels.dtype.kind in 'iu'
 
+    def test_connected_components_duplicate_node_ids_share_singleton_label(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False)
+        assert len(result._nodes) == 4
+        labels = result._nodes.loc[result._nodes.id == 'z', 'connected_components']
+        connected = result._nodes.loc[result._nodes.id == 'a', 'connected_components'].iloc[0]
+        assert len(labels) == 2
+        assert labels.nunique() == 1
+        assert labels.iloc[0] != connected
+        assert result._nodes['connected_components'].dtype.kind in 'iu'
+
+    def test_connected_components_unsigned_label_overflow_uses_free_label(self):
+        import cudf
+        import cugraph
+        import numpy as np
+        from unittest.mock import patch
+
+        maximum = np.iinfo(np.uint64).max
+
+        def connected_components_with_max_label(_graph, **_kwargs):
+            return cudf.DataFrame({
+                'vertex': cudf.Series(['a', 'b']),
+                'labels': cudf.Series([maximum, maximum], dtype='uint64'),
+            })
+
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        )
+        with patch.object(cugraph, 'connected_components', connected_components_with_max_label):
+            result = graph.compute_cugraph('connected_components', directed=False)
+        labels = result._nodes.set_index('id')['connected_components']
+        assert labels['a'] == labels['b'] == maximum
+        assert labels['z'] != labels['a']
+        assert str(labels.dtype) == 'uint64'
+
     def test_graph_return_endpoint_column_collision(self):
         import cudf
 
