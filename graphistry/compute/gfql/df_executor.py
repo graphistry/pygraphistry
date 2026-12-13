@@ -67,6 +67,8 @@ class DFSamePathExecutor:
         self.meta = ChainMeta.from_chain(inputs.chain, inputs.alias_bindings)
         self.forward_steps: List[Plottable] = []
         self.alias_frames: Dict[str, DataFrameT] = {}
+        # alias -> reserved column marking the rows of that edge step, independent of user columns
+        self.step_markers: Dict[str, str] = {}
         self._node_column = inputs.graph._node
         self._edge_column = inputs.graph._edge
         self._source_column = inputs.graph._source
@@ -126,6 +128,9 @@ class DFSamePathExecutor:
                     target_wave_front=None,
                     engine=self.inputs.engine,
                 )
+                marker = self.step_markers.get(getattr(op, "_name", None) or "")
+                if marker is not None and g_step._edges is not None:
+                    g_step = g_step.edges(g_step._edges.assign(**{marker: True}))
                 self.forward_steps.append(g_step)
                 self._capture_alias_frame(op, g_step, idx)
             self._apply_forward_where_pruning()

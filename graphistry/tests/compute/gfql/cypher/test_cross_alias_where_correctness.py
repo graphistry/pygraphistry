@@ -143,6 +143,31 @@ def test_relationship_where_edge_in_two_roles_keeps_alias_rows(
     assert series_to_pylist(out._nodes["eid"]) == expected
 
 
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("prop_value", [True, "yes", False])
+@pytest.mark.parametrize("prop_alias", ["r1", "r2"])
+@pytest.mark.parametrize("alias,expected", [("r1", ["ab", "bc"]), ("r2", ["bc", "cd"])])
+def test_relationship_where_edge_property_named_like_alias(
+    frame_engine, bind_edge, prop_value, prop_alias, alias, expected
+):
+    # a user edge property named r1 or r2 must not decide which step rows belong to that alias
+    g = _graph(
+        frame_engine,
+        {"id": ["a", "b", "c", "d"]},
+        {
+            "s": ["a", "b", "c"],
+            "d": ["b", "c", "d"],
+            "v": [7, 7, 7],
+            "eid": ["ab", "bc", "cd"],
+            prop_alias: [prop_value] * 3,
+        },
+        bind_edge=bind_edge,
+    )
+    query = f"MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN {alias}.eid AS eid ORDER BY eid"
+    out = g.gfql(query, engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])
 def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     g = _graph(

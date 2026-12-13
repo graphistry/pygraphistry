@@ -2232,6 +2232,12 @@ def _materialize_split_alias_columns(
             df = result._edges
             result_id_col = result._edge
             frame_id_col = executor._edge_column
+        # Edge rows are per step, so an edge in two roles has one row per step. The alias column can't tell
+        # them apart when a user property has the alias's name, so the step's reserved marker decides.
+        marker = executor.step_markers.get(alias) if binding.kind == "edge" else None
+        step_rows = (
+            df[marker].fillna(False).astype(bool) if df is not None and marker is not None and marker in df.columns else None
+        )
         if (
             df is None
             or result_id_col is None
@@ -2239,11 +2245,12 @@ def _materialize_split_alias_columns(
             or result_id_col not in df.columns
             or frame_id_col not in frame.columns
         ):
+            if step_rows is not None:
+                edge_updates[alias] = step_rows
             continue
         mask = df[result_id_col].isin(frame[frame_id_col])
-        if binding.kind == "edge" and alias in df.columns:
-            # edge rows are per step: an edge in two roles has one row per step, keep each row's own step tag
-            mask = mask & df[alias].fillna(False).astype(bool)
+        if step_rows is not None:
+            mask = mask & step_rows
         if binding.kind == "node":
             node_updates[alias] = mask
         else:
@@ -2253,6 +2260,9 @@ def _materialize_split_alias_columns(
         result._nodes = result._nodes.assign(**node_updates)
     if edge_updates and result._edges is not None:
         result._edges = result._edges.assign(**edge_updates)
+    markers = [c for c in executor.step_markers.values() if result._edges is not None and c in result._edges.columns]
+    if markers:
+        result._edges = result._edges.drop(columns=markers)
     return result
 
 
@@ -3145,6 +3155,11 @@ def _chain_dispatch(
                 include_paths=False,
             )
             executor = DFSamePathExecutor(inputs)
+            executor.step_markers = {
+                alias: generate_safe_column_name(f"step_{alias}", g._edges, prefix="__gfql_", suffix="__")
+                for alias, binding in inputs.alias_bindings.items()
+                if binding.kind == "edge"
+            }
             matched = _materialize_split_alias_columns(executor.run(), executor)
             return chain_impl(matched, row_suffix, engine, policy=policy, context=context)
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
