@@ -22,6 +22,17 @@ Similar to [SQLite](https://www.sqlite.org/testing.html) and [LLVM](https://llvm
 
 We plan to offer approved external contributors the option to collaborate on selected private resources under a separate contributor agreement. Private access is not required to contribute to the public project, and public GFQL code and binaries remain open source (BSD-3), including for commercial use. We aim to publish reproducible benchmarks supporting our public performance claims.
 
+## Changing development tools
+
+Prefer the tool’s existing settings. For example, put a lint rule in the linter configuration
+and use pytest options for test selection and scheduling. Check that the change still reports
+real failures.
+
+When configuration cannot express the behavior, prefer a small Python function using the
+tool’s API. Test it directly. Avoid shell wrappers, subprocesses, and parsing terminal output.
+If a process is necessary, explain why in the pull request, what it reads and writes, and how
+errors reach the caller. Include a failing case and a successful control.
+
 ## Your first contribution
 
 1. **Check for existing work, then pick an issue.** Before starting on a bug or feature, search open issues and open pull requests for the topic. If an issue already exists, read recent comments and linked/open PRs from the last ~7 days to see if someone is already actively working on it. Look for [`good-first-issue`](https://github.com/graphistry/pygraphistry/labels/good-first-issue), [`help wanted`](https://github.com/graphistry/pygraphistry/labels/help%20wanted) or [`ai-friendly`](https://github.com/graphistry/pygraphistry/labels/ai-friendly). Comment on the issue to note you are working on it (with your plan), so contributors can coordinate and avoid accidental duplicate PRs; picking up an older, stalled (~7+ days inactive), or incompletely handled item—or forking/opening an alternate PR when you disagree with an existing approach—is totally fine, just explain why on the issue or PR. For example: "I'm working on this. Plan: change X in `graphistry/...` and add a test in `graphistry/tests/...`." No issue for your idea? Open one first (the forms ask for what we need) and say what you plan to change. Issue old, or you cannot reproduce it on `develop`? Say so in the comment with the snippet you tried, and ask whether to close it or to add a regression test; a test-only pull request is welcome.

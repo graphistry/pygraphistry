@@ -131,3 +131,16 @@ def test_polars_non_null_build_preserves_missing_column_error(polars_engine):
 
     with pytest.raises(pl.exceptions.ColumnNotFoundError):
         _non_null_id_rows(pl.DataFrame({"a": [1]}), ("missing",), Engine(polars_engine), np)
+
+
+@pytest.mark.parametrize("polars_engine", ["polars", "polars-gpu"])
+@pytest.mark.parametrize("name,decoy", [("^ts$", "ts"), ("^.*$", "ts")])
+def test_polars_non_null_build_uses_exact_regex_like_column_name(polars_engine, name, decoy):
+    pl = pytest.importorskip("polars")
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.build import _non_null_id_rows
+
+    frame = pl.DataFrame({"id": [0, 1, 2, 3], decoy: [None, 0, 0, 0], name: [0, None, 1, 0]})
+    valid, positions = _non_null_id_rows(frame, (name,), Engine(polars_engine), np)
+    assert valid.get_column("id").to_list() == [0, 2, 3]
+    np.testing.assert_array_equal(positions, [0, 2, 3])
