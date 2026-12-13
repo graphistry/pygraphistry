@@ -1,4 +1,6 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from typing import Any
@@ -27,13 +29,13 @@ def _require_gpu_polars() -> None:
         pytest.param(
             "polars-gpu",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+                not POLARS_GPU_LANE, reason="requires actual polars-gpu"
             ),
         ),
         pytest.param(
             "cudf",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"
+                not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"
             ),
         ),
     ],
@@ -90,13 +92,13 @@ def test_scalar_reentry_defers_aggregation_until_after_union(engine: str) -> Non
         pytest.param(
             "polars-gpu",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+                not POLARS_GPU_LANE, reason="requires actual polars-gpu"
             ),
         ),
         pytest.param(
             "cudf",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"
+                not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"
             ),
         ),
     ],
@@ -150,13 +152,13 @@ def test_scalar_reentry_preserves_unequal_seed_multiplicity(engine: str) -> None
         pytest.param(
             "polars-gpu",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+                not POLARS_GPU_LANE, reason="requires actual polars-gpu"
             ),
         ),
         pytest.param(
             "cudf",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"
+                not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"
             ),
         ),
     ],

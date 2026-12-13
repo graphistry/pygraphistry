@@ -758,8 +758,8 @@ def test_prune_isolated_graph_shape_all_engines():
 
 def test_exists_native_and_boundary_pins_polars():
     """Wave-1 T1/T2/T4 pins: (a) EXISTS stays NATIVE on polars — parity-or-NIE alone
-    would let a silent NIE regression pass; (b) multi-alias correlation DECLINES on
-    polars (pair bindings inexpressible in the key-set route) while pandas answers;
+    would let a silent NIE regression pass; (b) multi-alias correlation is NATIVE on
+    polars too (pair bindings joined on the key tuples) and agrees with pandas;
     (c) self-alias EXISTS { (n)--(n) } never non-NIE crashes (chain's duplicate-alias
     guard is caught into a decline)."""
     g = _graph(4)
@@ -770,7 +770,7 @@ def test_exists_native_and_boundary_pins_polars():
         assert _run(g, q, "polars")[0] == "ok", f"EXISTS must stay NATIVE on polars: {q}"
     q_multi = "MATCH (a)-->(b) WHERE EXISTS { (a)-->(b) } RETURN a.id AS id"
     assert _run(g, q_multi, "pandas")[0] == "ok"
-    assert _run(g, q_multi, "polars")[0] == "nie",         "multi-alias correlation must decline on polars (not crash or diverge)"
+    assert _run(g, q_multi, "polars")[0] == "ok", "multi-alias correlation must stay NATIVE on polars"
     _assert_invariant(g, q_multi, "exists-multi-alias")
     _assert_invariant(g, "MATCH (n) WHERE EXISTS { (n)--(n) } RETURN n.id AS id", "exists-self-alias")
 
@@ -1213,6 +1213,34 @@ def test_temporal_boundary_predicates_native_parity(factory):
     _assert_invariant(g, q, f"temporal boundary {factory}")
     if "polars" in _NONPANDAS_ENGINES:
         assert _run(g, q, "polars")[0] == "ok", f"{factory} must lower NATIVELY on polars, got NIE"
+
+
+def test_month_end_day_expression_matches_days_in_month_across_temporal_dtypes():
+    """The pre-1.33 lowering must match the newer accessor for every supported shape."""
+    from datetime import date, datetime, timezone
+
+    import polars as pl
+    from polars.testing import assert_frame_equal
+    from graphistry.compute.gfql.polars_compat import temporal_days_in_month_supported
+
+    if not temporal_days_in_month_supported(pl.__version__):
+        pytest.skip("days_in_month() comparison path is available from Polars 1.33")
+
+    dates = [
+        date(1900, 2, 28), date(2000, 2, 29), date(2024, 2, 29),
+        date(2021, 2, 28), date(2024, 4, 30), date(2024, 4, 12), None,
+    ]
+    frames = [pl.DataFrame({"ts": pl.Series("ts", dates, dtype=pl.Date)})]
+    naive = [datetime.combine(value, datetime.min.time()) if value is not None else None for value in dates]
+    aware = [value.replace(tzinfo=timezone.utc) if value is not None else None for value in naive]
+    for unit in ("ms", "us", "ns"):
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", naive, dtype=pl.Datetime(unit))}))
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", aware, dtype=pl.Datetime(unit, "UTC"))}))
+
+    for frame in frames:
+        old = pl.col("ts").dt.month_end().dt.day().alias("last_day")
+        new = pl.col("ts").dt.days_in_month().alias("last_day")
+        assert_frame_equal(frame.select(old), frame.select(new))
 
 
 def _tzaware_graph():

@@ -95,6 +95,19 @@ The four engines
      - explicit, or selected by ``auto`` for cuDF input
      - Polars plans execute through ``cudf_polars``; some query paths use CPU operations.
 
+Result order without ``ORDER BY``
+---------------------------------
+
+For in-memory queries, GFQL returns rows in the same order on repeated runs with the
+same engine, data, and installed engine versions, including ``pandas``, ``polars``,
+``polars-gpu``, and ``cudf``. This is a repeatability guarantee; GFQL does not promise
+which sequence a query without ``ORDER BY`` will use. A library upgrade can change it.
+
+Different engines can return rows in different orders. Use a total ``ORDER BY`` when
+the sequence must match across engines or be chosen explicitly. Out-of-core and
+streaming execution are outside this guarantee; their row-order behavior is still to
+be determined.
+
 Polars combines operations into lazy plans and uses direct row selection for some
 indexed queries. A query can execute several plans. With ``polars-gpu``, plans submitted
 to the GPU must be supported by ``cudf_polars`` or raise an error. CPU operations can
@@ -373,3 +386,28 @@ See also
 - :ref:`gfql-adjacency-index` — queries that start from known nodes
 - :doc:`/api/gfql/index` — GFQL API reference
 - :doc:`remote` — run GFQL on a remote GPU
+
+CPU graph algorithms
+--------------------
+
+For CPU graph algorithm choices, see :doc:`../api/plugins/compute/cpu_backends`.
+
+Selecting a PageRank backend
+----------------------------
+
+The dataframe ``engine`` and the algorithm ``backend`` are separate choices.
+``compute_pagerank(backend='auto')`` uses cuGraph for ``cudf`` and
+``polars-gpu`` engines. CPU frames prefer GraphBLAS, then SciPy, NetworKit, and
+igraph, choosing the first installed library. Set ``backend`` explicitly when
+you want a particular solver.
+
+.. code-block:: python
+
+   g.compute_pagerank(engine='polars', backend='auto')
+   g.compute_pagerank(engine='cudf', backend='cugraph')
+
+Local Cypher uses the same selection options:
+
+.. code-block:: cypher
+
+   CALL graphistry.pagerank.write({backend: 'scipy', engine: 'polars'})

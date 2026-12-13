@@ -1,7 +1,7 @@
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast, overload
 from typing_extensions import Literal
 from graphistry.privacy import Mode, ModeAction
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import explain_connection_error, log_requests_error
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.plugins_types.gexf_types import GexfEdgeViz, GexfNodeViz, GexfParseEngine
 from graphistry.client_session import (
@@ -1999,11 +1999,12 @@ class GraphistryClient(AuthManagerProtocol):
             raise ValueError("Missing API token: pass api_token or call graphistry.register()/login() first")
 
         endpoint = f"{self.protocol()}://{self.server()}/api/v2/upload/datasets/{dataset_id}"
-        response = requests.get(
-            endpoint,
-            headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
-            verify=self.certificate_validation(),
-        )
+        with explain_connection_error(endpoint):
+            response = requests.get(
+                endpoint,
+                headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
+                verify=self.certificate_validation(),
+            )
         log_requests_error(response)
         if not (200 <= response.status_code < 300):
             raise ValueError(
@@ -2701,12 +2702,14 @@ class GraphistryClient(AuthManagerProtocol):
 
     def switch_org(self, value: str):
         # print(self._switch_org_url(value))
-        response = requests.post(
-            self._switch_org_url(value),
-            data={'slug': value},
-            headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
-            verify=self.session.certificate_validation,
-        )
+        url = self._switch_org_url(value)
+        with explain_connection_error(url):
+            response = requests.post(
+                url,
+                data={'slug': value},
+                headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
+                verify=self.session.certificate_validation,
+            )
         log_requests_error(response)
         result = self._handle_api_response(response)
 

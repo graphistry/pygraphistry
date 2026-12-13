@@ -3,6 +3,8 @@
 pandas can preserve mixed branch values in an object column. Columnar engines with
 homogeneous columns do not guess a Cypher type: they decline incompatible families.
 """
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -26,13 +28,13 @@ except Exception:  # pragma: no cover
 
 _HAS_CUDF_POLARS = _HAS_CUDF
 _ENGINES = ["pandas"] + (
-    ["cudf"] if _HAS_CUDF and os.environ.get("TEST_CUDF") == "1" else []
+    ["cudf"] if _HAS_CUDF and CUDF_LANE else []
 )
 FOUR_ENGINES = _ENGINES + [
     *(["polars"] if _HAS_POLARS else []),
     *(
         ["polars-gpu"]
-        if _HAS_CUDF_POLARS and os.environ.get("TEST_POLARS_GPU") == "1"
+        if _HAS_CUDF_POLARS and POLARS_GPU_LANE
         else []
     ),
 ]

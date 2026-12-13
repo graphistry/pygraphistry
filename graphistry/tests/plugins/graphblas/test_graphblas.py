@@ -1,4 +1,5 @@
 """Tests for the optional GraphBLAS graph plugin."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import builtins
 import importlib.util
@@ -475,6 +476,7 @@ def test_graphblas_matrix_conversion_preserves_general_signed_weights():
         for edge, weight in zip(edges.itertuples(index=False), [-1.0, 1.0, 1.0])
     }
     assert actual == expected
+    assert sorted(actual.values()) == [-1.0, 1.0, 1.0]
     with pytest.raises(ValueError, match="finite and non-negative"):
         graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
@@ -483,16 +485,14 @@ def test_graphblas_sandia_masked_triangle_counts():
     pytest.importorskip("graphblas")
     import graphistry
     from graphistry.compute.gfql.ir.types import ScalarType
-    from graphistry.compute.gfql.schema_effects import (
-        schema_effect_for_call,
-        schema_effect_for_procedure_output,
-    )
+    from graphistry.compute.gfql.schema_effects import schema_effect_for_call
 
     edges = pd.DataFrame({"src": ["a", "b", "c", "a"], "dst": ["b", "c", "a", "b"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     result = graph.compute_graphblas("triangles")
     counts = result._nodes.set_index("id")["triangles"].to_dict()
     assert counts == {"a": 1, "b": 1, "c": 1}
+    assert [counts[node_id] for node_id in ("a", "b", "c")] == [1.0, 1.0, 1.0]
     assert result._nodes["triangles"].dtype == "int64"
     effect = schema_effect_for_call("compute_graphblas", {"alg": "triangles"})
     assert effect is not None
@@ -1622,7 +1622,7 @@ def test_graphblas_triangle_counts_preserve_polars_node_output():
     assert counts.to_dict() == {"a": 1, "b": 1, "c": 1}
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_graphblas_triangle_counts_preserve_cudf_node_output():
     cudf = pytest.importorskip("cudf")
     pytest.importorskip("graphblas")
@@ -1792,6 +1792,9 @@ def test_graphblas_reciprocity_and_mutual_weight_match_networkx_and_cypher():
     assert float(overall._nodes.loc[0, "overall_reciprocity"]) == pytest.approx(nx.overall_reciprocity(reference))
     mutual = graph.compute_graphblas("mutual_weight", directed=True, weights="weight", params={"u": "a", "v": "b"})
     assert float(mutual._nodes.loc[0, "mutual_weight"]) == pytest.approx(5.0)
+    with pytest.raises(ValueError) as missing_mutual_parameter:
+        graph.compute_graphblas("mutual_weight", directed=True, weights="weight", params={"v": "b"})
+    assert str(missing_mutual_parameter.value) == "GraphBLAS mutual_weight requires params.u and params.v."
     missing_mutual = graph.compute_graphblas(
         "mutual_weight", directed=True, weights="weight", params={"u": "missing", "v": "b"}
     )
@@ -1978,8 +1981,8 @@ def test_graphblas_hits_returns_two_node_scores_with_networkx_and_cypher_parity(
         schema_effect_for_procedure_output,
     )
 
-    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "c", "d", "d"]})
-    nodes = pd.DataFrame({"id": ["a", "b", "c", "d", "isolated"]})
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "c", "c"]})
+    nodes = pd.DataFrame({"id": ["a", "b", "c", "isolated"]})
     graph = graphistry.edges(edges, "src", "dst").nodes(nodes, "id")
     reference = nx.DiGraph()
     reference.add_nodes_from(nodes["id"])
@@ -2061,7 +2064,7 @@ def test_compute_graphblas_keeps_polars_frames_native():
     pd.testing.assert_series_equal(actual_scores, expected_scores, check_names=False, check_dtype=False, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_graphblas_supports_cudf_frames():
     pytest.importorskip("graphblas")
     cudf = pytest.importorskip("cudf")
@@ -2071,6 +2074,9 @@ def test_compute_graphblas_supports_cudf_frames():
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     ranked = graph.compute_graphblas("pagerank", directed=False)
     triangles = graph.compute_graphblas("triangles", directed=False)
+    assert isinstance(ranked._nodes, cudf.DataFrame)
+    assert isinstance(ranked._edges, cudf.DataFrame)
+    assert isinstance(triangles._nodes, cudf.DataFrame)
     from graphistry.tests.plugins._gpu_engine_roundtrip import (
         assert_graph_frame_family,
         assert_pagerank_result,
@@ -2081,7 +2087,7 @@ def test_compute_graphblas_supports_cudf_frames():
     assert triangles._nodes["triangles"].sum() == 3
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="Requires TEST_CUDF=1 on a CUDA host")
+@pytest.mark.skipif(not CUDF_LANE, reason="Requires TEST_CUDF=1 on a CUDA host")
 def test_compute_graphblas_supports_polars_gpu_frames():
     pytest.importorskip("graphblas")
     pytest.importorskip("cudf", reason="polars-gpu requires the RAPIDS CUDA stack")

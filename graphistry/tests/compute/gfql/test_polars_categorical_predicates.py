@@ -1,4 +1,5 @@
 """Categorical and Enum columns keep their dictionary comparisons; only string predicates decode them (#2335)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 import os
 
 import pandas as pd
@@ -76,7 +77,7 @@ _GPU_DECLINES = ("not fully GPU-executable", "cannot execute this aggregation")
 def native_engine(request):
     if request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     return request.param
 

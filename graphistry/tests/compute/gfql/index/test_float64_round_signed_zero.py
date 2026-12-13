@@ -1,4 +1,5 @@
 """A float64 indexed query must not alter a later round() result's zero sign."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from pathlib import Path
@@ -56,7 +57,7 @@ else:
 @pytest.mark.parametrize("engine", ["cudf", "pandas", "polars", "polars-gpu"])
 def test_float64_index_and_round_preserve_positive_zero_in_both_orders(engine):
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF process-state case runs in the GPU lane")
         pytest.importorskip("cudf")
     elif engine in {"polars", "polars-gpu"}:

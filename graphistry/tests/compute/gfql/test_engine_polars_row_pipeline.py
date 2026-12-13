@@ -3,6 +3,8 @@ boundary-call dispatch (chain_polars splits traversal from trailing call() ops),
 ops (rows/limit/skip/distinct/drop_cols), host-bridged projection. Supported queries return an
 identical polars-typed table; not-yet-ported ops raise NotImplementedError, never silently
 diverge. See plans/gfql-polars-engine."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -126,11 +128,11 @@ LABEL_AGGREGATE_QUERIES = [
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     return request.param
 
@@ -719,6 +721,30 @@ def test_polars_count_distinct_entity_grouped_values():
     b = rpl.sort_values("n.kind").reset_index(drop=True)
     pd.testing.assert_frame_equal(a, b, check_dtype=False)
     assert dict(zip(b["n.kind"], b["c"])) == {"a": 3, "b": 2, "c": 1}
+
+
+def test_polars_count_distinct_mixed_numeric_expression_skips_nulls():
+    """Grouped distinct counts handle nulls after a mixed integer/float expression."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
+
+    frame = pl.DataFrame({
+        "group": ["a", "a", "a", "a", "b", "b", "b"],
+        "use_int": [True, False, False, True, True, False, False],
+        "integer_value": pl.Series([1, 0, 0, 1, 2, 0, 0], dtype=pl.Int64),
+        "float_value": pl.Series([0.0, 1.5, 1.0, 0.0, 0.0, 2.0, None], dtype=pl.Float64),
+    }).with_columns(
+        pl.when(pl.col("use_int")).then(pl.col("integer_value"))
+        .otherwise(pl.col("float_value")).alias("mixed_value")
+    )
+    expression = _agg_expr(
+        "count_distinct", "mixed_value", frame.columns, "distinct_count", frame.schema
+    )
+    assert expression is not None
+    result = frame.lazy().group_by("group").agg(expression).sort("group").collect()
+    assert result.to_dicts() == [
+        {"group": "a", "distinct_count": 2},
+        {"group": "b", "distinct_count": 1},
+    ]
 
 
 @pytest.mark.parametrize("seed", list(range(60)))

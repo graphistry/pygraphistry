@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os, pandas as pd, pytest, unittest
 
 from graphistry.compute import ComputeMixin
@@ -58,7 +59,7 @@ class TestComputeMixin(NoAuthTestCase):
 
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_materialize_nodes_cudf(self):
@@ -309,7 +310,7 @@ class TestComputeMixin(NoAuthTestCase):
         #TODO test dict
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_keep_nodes_cudf(self):

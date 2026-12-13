@@ -21,6 +21,8 @@ Four defects, all pinned on BOTH engines with hand-computed openCypher oracles:
 Discriminating controls from the probe are pinned alongside each fix so a future
 regression cannot pass by repairing only one side.
 """
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 from typing import Any, List, Literal
 
@@ -37,8 +39,8 @@ pl = pytest.importorskip("polars")
 ENGINES = [
     "pandas",
     "polars",
-    pytest.param("polars-gpu", marks=pytest.mark.skipif(os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
 ]
 
 
@@ -333,6 +335,43 @@ def test_alias_named_like_a_different_column_is_unaffected(engine: str) -> None:
     rows = _run(SHADOW_NODES, SHADOW_EDGES,
                 "MATCH (kind:P)-[:K]->(b:P) RETURN kind.name AS n, b.kind AS bk", engine)
     assert sorted((r["n"], r["bk"]) for r in rows) == [("One", "K2"), ("Two", "K3")]
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "pandas",
+        "polars",
+        pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
+    ],
+)
+def test_disconnected_alias_missing_property_slot_is_all_null(engine: str) -> None:
+    nodes = pd.DataFrame({
+        "id": pd.Series([1, 2], dtype="int64"),
+        "label__P": [True, True],
+    })
+    edges = pd.DataFrame({"s": pd.Series([], dtype="int64"), "d": pd.Series([], dtype="int64")})
+    graph = _graph(nodes, edges, engine)
+
+    out = graph.gfql(
+        "MATCH (n:P), (m:P) RETURN n.n AS missing",
+        engine=engine,
+    )._nodes
+    assert out is not None
+    if engine == "polars-gpu" and isinstance(out, pl.LazyFrame):
+        out = out.collect()
+    assert len(out) == 4
+
+    if engine in {"polars", "polars-gpu"}:
+        assert out.schema["missing"] == pl.Boolean
+        assert out["missing"].is_null().all()
+    elif engine == "cudf":
+        assert str(out["missing"].dtype) == "bool"
+        assert out["missing"].isna().all()
+    else:
+        assert out["missing"].dtype == object
+        assert pd.isna(out["missing"]).all()
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -848,7 +887,7 @@ def test_restore_alias_shadowed_user_column_branches() -> None:
     assert restored_pl_bool[restore_col].to_list() == [True, False]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 def test_cudf_rows_route_self_named_alias_parity() -> None:
     """cuDF (dataframe ops only): the node shape crashed with a raw mixed-types
     TypeError from the marker/user-column coalesce; both shapes now match pandas."""
@@ -863,7 +902,7 @@ def test_cudf_rows_route_self_named_alias_parity() -> None:
     assert sorted(out.to_pandas()["t"]) == ["K", "K"]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")
 def test_cudf_unshadow_and_rebind_guard_parity() -> None:
     """cuDF (dataframe ops only): the marker unshadow reads the user value and
     the rebind guard declines identically."""
@@ -886,7 +925,7 @@ def test_cudf_unshadow_and_rebind_guard_parity() -> None:
     "backend",
     [
         "pandas",
-        pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+        pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     ],
 )
 @pytest.mark.parametrize("keys", [[], [2, 1], [2, 1, 2], [2, 99, 1]])

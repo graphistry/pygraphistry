@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import copy, datetime as dt, graphistry, os, pandas as pd, pyarrow as pa, pytest
 
@@ -8,7 +9,7 @@ from graphistry.constants import NODE
 
 
 maybe_cudf = None
-if "TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1":
+if CUDF_LANE:
     import cudf
 
     maybe_cudf = cudf
@@ -267,7 +268,7 @@ class TestPlotterPandasConversions(NoAuthTestCase):
             assert isinstance(plotter._table_to_pandas(arr), pd.DataFrame)
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_table_to_pandas_from_cudf(self):
@@ -678,7 +679,7 @@ class TestPlotterArrowConversions(NoAuthTestCase):
         assert "Axis|Color|Icon|Opacity|Size|Weight|Kepler" in str(exc_info.value)
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_api3_cudf_to_arrow_memoization(self):
@@ -703,7 +704,7 @@ class TestPlotterArrowConversions(NoAuthTestCase):
         assert arr1 is arr3
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_api3_cudf_to_arrow_memoization_forgets(self):
@@ -1559,7 +1560,7 @@ class TestNodesEdgesExtraArgsCudf:
     """The public extra-argument contract must also hold for real cuDF frames."""
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_valid_and_callable_calls_unchanged(self):
@@ -1581,7 +1582,7 @@ class TestNodesEdgesExtraArgsCudf:
         assert len(g.edges(count_edges, n=1)._edges) == 1
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_warns_extra_positional_without_materializing(self):

@@ -54,8 +54,12 @@ def gfql_explain(
     # Surface the planner's cost signal at the top level (LP1): prefer the step that
     # actually took the index, else the last decision. `est_seed_cardinality` = number
     # of seeds; `est_result_rows` = estimated fanout (Σ seed degree, free from CSR).
-    ref = [s for s in index_steps if s.get("path") == "index"] or index_steps
-    last = ref[-1] if ref else {}
+    selected = [s for s in index_steps if s.get("path") == "index"]
+    if selected:
+        last = selected[-1]
+    else:
+        mismatches = [s for s in index_steps if s.get("decision_code") == "engine_mismatch"]
+        last = mismatches[-1] if mismatches else (index_steps[-1] if index_steps else {})
     if resolved_policy == "off":
         last = {"decision_reason": "policy=off", **last, "decision_code": "policy_off"}
     resident_names = cast(List[str], resident["name"].tolist() if len(resident) else [])

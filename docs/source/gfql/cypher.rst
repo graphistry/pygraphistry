@@ -476,6 +476,19 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
   - ``CALL graphistry.scipy.pagerank()``
+  - ``CALL graphistry.networkit.pagerank()`` / ``.write()``
+  - ``CALL graphistry.networkit.betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.louvain()`` / ``.write()``
+  - ``CALL graphistry.networkit.triangles()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_closeness()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.reverse_bfs()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_lower_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_upper_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.independent_set()`` / ``.write()``
+  - ``CALL graphistry.networkit.k_path_centrality()`` / ``.write()``
+  - ``CALL graphistry.networkit.spectral_partitioner()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:
@@ -489,6 +502,10 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``
   - ``CALL graphistry.scipy.pagerank.write()``
+  - ``CALL graphistry.networkit.pagerank.write()``
+  - ``CALL graphistry.networkit.betweenness.write()``
+  - ``CALL graphistry.networkit.louvain.write()``
+  - ``CALL graphistry.networkit.triangles.write()``
 
 - Bare procedures without ``.write()`` stay row-returning even when you omit
   ``YIELD ... RETURN ...``. For example, ``CALL graphistry.degree()`` projects

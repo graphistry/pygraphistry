@@ -271,6 +271,11 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 
 ## Graph Algorithms
 
+For graph algorithms, *backend* names the implementation (for example,
+SciPy), while *engine* names dataframe execution (for example, pandas or
+Polars). An optional *plugin* provides an integration with a backend. These
+terms are independent; setting one does not imply the others.
+
 ### Centrality
 
 **PageRank:** `call('compute_cugraph', {'alg': 'pagerank', 'out_col': 'score'})`
@@ -278,12 +283,12 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 {"type": "Call", "function": "compute_cugraph", "params": {"alg": "pagerank", "out_col": "score"}}
 ```
 
-**SciPy PageRank:** `call('compute_scipy', {'alg': 'pagerank', 'directed': false})`
+**SciPy PageRank:** `call('compute_scipy', {'alg': 'pagerank', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_scipy", "params": {"alg": "pagerank", "directed": false}}
 ```
 
-**GraphBLAS PageRank:** `call('compute_graphblas', {'alg': 'pagerank', 'directed': false})`
+**GraphBLAS PageRank:** `call('compute_graphblas', {'alg': 'pagerank', 'directed': False})`
 ```json
 {"type": "Call", "function": "compute_graphblas", "params": {"alg": "pagerank", "directed": false}}
 ```
@@ -325,6 +330,16 @@ Bindings may themselves be ``Let`` (nested let). Scope follows lexical rules:
 **GraphBLAS k-truss:** `call('compute_graphblas', {'alg': 'k_truss', 'directed': false, 'params': {'k': 3}})`
 ```json
 {"type": "Call", "function": "compute_graphblas", "params": {"alg": "triangles", "directed": false}}
+```
+
+**NetworKit PageRank:** `call('compute_networkit', {'alg': 'pagerank', 'directed': False})`
+```json
+{"type": "Call", "function": "compute_networkit", "params": {"alg": "pagerank", "directed": false}}
+```
+
+**NetworKit sampled betweenness:** `call('compute_networkit', {'alg': 'betweenness', 'params': {'k': 64}})`
+```json
+{"type": "Call", "function": "compute_networkit", "params": {"alg": "betweenness", "params": {"k": 64}}}
 ```
 
 **Betweenness Centrality:** `call('compute_cugraph', {'alg': 'betweenness_centrality', 'out_col': 'bc'})`
@@ -588,7 +603,7 @@ See [Quick Example](#quick-example-fraud-detection) for full JSON example.
 
 ## Call Functions
 
-**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_graphblas` (pagerank, triangles, centrality, clustering including square clustering, connectivity and regularity predicates including node_connected_component and connected_components, core_number, isolate results including isolates, is_isolate and number_of_isolates, is_dominating_set, ancestors, descendants, common_neighbors, jaccard, path checks, reciprocity and mutual weight, pairwise efficiency, s_metric, cut metrics, sparse matrix pair outputs, total_triangles, k-truss), `compute_igraph`, `compute_scipy` (the sparse `csgraph` and iterative-centrality catalog), `get_degrees`, `get_indegrees`, `get_outdegrees`
+**Algorithms:** `compute_cugraph` (pagerank, louvain, betweenness), `compute_graphblas` (pagerank, triangles, centrality, clustering including square clustering, connectivity and regularity predicates including node_connected_component and connected_components, core_number, isolate results including isolates, is_isolate and number_of_isolates, is_dominating_set, ancestors, descendants, common_neighbors, jaccard, path checks, reciprocity and mutual weight, pairwise efficiency, s_metric, cut metrics, sparse matrix pair outputs, total_triangles, k-truss), `compute_igraph`, `compute_scipy` (the sparse `csgraph` and iterative-centrality catalog), `compute_networkit` (pagerank, betweenness, louvain, triangles), `get_degrees`, `get_indegrees`, `get_outdegrees`
 
 **Transforms:** `hypergraph`, `umap`, `collapse`, `materialize_nodes`
 
