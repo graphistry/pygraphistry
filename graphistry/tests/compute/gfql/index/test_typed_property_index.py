@@ -131,6 +131,42 @@ def test_native_polars_nanoseconds_match_canonical_cast(epoch, query_kind):
         assert actual.equals(scan)
 
 
+def test_nanosecond_text_filters_keep_submicrosecond_rows_across_engines(engine):
+    ticks = [0, 1, 999, 1000, 1001, 1999, 2000]
+    frame = pd.DataFrame({
+        "id": np.arange(len(ticks)),
+        "value": pd.to_datetime(ticks, unit="ns"),
+    })
+    native = df_to_engine(frame, Engine(engine))
+    base = graphistry.nodes(native, "id")
+    indexed = base.create_index("node_prop", column="value", engine=engine)
+    expectations = {
+        "1970-01-01T00:00:00": [0],
+        "1970-01-01T00:00:00.000001": [3],
+        "1970-01-01T00:00:00.000002": [6],
+    }
+
+    for literal, expected_ids in expectations.items():
+        scan = base.filter_nodes_by_dict({"value": literal}, engine=engine)._nodes
+        scan_records = frame_records(scan)
+        scan_ids = [record["id"] for record in scan_records]
+        assert scan_ids == expected_ids
+        for policy in ["off", "use", "force"]:
+            actual = with_index_policy(indexed, policy).filter_nodes_by_dict(
+                {"value": literal}, engine=engine
+            )._nodes
+            actual_records = frame_records(actual)
+            actual_ids = [record["id"] for record in actual_records]
+            assert actual_ids == expected_ids
+            assert actual_records == scan_records
+            if engine.startswith("polars"):
+                assert actual.schema == scan.schema
+            else:
+                actual_dtypes = [(str(name), str(dtype)) for name, dtype in actual.dtypes.items()]
+                scan_dtypes = [(str(name), str(dtype)) for name, dtype in scan.dtypes.items()]
+                assert actual_dtypes == scan_dtypes
+
+
 @pytest.mark.parametrize("timezone", ["UTC", "America/New_York"])
 def test_pandas_timezone_timestamp_matches_instant(timezone):
     column = pd.Series(pd.date_range("2025-03-08", periods=400, freq="h", tz=timezone))
@@ -197,8 +233,11 @@ def test_native_polars_category_dictionary_is_independent_of_label_order(dtype_k
 
 
 @pytest.mark.parametrize("column", ["category", "^category$"], ids=["plain-name", "regex-like"])
-def test_polars_categorical_index_supports_column_name(column, monkeypatch):
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_polars_categorical_index_supports_column_name(column, engine, monkeypatch):
     pl = pytest.importorskip("polars")
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
     from graphistry.compute.gfql import polars_compat
 
     # Exercise the physical-code fallback used by supported Polars < 1.35.2.
@@ -206,9 +245,9 @@ def test_polars_categorical_index_supports_column_name(column, monkeypatch):
     labels = [f"label-{i:04d}" for i in range(1300)]
     frame = pl.DataFrame({"id": range(len(labels)), column: pl.Series(labels, dtype=pl.Categorical)})
     base = graphistry.nodes(frame, "id")
-    indexed = with_index_policy(base.create_index("node_prop", column=column, engine="polars"), "force")
+    indexed = with_index_policy(base.create_index("node_prop", column=column, engine=engine), "force")
 
-    actual = indexed.filter_nodes_by_dict({column: "label-1299"}, engine="polars")._nodes
+    actual = indexed.filter_nodes_by_dict({column: "label-1299"}, engine=engine)._nodes
 
     assert actual.get_column("id").to_list() == [1299]
 
@@ -228,6 +267,21 @@ def test_literal_polars_column_does_not_expand_regex_special_names(column, decoy
     assert selected.columns == [column]
     assert selected[column].to_list() == [1, 0]
 
+
+
+@pytest.mark.parametrize(("column", "decoy"), [("^ts$", "ts"), ("a.b", "axb")])
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_public_polars_filter_uses_literal_regex_like_column_name(column, decoy, engine):
+    pl = pytest.importorskip("polars")
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+
+    frame = pl.DataFrame({"id": [0, 1], decoy: [1, 1], column: [1, 0]})
+    selected = graphistry.nodes(frame, "id").filter_nodes_by_dict({column: 0}, engine=engine)._nodes
+
+    assert selected.get_column("id").to_list() == [1]
+    assert selected.get_column(column).to_list() == [0]
+    assert selected.schema == frame.schema
 
 @pytest.mark.parametrize("dtype", ["category", "datetime64[ns]"])
 def test_typed_gather_preserves_missing_key_residual_error(engine, dtype):

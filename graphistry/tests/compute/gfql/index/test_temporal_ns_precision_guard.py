@@ -99,36 +99,40 @@ def test_negative_epoch_microsecond_aligned_ns_values_remain_supported(route, en
 
 @pytest.mark.parametrize("route", ["canonical", "force"])
 @pytest.mark.parametrize("column_name", ["^ts$", "*"])
-def test_wildcard_property_name_is_resolved_literally(route, column_name):
+@pytest.mark.parametrize("engine", ENGINES)
+def test_wildcard_property_name_is_resolved_literally(route, column_name, engine):
     pl = pytest.importorskip("polars")
     target = pl.Series(column_name, [0, 1], dtype=pl.Int64).cast(pl.Datetime("ns"))
     decoy = pl.Series("ticks", [0, 0], dtype=pl.Int64).cast(pl.Datetime("ns"))
     frame = pl.DataFrame({"id": [0, 1], column_name: target, "ts": decoy})
     graph = graphistry.nodes(frame, "id")
     if route == "force":
-        graph = graph.create_index("node_prop", column=column_name, engine="polars")
+        graph = graph.create_index("node_prop", column=column_name, engine=engine)
         graph = with_index_policy(graph, "force")
 
-    result = graph.filter_nodes_by_dict({column_name: "1970-01-01T00:00:00"}, engine="polars")
+    result = graph.filter_nodes_by_dict({column_name: "1970-01-01T00:00:00"}, engine=engine)
 
     assert result._nodes.get_column("id").to_list() == [0]
+    assert result._nodes.schema == frame.schema
 
 
 @pytest.mark.parametrize("route", ["canonical", "force"])
-def test_temporal_eq_predicate_keeps_regex_like_column_literal(route):
+@pytest.mark.parametrize("engine", ENGINES)
+def test_temporal_eq_predicate_keeps_regex_like_column_literal(route, engine):
     pl = pytest.importorskip("polars")
     target = pl.Series("^ts$", [0, 1], dtype=pl.Int64).cast(pl.Datetime("ns"))
     decoy = pl.Series("ts", [0, 0], dtype=pl.Int64).cast(pl.Datetime("ns"))
     graph = graphistry.nodes(pl.DataFrame({"id": [0, 1], "^ts$": target, "ts": decoy}), "id")
     if route == "force":
-        graph = graph.create_index("node_prop", column="^ts$", engine="polars")
+        graph = graph.create_index("node_prop", column="^ts$", engine=engine)
         graph = with_index_policy(graph, "force")
 
     result = graph.filter_nodes_by_dict(
-        {"^ts$": eq("1970-01-01T00:00:00")}, engine="polars"
+        {"^ts$": eq("1970-01-01T00:00:00")}, engine=engine
     )
 
     assert result._nodes.get_column("id").to_list() == [0]
+    assert result._nodes.schema == graph._nodes.schema
 
 
 def test_year_2500_temporal_string_returns_empty_for_eager_lazy_and_indexed_frames():
