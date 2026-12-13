@@ -125,6 +125,7 @@ class TestArrowUploader_Core(unittest.TestCase):
         g = graphistry.bind(
             source="s",
             destination="d",
+            edge="eid",
             edge_color="c",
             edge_title="t",
             edge_label="l",
@@ -141,6 +142,7 @@ class TestArrowUploader_Core(unittest.TestCase):
             "bindings": {
                 "source": "s",
                 "destination": "d",
+                "edge": "eid",
                 "edge_color": "c",
                 "edge_title": "t",
                 "edge_label": "l",

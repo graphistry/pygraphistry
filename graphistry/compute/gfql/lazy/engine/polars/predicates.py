@@ -26,7 +26,7 @@ from graphistry.compute.predicates.is_in import IsIn
 from graphistry.compute.predicates.str import AlwaysNull, Contains, Endswith, Fullmatch, Match, Startswith, string_predicate_raises_on_nonstring
 from graphistry.compute.filter_by_dict import resolve_filter_column_or_absent
 from graphistry.compute.gfql.strictness import absent_column_matches
-from .dtypes import is_int as _dtype_integer, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
+from .dtypes import is_int as _dtype_integer, is_lazy, is_numeric as _dtype_numeric, is_stringlike as _dtype_stringlike
 from .membership import _integer_bounds, is_in_values
 
 if TYPE_CHECKING:
@@ -141,6 +141,24 @@ def _parse_temporal_filter_scalar(
     except (ValueError, TypeError):
         return None
     return None
+
+
+def _temporal_ns_tick_count(value: "datetime.datetime") -> Optional[int]:
+    """Exact nanosecond epoch count for a naive Python datetime, if it fits int64."""
+    import datetime as _dt
+
+    if not isinstance(value, _dt.datetime) or value.tzinfo is not None:
+        return None
+    delta = value - _dt.datetime(1970, 1, 1)
+    ticks = ((delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds) * 1000
+    return ticks if -(2**63) <= ticks <= 2**63 - 1 else None
+
+
+def _literal_polars_column(column: str) -> "pl.Expr":
+    """Polars selector for an exact column name, without regex expansion."""
+    from graphistry.compute.gfql.polars_compat import literal_polars_column
+
+    return literal_polars_column(column)
 
 
 def _raise_temporal_str_mismatch(col: str, dtype: "pl.DataType", val: str) -> None:
@@ -285,7 +303,18 @@ def _temporal_str_cmp_expr(
     parsed = _parse_temporal_filter_scalar(val, dtype)
     if parsed is None:
         _raise_temporal_str_mismatch(col, dtype, val)
-    return op(col_expr, pl.lit(parsed))
+    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and op is operator.eq:
+        import datetime as _dt
+
+        if not isinstance(parsed, _dt.datetime):
+            return pl.lit(False)
+        ticks = _temporal_ns_tick_count(parsed)
+        if ticks is None:
+            return pl.lit(False)
+        literal = pl.lit(ticks).cast(pl.Int64).cast(dtype)
+    else:
+        literal = pl.lit(parsed)
+    return op(col_expr, literal)
 
 
 def _raise_numeric_temporal_mismatch(
@@ -413,7 +442,8 @@ def predicate_to_expr(col: str, pred: ASTPredicate, dtype: "Optional[pl.DataType
     Datetime column before lowering a DateValue comparison (else decline)."""
     import polars as pl
 
-    c = pl.col(col)
+    # Preserve literal matching for regex-like temporal schema names.
+    c = _literal_polars_column(col) if isinstance(dtype, pl.Datetime) else pl.col(col)
     name = type(pred).__name__
 
     op = getattr(pred, "op", None)
@@ -603,7 +633,7 @@ def _is_cross_type_predicate(df: "Union[pl.DataFrame, pl.LazyFrame]", col: str, 
     name = type(pred).__name__
     if name == "AllOf" and hasattr(pred, "predicates"):
         return any(_is_cross_type_predicate(df, col, p) for p in pred.predicates)
-    dtype = df.schema.get(col)
+    dtype = (df.collect_schema() if is_lazy(df) else df.schema).get(col)
     col_num = _dtype_numeric(dtype)
     col_str = _dtype_stringlike(dtype)
 
@@ -934,12 +964,6 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
             if admissibility_expr is not None:
                 exprs.append(admissibility_expr)
                 continue
-            if _empty_eager and isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
-                assert _eq_dtype is not None
-                parsed = _parse_temporal_filter_scalar(resolved_val, _eq_dtype)
-                if parsed is not None:
-                    exprs.append(pl.col(resolved_col) == pl.lit(parsed))
-                    continue
             if _eq_dtype == pl.Object and resolved_val is None:
                 # `== None` is all-null on every dtype, so no row matches; older Polars (e.g. 1.36) raises on Object instead.
                 exprs.append(pl.lit(False))
@@ -983,14 +1007,30 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                         column_type=str(_eq_dtype),
                         suggestion=f'Use a string value like {col}="value"',
                     )
-                if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
-                    # Raw temporal `col == 'str'` raises at collect; parse-or-typed-error instead.
-                    exprs.append(
-                        _temporal_str_cmp_expr(
-                            resolved_col, pl.col(resolved_col), operator.eq, resolved_val, _eq_dtype
-                        )
-                    )
+            if isinstance(resolved_val, str) and _dtype_is_temporal(_eq_dtype):
+                if (
+                    _empty_eager
+                    and _parse_temporal_filter_scalar(resolved_val, _eq_dtype) is None
+                ):
+                    if isinstance(_eq_dtype, pl.Duration):
+                        # Preserve the eager-empty Duration no-op only when emptiness is proven.
+
+                        continue
+                    # Keep Polars conversion errors for eager-empty temporal frames.
+
+                    exprs.append(_literal_polars_column(resolved_col) == resolved_val)
                     continue
+                # Keep temporal literal typing valid for empty frames too.
+                exprs.append(
+                    _temporal_str_cmp_expr(
+                        resolved_col,
+                        _literal_polars_column(resolved_col),
+                        operator.eq,
+                        resolved_val,
+                        _eq_dtype,
+                    )
+                )
+                continue
             exprs.append(pl.col(resolved_col) == resolved_val)
 
     if not exprs:
