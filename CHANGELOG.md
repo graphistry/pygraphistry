@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
 - Bounded CPU Parquet hop on Polars `>=1.41.0,<2.2.0` can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.
 
 ### Added

@@ -435,6 +435,11 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
             ticks = _temporal_ns_tick_count(value) if isinstance(value, _datetime) else None
             if ticks is None:
                 return df.head(0)
+            if len(series) == 1:
+                single_tick = series.cast(pl.Int64).item()
+                if single_tick is not None and single_tick == ticks:
+                    return df
+                return df.head(0)
             mask = series.cast(pl.Int64) == ticks
             return df_cons(Engine.POLARS)([column.filter(mask) for column in df.iter_columns()])
     mask = series == value

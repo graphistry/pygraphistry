@@ -249,3 +249,40 @@ def test_ns_string_equality_respects_int64_epoch_bounds(route, literal, expected
 
     expected = [] if expected_id is None else [expected_id]
     assert result._nodes.get_column("id").to_list() == expected
+
+
+@pytest.mark.parametrize(
+    "ticks,literal,expected_ids",
+    [
+        ([0], "1970-01-01T00:00:00", [0]),
+        ([1], "1970-01-01T00:00:00", []),
+        ([None], "1970-01-01T00:00:00", []),
+    ],
+    ids=["hit", "one-ns-miss", "null"],
+)
+@pytest.mark.parametrize("call_route", ["indexed-candidates", "direct-helper"])
+def test_singleton_ns_native_filter_routes_match_scan(
+    ticks, literal, expected_ids, call_route,
+):
+    from graphistry.compute.filter_by_dict import _filter_native_property_scalar
+
+    pl = pytest.importorskip("polars")
+    frame = pl.DataFrame(
+        {
+            "id": [0],
+            "ts": pl.Series("ticks", ticks, dtype=pl.Int64).cast(pl.Datetime("ns")),
+        }
+    )
+    graph = graphistry.nodes(frame, "id")
+    scan = graph.filter_nodes_by_dict({"ts": literal}, engine="polars")._nodes
+    assert scan.get_column("id").to_list() == expected_ids
+
+    if call_route == "indexed-candidates":
+        indexed = graph.create_index("node_prop", column="ts", engine="polars")
+        indexed = with_index_policy(indexed, "force")
+        result = indexed.filter_nodes_by_dict({"ts": literal}, engine="polars")._nodes
+    else:
+        result = _filter_native_property_scalar(frame, "ts", literal)
+
+    assert result.get_column("id").to_list() == scan.get_column("id").to_list()
+    assert result.schema == scan.schema == frame.schema
