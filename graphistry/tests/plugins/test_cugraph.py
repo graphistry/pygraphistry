@@ -480,6 +480,81 @@ class Test_curaph_usage(NoAuthTestCase):
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 class Test_cugraph_compute(NoAuthTestCase):
 
+    def test_connected_components_labels_isolate_as_singleton(self):
+        edges = pd.DataFrame({'src': ['a'], 'dst': ['b']})
+        nodes_with_edges = pd.DataFrame({'id': ['a', 'b']})
+        reference = graphistry.nodes(nodes_with_edges, 'id').edges(edges, 'src', 'dst').compute_cugraph(
+            'connected_components', directed=False, out_col='component'
+        )
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z1', 'z2']}), 'id').edges(
+            edges, 'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False, out_col='component')
+        labels = result._nodes.set_index('id')['component']
+        reference_labels = reference._nodes.set_index('id')['component']
+        assert labels['a'] == labels['b']
+        assert labels['z1'] != labels['a'] and labels['z2'] != labels['a']
+        assert labels['z1'] != labels['z2']
+        assert labels['a'] == reference_labels['a'] and labels['b'] == reference_labels['b']
+        assert labels.dtype == reference_labels.dtype
+
+    def test_connected_components_labels_isolates_only(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'z']}), 'id').edges(
+            pd.DataFrame({'src': pd.Series(dtype='object'), 'dst': pd.Series(dtype='object')}),
+            'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False)
+        labels = result._nodes.set_index('id')['connected_components']
+        assert labels['a'] != labels['z']
+        assert labels.dtype.kind in 'iu'
+
+    def test_strongly_connected_components_labels_isolate_as_singleton(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a', 'b'], 'dst': ['b', 'a']}), 'src', 'dst'
+        )
+        result = graph.compute_cugraph('strongly_connected_components', directed=True)
+        labels = result._nodes.set_index('id')['strongly_connected_components']
+        assert labels['a'] == labels['b']
+        assert labels['z'] != labels['a']
+        assert labels.dtype.kind in 'iu'
+
+    def test_connected_components_duplicate_node_ids_share_singleton_label(self):
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        )
+        result = graph.compute_cugraph('connected_components', directed=False)
+        assert len(result._nodes) == 4
+        labels = result._nodes.loc[result._nodes.id == 'z', 'connected_components']
+        connected = result._nodes.loc[result._nodes.id == 'a', 'connected_components'].iloc[0]
+        assert len(labels) == 2
+        assert labels.nunique() == 1
+        assert labels.iloc[0] != connected
+        assert result._nodes['connected_components'].dtype.kind in 'iu'
+
+    def test_connected_components_unsigned_label_overflow_uses_free_label(self):
+        import cudf
+        import cugraph
+        import numpy as np
+        from unittest.mock import patch
+
+        maximum = np.iinfo(np.uint64).max
+
+        def connected_components_with_max_label(_graph, **_kwargs):
+            return cudf.DataFrame({
+                'vertex': cudf.Series(['a', 'b']),
+                'labels': cudf.Series([maximum, maximum], dtype='uint64'),
+            })
+
+        graph = graphistry.nodes(pd.DataFrame({'id': ['a', 'b', 'z']}), 'id').edges(
+            pd.DataFrame({'src': ['a'], 'dst': ['b']}), 'src', 'dst'
+        )
+        with patch.object(cugraph, 'connected_components', connected_components_with_max_label):
+            result = graph.compute_cugraph('connected_components', directed=False)
+        labels = result._nodes.set_index('id')['connected_components']
+        assert labels['a'] == labels['b'] == maximum
+        assert labels['z'] != labels['a']
+        assert str(labels.dtype) == 'uint64'
+
     def test_graph_return_endpoint_column_collision(self):
         import cudf
 
