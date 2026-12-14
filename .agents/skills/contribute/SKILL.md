@@ -9,6 +9,15 @@ description: For coding agents. First contribution to pygraphistry on behalf of 
 
 Say each step to the person as you do it.
 
+## Tooling changes
+
+Look for an existing declarative setting first, including lint rules, pytest options and
+workflow permissions. Keep the change scoped to the affected command. If logic is necessary,
+prefer a small Python function that calls the library directly. Avoid new Bash, subprocesses,
+and parsing console output. Apply the same rule to tests and setup steps.
+For an unavoidable external process, explain the gap in the existing tool, inputs, permissions,
+side effects and failure handling. Provide a failing example and a successful control.
+
 ## Flow
 
 1. **Check for existing work & coordinate**: before coding, check whether an issue already exists on the topic, whether anyone commented they are working on it in the last ~7 days, and whether an open pull request from the last ~7 days already addresses it. If someone is actively working on it, tell the person before duplicating work (picking up a stalled ~7+ day or incompletely handled item, or forking/opening an alternate PR when you disagree with an existing approach, is totally legit—just explain why on the issue/PR). Otherwise, draft a comment for the person to post on the issue stating they are working on it and sharing their plan. Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.

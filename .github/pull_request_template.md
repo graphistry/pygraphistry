@@ -3,6 +3,7 @@
 - [ ] Linked issue(s): `Closes #...` (or `Refs #...`)
 - [ ] Checked for existing issues, active contributor notes (~7 days), and open PRs on this topic before starting (or explained why picking up a stalled/incomplete item or proposing an alternate approach)
 - [ ] Scope is explicit (non-goals included when relevant); core code is focused, with larger tests, infrastructure, or documentation explained where needed
+- [ ] Tooling changes use existing configuration or direct APIs where possible. For new process execution in tooling, explain why it is needed, list side effects and show both failure and success cases.
 - [ ] Base branch: `develop` for features and fixes; `master` only for a maintainer hotfix, with a `Hotfix: <reason>` line in this description; docs-only is fine on `develop`
 - [ ] AI assistance: this pull request was written with the help of an AI coding agent (yes / no, and which)
 - [ ] In English, our shared working language (machine translation is fine)
