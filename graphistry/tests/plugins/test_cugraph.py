@@ -62,6 +62,14 @@ class Test_allocate_singleton_component_labels:
         assert labels == [2]
         assert cast_existing
 
+    def test_raises_when_dtype_has_no_free_labels(self, monkeypatch):
+        class SmallIntegerRange:
+            max = 3
+
+        monkeypatch.setattr(np, 'iinfo', lambda _dtype: SmallIntegerRange())
+        with pytest.raises(OverflowError, match='cannot represent additional singleton IDs'):
+            _allocate_singleton_component_labels(range(4), 1, np.int64)
+
     def test_rejects_negative_count(self):
         with pytest.raises(ValueError, match='count must be non-negative'):
             _allocate_singleton_component_labels([], -1, np.int8)

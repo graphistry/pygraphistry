@@ -867,10 +867,7 @@ def compute_cugraph_core(
                 if cast_existing:
                     out[component_col] = out[component_col].astype(label_dtype)
                 missing_nodes = missing_nodes.reset_index(drop=True)
-                missing_nodes[component_col] = cudf.Series(
-                    singleton_labels,
-                    dtype=label_dtype,
-                )
+                missing_nodes[component_col] = cudf.Series(singleton_labels, dtype=label_dtype)
                 out = cudf.concat([out, missing_nodes], ignore_index=True)
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
