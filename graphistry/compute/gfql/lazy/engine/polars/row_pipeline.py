@@ -844,6 +844,84 @@ def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
     return False
 
 
+def polars_endpoint_property(
+    items: Sequence[SelectItem], edge_aliases: Set[str], endpoint_columns: Set[str]
+) -> Optional[str]:
+    """Find a relationship property access that names a configured graph endpoint column."""
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, CaseWhen, FunctionCall, GFQLExprParseError, Identifier, IsNullOp,
+        ListComprehension, ListLiteral, MapLiteral, PropertyAccessExpr, QuantifierExpr,
+        SliceExpr, SubscriptExpr, UnaryOp, parse_expr,
+    )
+
+    def visit(node: ExprNode) -> Optional[str]:
+        if isinstance(node, PropertyAccessExpr):
+            if (
+                isinstance(node.value, Identifier)
+                and node.value.name in edge_aliases
+                and node.property in endpoint_columns
+            ):
+                return node.property
+            return visit(node.value)
+        if isinstance(node, BinaryOp):
+            return visit(node.left) or visit(node.right)
+        if isinstance(node, UnaryOp):
+            return visit(node.operand)
+        if isinstance(node, IsNullOp):
+            return visit(node.value)
+        if isinstance(node, FunctionCall):
+            for arg in node.args:
+                found = visit(arg)
+                if found is not None:
+                    return found
+        if isinstance(node, CaseWhen):
+            return visit(node.condition) or visit(node.when_true) or visit(node.when_false)
+        if isinstance(node, QuantifierExpr):
+            return visit(node.source) or visit(node.predicate)
+        if isinstance(node, ListComprehension):
+            return (
+                visit(node.source)
+                or (visit(node.predicate) if node.predicate is not None else None)
+                or (visit(node.projection) if node.projection is not None else None)
+            )
+        if isinstance(node, ListLiteral):
+            for item in node.items:
+                found = visit(item)
+                if found is not None:
+                    return found
+        if isinstance(node, MapLiteral):
+            for _, value in node.items:
+                found = visit(value)
+                if found is not None:
+                    return found
+        if isinstance(node, SubscriptExpr):
+            return visit(node.value) or visit(node.key)
+        if isinstance(node, SliceExpr):
+            return (
+                visit(node.value)
+                or (visit(node.start) if node.start is not None else None)
+                or (visit(node.stop) if node.stop is not None else None)
+            )
+        return None
+
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        expression = item[1]
+        if not isinstance(expression, str):
+            continue
+        try:
+            parsed = parse_expr(expression)
+        except GFQLExprParseError:
+            continue
+        endpoint = visit(parsed)
+        if endpoint is not None:
+            return endpoint
+    return None
+
+
 def preflight_polars_with_items(items: Sequence[SelectItem]) -> bool:
     """Reject only WITH items the shared expression lowerer must decline without frame data.
 

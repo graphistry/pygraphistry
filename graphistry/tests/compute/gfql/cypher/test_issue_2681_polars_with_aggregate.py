@@ -86,6 +86,43 @@ def test_issue_2681_exact_edge_count_top_k_runs_natively(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_served_source_node_grouping_variant(engine):
+    query = (
+        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
+        "RETURN a.id AS actor_id, count(e) AS c ORDER BY c DESC LIMIT 10"
+    )
+    expected = [(1, 2), (2, 1), (3, 1)]
+    _assert_parity(engine, query, ["actor_id", "c"], expected)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_endpoint_column_access_fails_before_traversal(engine, monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain
+
+    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    edges = pd.DataFrame({"src": [1, 1, 2], "dst": [2, 3, 3], "edge_type": ["FOLLOWS"] * 3})
+    if engine in {"polars", "polars-gpu"}:
+        nodes = pl.from_pandas(nodes)
+        edges = pl.from_pandas(edges)
+    import graphistry
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    traversal_calls = []
+
+    def record_traversal(*args, **kwargs):
+        traversal_calls.append((args, kwargs))
+        raise AssertionError("endpoint-column access must fail before MATCH traversal")
+
+    monkeypatch.setattr(polars_chain, "_chain_traversal_polars", record_traversal)
+    query = (
+        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
+        "RETURN e.src AS actor_id, count(e) AS c ORDER BY c DESC LIMIT 10"
+    )
+    with pytest.raises(NotImplementedError, match="endpoint column 'src'.*a.id"):
+        graph.gfql(query, engine=engine, language="cypher")
+    assert traversal_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_issue_2681_multikey_cross_cohort_group_by(engine):
     query = (
         "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
