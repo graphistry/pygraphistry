@@ -59,6 +59,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
+    # so module-level gate scans cannot discover that this file needs the Polars lane.
+    graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in
     # test-gfql-core, but only this lane has polars installed
     graphistry/tests/compute/gfql/test_power_operator_tck.py
@@ -243,6 +246,7 @@ POLARS_TEST_FILES=(
     # #1915 B-5/B-7/B-8/A-4 + #1880 temporal-half pins: the polars cells (literal
     # temporal fold, temporal-vs-string parse-or-E302, union name alignment) only run here
     graphistry/tests/compute/gfql/test_temporal_leak_family_1915.py
+    graphistry/tests/compute/gfql/index/test_temporal_ns_precision_guard.py
     # #1934 incomparable-ordering-null pins: the polars typed-decline cells only run here
     graphistry/tests/compute/gfql/test_incomparable_ordering_null_1934.py
     # #2194 explicit epoch-ms contract: pandas oracle plus native Polars lowering in one file
