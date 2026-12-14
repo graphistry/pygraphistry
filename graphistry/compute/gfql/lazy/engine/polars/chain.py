@@ -833,14 +833,7 @@ def _try_native_row_op(g_cur, op):
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-    from graphistry.compute.gfql.lazy import collect_cpu
-
-    # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
-    # traversal joins user frames against eager wavefronts throughout.
-    if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(collect_cpu(self._nodes), self._node)
-    if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(collect_cpu(self._edges), self._source, self._destination)
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -848,6 +841,25 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
 
     if len(ops) == 0:
         return self
+
+    needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
+        isinstance(op, ASTCall) and (
+            op.function != "rows" or (op.params or {}).get("binding_ops") is not None
+        )
+        for op in ops
+    )
+
+    if self._nodes is not None and is_lazy(self._nodes):
+        self = self.nodes(
+            collect(self._nodes, site=CpuCollectSite.CHAIN, engine="streaming"),
+            self._node,
+        )
+    if needs_edges and self._edges is not None and is_lazy(self._edges):
+        self = self.edges(
+            collect(self._edges, site=CpuCollectSite.CHAIN, engine="streaming"),
+            self._source,
+            self._destination,
+        )
 
     # Reject duplicate alias names (node/edge aliases scoped separately; mirrors the pandas
     # combine_steps E201 guard). A reused name like [n(name='a'), e(), n(name='a')] would

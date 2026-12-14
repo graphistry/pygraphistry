@@ -3616,6 +3616,111 @@ def _execute_seeded_node_lookup_fast_path(
     return apply_result_projection(base_graph.nodes(tagged), projection)
 
 
+def _seeded_lazy_polars_projection(
+    graph: Plottable,
+    n0: ASTNode,
+    e1: ASTEdge,
+    n2: ASTNode,
+    select_items: Sequence[Tuple[str, str, str]],
+    source: str,
+    destination: str,
+    node: str,
+) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
+    import polars as pl
+    from graphistry.compute.gfql.lazy import (
+        CollectProfile,
+        CpuCollectSite,
+        collect,
+        collect_profile_mode,
+    )
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    nodes, edges = graph._nodes, graph._edges
+    if not isinstance(nodes, pl.LazyFrame) or not isinstance(edges, pl.LazyFrame):
+        return None
+    if e1.direction not in ("forward", "reverse"):
+        return None
+    if n0.query is not None or n2.query is not None:
+        return None
+    if e1.source_node_match or e1.destination_node_match or e1.edge_query is not None:
+        return None
+
+    node_schema = nodes.collect_schema()
+    edge_schema = edges.collect_schema()
+    from_column, to_column = (source, destination) if e1.direction == "forward" else (destination, source)
+    if node not in node_schema or from_column not in edge_schema or to_column not in edge_schema:
+        return None
+    if node_schema[node] != edge_schema[from_column] or node_schema[node] != edge_schema[to_column]:
+        return None
+    if any(column not in node_schema for column in (n0.filter_dict or {})):
+        return None
+    if any(column not in node_schema for column in (n2.filter_dict or {})):
+        return None
+    if any(column not in edge_schema for column in (e1.edge_match or {})):
+        return None
+
+    used_names = set(node_schema.names()) | set(edge_schema.names())
+
+    def temporary_name(stem: str) -> str:
+        name = "__gfql_seeded_lazy_" + stem + "__"
+        suffix = 0
+        while name in used_names:
+            suffix += 1
+            name = "__gfql_seeded_lazy_" + stem + "_" + str(suffix) + "__"
+        used_names.add(name)
+        return name
+
+    from_key = temporary_name("from")
+    to_key = temporary_name("to")
+    requested: Dict[str, Dict[str, str]] = {"seed": {}, "dst": {}, "edge": {}}
+    for _, side, column in select_items:
+        if side not in requested:
+            return None
+        if side == "edge" and column in (source, destination):
+            return None
+        if column != node or side == "edge":
+            if column not in requested[side]:
+                requested[side][column] = temporary_name(side)
+
+    seed_source = filter_by_dict_polars(nodes, n0.filter_dict).select(
+        [pl.col(node).alias(from_key)]
+        + [
+            pl.col(column).alias(alias)
+            for column, alias in requested["seed"].items()
+        ]
+    )
+    edge_source = filter_by_dict_polars(edges, e1.edge_match).select(
+        [pl.col(from_column).alias(from_key), pl.col(to_column).alias(to_key)]
+        + [
+            pl.col(column).alias(alias)
+            for column, alias in requested["edge"].items()
+        ]
+    )
+    destination_source = filter_by_dict_polars(nodes, n2.filter_dict).select(
+        [pl.col(node).alias(to_key)]
+        + [
+            pl.col(column).alias(alias)
+            for column, alias in requested["dst"].items()
+        ]
+    )
+    joined = edge_source.join(seed_source, on=from_key, how="inner")
+    joined = joined.join(destination_source, on=to_key, how="inner")
+
+    output_columns = []
+    for output, side, column in select_items:
+        alias = from_key if side == "seed" and column == node else (
+            to_key if side == "dst" and column == node else requested[side].get(column)
+        )
+        if alias is None:
+            return None
+        output_columns.append(pl.col(alias).alias(output))
+    plan = joined.select(output_columns)
+    with collect_profile_mode(CollectProfile.OUT_OF_CORE):
+        output_frame = collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
+    empty_edges = _empty_edges_with_alias_marker(pl.DataFrame(schema=edge_schema), e1._name, True)
+    return output_frame, empty_edges
+
+
 def _execute_seeded_typed_hop_fast_path(
     base_graph: Plottable,
     compiled_query: CompiledCypherQuery,
@@ -3697,10 +3802,24 @@ def _execute_seeded_typed_hop_fast_path(
     if not (isinstance(n0, ASTNode) and isinstance(e1, ASTEdge)
             and isinstance(n2, ASTNode) and isinstance(call, ASTCall)):
         return None
+    def _frame_columns(frame: Optional[DataFrameT]) -> Set[str]:
+        if frame is None:
+            return set()
+        if requested_engine in POLARS_ENGINES:
+            import polars as pl
+            if isinstance(frame, pl.LazyFrame):
+                return set(map(str, frame.collect_schema().names()))
+        return set(map(str, frame.columns))
+
+    nodes_frame_cols = None if base_graph._nodes is None else _frame_columns(base_graph._nodes)
+    edges_frame_cols = _frame_columns(base_graph._edges)
     _alias_shadows_a_column = (
-        (e1._name is not None and base_graph._edges is not None and e1._name in set(map(str, base_graph._edges.columns)))
-        or (base_graph._nodes is not None and any(
-            alias in set(map(str, base_graph._nodes.columns)) for alias in (n0._name, n2._name) if alias is not None))
+        (e1._name is not None and e1._name in edges_frame_cols)
+        or any(
+            alias in nodes_frame_cols
+            for alias in (n0._name, n2._name)
+            if alias is not None and nodes_frame_cols is not None
+        )
     )
     if _alias_shadows_a_column:
         return None  # an alias that shadows a column of its frame keeps the full path's collision contract
@@ -3737,7 +3856,6 @@ def _execute_seeded_typed_hop_fast_path(
         raw_items = (select_op.params or {}).get("items")
         if not raw_items or not isinstance(raw_items, (list, tuple)):
             return None
-        nodes_frame_cols = None if base_graph._nodes is None else set(map(str, base_graph._nodes.columns))
         if nodes_frame_cols is None:
             return None
         prefix = f"{return_alias}."
@@ -3747,7 +3865,6 @@ def _execute_seeded_typed_hop_fast_path(
         seed_prefix = None if seed_alias is None else f"{seed_alias}."
         edge_alias = e1._name if bag_rows and e1._name and e1._name not in (return_alias, seed_alias) else None
         edge_prefix = None if edge_alias is None else f"{edge_alias}."
-        edges_frame_cols: Set[str] = set() if base_graph._edges is None else set(map(str, base_graph._edges.columns))
         select_items = []
         for it in raw_items:
             if not (isinstance(it, (list, tuple)) and len(it) == 2):
@@ -3775,6 +3892,23 @@ def _execute_seeded_typed_hop_fast_path(
     # reentry path can request engine=polars while handing us a pandas-materialized
     # intermediate graph, so trusting requested_engine would run polars ops on a
     # pandas frame (and vice versa). The pandas branch also covers cuDF (shared API).
+    if select_items is not None:
+        lazy_result = _seeded_lazy_polars_projection(
+            base_graph, n0, e1, n2, select_items, src, dst, node,
+        )
+        if lazy_result is not None:
+            out = base_graph.bind()
+            out._nodes, out._edges = lazy_result
+            if suffix_ops:
+                return chain_impl(
+                    out,
+                    list(suffix_ops),
+                    engine=engine,
+                    policy=policy,
+                    context=context,
+                )
+            return out
+
     from graphistry.Engine import is_polars_df
     from graphistry.compute.chain_fast_paths import _resident_seed_indexes
     from graphistry.compute.chain_specializations.hotpaths import _seeded_typed_return_dst_pandas_cudf
