@@ -83,6 +83,13 @@ class Test_append_missing_component_nodes:
         out = pd.DataFrame({'id': ['a', 'b'], 'component': [0, 1]})
         assert self._append(out, pd.DataFrame({'id': ['a', 'b']})) is out
 
+    def test_requires_node_column(self):
+        out = pd.DataFrame({'id': ['a'], 'component': [0]})
+        with pytest.raises(ValueError, match='node column must be provided'):
+            _append_missing_component_nodes(
+                out, pd.DataFrame({'id': ['a']}), None, 'component', [0], pd.Series, pd.concat
+            )
+
     def test_casts_existing_labels_when_singleton_range_needs_widening(self):
         out = pd.DataFrame({
             'id': ['a'], 'component': pd.Series([255], dtype='uint8')

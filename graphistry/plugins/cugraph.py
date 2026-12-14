@@ -70,13 +70,15 @@ def _allocate_singleton_component_labels(
 def _append_missing_component_nodes(
     out: Any,
     nodes: Any,
-    node_col: str,
+    node_col: Optional[str],
     component_col: str,
     component_labels: Iterable[Any],
     series_factory: Any,
     concat_factory: Any,
 ) -> Any:
     """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    if node_col is None:
+        raise ValueError('node column must be provided')
     missing_nodes = nodes.loc[
         ~nodes[node_col].isin(out[node_col]), [node_col]
     ].drop_duplicates(subset=[node_col])
