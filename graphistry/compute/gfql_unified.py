@@ -2258,11 +2258,11 @@ def _materialize_split_alias_columns(
     if node_updates and result._nodes is not None:
         result._nodes = result._nodes.assign(**node_updates)
     markers = [c for c in executor.step_markers.values() if result._edges is not None and c in result._edges.columns]
-    if result._edges is not None:
-        if edge_updates:
-            result._edges = result._edges.assign(**edge_updates)
+    if (edge_updates or markers) and result._edges is not None:
+        edges = result._edges.assign(**edge_updates) if edge_updates else result._edges
         if markers:
-            result._edges = result._edges.drop(columns=markers)
+            edges = edges.drop(columns=markers)
+        result._edges = edges
     return result
 
 
