@@ -113,6 +113,7 @@ def _visit(
     for step in range(hops):
         if frontier.is_empty():
             break
+        sources = pl.concat([sources, frontier])
         candidates = _bounded_scan(
             edges.filter(_frontier_predicate(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
@@ -124,7 +125,6 @@ def _visit(
         if len(edge_ids) + matches.height > limits.max_edges:
             raise HopLimitError("Parquet hop exceeded max_edges")
         edge_ids = pl.concat([edge_ids, matches[edge]])
-        sources = pl.concat([sources, matches[src].unique()])
         if step == 0:
             # Isolated and missing seeds are absent from the default hop output.
             visited = matches[src].unique()

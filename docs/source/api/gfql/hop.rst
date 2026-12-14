@@ -62,8 +62,8 @@ frontier expansion and property retrieval. Arbitrary lazy plans, including
 joins, sorts, Python UDFs and remote scans, are outside the supported contract.
 Supplying the limits asserts these preconditions. GFQL checks binding schemas
 and encountered identity conflicts. Edge properties are read only from the
-edges of traversed source nodes. A duplicate edge identity on an edge of
-another source node is not read and is not reported. A LazyFrame does not provide a stable
+edges of source nodes that the traversal expanded. A duplicate edge identity
+on an edge of another source node is not reported. A LazyFrame does not provide a stable
 public way to verify scan provenance or snapshot consistency. Missing or
 unreadable files can fail when Polars opens them. A same-ID file replacement
 can go undetected. Clustering by endpoint or identity can help native pruning.

@@ -4,7 +4,7 @@ import re
 from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 from unittest.mock import patch
 
 import pytest
@@ -271,6 +271,16 @@ def test_identity_contract(tmp_path: Path, frames: tuple["pl.DataFrame", "pl.Dat
         g = _graph(g._nodes, g._edges.drop("eid"))
     with pytest.raises((ValueError, HopLimitError), match="Parquet hop"):
         g.hop(starts, limits=HopLimits())
+
+
+@pytest.mark.parametrize("dst", [99, None])
+def test_duplicate_edge_identity_on_expanded_source_without_returned_edges(tmp_path: Path, dst: Optional[int]) -> None:
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({"eid": [0, 0], "src": [0, 1], "dst": [1, dst], "property": ["real", "decoy"]})
+    g = _scan_graph(tmp_path, nodes, edges)
+    assert g.hop(nodes.head(1), hops=1, limits=HopLimits())._edges["property"].to_list() == ["real"]
+    with pytest.raises((ValueError, HopLimitError), match="Parquet hop"):
+        g.hop(nodes.head(1), hops=2, limits=HopLimits())
 
 
 def _interleaved_edge_files(tmp_path: Path, edges: "pl.DataFrame", files: int = 3) -> "pl.LazyFrame":
@@ -613,6 +623,12 @@ def test_sparse_relationship_return_uses_typed_scalar(tmp_path, monkeypatch, dty
     # The extra relationship never enters the frontier but shares a returned identity.
     write_edges(edges.with_columns(pl.Series("id", [ids[0],ids[1],ids[0],*ids[3:]], dtype=type_)))
     assert_frame_equal(graph_from_files().hop(starts, hops=1, limits=HopLimits())._edges, out._edges)
+    write_edges(edges.with_columns(
+        pl.Series("src", [base,base,base+2,base+2,base,base+2], dtype=type_),
+        pl.Series("id", [ids[0],ids[0],*ids[2:]], dtype=type_),
+    ))
+    with pytest.raises(HopLimitError, match="rehydration rows"):
+        graph_from_files().hop(starts, hops=1, limits=HopLimits())
     write_edges(edges.with_columns(pl.Series("id", [*ids[:4],ids[0],ids[5]], dtype=type_)))
     with pytest.raises((ValueError, HopLimitError), match="rehydrat|identit"):
         graph_from_files().hop(starts, hops=1, limits=HopLimits())
