@@ -2593,6 +2593,12 @@ def _forces_relationship_multiplicity_projection_bindings(
             return False
         if not isinstance(alias_targets[bare.group(1)], (ASTNode, ASTEdge)):
             return False
+        if isinstance(alias_targets[bare.group(1)], ASTEdge) and (
+            relationship_count < 2
+            or query.where is not None
+            or any(clause.where is not None for clause in query.matches)
+        ):
+            return False
         referenced_aliases.add(bare.group(1))
         saw_node_prop_ref = True
     if not saw_node_prop_ref:
