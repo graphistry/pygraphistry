@@ -639,6 +639,10 @@ def _validate_polars_post_match_calls(
             continue
         from .row_pipeline import polars_endpoint_property, preflight_polars_with_items
         items = op.params.get("items")
+        if not isinstance(items, list):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
         endpoint = polars_endpoint_property(items, edge_aliases, endpoint_columns)
         if endpoint is not None:
             raise NotImplementedError(
@@ -646,7 +650,7 @@ def _validate_polars_post_match_calls(
                 f"endpoint column {endpoint!r}; use the bound node ID (for example, "
                 f"a.id) for endpoint grouping"
             )
-        if not isinstance(items, list) or not preflight_polars_with_items(items):
+        if not preflight_polars_with_items(items):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"
             )
