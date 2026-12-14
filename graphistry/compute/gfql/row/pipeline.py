@@ -6617,7 +6617,7 @@ class RowPipelineMixin:
 
         pandas holds the unmatched rows as NaN, so an int64/uint64 payload comes
         back float64, which is exact only up to 2**53. Columns that fit keep
-        float64. pandas only: cuDF integers stay exact in the shared merge helper (#2601).
+        float64. pandas only: cuDF integers stay exact in the shared merge helper.
         """
         exact_dtypes: Dict[str, str] = {}
         for col in right_payload.columns:
