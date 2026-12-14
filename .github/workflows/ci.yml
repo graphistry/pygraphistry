@@ -1036,6 +1036,7 @@ jobs:
     - name: Check the RAPIDS API boundary
       run: |
         python bin/ci/ci_rapids_api_guard.py
+        python bin/ci/ci_gfql_merge_guard.py
 
   cypher-frontend-surface-guard:
     name: cypher-frontend-surface-guard
