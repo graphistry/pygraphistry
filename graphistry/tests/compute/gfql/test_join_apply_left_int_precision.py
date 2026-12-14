@@ -49,7 +49,10 @@ def _run(engine: str, pay: pd.Series, keep=(1, 0, 1), how: str = "left", join_id
         ],
         engine=engine,
     )._nodes
-    out = out.to_pandas() if hasattr(out, "to_pandas") else out
+    if hasattr(out, "to_pandas"):
+        # cuDF keeps a missed integer as int64 with a null mask; plain to_pandas() would round it to float64.
+        full = {c: str(out[c].dtype) for c in out.columns if out[c].dtype.kind in "iu" and out[c].null_count == 0}
+        out = out.to_pandas(nullable=True).astype(full)
     return out.set_index("id")
 
 
