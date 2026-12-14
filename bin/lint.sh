@@ -33,13 +33,17 @@ else
   echo "ERROR: no python interpreter found for the type-hygiene guard."
   exit 1
 fi
-"$PY_CMD" ./bin/ci/ci_type_hygiene_guard.py
+GUARD_DIFF_ARGS=()
+if [ -n "${GUARD_DIFF_BASE:-}" ]; then
+  GUARD_DIFF_ARGS=(--diff "$GUARD_DIFF_BASE" --strict-touched "$GUARD_DIFF_BASE")
+fi
+"$PY_CMD" ./bin/ci/ci_type_hygiene_guard.py "${GUARD_DIFF_ARGS[@]}"
 
 # Comment-encoding ratchet (multi-line comment runs, perf/complexity claims,
 # issue numbers used as rationale). Per-file counts may shrink but never grow;
 # see DEVELOP.md "Comment density guard".
 echo "Running comment-encoding guard ..."
-"$PY_CMD" ./bin/ci/ci_comment_density_guard.py
+"$PY_CMD" ./bin/ci/ci_comment_density_guard.py "${GUARD_DIFF_ARGS[@]}"
 
 # Check for relative imports with '..' using custom regex
 # This will fail if any relative imports with .. are found

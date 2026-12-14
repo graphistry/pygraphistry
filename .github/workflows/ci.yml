@@ -833,6 +833,17 @@ jobs:
         lfs: true
         persist-credentials: false
 
+    - name: Fetch PR base for ratchet guards
+      if: ${{ github.event_name == 'pull_request' && github.base_ref != '' }}
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        if git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+          echo "GUARD_DIFF_BASE=$BASE_SHA" >> "$GITHUB_ENV"
+        else
+          echo "::warning::Could not fetch PR base commit ${BASE_SHA}; source diff guards will skip this run."
+        fi
+
     - name: Download lockfiles
       uses: actions/download-artifact@v4
       with:
