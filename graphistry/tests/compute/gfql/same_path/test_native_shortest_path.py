@@ -25,10 +25,8 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from graphistry.tests.test_compute import CGFull
-
-igraph = pytest.importorskip("igraph", reason="igraph not installed")
-
 
 # ---------------------------------------------------------------------------
 # Test graph helpers (mirrors pattern in test_lowering.py)
@@ -81,6 +79,10 @@ def _hops(result, src, tgt):
 # ---------------------------------------------------------------------------
 
 class TestIgraphShortestPathDistances:
+    @pytest.fixture(autouse=True)
+    def _require_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
+
     @pytest.mark.parametrize(
         ("frm", "to", "sources", "targets", "kwargs", "expected"),
         [
@@ -124,6 +126,7 @@ class TestIgraphShortestPathDistances:
 class TestTryNativeShortestPath:
 
     def test_returns_result_on_pandas_with_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
         sp = _step_pairs([1, 2], [2, 3])
         result = try_native_shortest_path(
             sp, [1], [3], max_hops=None, directed=False, engine=Engine.PANDAS
@@ -132,6 +135,7 @@ class TestTryNativeShortestPath:
         assert _hops(result, 1, 3) == 2
 
     def test_reuses_igraph_graph_state_for_same_cache_key(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
         sp = _step_pairs([1, 2], [2, 3])
         cache = {}
         result1 = try_native_shortest_path(
@@ -182,6 +186,15 @@ class _FakeCudfSeries:
     def unique(self):
         return _FakeCudfSeries(dict.fromkeys(self._values))
 
+    def isin(self, other):
+        members = set(other._values)
+        return _FakeCudfSeries([value in members for value in self._values])
+
+    def __getitem__(self, mask):
+        if isinstance(mask, _FakeCudfSeries):
+            mask = mask._values
+        return _FakeCudfSeries([value for value, include in zip(self._values, mask) if include])
+
     def to_arrow(self):
         return _FakeArrow(self._values)
 
@@ -201,11 +214,14 @@ class _FakeCudfDataFrame:
 class TestCugraphGraphCache:
     """The graph-build side of the cugraph backend is plain CPU logic; fake
     cudf/cugraph modules pin the build-once-per-cache-key contract without a GPU.
-    Requests are empty so the BFS loop (real cugraph behavior) never runs."""
+    Requests can also exercise the BFS error boundary with an injected backend."""
 
     def _fake_modules(self, build_log):
         cudf_mod = types.ModuleType("cudf")
         cudf_mod.DataFrame = _FakeCudfDataFrame  # type: ignore[attr-defined]
+        cudf_mod.concat = lambda series, ignore_index=False: _FakeCudfSeries(
+            value for part in series for value in part._values
+        )  # type: ignore[attr-defined]
         cugraph_mod = types.ModuleType("cugraph")
 
         class _FakeGraph:
@@ -216,6 +232,7 @@ class TestCugraphGraphCache:
                 build_log.append((edges_gdf, source, destination, self.directed))
 
         cugraph_mod.Graph = _FakeGraph  # type: ignore[attr-defined]
+        cugraph_mod.bfs = lambda graph, start: None  # type: ignore[attr-defined]
         return {"cudf": cudf_mod, "cugraph": cugraph_mod}
 
     def test_same_cache_key_builds_graph_once(self):
@@ -268,6 +285,172 @@ class TestCugraphGraphCache:
         assert len(build_log) == 2
         assert set(cache) == {("cugraph", "g1", True), ("cugraph", "g2", True)}
 
+    def test_present_source_bfs_error_propagates_unchanged(self, monkeypatch):
+        build_log: list = []
+        bfs_sources: list = []
+        sentinel = RuntimeError("injected BFS backend failure")
+        modules = self._fake_modules(build_log)
+
+        def fail_bfs(graph, start):
+            bfs_sources.append(start)
+            raise sentinel
+
+        with patch.dict(sys.modules, modules):
+            import cugraph
+
+            monkeypatch.setattr(cugraph, "bfs", fail_bfs)
+            with pytest.raises(RuntimeError) as exc_info:
+                cugraph_shortest_path_distances(
+                    _step_pairs(["source"], ["target"]),
+                    ["source"],
+                    ["target"],
+                    max_hops=None,
+                    directed=True,
+                    cache={},
+                    cache_key="present-source-error",
+                )
+
+        assert exc_info.value is sentinel
+        assert bfs_sources == ["source"]
+        assert len(build_log) == 1
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph failure semantics require TEST_CUDF=1")
+@pytest.mark.parametrize("backend", ["cugraph", "auto"])
+def test_present_source_bfs_failure_preserves_explicit_error_and_auto_fallback(monkeypatch, backend):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["source"], WALK_TO_COL: ["target"]})
+    sources = cudf.Series(["source"])
+    targets = cudf.Series(["target"])
+    injected_failure = RuntimeError()
+    observed_graphs = []
+
+    def fail_bfs(graph, start):
+        observed_graphs.append(graph)
+        assert start == "source"
+        raise injected_failure
+
+    monkeypatch.setattr(cugraph, "bfs", fail_bfs)
+
+    if backend == "cugraph":
+        with pytest.raises(RuntimeError) as exc_info:
+            try_native_shortest_path(
+                step_pairs,
+                sources,
+                targets,
+                max_hops=None,
+                directed=True,
+                engine=Engine.CUDF,
+                backend="cugraph",
+            )
+        assert exc_info.value is injected_failure
+    else:
+        result = try_native_shortest_path(
+            step_pairs,
+            sources,
+            targets,
+            max_hops=None,
+            directed=True,
+            engine=Engine.CUDF,
+            backend="auto",
+        )
+        assert result is None
+
+    assert len(observed_graphs) == 1
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_missing_source_and_repeated_requests_keep_pair_multiplicity(monkeypatch):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "c"]})
+    sources = cudf.Series(["absent", "a", "a", "a"])
+    targets = cudf.Series(["c", "b", "b", "c"])
+    original_bfs = cugraph.bfs
+    observed_sources = []
+
+    def record_bfs(graph, start):
+        observed_sources.append(start)
+        return original_bfs(graph, start=start)
+
+    monkeypatch.setattr(cugraph, "bfs", record_bfs)
+    result = cugraph_shortest_path_distances(
+        step_pairs,
+        sources,
+        targets,
+        max_hops=None,
+        directed=True,
+    ).to_pandas()
+
+    assert observed_sources == ["a"]
+    assert len(result) == 4
+    assert result.loc[(result["__sp_source__"] == "absent"), "__sp_hops__"].isna().all()
+    assert result.loc[
+        (result["__sp_source__"] == "a") & (result["__sp_target__"] == "b"),
+        "__sp_hops__",
+    ].tolist() == [1, 1]
+    assert result.loc[
+        (result["__sp_source__"] == "a") & (result["__sp_target__"] == "c"),
+        "__sp_hops__",
+    ].tolist() == [2]
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_destination_only_vertex_is_a_present_source():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "destination-only"]})
+
+    result = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["destination-only"]),
+        cudf.Series(["destination-only"]),
+        min_hops=0,
+        max_hops=None,
+        directed=True,
+    ).to_pandas()
+
+    assert result["__sp_hops__"].tolist() == [0]
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+def test_cugraph_cache_keeps_membership_with_graph_across_requested_sources(monkeypatch):
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: ["a", "b"], WALK_TO_COL: ["b", "c"]})
+    original_graph = cugraph.Graph
+    graph_builds = []
+
+    def record_graph(*args, **kwargs):
+        graph_builds.append(1)
+        return original_graph(*args, **kwargs)
+
+    monkeypatch.setattr(cugraph, "Graph", record_graph)
+    cache = {}
+    first = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["a"]),
+        cudf.Series(["c"]),
+        max_hops=None,
+        directed=True,
+        cache=cache,
+        cache_key="same-graph",
+    ).to_pandas()
+    second = cugraph_shortest_path_distances(
+        step_pairs,
+        cudf.Series(["b"]),
+        cudf.Series(["c"]),
+        max_hops=None,
+        directed=True,
+        cache=cache,
+        cache_key="same-graph",
+    ).to_pandas()
+
+    assert graph_builds == [1]
+    assert first["__sp_hops__"].tolist() == [2]
+    assert second["__sp_hops__"].tolist() == [1]
+
 
 # ---------------------------------------------------------------------------
 # Integration: Cypher shortestPath via igraph backend
@@ -289,6 +472,10 @@ def _mk_person_graph(node_ids, edges_src, edges_dst):
 
 
 class TestCypherShortestPathViaIgraph:
+    @pytest.fixture(autouse=True)
+    def _require_igraph(self):
+        pytest.importorskip("igraph", reason="igraph not installed")
+
 
     def _run(self, g, a, b):
         result = g.gfql(_SP_QUERY, params={"a": a, "b": b})
