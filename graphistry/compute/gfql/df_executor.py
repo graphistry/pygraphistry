@@ -67,6 +67,8 @@ class DFSamePathExecutor:
         self.meta = ChainMeta.from_chain(inputs.chain, inputs.alias_bindings)
         self.forward_steps: List[Plottable] = []
         self.alias_frames: Dict[str, DataFrameT] = {}
+        # alias -> reserved column marking the rows of that edge step, independent of user columns
+        self.step_markers: Dict[str, str] = {}
         self._node_column = inputs.graph._node
         self._edge_column = inputs.graph._edge
         self._source_column = inputs.graph._source
