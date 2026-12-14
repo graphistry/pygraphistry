@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,43 @@ _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 SRC_CUGRAPH = 'source'
 DST_CUGRAPH = 'target'
 NODE_CUGRAPH = NODE
+
+
+def _allocate_singleton_component_labels(
+    component_labels: Iterable[Any],
+    count: int,
+    dtype: Any,
+) -> Tuple[np.dtype, Union[range, List[int]], bool]:
+    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    label_dtype = np.dtype(dtype)
+    if count < 0:
+        raise ValueError('count must be non-negative')
+    existing_labels = [int(label) for label in component_labels if label is not None]
+    first_label = max(existing_labels) + 1 if existing_labels else 0
+    labels = range(first_label, first_label + count)
+    if count == 0:
+        return label_dtype, labels, False
+
+    label_info = np.iinfo(label_dtype)
+    last_label = first_label + count - 1
+    if last_label <= label_info.max:
+        return label_dtype, labels, False
+
+    if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
+        return np.dtype('uint64'), labels, True
+    if last_label <= np.iinfo(np.int64).max:
+        return np.dtype('int64'), labels, True
+
+    used_labels = set(existing_labels)
+    singleton_labels: List[int] = []
+    next_label = 0
+    while len(singleton_labels) < count:
+        if next_label not in used_labels:
+            singleton_labels.append(next_label)
+        next_label += 1
+        if next_label > label_info.max:
+            raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+    return label_dtype, singleton_labels, True
 
 
 def df_to_gdf(df: Any):
@@ -822,30 +859,12 @@ def compute_cugraph_core(
                 ~g._nodes[g._node].isin(out[g._node]), [g._node]
             ].drop_duplicates(subset=[g._node])
             if len(missing_nodes):
-                first_label = int(out[component_col].max()) + 1 if len(out) else 0
-                label_dtype = np.dtype(out[component_col].dtype)
-                label_info = np.iinfo(label_dtype)
-                last_label = first_label + len(missing_nodes) - 1
-                singleton_labels: Union[range, List[int]] = range(first_label, first_label + len(missing_nodes))
-                if last_label > label_info.max:
-                    if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
-                        label_dtype = np.dtype('uint64')
-                    elif last_label <= np.iinfo(np.int64).max:
-                        label_dtype = np.dtype('int64')
-                    else:
-                        used_labels = {
-                            int(label)
-                            for label in out[component_col].to_pandas().dropna().tolist()
-                        }
-                        singleton_labels_list: List[int] = []
-                        next_label = 0
-                        while len(singleton_labels_list) < len(missing_nodes):
-                            if next_label not in used_labels:
-                                singleton_labels_list.append(next_label)
-                            next_label += 1
-                            if next_label > label_info.max:
-                                raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
-                        singleton_labels = singleton_labels_list
+                label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+                    out[component_col].to_pandas().dropna().tolist(),
+                    len(missing_nodes),
+                    out[component_col].dtype,
+                )
+                if cast_existing:
                     out[component_col] = out[component_col].astype(label_dtype)
                 missing_nodes = missing_nodes.reset_index(drop=True)
                 missing_nodes[component_col] = cudf.Series(

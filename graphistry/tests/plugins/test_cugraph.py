@@ -8,6 +8,7 @@ from graphistry.tests.common import NoAuthTestCase
 from graphistry.constants import SRC, DST, NODE
 from graphistry.plugins.cugraph import (
     SRC_CUGRAPH, DST_CUGRAPH, NODE_CUGRAPH,
+    _allocate_singleton_component_labels,
     _restore_graph_edge_attrs, _restore_graph_return_edge_attrs,
     _preserve_graph_edge_orientation,
     from_cugraph, to_cugraph,
@@ -16,6 +17,54 @@ from graphistry.plugins.cugraph import (
     node_compute_algs_to_attr,  # edge_compute_algs_to_attr, graph_compute_algs_to_attr
     layout_algs,
 )
+
+
+class Test_allocate_singleton_component_labels:
+    def test_uses_next_labels_in_existing_dtype(self):
+        dtype, labels, cast_existing = _allocate_singleton_component_labels(
+            [1, None, 3], 2, np.int8
+        )
+        assert dtype == np.dtype('int8')
+        assert list(labels) == [4, 5]
+        assert not cast_existing
+
+    def test_empty_components_start_at_zero_and_zero_count_is_empty(self):
+        dtype, labels, cast_existing = _allocate_singleton_component_labels([], 2, np.int8)
+        assert dtype == np.dtype('int8')
+        assert list(labels) == [0, 1]
+        assert not cast_existing
+        dtype, labels, cast_existing = _allocate_singleton_component_labels([4], 0, np.int8)
+        assert dtype == np.dtype('int8')
+        assert list(labels) == []
+        assert not cast_existing
+
+    def test_widens_unsigned_dtype_when_next_labels_overflow(self):
+        dtype, labels, cast_existing = _allocate_singleton_component_labels(
+            [254, 255], 2, np.uint8
+        )
+        assert dtype == np.dtype('uint64')
+        assert list(labels) == [256, 257]
+        assert cast_existing
+
+    def test_widens_signed_dtype_to_int64_when_needed(self):
+        dtype, labels, cast_existing = _allocate_singleton_component_labels(
+            [126, 127], 2, np.int8
+        )
+        assert dtype == np.dtype('int64')
+        assert list(labels) == [128, 129]
+        assert cast_existing
+
+    def test_uses_free_labels_when_int64_overflows(self):
+        dtype, labels, cast_existing = _allocate_singleton_component_labels(
+            [0, 1, np.iinfo(np.int64).max], 1, np.int64
+        )
+        assert dtype == np.dtype('int64')
+        assert labels == [2]
+        assert cast_existing
+
+    def test_rejects_negative_count(self):
+        with pytest.raises(ValueError, match='count must be non-negative'):
+            _allocate_singleton_component_labels([], -1, np.int8)
 
 logger = logging.getLogger()
 logger.setLevel(logging.DEBUG)
