@@ -776,7 +776,7 @@ class _GroupByParams(TypedDict, total=False):
     key_prefixes: Optional[List[str]]
 
 def _try_native_row_op(
-    g_cur: Plottable, op: ASTCall, edge_alias_markers: Sequence[str] = ()
+    g_cur: Plottable, op: ASTCall, edge_alias_markers: Set[str]
 ) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine

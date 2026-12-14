@@ -1785,10 +1785,12 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
         # Only String columns are scanned, so numeric/bool projections pay nothing.
         return None
     result = _rewrap(g, out)
-    node_aliases, edge_aliases = _projected_row_alias_sets(g, items, extend=extend)
-    if node_aliases is not None and edge_aliases is not None:
-        result._gfql_rows_node_aliases = node_aliases
-        result._gfql_rows_edge_aliases = edge_aliases
+    projected_node_aliases, projected_edge_aliases = _projected_row_alias_sets(
+        g, items, extend=extend
+    )
+    if projected_node_aliases is not None and projected_edge_aliases is not None:
+        result._gfql_rows_node_aliases = projected_node_aliases
+        result._gfql_rows_edge_aliases = projected_edge_aliases
     return result
 
 
