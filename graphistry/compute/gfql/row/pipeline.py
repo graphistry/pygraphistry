@@ -6622,12 +6622,16 @@ class RowPipelineMixin:
         exact_dtypes: Dict[str, str] = {}
         for col in right_payload.columns:
             dtype = right_payload[col].dtype
-            kind = getattr(dtype, "kind", None)
-            if col in join_cols or kind not in ("i", "u") or dtype.itemsize < 8 or getattr(joined[col].dtype, "kind", None) != "f":
+            if (
+                col in join_cols
+                or not pd.api.types.is_integer_dtype(dtype)
+                or dtype.itemsize < 8
+                or not pd.api.types.is_float_dtype(joined[col].dtype)
+            ):
                 continue
             values = right_payload[col]
             if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
-                exact_dtypes[col] = "UInt64" if kind == "u" else "Int64"
+                exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
         return exact_dtypes
 
     def join_apply(
@@ -6689,7 +6693,9 @@ class RowPipelineMixin:
                 exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(right_payload, joined, join_cols)
                 if exact_dtypes:
                     del joined  # release the rounded frame before the second merge
-                    joined = left_df.merge(right_payload.astype(exact_dtypes), on=join_cols, how="left", sort=False)
+                    joined = gfql_merge_preserve_integer_payloads(
+                            left_df, right_payload.astype(exact_dtypes), on=join_cols, how="left", sort=False
+                        )
         else:
             joined = left_df.merge(right_payload, on=join_cols, how="inner", sort=False)
         return self._gfql_row_table(joined)
