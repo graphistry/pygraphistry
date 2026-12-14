@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,71 @@ _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 SRC_CUGRAPH = 'source'
 DST_CUGRAPH = 'target'
 NODE_CUGRAPH = NODE
+
+
+def _allocate_singleton_component_labels(
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    count: int,
+    dtype: Union[np.dtype, Type[np.generic]],
+) -> Tuple[np.dtype, Union[range, List[int]], bool]:
+    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    label_dtype = np.dtype(dtype)
+    if count < 0:
+        raise ValueError('count must be non-negative')
+    existing_labels = [int(label) for label in component_labels if label is not None]
+    first_label = max(existing_labels) + 1 if existing_labels else 0
+    labels = range(first_label, first_label + count)
+    if count == 0:
+        return label_dtype, labels, False
+
+    label_info = np.iinfo(label_dtype)
+    last_label = first_label + count - 1
+    if last_label <= label_info.max:
+        return label_dtype, labels, False
+
+    if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
+        return np.dtype('uint64'), labels, True
+    if last_label <= np.iinfo(np.int64).max:
+        return np.dtype('int64'), labels, True
+
+    used_labels = set(existing_labels)
+    singleton_labels: List[int] = []
+    next_label = 0
+    while len(singleton_labels) < count:
+        if next_label not in used_labels:
+            singleton_labels.append(next_label)
+        next_label += 1
+        if next_label > label_info.max:
+            raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+    return label_dtype, singleton_labels, True
+
+
+def _append_missing_component_nodes(
+    out: DataFrameT,
+    nodes: DataFrameT,
+    node_col: Optional[str],
+    component_col: str,
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    series_factory: Callable[..., SeriesT],
+    concat_factory: Callable[..., DataFrameT],
+) -> DataFrameT:
+    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    if node_col is None:
+        raise ValueError('node column must be provided')
+    missing_nodes = nodes.loc[
+        ~nodes[node_col].isin(out[node_col]), [node_col]
+    ].drop_duplicates(subset=[node_col])
+    if not len(missing_nodes):
+        return out
+
+    label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+        component_labels, len(missing_nodes), out[component_col].dtype
+    )
+    if cast_existing:
+        out[component_col] = out[component_col].astype(label_dtype)
+    missing_nodes = missing_nodes.reset_index(drop=True)
+    missing_nodes[component_col] = series_factory(singleton_labels, dtype=label_dtype)
+    return concat_factory([out, missing_nodes], ignore_index=True)
 
 
 def df_to_gdf(df: Any):
@@ -815,6 +880,14 @@ def compute_cugraph_core(
         if out_col is None:
             out_col = alg
         out = out.rename(columns={expected_cols[0]: out_col})            
+        if alg in ('connected_components', 'strongly_connected_components'):
+            import cudf
+            component_col = out_col
+            component_labels = out[component_col].to_pandas().dropna().tolist()
+            out = _append_missing_component_nodes(
+                out, g._nodes, g._node, component_col, component_labels,
+                cudf.Series, cudf.concat,
+            )
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
             .merge(out, how='left', on=g._node)
