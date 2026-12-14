@@ -67,6 +67,32 @@ def _allocate_singleton_component_labels(
     return label_dtype, singleton_labels, True
 
 
+def _append_missing_component_nodes(
+    out: Any,
+    nodes: Any,
+    node_col: str,
+    component_col: str,
+    component_labels: Iterable[Any],
+    series_factory: Any,
+    concat_factory: Any,
+) -> Any:
+    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    missing_nodes = nodes.loc[
+        ~nodes[node_col].isin(out[node_col]), [node_col]
+    ].drop_duplicates(subset=[node_col])
+    if not len(missing_nodes):
+        return out
+
+    label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+        component_labels, len(missing_nodes), out[component_col].dtype
+    )
+    if cast_existing:
+        out[component_col] = out[component_col].astype(label_dtype)
+    missing_nodes = missing_nodes.reset_index(drop=True)
+    missing_nodes[component_col] = series_factory(singleton_labels, dtype=label_dtype)
+    return concat_factory([out, missing_nodes], ignore_index=True)
+
+
 def df_to_gdf(df: Any):
     import cudf
     if isinstance(df, cudf.DataFrame):
@@ -855,20 +881,11 @@ def compute_cugraph_core(
         if alg in ('connected_components', 'strongly_connected_components'):
             import cudf
             component_col = out_col
-            missing_nodes = g._nodes.loc[
-                ~g._nodes[g._node].isin(out[g._node]), [g._node]
-            ].drop_duplicates(subset=[g._node])
-            if len(missing_nodes):
-                label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
-                    out[component_col].to_pandas().dropna().tolist(),
-                    len(missing_nodes),
-                    out[component_col].dtype,
-                )
-                if cast_existing:
-                    out[component_col] = out[component_col].astype(label_dtype)
-                missing_nodes = missing_nodes.reset_index(drop=True)
-                missing_nodes[component_col] = cudf.Series(singleton_labels, dtype=label_dtype)
-                out = cudf.concat([out, missing_nodes], ignore_index=True)
+            component_labels = out[component_col].to_pandas().dropna().tolist()
+            out = _append_missing_component_nodes(
+                out, g._nodes, g._node, component_col, component_labels,
+                cudf.Series, cudf.concat,
+            )
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
             .merge(out, how='left', on=g._node)
