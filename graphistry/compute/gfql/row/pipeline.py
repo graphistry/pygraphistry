@@ -25,6 +25,7 @@ from graphistry.Engine import (
     s_cons,
     s_to_numeric,
     safe_map_series,
+    ShortestPathBackend,
 )
 from graphistry.compute.exceptions import (
     ErrorCode,
@@ -631,7 +632,7 @@ class RowPipelineMixin:
     _gfql_index_policy: str = "use"
     _gfql_index_registry: Optional["GfqlIndexRegistry"] = None
     _gfql_indexed_bindings_handoff: Optional["IndexedBindingsHandoff"] = None
-    _gfql_shortest_path_backend: str = "auto"
+    _gfql_shortest_path_backend: ShortestPathBackend = "auto"
 
     _g: Optional["Plottable"] = None
     _gfql_start_nodes: Optional["DataFrameT"] = None
@@ -5842,7 +5843,7 @@ class RowPipelineMixin:
         start_alias: str,
         end_alias: str,
         hop_column: str,
-        backend: str = "auto",
+        backend: ShortestPathBackend = "auto",
     ) -> Optional[Any]:
         """
         Attempt to compute shortestPath hop distances via igraph/cugraph.
@@ -5853,7 +5854,7 @@ class RowPipelineMixin:
         """
         from graphistry.compute.ast import ASTEdge
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
-        from graphistry.compute.gfql.same_path.native_shortest_path import ShortestPathBackend, try_native_shortest_path
+        from graphistry.compute.gfql.same_path.native_shortest_path import try_native_shortest_path
 
         if self._nodes is None or self._edges is None or len(seed_table) == 0:
             return None
@@ -5921,7 +5922,7 @@ class RowPipelineMixin:
             max_hops=max_hops,
             directed=not sem.is_undirected,
             engine=engine,
-            backend=cast(ShortestPathBackend, backend),
+            backend=backend,
             cache=sp_cache,
             cache_key=sp_cache_key,
         )
@@ -7297,6 +7298,7 @@ class _RowPipelineAdapter(RowPipelineMixin):
         self._gfql_rows_edge_aliases = g._gfql_rows_edge_aliases
         self._gfql_rows_node_aliases = g._gfql_rows_node_aliases
         self._gfql_indexed_bindings_handoff = read_handoff(g)
+        self._gfql_shortest_path_backend = g._gfql_shortest_path_backend
         self._nodes = g._nodes
         self._edges = g._edges
         self._node = g._node
