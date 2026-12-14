@@ -2235,7 +2235,7 @@ def _materialize_split_alias_columns(
         # an edge in two roles has one row per step; a user column named like the alias can't mark them
         marker = executor.step_markers.get(alias) if binding.kind == "edge" else None
         step_rows = (
-            df[marker].fillna(False).astype(bool) if df is not None and marker is not None and marker in df.columns else None
+            df[marker].notna() if df is not None and marker is not None and marker in df.columns else None
         )
         if (
             df is None
@@ -2258,8 +2258,11 @@ def _materialize_split_alias_columns(
     if node_updates and result._nodes is not None:
         result._nodes = result._nodes.assign(**node_updates)
     markers = [c for c in executor.step_markers.values() if result._edges is not None and c in result._edges.columns]
-    if (edge_updates or markers) and result._edges is not None:
-        result._edges = result._edges.assign(**edge_updates).drop(columns=markers)
+    if result._edges is not None:
+        if edge_updates:
+            result._edges = result._edges.assign(**edge_updates)
+        if markers:
+            result._edges = result._edges.drop(columns=markers)
     return result
 
 
