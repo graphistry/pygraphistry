@@ -43,6 +43,7 @@ from graphistry.compute.dataframe_utils import (
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
+from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.predicates.str import _str_ops_series
 from graphistry.compute.gfql.row.prefilter import AliasPrefilters
 from graphistry.compute.typing import ArrayLike, DataFrameT, SeriesT
@@ -4714,6 +4715,7 @@ class RowPipelineMixin:
         if probe and (any(probe_bools) != all(probe_bools) or any(probe_bools) != series_is_bool):
             return None  # `True == 1` holds in the loop but not in every engine's isin; the loop decides
         try:
+            probe = integer_column_isin_options(left_series, probe)
             hit = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isin(probe)), dtype=bool) if probe \
                 else np.zeros(len(left_series), dtype=bool)
             missing = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isna()), dtype=bool)
