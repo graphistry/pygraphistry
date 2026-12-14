@@ -43,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **pandas and cuDF `IN` keeps exact int64 membership** (#2664, #2665, thanks @Leeyuno0419): `MATCH (a)-[r]->(b) WHERE b.amount IN [1.0, 1.5, 9007199254740993] RETURN b.k` compared the list against an int64 column in float64, so values above 2^53 matched their neighbours (pandas 2) or missed the requested one (pandas 3), and `NOT` and `OR` forms returned the same wrong rows. On a pandas integer column, an integral float in the list is now compared as an exact integer and other floats (fractions, NaN, infinities, out of range) match nothing; integer-only lists take the existing path.
 - **Edge-WHERE semijoin keeps each property with its relationship** (#2656, #2657, thanks @Leeyuno0419): with the semijoin on, `MATCH ()-[x]->()-[y]->() WHERE y.b = x.a` reordered the two relationships by step and flipped the operator but kept the property names in clause order, so it compared `x.b` with `y.a` and could select the wrong edge. The property names are now swapped with their steps, so writing the later relationship first gives the same rows as `x.a = y.b`.
 - **Unweighted GraphBLAS Katz centrality applies beta to every node** (#2670): scalar beta now contributes to every node, including isolates.
 - **GFQL `size()` and `sign()` over `OPTIONAL MATCH` on pandas** (#2468, #2480, thanks @Burakceliks): preserves nullable `Int64` dtype instead of coercing integer results to `float64` when `OPTIONAL MATCH` introduces missing rows.

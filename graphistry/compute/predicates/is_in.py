@@ -3,6 +3,7 @@ from datetime import date, datetime, time
 import numpy as np
 import pandas as pd
 
+from graphistry.Engine import is_cudf_series
 from graphistry.compute.typing import SeriesT
 from graphistry.models.gfql.coercions.temporal import to_native
 from graphistry.models.gfql.types.guards import is_any_temporal, is_basic_scalar
@@ -11,6 +12,33 @@ from graphistry.models.gfql.types.temporal import DateTimeWire, DateWire, Tempor
 from graphistry.utils.json import assert_json_serializable
 from .ASTPredicate import ASTPredicate
 from .types import NormalizedIsInElement, NormalizedNumeric, NormalizedScalar
+
+
+def integer_column_isin_options(
+    s: SeriesT, options: List['NormalizedIsInElement']
+) -> List['NormalizedIsInElement']:
+    """Keep float options from widening a pandas or cuDF integer column to float64.
+
+    pandas and cuDF compare a mixed int/float list in float64, which merges
+    integers above 2**53. A float equals an integer only when it is integral,
+    so those become exact ints and the rest (fractions, NaN, inf, out of range) drop.
+    """
+    if not (
+        (isinstance(s, pd.Series) or is_cudf_series(s))
+        and pd.api.types.is_integer_dtype(s.dtype)
+        and any(isinstance(opt, (float, np.floating)) for opt in options)
+    ):
+        return options
+    dtype = s.dtype
+    # Int64 and int64[pyarrow] name their numpy dtype in numpy_dtype
+    bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
+    exact: List['NormalizedIsInElement'] = []
+    for opt in options:
+        if not isinstance(opt, (float, np.floating)):
+            exact.append(opt)
+        elif np.isfinite(opt) and float(opt).is_integer() and bounds.min <= int(opt) <= bounds.max:
+            exact.append(int(opt))
+    return exact
 
 
 class IsIn(ASTPredicate):
@@ -85,7 +113,7 @@ class IsIn(ASTPredicate):
                 else:
                     return time_matches
 
-        return s.isin(self.options)
+        return s.isin(integer_column_isin_options(s, self.options))
 
     def _validate_fields(self) -> None:
         """Validate predicate fields."""
