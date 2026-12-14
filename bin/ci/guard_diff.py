@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Optional, Set
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -25,11 +25,20 @@ def available_base(root: str, base: str) -> bool:
     return _git(root, "rev-parse", "--verify", base + "^{commit}") is not None
 
 
-def changed_lines(root: str, base: str, pathspec: str = "graphistry") -> Optional[Dict[str, Set[int]]]:
-    """Return added/modified new-side lines, or None when base/diff is unavailable."""
+def resolve_base(root: str, base: str) -> Optional[str]:
+    """Resolve a verified base ref to its shared ancestor with the current HEAD."""
     if not available_base(root, base):
         return None
-    diff = _git(root, "diff", "--no-ext-diff", "--unified=0", "--find-renames", base, "--", pathspec)
+    merge_base = _git(root, "merge-base", base, "HEAD")
+    return merge_base.strip() if merge_base and merge_base.strip() else base
+
+
+def changed_lines(root: str, base: str, pathspec: str = "graphistry") -> Optional[Dict[str, Set[int]]]:
+    """Return added/modified new-side lines, or None when base/diff is unavailable."""
+    resolved_base = resolve_base(root, base)
+    if resolved_base is None:
+        return None
+    diff = _git(root, "diff", "--no-ext-diff", "--unified=0", "--find-renames", resolved_base, "--", pathspec)
     if diff is None:
         return None
     out: Dict[str, Set[int]] = {}
@@ -53,9 +62,10 @@ def changed_lines(root: str, base: str, pathspec: str = "graphistry") -> Optiona
 
 def touched_paths(root: str, base: str, pathspec: str = "graphistry") -> Optional[Set[str]]:
     """Return old and new path names touched by a diff, or None when unavailable."""
-    if not available_base(root, base):
+    resolved_base = resolve_base(root, base)
+    if resolved_base is None:
         return None
-    result = _git(root, "diff", "--name-status", "--find-renames", base, "--", pathspec)
+    result = _git(root, "diff", "--name-status", "--find-renames", resolved_base, "--", pathspec)
     if result is None:
         return None
     paths: Set[str] = set()
@@ -69,5 +79,8 @@ def touched_paths(root: str, base: str, pathspec: str = "graphistry") -> Optiona
 
 
 def show_file(root: str, base: str, path: str) -> Optional[str]:
-    """Read one tracked file from base; None means absent or unavailable."""
-    return _git(root, "show", "%s:%s" % (base, path))
+    """Read one tracked file from the shared base; None means absent/unavailable."""
+    resolved_base = resolve_base(root, base)
+    if resolved_base is None:
+        return None
+    return _git(root, "show", "%s:%s" % (resolved_base, path))

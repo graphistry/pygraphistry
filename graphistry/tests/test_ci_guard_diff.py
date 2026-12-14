@@ -2,12 +2,9 @@
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -157,4 +154,39 @@ def test_strict_touched_tracks_comment_density_improvement(tmp_path, monkeypatch
     assert run_guard(
         monkeypatch, COMMENT, root, root / "graphistry", baseline,
         "--strict-touched", base,
+    ) == 0
+
+
+def test_guards_use_merge_base_when_develop_advances_unrelated_file(tmp_path, monkeypatch):
+    source_with_finding = "def f(value: str) -> bool:\n    return hasattr(value, 'x')\n"
+    root, source, baseline, base = init_repo(
+        tmp_path,
+        source_with_finding,
+        {"dynamic-attr": {"graphistry/sample.py": 1}},
+        TYPE,
+    )
+    subprocess.run(["git", "-C", str(root), "checkout", "-qb", "feature"], check=True)
+    feature_file = root / "graphistry" / "feature.py"
+    feature_file.write_text("VALUE = 1\n", encoding="utf-8")
+    commit_changes(root)
+
+    subprocess.run(["git", "-C", str(root), "checkout", "-qb", "develop", base], check=True)
+    source.write_text("def f(value: str) -> bool:\n    return True\n", encoding="utf-8")
+    TYPE.write_baseline(str(baseline), {check: {} for check in TYPE.CHECKS})
+    commit_changes(root)
+    advanced_base = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(["git", "-C", str(root), "checkout", "-q", "feature"], check=True)
+
+    assert run_guard(
+        monkeypatch,
+        TYPE,
+        root,
+        root / "graphistry",
+        baseline,
+        "--diff",
+        advanced_base,
+        "--strict-touched",
+        advanced_base,
     ) == 0

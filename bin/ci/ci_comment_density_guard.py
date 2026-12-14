@@ -520,6 +520,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for line in touched_failures:
             print("  " + line)
     if diff_failures or touched_failures:
+        if regressions:
+            print("Baseline ratchet failures also detected:")
+            for line in regressions:
+                print("  " + line)
         return 1
     if regressions:
         print("Comment-encoding guard FAILED - findings above the committed baseline:\n")
