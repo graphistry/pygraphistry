@@ -4,9 +4,9 @@ from typing import TYPE_CHECKING, Any, Dict, Literal, Mapping, Optional, Tuple, 
 
 import pandas as pd
 
-from graphistry.Engine import safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.cypher.procedures.common import (
     as_pandas_frame,
     materialized_graph,
@@ -379,7 +379,12 @@ def _merge_networkx_projected_graph(base_graph: Plottable, graph_nx: Any) -> Plo
         base_nodes_trimmed = graph_with_nodes._nodes[
             [x for x in graph_with_nodes._nodes.columns if x not in projected._nodes.columns or x == graph_with_nodes._node]
         ]
-        merged_nodes = cast(DataFrameT, safe_merge(projected._nodes, base_nodes_trimmed, on=graph_with_nodes._node, how="left"))
+        merged_nodes = gfql_merge_preserve_integer_payloads(
+            projected._nodes,
+            base_nodes_trimmed,
+            on=graph_with_nodes._node,
+            how="left",
+        )
         projected = projected.nodes(merged_nodes, graph_with_nodes._node)
 
     if (
@@ -392,7 +397,12 @@ def _merge_networkx_projected_graph(base_graph: Plottable, graph_nx: Any) -> Plo
         base_edges_trimmed = graph_with_nodes._edges[
             [x for x in graph_with_nodes._edges.columns if x not in projected._edges.columns or x in edge_keys]
         ]
-        merged_edges = cast(DataFrameT, safe_merge(projected._edges, base_edges_trimmed, on=edge_keys, how="left"))
+        merged_edges = gfql_merge_preserve_integer_payloads(
+            projected._edges,
+            base_edges_trimmed,
+            on=edge_keys,
+            how="left",
+        )
         projected = projected.edges(merged_edges, graph_with_nodes._source, graph_with_nodes._destination)
 
     return projected

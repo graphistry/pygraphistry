@@ -27,6 +27,7 @@ import logging
 from typing import Any, Dict, Hashable, Literal, Optional, Tuple
 
 import pandas as pd
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 
 logger = logging.getLogger(__name__)
@@ -201,7 +202,7 @@ def cugraph_shortest_path_distances(
         # bfs_result columns: vertex, distance, predecessor
         # Join to keep only the targets requested for this source
         tgts_for_src = pair_df.loc[pair_df["__sp_source__"] == src, ["__sp_target__"]]
-        merged = tgts_for_src.merge(
+        merged = gfql_merge_preserve_integer_payloads(tgts_for_src,
             bfs_result[["vertex", "distance"]].rename(columns={"vertex": "__sp_target__", "distance": "__sp_hops__"}),
             on="__sp_target__",
             how="left",
