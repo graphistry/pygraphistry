@@ -55,7 +55,7 @@ def _left_join_property_rows(merge_base: DataFrameT, projected_rows: DataFrameT,
     """Left-join CALL result rows onto the base table, keeping base row order.
 
     Polars frames have no ``.merge``, so they take the Polars join; pandas and cuDF
-    keep the shared merge that preserves integer payloads (#2601).
+    keep the shared merge that preserves integer payloads.
     """
     if is_polars_df(merge_base):
         return ordered_left_join(merge_base, projected_rows, on=on)
