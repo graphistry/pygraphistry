@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
 from typing_extensions import Literal
 import pandas as pd
+from graphistry.Engine import ShortestPathBackend
 
 if TYPE_CHECKING:
     # TYPE_CHECKING only: the gfql.call package __init__ imports executor/validation at
@@ -2154,7 +2155,7 @@ class _SyntheticRowGraph:
         self._gfql_indexed_bindings_handoff = None
         self._gfql_index_policy = "use"
         self._gfql_index_registry = None
-        self._gfql_shortest_path_backend = "auto"
+        self._gfql_shortest_path_backend: ShortestPathBackend = "auto"
 
     def bind(self) -> "_SyntheticRowGraph":
         return _SyntheticRowGraph(self._nodes.copy())

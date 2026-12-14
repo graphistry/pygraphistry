@@ -6,10 +6,29 @@ version predicates are cached for the life of the Python process.
 """
 from __future__ import annotations
 
+import re
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from packaging.version import InvalidVersion, Version
 from graphistry.compute.gfql.cache_registry import register_process_singleton
+
+if TYPE_CHECKING:
+    import polars as pl
+
+
+_REGEX_SPECIAL_COLUMN = re.compile(r"[\\.^$|?*+()\[\]{}]")
+
+
+def literal_polars_column(column: str) -> "pl.Expr":
+    """Select one exact Polars column across releases with regex-based selectors."""
+    import polars as pl
+
+    if _REGEX_SPECIAL_COLUMN.search(column):
+        return pl.col(f"^{re.escape(column)}$")
+    import polars.selectors as cs
+
+    return cs.by_name(column, require_all=True)
 
 
 def categorical_approx_n_unique_supported(version: str) -> bool:
