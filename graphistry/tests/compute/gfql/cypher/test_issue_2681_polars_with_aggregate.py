@@ -368,6 +368,7 @@ def _frame_rows(frame):
 @pytest.mark.parametrize("engine", ["polars"])
 @pytest.mark.parametrize("input_lazy", [False, True], ids=["eager-input", "lazy-input"])
 @pytest.mark.parametrize(("function", "params"), POST_TRAVERSAL_CALLS)
+@pytest.mark.skipif(pl is None, reason="requires polars")
 def test_issue_2681_post_traversal_non_row_calls_match_pandas(engine, input_lazy, function, params):
     from graphistry.compute.ast import ASTCall, e_forward, n
 
