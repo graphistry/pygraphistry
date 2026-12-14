@@ -346,6 +346,7 @@ def test_issue_2681_preflight_defers_frame_contextual_projection_forms(query, co
     assert actual == expected
 
 
+@pytest.mark.skipif(pl is None, reason="requires polars")
 def test_issue_2681_preflight_defers_collected_entity_identity_membership():
     nodes = pd.DataFrame({
         "id": ["c1", "c2", "a", "b", "z"],
