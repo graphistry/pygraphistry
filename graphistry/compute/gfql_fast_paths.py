@@ -3892,7 +3892,12 @@ def _execute_seeded_typed_hop_fast_path(
     # reentry path can request engine=polars while handing us a pandas-materialized
     # intermediate graph, so trusting requested_engine would run polars ops on a
     # pandas frame (and vice versa). The pandas branch also covers cuDF (shared API).
-    if select_items is not None:
+    from graphistry.Engine import is_polars_df
+    if (
+        select_items is not None
+        and is_polars_df(base_graph._nodes)
+        and is_polars_df(base_graph._edges)
+    ):
         lazy_result = _seeded_lazy_polars_projection(
             base_graph, n0, e1, n2, select_items, src, dst, node,
         )
@@ -3909,7 +3914,6 @@ def _execute_seeded_typed_hop_fast_path(
                 )
             return out
 
-    from graphistry.Engine import is_polars_df
     from graphistry.compute.chain_fast_paths import _resident_seed_indexes
     from graphistry.compute.chain_specializations.hotpaths import _seeded_typed_return_dst_pandas_cudf
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths import _seeded_typed_return_dst_polars
