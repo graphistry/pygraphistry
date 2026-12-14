@@ -29,6 +29,8 @@ def _graph(engine):
     nodes = pd.DataFrame({
         "id": [1, 2, 3, 4],
         "cohort": ["A", "A", "B", None],
+        "a-b": [1, 2, None, 4],
+        "label__Person": [True, True, True, True],
     })
     edges = pd.DataFrame({
         "s": [1, 1, 2, 3],
@@ -325,3 +327,53 @@ def test_issue_2681_non_row_pipeline_suffix_call_fails_before_lazy_collect(engin
             engine=engine,
         )
     assert collect_calls == []
+
+
+@pytest.mark.parametrize(
+    ("query", "columns"),
+    [
+        ("MATCH (a)-[e]->(b) RETURN count(a['a-b']) AS value", ["value"]),
+        ("MATCH (a)-[e]->(b) WITH a, count(*) AS n "
+         "RETURN a.id AS id, n ORDER BY id", ["id", "n"]),
+        ("MATCH (n) RETURN labels(n) AS labels", ["labels"]),
+        ("MATCH (n) RETURN labels(n) AS labels, count(*) AS count", ["labels", "count"]),
+    ],
+)
+def test_issue_2681_preflight_defers_frame_contextual_projection_forms(query, columns):
+    expected = _normalized(_records("pandas", query), columns)
+    actual = _normalized(_records("polars", query), columns)
+    assert actual == expected
+
+
+def test_issue_2681_preflight_defers_collected_entity_identity_membership():
+    nodes = pd.DataFrame({
+        "id": ["c1", "c2", "a", "b", "z"],
+        "name": ["c1", "c2", "same", "other", "same"],
+        "label__Country": [True, True, False, False, False],
+        "label__City": [False, False, True, True, True],
+    })
+    edges = pd.DataFrame(
+        [("c1", "a", "HAS_CITY"), ("c1", "a", "CAND"),
+         ("c1", "z", "CAND"), ("c2", "b", "CAND")],
+        columns=["s", "d", "type"],
+    )
+    query = (
+        "MATCH (country:Country)-[:HAS_CITY]->(city:City) "
+        "WITH country, collect(city) AS cities "
+        "MATCH (country)-[:CAND]->(candidate:City) "
+        "WHERE candidate IN cities "
+        "RETURN country.id AS countryId, candidate.id AS cityId"
+    )
+    import graphistry
+    pandas_graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    import polars as pl
+    polars_graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(
+        pl.from_pandas(edges), "s", "d"
+    )
+    expected = _normalized(
+        pandas_graph.gfql(query, engine="pandas", language="cypher")._nodes.to_dict("records"),
+        ["countryId", "cityId"],
+    )
+    actual_frame = polars_graph.gfql(query, engine="polars", language="cypher")._nodes
+    actual = _normalized(actual_frame.to_dicts(), ["countryId", "cityId"])
+    assert actual == expected

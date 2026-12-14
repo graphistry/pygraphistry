@@ -787,6 +787,91 @@ def _projected_value_read(name: str, prop: str, columns: Sequence[str]) -> Optio
     return value_columns[name]
 
 
+def _polars_static_property_subscript_key(key_node: ExprNode) -> Optional[str]:
+    """Return the static property name admitted by the native projection lowerer."""
+    from graphistry.compute.gfql.expr_parser import BinaryOp, Literal
+    if isinstance(key_node, Literal) and isinstance(key_node.value, str):
+        return key_node.value
+    if isinstance(key_node, BinaryOp) and key_node.op == "+":
+        left_operand, right_operand = key_node.left, key_node.right
+        if (isinstance(left_operand, Literal) and isinstance(left_operand.value, str)
+                and isinstance(right_operand, Literal) and isinstance(right_operand.value, str)):
+            return left_operand.value + right_operand.value
+    return None
+
+
+def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
+    """Find expression forms the shared projection lowerer always declines."""
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, CaseWhen, FunctionCall, IsNullOp, ListComprehension, ListLiteral,
+        MapLiteral, PropertyAccessExpr, QuantifierExpr, SliceExpr, SubscriptExpr, UnaryOp,
+    )
+    if isinstance(node, SubscriptExpr):
+        if _polars_static_property_subscript_key(node.key) is None:
+            return True
+        return (_has_frame_independent_polars_decline(node.value)
+                or _has_frame_independent_polars_decline(node.key))
+    if isinstance(node, SliceExpr):
+        return True
+    if isinstance(node, BinaryOp):
+        return (_has_frame_independent_polars_decline(node.left)
+                or _has_frame_independent_polars_decline(node.right))
+    if isinstance(node, UnaryOp):
+        return _has_frame_independent_polars_decline(node.operand)
+    if isinstance(node, IsNullOp):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, FunctionCall):
+        return any(_has_frame_independent_polars_decline(arg) for arg in node.args)
+    if isinstance(node, CaseWhen):
+        return (_has_frame_independent_polars_decline(node.condition)
+                or _has_frame_independent_polars_decline(node.when_true)
+                or _has_frame_independent_polars_decline(node.when_false))
+    if isinstance(node, ListLiteral):
+        return any(_has_frame_independent_polars_decline(item) for item in node.items)
+    if isinstance(node, MapLiteral):
+        return any(_has_frame_independent_polars_decline(value) for _, value in node.items)
+    if isinstance(node, PropertyAccessExpr):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, QuantifierExpr):
+        return (_has_frame_independent_polars_decline(node.source)
+                or _has_frame_independent_polars_decline(node.predicate))
+    if isinstance(node, ListComprehension):
+        return (_has_frame_independent_polars_decline(node.source)
+                or (node.predicate is not None
+                    and _has_frame_independent_polars_decline(node.predicate))
+                or (node.projection is not None
+                    and _has_frame_independent_polars_decline(node.projection)))
+    return False
+
+
+def preflight_polars_with_items(items: Sequence[SelectItem]) -> bool:
+    """Reject only WITH items the shared expression lowerer must decline without frame data.
+
+    Entity/label identity and column-type decisions need traversal schemas, so those items are
+    deferred to the ordinary projection path instead of being guessed here.
+    """
+    from graphistry.compute.gfql.expr_parser import GFQLExprParseError, parse_expr
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return False
+        alias, expression = item
+        if not isinstance(alias, str):
+            return False
+        if not isinstance(expression, str):
+            if isinstance(expression, (bool, int, float, type(None))):
+                continue
+            return False
+        try:
+            node = parse_expr(expression)
+        except GFQLExprParseError:
+            continue
+        if _has_frame_independent_polars_decline(node):
+            return False
+    return True
+
+
 def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower a parsed cypher ExprNode to a polars expression, or None to defer."""
     import polars as pl
@@ -822,20 +907,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     if isinstance(node, ListLiteral):
         return _lower_list_literal(node.items, columns)
     if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
-        key_node = node.key
-        if isinstance(key_node, Literal) and isinstance(key_node.value, str):
-            key = key_node.value
-        elif isinstance(key_node, BinaryOp) and key_node.op == "+":
-            left_operand = key_node.left
-            right_operand = key_node.right
-            if (
-                isinstance(left_operand, Literal) and isinstance(left_operand.value, str)
-                and isinstance(right_operand, Literal) and isinstance(right_operand.value, str)
-            ):
-                key = left_operand.value + right_operand.value
-            else:
-                return None
-        else:
+        key = _polars_static_property_subscript_key(node.key)
+        if key is None:
             return None
         alias = node.value.name
         # Bare-property fallback is safe only for Boolean entity markers, not map columns.

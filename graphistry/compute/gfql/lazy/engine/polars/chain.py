@@ -635,24 +635,12 @@ def _validate_polars_post_match_calls(calls: Sequence[ASTObject]) -> None:
             )
         if op.function != "with_":
             continue
-        import re
-        from .row_pipeline import lower_expr_str
+        from .row_pipeline import preflight_polars_with_items
         items = op.params.get("items")
-        if not isinstance(items, list):
-            raise NotImplementedError("polars engine does not support this cypher WITH shape")
-        for item in items:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                raise NotImplementedError("polars engine does not support this cypher WITH item")
-            alias, expr = item
-            if not isinstance(alias, str) or not isinstance(expr, str):
-                if isinstance(alias, str) and isinstance(expr, (bool, int, float, type(None))):
-                    continue
-                raise NotImplementedError("polars engine does not support this cypher WITH expression")
-            columns = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?", expr))
-            if lower_expr_str(expr, tuple(columns)) is None:
-                raise NotImplementedError(
-                    "polars engine does not yet natively support this cypher WITH expression"
-                )
+        if not preflight_polars_with_items(items):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
 
 
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
