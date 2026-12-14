@@ -48,9 +48,9 @@ def get_degrees_polars(
 
     g = ensure_nodes_polars(g)
     node_col, src, dst = g._node, g._source, g._destination
-    assert node_col is not None and src is not None and dst is not None
-    assert g._nodes is not None and g._edges is not None
     nodes, edges = g._nodes, g._edges
+    if node_col is None or src is None or dst is None or nodes is None or edges is None:
+        raise ValueError("get_degrees requires edges plus node, source and destination bindings; set via .bind(), .nodes() or .edges()")
 
     # GFQL #1658 index fast path (#5 degree-cache / #3 membership): degrees from a
     # resident CSR index (O(N) gather) instead of the group_by below. Eager-only
@@ -68,7 +68,8 @@ def get_degrees_polars(
 
                 _in, _out = _d
                 # Polars and Polars GPU resident indexes use host NumPy arrays.
-                assert isinstance(_in, np.ndarray) and isinstance(_out, np.ndarray)
+                if not (isinstance(_in, np.ndarray) and isinstance(_out, np.ndarray)):  # pragma: no cover - polars indexes are host NumPy
+                    raise TypeError(f"polars degree index expected NumPy arrays, got {type(_in).__name__}/{type(_out).__name__}")
                 drop0 = [c for c in colnames(nodes) if c in (degree_in, degree_out, col)]
                 base0 = nodes.drop(drop0) if drop0 else nodes
                 out0 = base0.with_columns(
@@ -114,9 +115,9 @@ def _single_direction_degree_polars(g: Plottable, key_col: str, col: str) -> Plo
 
     g = ensure_nodes_polars(g)
     node_col = g._node
-    assert node_col is not None
-    assert g._nodes is not None and g._edges is not None
     nodes, edges = g._nodes, g._edges
+    if node_col is None or nodes is None or edges is None:
+        raise ValueError("degree computation requires edges and a node binding; set via .bind(), .nodes() or .edges()")
 
     if is_lazy(edges):
         from graphistry.compute.gfql.lazy import collect_cpu
@@ -141,12 +142,14 @@ def _single_direction_degree_polars(g: Plottable, key_col: str, col: str) -> Plo
 def get_indegrees_polars(g: Plottable, col: str = "degree_in", engine: Optional[EngineAbstractType] = None) -> Plottable:
     """Native ``get_indegrees`` (parity with ComputeMixin.get_indegrees): in-degree = count of
     edges whose DESTINATION endpoint is the node."""
-    assert g._destination is not None, "Missing destination binding; set via .bind() or .edges()"
+    if g._destination is None:
+        raise ValueError("Missing destination binding; set via .bind() or .edges()")
     return _single_direction_degree_polars(g, g._destination, col)
 
 
 def get_outdegrees_polars(g: Plottable, col: str = "degree_out", engine: Optional[EngineAbstractType] = None) -> Plottable:
     """Native ``get_outdegrees`` (parity with ComputeMixin.get_outdegrees): out-degree = count of
     edges whose SOURCE endpoint is the node."""
-    assert g._source is not None, "Missing source binding; set via .bind() or .edges()"
+    if g._source is None:
+        raise ValueError("Missing source binding; set via .bind() or .edges()")
     return _single_direction_degree_polars(g, g._source, col)

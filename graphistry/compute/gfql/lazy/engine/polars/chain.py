@@ -230,7 +230,8 @@ def _step_edges_with_source_columns(g: Plottable, g_step: Plottable, edge_id: st
     name with a column the step filters on must not be re-filtered as that column."""
     import polars as pl
     edges = g._edges
-    assert edges is not None and g_step._edges is not None
+    if edges is None or g_step._edges is None:  # pragma: no cover - chain steps always carry edges
+        raise RuntimeError("chain step edge lookup requires edges on the graph and the step")
     return edges.join(g_step._edges.select(pl.col(edge_id)), on=edge_id, how="semi")
 
 
@@ -249,7 +250,8 @@ def _exec(op: ASTObject, g: Plottable, prev_wf: Optional[Any], target_wf: Option
     import polars as pl
 
     node_col = g._node
-    assert node_col is not None
+    if node_col is None:  # pragma: no cover - chain_polars checks the node binding first
+        raise RuntimeError("chain step requires a node binding")
     if isinstance(op, ASTNode):
         if op.query is not None:
             raise NotImplementedError("polars chain engine does not yet support node query=")
@@ -405,9 +407,9 @@ def _combine_edges(g: "_LazyShim",
     edge is tagged only when it survives path pruning."""
     import polars as pl
     src, dst, node_col, edge_id = g._source, g._destination, g._node, g._edge
-    assert src is not None and dst is not None and node_col is not None and edge_id is not None
     all_edges = g._edges
-    assert all_edges is not None  # the shim's edge frame is the thing being combined
+    if src is None or dst is None or node_col is None or edge_id is None or all_edges is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("edge combine requires edges plus node, source, destination and edge bindings")
 
     frames: List["pl.LazyFrame"] = []
     for idx, (op, g_step) in enumerate(steps):
@@ -479,9 +481,9 @@ def _combine_node_ids(g: "_LazyShim",
     (by node id, over rows) and is still required."""
     import polars as pl
     node_col = g._node
-    assert node_col is not None
     all_nodes = g._nodes
-    assert all_nodes is not None
+    if node_col is None or all_nodes is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("node id combine requires nodes and a node binding")
     frames = [
         g_step._nodes.select(pl.col(node_col))
         for _, g_step in steps
@@ -527,7 +529,8 @@ def _apply_node_names(out: "pl.LazyFrame", g: "_LazyShim",
     tag nodes absent from the final graph."""
     import polars as pl
     node_col, src, dst = g._node, g._source, g._destination
-    assert node_col is not None and src is not None and dst is not None
+    if node_col is None or src is None or dst is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("node alias tagging requires node, source and destination bindings")
     step_list: List[Tuple[ASTObject, "_LazyShim"]] = list(steps)
     for idx, (op, g_step) in enumerate(step_list):
         if op._name is None or not isinstance(op, ASTNode) or g_step._nodes is None:
@@ -1128,7 +1131,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         start_nodes = df_to_engine(start_nodes, Engine.POLARS)
 
     g = ensure_nodes_polars(self)
-    assert g._node is not None and g._source is not None and g._destination is not None
+    if g._node is None or g._source is None or g._destination is None:
+        raise ValueError("Must set node id, source and destination bindings; set via .bind(), .nodes() or .edges()")
     start_nodes = _align_seed_dtype(start_nodes, g._node, g._nodes)
     if len(ops) == 1 and isinstance(ops[0], ASTNode):
         # A node selection retains source rows, including duplicate and null IDs.
@@ -1149,7 +1153,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         added_edge_index = False
 
     node_col, src, dst = g._node, g._source, g._destination
-    assert node_col is not None and src is not None and dst is not None
+    if node_col is None or src is None or dst is None:  # pragma: no cover - checked above; rebinding keeps them
+        raise RuntimeError("chain requires node, source and destination bindings")
 
     # Resolve the #1741 auto hop-label column against the user's node columns ONCE, so it can't
     # collide with a real column (a clash would clobber user data and crash the int/str gate).
@@ -1258,7 +1263,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     node_ids = _combine_node_ids(g_lz, steps_lz)
     final_edges = _combine_edges(g_lz, edge_steps_lz, label_lz, has_multihop)
     all_nodes_lz = g_lz._nodes
-    assert all_nodes_lz is not None  # constructed from g._nodes two statements above
+    if all_nodes_lz is None:  # pragma: no cover - constructed from g._nodes just above
+        raise RuntimeError("lazy chain shim lost its node frame")
     final_nodes = _materialize_node_rows(
         all_nodes_lz, node_ids, endpoint_ids(final_edges, src, dst, node_col), node_col)
     final_nodes = _apply_node_names(final_nodes, g_lz, steps_lz, auto_hop_col=auto_hop_col)

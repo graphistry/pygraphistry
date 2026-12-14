@@ -169,7 +169,8 @@ def _rehydrate(
     if result.height != len(ids) or result[key].n_unique() != len(ids):
         raise ValueError(f"Parquet hop requires stable, unique identities in {key!r}")
     cleaned = _pl_nan_to_null(result)
-    assert isinstance(cleaned, pl.DataFrame)
+    if not isinstance(cleaned, pl.DataFrame):  # pragma: no cover - eager frame in, eager frame out
+        raise TypeError(f"Parquet hop rehydration expected a polars DataFrame, got {type(cleaned).__name__}")
     return cleaned
 
 

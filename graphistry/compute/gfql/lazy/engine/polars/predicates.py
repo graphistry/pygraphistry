@@ -413,8 +413,7 @@ def _cmp_expr(
         import polars as pl
         return pl.lit(False)
     # Temporal column vs raw string raises InvalidOperationError at collect; parse-or-typed-error instead.
-    if isinstance(val, str) and _dtype_is_temporal(dtype) and op in _CMP_OPS:
-        assert dtype is not None
+    if isinstance(val, str) and dtype is not None and _dtype_is_temporal(dtype) and op in _CMP_OPS:
         return _temporal_str_cmp_expr(col, col_expr, op, val, dtype)
     if op in _CMP_OPS:
         return op(col_expr, val)
@@ -811,7 +810,8 @@ def _filter_eager_equalities(
             return None
         current = df.get_column(column) == expected
         mask = current if mask is None else mask & current
-    assert mask is not None  # A nonempty supported filter creates a Boolean Series.
+    if mask is None:  # pragma: no cover - filter_dict is nonempty (checked above), so the loop sets mask
+        raise RuntimeError("eager equality filter built no mask for a nonempty filter_dict")
     if mask.null_count() == 0 and mask.all():
         return df.clone()
     if not mask.any():

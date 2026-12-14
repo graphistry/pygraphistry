@@ -28,6 +28,14 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.lazy.engine.polars.dtypes import PolarsFrame
 
 
+def _admitted_single_hop(ops: Sequence[ASTObject]) -> Tuple[ASTNode, ASTEdge, ASTNode]:
+    """The node, edge, node ops of a chain whose admission predicate accepted this shape."""
+    n0, e1, n2 = ops
+    if not (isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)):  # pragma: no cover - admission checked the shape
+        raise TypeError(f"single-hop lane expects node, edge, node ops, got {[type(op).__name__ for op in ops]}")
+    return n0, e1, n2
+
+
 def _single_node_polars(g: Plottable, ops: Sequence[ASTObject], start_nodes: Optional[DataFrameT] = None) -> Optional[Plottable]:
     """Select node rows, intersect start nodes, and attach the node alias marker."""
     import polars as pl
@@ -35,10 +43,12 @@ def _single_node_polars(g: Plottable, ops: Sequence[ASTObject], start_nodes: Opt
     from graphistry.compute.chain_specializations.hotpaths import _single_node_rows_via_index_or_filter
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_seed_dtype, _bound_edge_endpoints, _exec
     op0 = ops[0]
-    assert isinstance(op0, ASTNode)
+    if not isinstance(op0, ASTNode):  # pragma: no cover - the dispatcher sends single-node chains only
+        raise TypeError(f"single-node lane expects an ASTNode, got {type(op0).__name__}")
     g0 = ensure_nodes_polars(g)
     nc = g0._node
-    assert nc is not None
+    if nc is None:
+        raise ValueError("Must set node id binding, not just nodes; set via .bind() or .nodes()")
     edge_src, edge_dst = _bound_edge_endpoints(g)
     if start_nodes is not None:
         seed = _align_seed_dtype(df_to_engine(start_nodes, Engine.POLARS), nc, g0._nodes)
@@ -55,8 +65,7 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.index import get_index_policy, get_registry, maybe_index_hop
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
+    n0, e1, n2 = _admitted_single_hop(ops)
     policy = get_index_policy(g)
     if get_registry(g).is_empty() and policy not in ("auto", "force"):
         return None
@@ -76,8 +85,7 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
     from graphistry.compute.gfql.index import get_index_policy, get_registry
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
+    n0, e1, n2 = _admitted_single_hop(ops)
     if active_target() == ExecutionTarget.GPU:
         # Decline so the general lazy chain path collects on the requested GPU target.
         return None
@@ -86,7 +94,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         return None
     gf = ensure_nodes_polars(g)
     ncol, scol, dcol = gf._node, gf._source, gf._destination
-    assert ncol is not None and scol is not None and dcol is not None
+    if ncol is None or scol is None or dcol is None:
+        raise ValueError("Must set node id, source and destination bindings; set via .bind(), .nodes() or .edges()")
     nodes_df, edges_df = gf._nodes, gf._edges
     if nodes_df is None or edges_df is None:
         return None
@@ -217,7 +226,8 @@ def _seeded_typed_return_dst_polars(
         dst_ids = edges.get_column(to_col).drop_nulls().unique()
         # _execute_seeded_typed_hop_fast_path can pass endpoint IDs with another node dtype.
         dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids, nodes_df.schema[node]))
-    assert edges is not None and dstn is not None  # both branches above assign
+    if edges is None or dstn is None:  # pragma: no cover - both branches above assign
+        raise RuntimeError("seeded hop must produce edge and destination rows")
     if direction == "forward":
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
         label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(e1, dstn.columns)
@@ -245,8 +255,9 @@ def _try_seeded_chain_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     from graphistry.compute.gfql.index.api import _record_indexed_traversal
     if not polars_seeded_lane_admits(ops):
         return None
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode) and n0.filter_dict  # the predicate admitted this shape
+    n0, e1, n2 = _admitted_single_hop(ops)
+    if not n0.filter_dict:  # pragma: no cover - the seeded lane admits filtered seeds only
+        raise ValueError("seeded lane requires a filtered seed node")
     nodes, edges = g._nodes, g._edges
     node, src, dst = g._node, g._source, g._destination
     if (not isinstance(nodes, pl.DataFrame) or not isinstance(edges, pl.DataFrame)
