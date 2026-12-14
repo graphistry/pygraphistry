@@ -250,14 +250,16 @@ def test_decline_result_instead_of_truncating(
     assert isinstance(g._edges, pl.LazyFrame) and isinstance(g._nodes, pl.LazyFrame)
 
 
-@pytest.mark.parametrize("kind", ["duplicate_node", "duplicate_edge", "duplicate_matched_edge", "null_edge", "seed_dtype", "edge_binding"])
+@pytest.mark.parametrize("kind", [
+    "duplicate_node", "duplicate_matched_edge", "duplicate_unmatched_sibling_edge", "null_edge", "seed_dtype", "edge_binding",
+])
 def test_identity_contract(tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], kind: str) -> None:
     nodes, edges = frames
     starts = nodes.head(1)
     if kind == "duplicate_node":
         nodes = pl.concat([nodes, nodes.slice(1, 1)])
-    if kind == "duplicate_edge":
-        edges = edges.with_columns(pl.when(pl.col("eid") == 14).then(0).otherwise(pl.col("eid")).alias("eid"))
+    if kind == "duplicate_unmatched_sibling_edge":
+        edges = pl.concat([edges, pl.DataFrame({"eid": [0], "src": [0], "dst": [None], "property": ["dangling"]})])
     if kind == "duplicate_matched_edge":
         edges = edges.with_columns(pl.when(pl.col("eid") == 1).then(0).otherwise(pl.col("eid")).alias("eid"))
     if kind == "null_edge":
@@ -269,6 +271,57 @@ def test_identity_contract(tmp_path: Path, frames: tuple["pl.DataFrame", "pl.Dat
         g = _graph(g._nodes, g._edges.drop("eid"))
     with pytest.raises((ValueError, HopLimitError), match="Parquet hop"):
         g.hop(starts, limits=HopLimits())
+
+
+def _interleaved_edge_files(tmp_path: Path, edges: "pl.DataFrame", files: int = 3) -> "pl.LazyFrame":
+    paths = []
+    for part in range(files):
+        paths.append(tmp_path / f"edges-{part}.parquet")
+        edges.filter(pl.col("eid") % files == part).sort("src").write_parquet(paths[-1], row_group_size=2)
+    return pl.scan_parquet(paths)
+
+
+@pytest.mark.parametrize("hops", [1, 2, 4])
+def test_edge_rehydration_scans_only_traversed_sources(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch, hops: int,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    edges = edges.filter(pl.col("src").is_not_null())
+    nodes.write_parquet(tmp_path / "nodes.parquet", row_group_size=2)
+    graph = _graph(pl.scan_parquet(tmp_path / "nodes.parquet"), _interleaved_edge_files(tmp_path, edges))
+    expected = _graph(nodes, edges).hop(nodes.head(1), hops=hops, engine="polars")
+    original_collect = pl.LazyFrame.collect
+    selections: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        selections.extend(line for line in frame.explain().splitlines() if "SELECTION:" in line)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    result = graph.hop(nodes.head(1), hops=hops, limits=HopLimits())
+    monkeypatch.undo()
+    assert expected._edges.height == {1: 3, 2: 5, 4: 12}[hops]
+    assert_frame_equal(result._edges.sort("eid"), expected._edges.sort("eid"))
+    assert_frame_equal(result._nodes.sort("id"), expected._nodes.sort("id"))
+    by_edge_identity = [line for line in selections if 'col("eid")' in line]
+    assert by_edge_identity and all('col("src")' in line for line in by_edge_identity)
+
+
+@pytest.mark.parametrize("hops", [1, 2])
+def test_duplicate_edge_identity_outside_traversal_returns_traversed_rows(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], hops: int,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    untraversed = pl.DataFrame({"eid": [0, 3], "src": [6, 6], "dst": [6, 0], "property": ["decoy A", "decoy B"]})
+    expected = _graph(nodes, edges).hop(nodes.head(1), hops=hops, engine="polars")
+    result = _scan_graph(tmp_path, nodes, pl.concat([edges, untraversed])).hop(nodes.head(1), hops=hops, limits=HopLimits())
+    assert expected._edges.height == {1: 3, 2: 5}[hops]
+    assert_frame_equal(result._edges.sort("eid"), expected._edges.sort("eid"))
+    assert_frame_equal(result._nodes.sort("id"), expected._nodes.sort("id"))
 
 
 @pytest.mark.parametrize("limit_stage", ["before_scan", "during_rehydration", "timeout"])
@@ -559,6 +612,8 @@ def test_sparse_relationship_return_uses_typed_scalar(tmp_path, monkeypatch, dty
         graph.hop(starts, hops=1, limits=HopLimits(max_result_bytes=size-1))
     # The extra relationship never enters the frontier but shares a returned identity.
     write_edges(edges.with_columns(pl.Series("id", [ids[0],ids[1],ids[0],*ids[3:]], dtype=type_)))
+    assert_frame_equal(graph_from_files().hop(starts, hops=1, limits=HopLimits())._edges, out._edges)
+    write_edges(edges.with_columns(pl.Series("id", [*ids[:4],ids[0],ids[5]], dtype=type_)))
     with pytest.raises((ValueError, HopLimitError), match="rehydrat|identit"):
         graph_from_files().hop(starts, hops=1, limits=HopLimits())
 
