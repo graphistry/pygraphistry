@@ -35,9 +35,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# Exit 5 is only an expected empty selection when the caller supplied a
-# pytest selector. The output check in run_step also excludes xdist startup
-# and pytest internal errors before accepting that result.
+# Exit 5 is only an expected empty selection when the caller supplied an
+# explicit pytest selector. xdist startup/worker/collection errors are
+# converted to a nonzero Python exit code by graphistry/tests/conftest.py.
 PYTEST_FILTERED=0
 for arg in "${PYTEST_ARGS[@]}"; do
   case "$arg" in
@@ -84,25 +84,21 @@ run_step() {  # name, command...
   echo
   echo "=== $name: $*"
   if [ "$DRY" = 1 ]; then SUMMARY+=("dry   $name"); return 0; fi
-  local output_file
-  output_file="$(mktemp)"
-  "$@" 2>&1 | tee "$output_file"
-  local -a pipeline_status=("${PIPESTATUS[@]}")
-  local rc="${pipeline_status[0]}"
+  "$@"
+  local rc=$?
   if [ "$rc" = 0 ]; then
     SUMMARY+=("ok    $name")
   elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then
-    if [ "$PYTEST_FILTERED" = 1 ] && ! grep -Eiq 'pytest\.UsageError|UsageError|INTERNALERROR|node down:|worker.*(crash|failed|error|down)' "$output_file"; then
+    if [ "$PYTEST_FILTERED" = 1 ]; then
       SUMMARY+=("none  $name (no tests matched)")
     else
-      echo "ERROR $name: pytest exited 5 without a safe empty selection; check for missing filters or worker/internal errors" >&2
+      echo "ERROR $name: pytest exited 5 without an explicit empty-selection filter" >&2
       SUMMARY+=("FAIL  $name")
       FAILED+=("$name")
     fi
   else
     SUMMARY+=("FAIL  $name"); FAILED+=("$name")
   fi
-  rm -f "$output_file"
 }
 
 if [ "$WITH_LINT" = 1 ]; then
