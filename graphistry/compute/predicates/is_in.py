@@ -3,6 +3,7 @@ from datetime import date, datetime, time
 import numpy as np
 import pandas as pd
 
+from graphistry.Engine import is_cudf_series
 from graphistry.compute.typing import SeriesT
 from graphistry.models.gfql.coercions.temporal import to_native
 from graphistry.models.gfql.types.guards import is_any_temporal, is_basic_scalar
@@ -23,12 +24,14 @@ def integer_column_isin_options(
     so those become exact ints and the rest (fractions, NaN, inf, out of range) drop.
     """
     if not (
-        type(s).__module__.split(".", 1)[0] in ("pandas", "cudf")
+        (isinstance(s, pd.Series) or is_cudf_series(s))
         and pd.api.types.is_integer_dtype(s.dtype)
         and any(isinstance(opt, (float, np.floating)) for opt in options)
     ):
         return options
-    bounds = np.iinfo(getattr(s.dtype, "numpy_dtype", s.dtype))  # Int64 and int64[pyarrow] expose numpy_dtype
+    dtype = s.dtype
+    # Int64 and int64[pyarrow] name their numpy dtype in numpy_dtype
+    bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
     exact: List['NormalizedIsInElement'] = []
     for opt in options:
         if not isinstance(opt, (float, np.floating)):
