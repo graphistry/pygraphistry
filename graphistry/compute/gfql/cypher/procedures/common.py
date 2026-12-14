@@ -4,9 +4,9 @@ from typing import Any, NoReturn, Sequence, Tuple, cast
 
 import pandas as pd
 
-from graphistry.Engine import safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.typing import DataFrameT
 
 
@@ -66,7 +66,9 @@ def merge_node_property_rows(
     projected_rows = rows_df.rename(columns={"nodeId": node_col, source_value_col: output_value_col})[
         [node_col, output_value_col]
     ]
-    merged_nodes = cast(DataFrameT, safe_merge(merge_base, projected_rows, on=node_col, how="left"))
+    merged_nodes = gfql_merge_preserve_integer_payloads(
+        merge_base, projected_rows, on=node_col, how="left"
+    )
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -84,7 +86,9 @@ def merge_node_property_columns(
     existing_value_columns = [col for col in value_columns if col in nodes_df.columns]
     merge_base = cast(DataFrameT, nodes_df.drop(columns=existing_value_columns)) if existing_value_columns else nodes_df
     projected_rows = rows_df.rename(columns={"nodeId": node_col})[[node_col, *value_columns]]
-    merged_nodes = cast(DataFrameT, safe_merge(merge_base, projected_rows, on=node_col, how="left"))
+    merged_nodes = gfql_merge_preserve_integer_payloads(
+        merge_base, projected_rows, on=node_col, how="left"
+    )
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -126,6 +130,8 @@ def merge_edge_property_rows(
     )[[source_col, destination_col, output_value_col]]
     merged_edges = cast(
         DataFrameT,
-        safe_merge(merge_base, projected_rows, on=[source_col, destination_col], how="left"),
+        gfql_merge_preserve_integer_payloads(
+            merge_base, projected_rows, on=[source_col, destination_col], how="left"
+        ),
     )
     return graph_with_edges.edges(merged_edges, source_col, destination_col)
