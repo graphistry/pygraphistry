@@ -124,8 +124,7 @@ def test_node_only_lazy_chain_does_not_collect_unused_edges(tmp_path, engine):
     from graphistry.compute.gfql import lazy
 
     if engine == "polars-gpu":
-        from importlib import import_module
-        import_module("cudf_polars")
+        pytest.importorskip("cudf_polars")
     nodes_path = tmp_path / "nodes.parquet"
     edges_path = tmp_path / "edges.parquet"
     pl.DataFrame({"id": [1, 2], "name": ["a", "b"]}).write_parquet(nodes_path)
@@ -161,12 +160,11 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
     tmp_path, engine, edge_type, direction, duplicate_seed,
 ):
     pl = pytest.importorskip("polars")
-    from importlib import import_module
     from polars.testing import assert_frame_equal
     from unittest.mock import patch
 
     if engine == "polars-gpu":
-        import_module("cudf_polars")
+        pytest.importorskip("cudf_polars")
     nodes = pl.DataFrame({
         "id": [0, 1, 2, 3],
         "name": ["a", "b", "c", "d"],
