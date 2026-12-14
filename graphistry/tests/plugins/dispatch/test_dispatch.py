@@ -27,7 +27,7 @@ def require_dispatch_dependency(dependency: str) -> None:
 from graphistry.Engine import Engine
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.plugins.dispatch import _select_backend
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 GPU_MATRIX_EXPECTED_BACKENDS = (
     "igraph", "scipy", "graphblas", "networkit", "cugraph"
@@ -598,13 +598,16 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         assert cudf is not None, "TEST_CUDF=1 requires importable cuDF on the GPU lane"
         assert pl is not None, "TEST_CUDF=1 requires importable Polars on the GPU lane"
         import cugraph  # noqa: F401
-        assert polars_gpu_available(), "TEST_CUDF=1 requires an operational Polars GPU engine"
         assert set(GPU_MATRIX_EXPECTED_BACKENDS) <= available_backends, (
             GPU_MATRIX_EXPECTED_BACKENDS, sorted(available_backends)
         )
         assert set(GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS).isdisjoint(available_backends), (
             GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS, sorted(available_backends)
         )
+    if POLARS_GPU_LANE:
+        from graphistry.compute.gfql.lazy import polars_gpu_available
+
+        assert polars_gpu_available(), "TEST_POLARS_GPU=1 requires an operational Polars GPU engine"
 
     if not available_backends:
         no_backend_unavailable = 0
@@ -681,9 +684,7 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
             unavailable_count += 1
             continue
         if engine == "polars-gpu":
-            from graphistry.compute.gfql.lazy import polars_gpu_available
-            if not polars_gpu_available():
-                assert not test_cudf_enabled, "TEST_CUDF=1 requires an operational Polars GPU engine"
+            if not POLARS_GPU_LANE:
                 unavailable_count += 1
                 continue
         elif engine == "cudf" and cudf is None:
@@ -758,8 +759,11 @@ def test_dispatch_boundary_parameter_matrix(monkeypatch):
         computed_count += 1
     assert computed_count + unavailable_count == 192
     if test_cudf_enabled:
-        expected_computed = (1 + len(GPU_MATRIX_EXPECTED_BACKENDS)) * len(engines) * 8
+        enabled_engines = len(engines) - int(not POLARS_GPU_LANE)
+        expected_computed = (1 + len(GPU_MATRIX_EXPECTED_BACKENDS)) * enabled_engines * 8
         expected_unavailable = len(GPU_MATRIX_EXPECTED_UNAVAILABLE_BACKENDS) * len(engines) * 8
+        if not POLARS_GPU_LANE:
+            expected_unavailable += (1 + len(GPU_MATRIX_EXPECTED_BACKENDS)) * 8
         assert computed_count == expected_computed, (computed_count, expected_computed)
         assert unavailable_count == expected_unavailable, (unavailable_count, expected_unavailable)
     print(
