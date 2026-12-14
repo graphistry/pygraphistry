@@ -207,11 +207,13 @@ def materialize_filtered(executor: "DFSamePathExecutor", state: PathState) -> Pl
     edge_id = executor._edge_column
     src = executor._source_column
     dst = executor._destination_column
-    edge_frames = [
-        edges
-        for idx, op in enumerate(executor.inputs.chain)
-        if isinstance(op, ASTEdge) and (edges := executor.edges_df_for_step(idx, state)) is not None
-    ]
+    edge_frames = []
+    for idx, op in enumerate(executor.inputs.chain):
+        if isinstance(op, ASTEdge) and (edges := executor.edges_df_for_step(idx, state)) is not None:
+            marker = executor.step_markers.get(op._name) if op._name else None
+            if marker is not None:
+                edges = edges.assign(**{marker: True})
+            edge_frames.append(edges)
     concatenated_edges = concat_frames(edge_frames)
     if concatenated_edges is None and edge_frames:
         # An empty result still needs each edge step's relationship aliases.
