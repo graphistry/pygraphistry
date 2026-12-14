@@ -2208,6 +2208,19 @@ def _execute_compiled_query_with_reentry_impl(
     return result
 
 
+def _split_match_rows_base(graph: Plottable, matched: Plottable) -> Plottable:
+    """Row bindings re-walk the match, so they need one row per edge, while the split listing repeats an edge
+    for each step it plays (#2678). Keep the original edges between matched nodes, and WHERE re-applies on the rows."""
+    node_col, src, dst = graph._node, graph._source, graph._destination
+    if graph._nodes is None or graph._edges is None or matched._nodes is None or node_col is None or src is None or dst is None:
+        return graph
+    matched_ids = matched._nodes[node_col]
+    edges = graph._edges
+    return graph.nodes(graph._nodes[graph._nodes[node_col].isin(matched_ids)]).edges(
+        edges[edges[src].isin(matched_ids) & edges[dst].isin(matched_ids)]
+    )
+
+
 def _materialize_split_alias_columns(
     result: Plottable,
     executor: DFSamePathExecutor,
@@ -3161,7 +3174,8 @@ def _chain_dispatch(
                 if binding.kind == "edge"
             }
             matched = _materialize_split_alias_columns(executor.run(), executor)
-            return chain_impl(matched, row_suffix, engine, policy=policy, context=context)
+            matched = attach_row_exec_context(matched, rows_base_graph=_split_match_rows_base(inputs.graph, matched))
+            return clear_row_exec_context(chain_impl(matched, row_suffix, engine, policy=policy, context=context))
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
         inputs = build_same_path_inputs(
             g,

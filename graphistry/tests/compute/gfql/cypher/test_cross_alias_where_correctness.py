@@ -168,6 +168,29 @@ def test_relationship_where_edge_property_named_like_alias(
     assert series_to_pylist(out._nodes["eid"]) == expected
 
 
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("where", ["r1.v = r2.v", "r1.w < r2.w", "p.id <> q.id"])
+@pytest.mark.parametrize(
+    "projection,expected",
+    [
+        ("p.id AS k, q.id AS j", [("a", "c"), ("b", "d")]),
+        ("m.id AS k, r1.w AS j", [("b", 1), ("c", 2)]),
+        ("p.id AS k, r2.w AS j", [("a", 2), ("b", 3)]),
+    ],
+)
+def test_relationship_where_edge_in_two_roles_keeps_binding_rows(frame_engine, bind_edge, where, projection, expected):
+    # b->c is r2 of one match and r1 of the other: each match is still one row (#2678)
+    g = _graph(
+        frame_engine,
+        {"id": ["a", "b", "c", "d"]},
+        {"s": ["a", "b", "c"], "d": ["b", "c", "d"], "v": [7, 7, 7], "w": [1, 2, 3], "eid": ["ab", "bc", "cd"]},
+        bind_edge=bind_edge,
+    )
+    query = f"MATCH (p)-[r1]->(m)-[r2]->(q) WHERE {where} RETURN {projection} ORDER BY k"
+    out = g.gfql(query, engine=_engine(frame_engine))
+    assert list(zip(series_to_pylist(out._nodes["k"]), series_to_pylist(out._nodes["j"]))) == expected
+
+
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])
 def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     g = _graph(
