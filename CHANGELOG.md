@@ -43,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL cuDF relationship `WHERE` with an edge column named like an alias** (#2689): `MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v` raised `ValueError: All columns must be the same type` on cuDF when the edge table had a string column named `r1` or `r2`. The step frames now agree on the alias column before they are combined.
 - **Edge-WHERE semijoin keeps each property with its relationship** (#2656, #2657, thanks @Leeyuno0419): with the semijoin on, `MATCH ()-[x]->()-[y]->() WHERE y.b = x.a` reordered the two relationships by step and flipped the operator but kept the property names in clause order, so it compared `x.b` with `y.a` and could select the wrong edge. The property names are now swapped with their steps, so writing the later relationship first gives the same rows as `x.a = y.b`.
 - **Unweighted GraphBLAS Katz centrality applies beta to every node** (#2670): scalar beta now contributes to every node, including isolates.
 - **GFQL `size()` and `sign()` over `OPTIONAL MATCH` on pandas** (#2468, #2480, thanks @Burakceliks): preserves nullable `Int64` dtype instead of coercing integer results to `float64` when `OPTIONAL MATCH` introduces missing rows.
