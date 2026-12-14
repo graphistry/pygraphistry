@@ -31,9 +31,11 @@ def polars_plain_single_hop_admits(ops: Sequence[ASTObject], start_nodes: Option
     if start_nodes is not None or len(ops) != 3:
         return None
     n0, e1, n2 = ops
-    if not (_plain_node(n0) and _plain_edge(e1) and _plain_node(n2)):
+    if not (
+        isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)
+        and _plain_node(n0) and _plain_edge(e1) and _plain_node(n2)
+    ):
         return None
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)
     directed = e1.direction in ("forward", "reverse")
     if (n0.filter_dict and directed and e1._name is None and n0._name is None and n2._name is None
             and e1.edge_match is None and e1.source_node_match is None and e1.destination_node_match is None):
