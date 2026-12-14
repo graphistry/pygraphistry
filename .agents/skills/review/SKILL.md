@@ -133,6 +133,17 @@ git diff origin/<base>...HEAD | \
 
 If any likely secret is found, raise `BLOCKER` and stop until surfaced.
 
+### Tooling and automation
+
+- Check whether a built-in option or declarative configuration covers the requirement. Compare
+  failure behavior and scope, including a legitimate empty selection where relevant.
+- Prefer direct, testable Python APIs when logic is necessary. Ask for a simpler implementation
+  when shell commands, child processes, temporary files or log parsing add avoidable risk.
+  Apply this to tests, hooks, CI and installation steps as well as production code.
+- For necessary execution, trace inputs, argument boundaries, inherited credentials, permissions,
+  network and file access, cleanup and exit status. Verify both a failure and a successful control.
+  Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -355,8 +366,10 @@ column.
 | `df.apply(fn, axis=1)` (BLOCKER on cuDF lanes) | Vectorize |
 | `.to_pandas()` → pandas op → back | Round-trip = missing vectorization |
 | `is pd.NA` / `== pd.NA` | `s.isna()` |
-| `dtype == "<pandas-name>"` (SUGGESTION) | `pd.api.types.is_*_dtype` or engine-aware helper |
+| `dtype == "<pandas-name>"` (SUGGESTION) | Engine-aware helper; `pd.api.types.is_*_dtype` can raise on cuDF dtypes |
 | Param typed `pd.DataFrame` instead of `DataFrameT` | Use `DataFrameT` |
+
+For cuDF, cudf_polars, or cuGraph changes, also check the hazards in the [rapids-gfql skill](../rapids-gfql/SKILL.md).
 
 **Hot row path** = row pipeline executor, edge/node materialization, anything called per-query in `_execute_*` / `_compile_*` / `_lower_*` / row-pipeline ops. **Control plane** = one-shot config builders, error formatters, parser glue (lower bar).
 

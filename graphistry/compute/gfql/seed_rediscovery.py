@@ -26,6 +26,7 @@ long pendant path costs one round per edge along it; scale behaviour is measured
 pyg-bench, not asserted here.
 """
 
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.dataframe_utils import concat_frames, df_cons
 from graphistry.compute.typing import DataFrameT
 
@@ -91,7 +92,7 @@ def _union_roots(seeds: DataFrameT, id_col: str, pairs: DataFrameT) -> DataFrame
             "__hi__": differ[["__ra__", "__rb__"]].max(axis=1),
             "__lo__": differ[["__ra__", "__rb__"]].min(axis=1),
         }).groupby("__hi__").min().reset_index()
-        merged = parent.merge(hooks, left_on=ROOT, right_on="__hi__", how="left")
+        merged = gfql_merge_preserve_integer_payloads(parent, hooks, left_on=ROOT, right_on="__hi__", how="left")
         rerooted = merged["__lo__"].fillna(merged[ROOT]).astype(parent[ROOT].dtype)
         parent = merged.assign(**{ROOT: rerooted})[[id_col, RANK, ROOT]]
         while True:

@@ -25,6 +25,7 @@ for the whole session, so ``engine="polars-gpu"`` cases skip or decline as on a 
 without it. With ``TEST_POLARS_GPU=1``, one collect runs at startup on the GPU engine GFQL
 builds (same executor), or the session stops with an error instead of skipping.
 """
+
 import os
 import sys
 from typing import Optional
@@ -32,6 +33,10 @@ from typing import Optional
 import pytest
 
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
+
+
+_XDIST_CONTROLLER_ACTIVE = False
+_XDIST_FAILURES = []
 
 
 def _hide_cudf(modules=sys.modules) -> None:
@@ -42,6 +47,7 @@ def _hide_cudf(modules=sys.modules) -> None:
 def _check_cudf_runtime() -> None:
     try:
         import cudf
+
         cudf.Series([1, 2, 3])
     except Exception as exc:
         raise pytest.UsageError(f"TEST_CUDF=1 but cuDF cannot run here: {exc!r}") from exc
@@ -52,12 +58,52 @@ if not CUDF_LANE:
 
 
 def pytest_configure(config):
+    global _XDIST_CONTROLLER_ACTIVE, _XDIST_FAILURES
+    pluginmanager = getattr(config, "pluginmanager", None)
+    _XDIST_CONTROLLER_ACTIVE = (
+        pluginmanager is not None and pluginmanager.hasplugin("xdist") and "workerinput" not in vars(config)
+    )
+    _XDIST_FAILURES = []
     if CUDF_LANE:
         _check_cudf_runtime()
     if POLARS_GPU_LANE:
         reason = _polars_gpu_unusable_reason()
         if reason is not None:
             raise pytest.UsageError(f"TEST_POLARS_GPU=1 but polars-gpu cannot run here: {reason}")
+
+
+def _record_xdist_failure(message: str) -> None:
+    if _XDIST_CONTROLLER_ACTIVE:
+        _XDIST_FAILURES.append(message)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error) -> None:
+    """Remember xdist workers that die before reporting a clean session result."""
+    if error is not None:
+        _record_xdist_failure(f"worker {node} exited with error: {error}")
+
+
+def pytest_internalerror(excrepr, excinfo) -> None:
+    _record_xdist_failure(f"pytest internal error: {excrepr}")
+
+
+def pytest_collectreport(report) -> None:
+    if report.failed:
+        _record_xdist_failure(f"collection failed: {report.nodeid}")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus) -> None:
+    if not _XDIST_CONTROLLER_ACTIVE or not _XDIST_FAILURES:
+        return
+    if exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+        reporter = session.config.pluginmanager.getplugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_sep("!", "xdist worker/collection failure; refusing a clean/empty result")
+            for failure in _XDIST_FAILURES:
+                reporter.write_line(f"- {failure}")
+        session.exitstatus = pytest.ExitCode.INTERNAL_ERROR
 
 
 def _polars_gpu_unusable_reason() -> Optional[str]:
@@ -104,5 +150,6 @@ def _gfql_routes_off():
         yield
         return
     from graphistry.tests.compute.gfql.routes.switch import routes_off
+
     with routes_off(routes):
         yield

@@ -3,11 +3,13 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
 from typing_extensions import Literal
 from enum import Enum
 
 from graphistry.models.types import ValidationParam
+
+ShortestPathBackend = Literal["auto", "bfs", "cugraph", "igraph"]
 
 if TYPE_CHECKING:
     # Frame aliases (pandas types for mypy; ``Any`` at runtime). Imported under TYPE_CHECKING
@@ -319,6 +321,15 @@ def series_to_numpy(
     if _is_arrow_convertible_series(series):
         return np.asarray(series.to_arrow().to_numpy(zero_copy_only=False))
     return np.asarray(series)
+
+
+FrameT = TypeVar("FrameT")
+
+
+def is_dask_cudf_df(df: FrameT) -> bool:
+    """Identify a dask-cuDF frame without importing its optional package."""
+    module = getmodule(type(df))
+    return module is not None and module.__name__.startswith('dask_cudf')
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":

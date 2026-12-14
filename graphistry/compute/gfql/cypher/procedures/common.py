@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, NoReturn, Sequence, Tuple, cast
+from typing import Any, NoReturn, Sequence, Tuple, Union, cast
 
 import pandas as pd
 
-from graphistry.Engine import drop_columns, ordered_left_join
+from graphistry.Engine import drop_columns, is_polars_df, ordered_left_join
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.typing import DataFrameT
 
 
@@ -50,6 +51,18 @@ def as_pandas_frame(df: Any, columns: Tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame(subset)
 
 
+def _left_join_property_rows(merge_base: DataFrameT, projected_rows: DataFrameT, *, on: Union[str, Sequence[str]]) -> DataFrameT:
+    """Left-join CALL result rows onto the base table, keeping base row order.
+
+    Polars frames have no ``.merge``, so they take the Polars join; pandas and cuDF
+    keep the shared merge that preserves integer payloads (#2601).
+    """
+    if is_polars_df(merge_base):
+        return ordered_left_join(merge_base, projected_rows, on=on)
+    keys = on if isinstance(on, str) else list(on)
+    return cast(DataFrameT, gfql_merge_preserve_integer_payloads(merge_base, projected_rows, on=keys, how="left"))
+
+
 def merge_node_property_rows(
     base_graph: Plottable,
     rows_df: DataFrameT,
@@ -66,7 +79,7 @@ def merge_node_property_rows(
     projected_rows = rows_df.rename(columns={"nodeId": node_col, source_value_col: output_value_col})[
         [node_col, output_value_col]
     ]
-    merged_nodes = ordered_left_join(merge_base, projected_rows, on=node_col)
+    merged_nodes = _left_join_property_rows(merge_base, projected_rows, on=node_col)
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -84,7 +97,7 @@ def merge_node_property_columns(
     existing_value_columns = [col for col in value_columns if col in nodes_df.columns]
     merge_base = drop_columns(nodes_df, existing_value_columns) if existing_value_columns else nodes_df
     projected_rows = rows_df.rename(columns={"nodeId": node_col})[[node_col, *value_columns]]
-    merged_nodes = ordered_left_join(merge_base, projected_rows, on=node_col)
+    merged_nodes = _left_join_property_rows(merge_base, projected_rows, on=node_col)
     return graph_with_nodes.nodes(merged_nodes, node=node_col)
 
 
@@ -120,5 +133,5 @@ def merge_edge_property_rows(
             source_value_col: output_value_col,
         }
     )[[source_col, destination_col, output_value_col]]
-    merged_edges = ordered_left_join(merge_base, projected_rows, on=[source_col, destination_col])
+    merged_edges = _left_join_property_rows(merge_base, projected_rows, on=[source_col, destination_col])
     return graph_with_edges.edges(merged_edges, source_col, destination_col)
