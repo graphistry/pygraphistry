@@ -637,7 +637,7 @@ def _validate_polars_post_match_calls(calls: Sequence[ASTObject]) -> None:
             continue
         from .row_pipeline import preflight_polars_with_items
         items = op.params.get("items")
-        if not preflight_polars_with_items(items):
+        if not isinstance(items, list) or not preflight_polars_with_items(items):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"
             )
