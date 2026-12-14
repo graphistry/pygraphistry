@@ -342,28 +342,86 @@ def test_issue_2681_pure_rows_call_chain_rejects_unsupported_suffix_before_colle
     assert collect_calls == []
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_issue_2681_non_row_pipeline_suffix_call_fails_before_lazy_collect(engine, monkeypatch):
-    from graphistry.compute.ast import ASTCall, e, n
-    from graphistry.compute.gfql import lazy
+POST_TRAVERSAL_CALLS = [
+    pytest.param("materialize_nodes", {}, id="materialize_nodes"),
+    pytest.param("prune_self_edges", {}, id="prune_self_edges"),
+    pytest.param("drop_nodes", {"nodes": [4]}, id="drop_nodes"),
+    pytest.param("get_topological_levels", {}, id="get_topological_levels"),
+    pytest.param("filter_edges_by_dict", {"filter_dict": {"edge_type": "FOLLOWS"}}, id="filter_edges_by_dict"),
+    pytest.param("hop", {"hops": 1}, id="hop"),
+    pytest.param("encode_point_color", {"column": "cohort"}, id="encode_point_color"),
+    pytest.param("name", {"name": "after traversal"}, id="name"),
+    pytest.param("get_degrees", {}, id="get_degrees"),
+]
 
+
+def _frame_rows(frame):
+    if frame is None:
+        return None
+    if isinstance(frame, pl.LazyFrame):
+        frame = frame.collect()
+    if isinstance(frame, pl.DataFrame):
+        frame = frame.to_pandas()
+    return _normalized(frame.to_dict("records"), sorted(frame.columns))
+
+
+@pytest.mark.parametrize("engine", ["polars"])
+@pytest.mark.parametrize("input_lazy", [False, True], ids=["eager-input", "lazy-input"])
+@pytest.mark.parametrize(("function", "params"), POST_TRAVERSAL_CALLS)
+def test_issue_2681_post_traversal_non_row_calls_match_pandas(engine, input_lazy, function, params):
+    from graphistry.compute.ast import ASTCall, e_forward, n
+
+    operations = [
+        n(name="a"),
+        e_forward(name="r"),
+        n(name="b"),
+        ASTCall(function, params),
+    ]
+    pandas_result = _graph("pandas").gfql(operations, engine="pandas")
     graph = _graph(engine)
-    graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
-        graph._edges.lazy(), graph._source, graph._destination
-    )
-    collect_calls = []
-
-    def refuse_collect(frame):
-        collect_calls.append(frame)
-        raise AssertionError("unsupported suffix must fail before lazy input collection")
-
-    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
-    with pytest.raises(NotImplementedError, match="materialize_nodes"):
-        graph.gfql(
-            [n(name="a"), e(name="r"), n(name="b"), ASTCall("materialize_nodes", {})],
-            engine=engine,
+    if input_lazy:
+        graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+            graph._edges.lazy(), graph._source, graph._destination
         )
-    assert collect_calls == []
+    result = graph.gfql(operations, engine=engine)
+
+    assert _frame_rows(result._nodes) == _frame_rows(pandas_result._nodes)
+    assert _frame_rows(result._edges) == _frame_rows(pandas_result._edges)
+
+
+def test_issue_2681_post_match_preflight_sweeps_every_safelisted_call():
+    from graphistry.compute.ast import ASTCall, e_forward, n
+    from graphistry.compute.chain import _get_boundary_calls
+    from graphistry.compute.gfql.call.validation import SAFELIST_V1
+    from graphistry.compute.gfql.lazy.engine.polars.chain import (
+        _POLARS_NATIVE_ROW_OPS,
+        _validate_polars_post_match_calls,
+    )
+    from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+
+    for function in SAFELIST_V1:
+        params = {"items": []} if function == "with_" else {}
+        operations = [n(), e_forward(), n(), ASTCall(function, params)]
+        _, _, suffix = _get_boundary_calls(operations)
+        should_decline = (
+            is_row_pipeline_call(function)
+            and function not in _POLARS_NATIVE_ROW_OPS
+        )
+        if should_decline:
+            with pytest.raises(NotImplementedError, match=function):
+                _validate_polars_post_match_calls(suffix, set(), set())
+        else:
+            _validate_polars_post_match_calls(suffix, set(), set())
+
+
+@pytest.mark.parametrize(("function", "params"), POST_TRAVERSAL_CALLS)
+def test_issue_2681_preflight_allows_non_row_post_match_calls(function, params):
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.lazy.engine.polars.chain import (
+        _validate_polars_post_match_calls,
+    )
+
+    _validate_polars_post_match_calls([ASTCall(function, params)], set(), set())
 
 
 @pytest.mark.parametrize(

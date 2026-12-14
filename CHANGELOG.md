@@ -15,6 +15,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- GFQL Polars Cypher preflight preserves supported non-row calls after a traversal.
 - **NetworKit algorithm specifications** (#2611): declare the exposed algorithms with their parameter and graph constraints, and validate calls against those specifications.
 - **Shared GraphBLAS and NetworKit algorithm specifications** (#2612): derive plugin registries and validation from shared specifications. GraphBLAS `mutual_weight` now raises `ValueError` when `params.u` or `params.v` is missing.
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.

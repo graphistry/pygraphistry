@@ -593,12 +593,11 @@ def _call_native_on_polars(op) -> bool:
     return True
 
 
-_POLARS_NATIVE_CYPHER_ROW_CALLS = frozenset({
+_POLARS_NATIVE_ROW_OPS = frozenset({
     "rows", "semi_apply_mark", "anti_semi_apply", "search_any",
-    "where_rows", "select", "with_", "return_", "order_by", "skip",
-    "limit", "distinct", "unwind", "group_by", "fill_empty_row",
-    "drop_cols", "count_table", "get_degrees", "get_indegrees",
-    "get_outdegrees",
+    "select", "return_", "with_", "where_rows", "order_by", "group_by",
+    "unwind", "skip", "limit", "distinct", "fill_empty_row", "drop_cols",
+    "count_table", "get_degrees", "get_indegrees", "get_outdegrees",
 })
 
 
@@ -623,13 +622,13 @@ def _validate_polars_post_match_calls(
     calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
 ) -> None:
     """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
-    from graphistry.compute.ast import ASTCall
     for op in calls:
         if not isinstance(op, ASTCall):
             continue
         if op.function == "rows" and op.params.get("binding_ops") is not None:
             continue
-        if op.function not in _POLARS_NATIVE_CYPHER_ROW_CALLS:
+        from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+        if is_row_pipeline_call(op.function) and op.function not in _POLARS_NATIVE_ROW_OPS:
             raise NotImplementedError(
                 f"polars engine does not yet natively support cypher row op "
                 f"{op.function!r}; use engine='pandas' or engine='cudf' for this "
@@ -806,6 +805,8 @@ def _try_native_row_op(
     from .search import search_any_polars
 
     fn = op.function
+    if fn not in _POLARS_NATIVE_ROW_OPS:
+        return None
     if fn == "rows" and op.params.get("binding_ops") is not None:
         # #1731: single-entity boundary rows (MATCH (n) / EXISTS seeds) are handled by
         # the pattern-apply helper; try that narrow shape first. alias_prefilters
