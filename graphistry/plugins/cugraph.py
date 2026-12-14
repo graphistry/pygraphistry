@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
 
 import numpy as np
 import pandas as pd
@@ -31,9 +31,9 @@ NODE_CUGRAPH = NODE
 
 
 def _allocate_singleton_component_labels(
-    component_labels: Iterable[Any],
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
     count: int,
-    dtype: Any,
+    dtype: Union[np.dtype, Type[np.generic]],
 ) -> Tuple[np.dtype, Union[range, List[int]], bool]:
     """Choose integer labels for missing component nodes without cuGraph dependencies."""
     label_dtype = np.dtype(dtype)
@@ -68,14 +68,14 @@ def _allocate_singleton_component_labels(
 
 
 def _append_missing_component_nodes(
-    out: Any,
-    nodes: Any,
+    out: DataFrameT,
+    nodes: DataFrameT,
     node_col: Optional[str],
     component_col: str,
-    component_labels: Iterable[Any],
-    series_factory: Any,
-    concat_factory: Any,
-) -> Any:
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    series_factory: Callable[..., SeriesT],
+    concat_factory: Callable[..., DataFrameT],
+) -> DataFrameT:
     """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
     if node_col is None:
         raise ValueError('node column must be provided')
