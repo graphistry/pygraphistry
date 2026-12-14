@@ -339,6 +339,7 @@ def test_issue_2681_non_row_pipeline_suffix_call_fails_before_lazy_collect(engin
         ("MATCH (n) RETURN labels(n) AS labels, count(*) AS count", ["labels", "count"]),
     ],
 )
+@pytest.mark.skipif(pl is None, reason="requires polars")
 def test_issue_2681_preflight_defers_frame_contextual_projection_forms(query, columns):
     expected = _normalized(_records("pandas", query), columns)
     actual = _normalized(_records("polars", query), columns)
