@@ -303,6 +303,42 @@ def test_semijoin_eval_pairs_neq_prunes_singleton_equal_values() -> None:
     ]
 
 
+def test_semijoin_eval_pairs_neq_preserves_unmatched_large_integer_comparison() -> None:
+    cudf = pytest.importorskip("cudf")
+    large_int = 2**53
+    left_pairs = cudf.DataFrame(
+        {
+            "__mid__": ["m1", "m2", "m2"],
+            "__left_val__": cudf.Series([large_int, 10, 11], dtype="int64"),
+            "__left__": ["l1", "l2", "l3"],
+        }
+    )
+    right_pairs = cudf.DataFrame(
+        {
+            "__mid__": ["m1", "m2", "m2"],
+            "__right_val__": cudf.Series([large_int + 1, 20, 21], dtype="int64"),
+            "__right__": ["r1", "r2", "r3"],
+        }
+    )
+
+    left_eval, right_eval, _ = semijoin_eval_pairs(
+        left_pairs,
+        right_pairs,
+        "!=",
+        left_value="__left_val__",
+        right_value="__right_val__",
+    )
+
+    assert left_eval is not None
+    assert right_eval is not None
+    assert {"__mid__": "m1", "__left_val__": large_int} in _records(
+        left_eval[["__mid__", "__left_val__"]]
+    )
+    assert {"__mid__": "m1", "__right_val__": large_int + 1} in _records(
+        right_eval[["__mid__", "__right_val__"]]
+    )
+
+
 def test_semijoin_eval_pairs_delegates_inequality_ops() -> None:
     left_pairs = pd.DataFrame({"__mid__": ["m1", "m1"], "__left_val__": [1, 3], "__left__": ["l1", "l2"]})
     right_pairs = pd.DataFrame({"__mid__": ["m1"], "__right_val__": [2], "__right__": ["r1"]})

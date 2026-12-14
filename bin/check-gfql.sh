@@ -35,6 +35,18 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# Exit 5 is only an expected empty selection when the caller supplied an
+# explicit pytest selector. xdist startup/worker/collection errors are
+# converted to a nonzero Python exit code by graphistry/tests/conftest.py.
+PYTEST_FILTERED=0
+for arg in "${PYTEST_ARGS[@]}"; do
+  case "$arg" in
+    -k|--keyword|-m|--markexpr|--ignore|--ignore-glob|--deselect|-k?*|-m?*|--keyword=*|--markexpr=*|--ignore=*|--ignore-glob=*|--deselect=*)
+      PYTEST_FILTERED=1
+      ;;
+  esac
+done
+
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
   if command -v python >/dev/null 2>&1; then PYTHON_BIN=python; else PYTHON_BIN=python3; fi
@@ -76,8 +88,14 @@ run_step() {  # name, command...
   local rc=$?
   if [ "$rc" = 0 ]; then
     SUMMARY+=("ok    $name")
-  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then  # pytest steps only: no tests collected (e.g. a -k filter that matches nothing in this step)
-    SUMMARY+=("none  $name (no tests matched)")
+  elif [ "$rc" = 5 ] && [ "${NONE_OK:-0}" = 1 ]; then
+    if [ "$PYTEST_FILTERED" = 1 ]; then
+      SUMMARY+=("none  $name (no tests matched)")
+    else
+      echo "ERROR $name: pytest exited 5 without an explicit empty-selection filter" >&2
+      SUMMARY+=("FAIL  $name")
+      FAILED+=("$name")
+    fi
   else
     SUMMARY+=("FAIL  $name"); FAILED+=("$name")
   fi

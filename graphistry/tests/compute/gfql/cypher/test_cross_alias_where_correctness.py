@@ -92,25 +92,79 @@ def test_cross_alias_preserves_parallel_edges(frame_engine, bind_edge, pattern):
         assert series_to_pylist(rows._nodes["id"]) == ["w", "w", "y"]
 
 
+@pytest.mark.parametrize("bind_edge", [True, False])
 @pytest.mark.parametrize("semijoin", ["0", "1"])
 @pytest.mark.parametrize(
     "query,expected",
     [
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN r1.eid AS eid", ["ab1"]),
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t <> r2.t RETURN r1.eid AS eid", ["ab2"]),
+        ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN r2.eid AS eid", ["bc"]),
         ("MATCH ()-[r1]->(m)-[r2]->() WHERE r1.t = r2.t RETURN count(DISTINCT r1.t) AS eid", [1]),
         ("MATCH (a)-[r]->(b) WHERE r.t = a.t RETURN r.eid AS eid", ["ab1"]),
     ],
 )
-def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, semijoin, query, expected):
+def test_relationship_where_filters_parallel_edges(frame_engine, monkeypatch, bind_edge, semijoin, query, expected):
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
     g = _graph(
         frame_engine,
         {"id": ["a", "b", "c"], "t": [1, 2, 1]},
         {"s": ["a", "b", "a"], "d": ["b", "c", "b"], "t": [1, 1, 2], "eid": ["ab1", "bc", "ab2"]},
-        bind_edge=False,
+        bind_edge=bind_edge,
     )
     out = g.gfql(f"{query} ORDER BY eid", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
+_CHAIN = {"s": ["a", "b", "c"], "d": ["b", "c", "d"], "v": [7, 7, 7], "eid": ["ab", "bc", "cd"]}
+_CYCLE = {"s": ["a", "b"], "d": ["b", "a"], "v": [7, 7], "eid": ["ab", "ba"]}
+
+
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("semijoin", ["0", "1"])
+@pytest.mark.parametrize(
+    "edges,alias,expected",
+    [
+        (_CHAIN, "r1", ["ab", "bc"]),
+        (_CHAIN, "r2", ["bc", "cd"]),
+        (_CYCLE, "r1", ["ab", "ba"]),
+        (_CYCLE, "r2", ["ab", "ba"]),
+    ],
+)
+def test_relationship_where_edge_in_two_roles_keeps_alias_rows(
+    frame_engine, monkeypatch, bind_edge, semijoin, edges, alias, expected
+):
+    # bc is r2 of (ab, bc) and r1 of (bc, cd), and each 2-cycle edge is r1 of one match and r2 of the other:
+    # every alias lists an edge once per match it has that role in
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
+    g = _graph(frame_engine, {"id": sorted(set(edges["s"]) | set(edges["d"]))}, edges, bind_edge=bind_edge)
+    query = f"MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN {alias}.eid AS eid ORDER BY eid"
+    out = g.gfql(query, engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("prop_value", [True, "yes", False])
+@pytest.mark.parametrize("prop_alias", ["r1", "r2"])
+@pytest.mark.parametrize("alias,expected", [("r1", ["ab", "bc"]), ("r2", ["bc", "cd"])])
+def test_relationship_where_edge_property_named_like_alias(
+    frame_engine, bind_edge, prop_value, prop_alias, alias, expected
+):
+    # a user edge property named r1 or r2 must not decide which step rows belong to that alias
+    g = _graph(
+        frame_engine,
+        {"id": ["a", "b", "c", "d"]},
+        {
+            "s": ["a", "b", "c"],
+            "d": ["b", "c", "d"],
+            "v": [7, 7, 7],
+            "eid": ["ab", "bc", "cd"],
+            prop_alias: [prop_value] * 3,
+        },
+        bind_edge=bind_edge,
+    )
+    query = f"MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN {alias}.eid AS eid ORDER BY eid"
+    out = g.gfql(query, engine=_engine(frame_engine))
     assert series_to_pylist(out._nodes["eid"]) == expected
 
 
@@ -127,6 +181,43 @@ def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
         engine=_engine(frame_engine),
     )
     assert len(out._nodes) == 0
+
+
+@pytest.mark.parametrize("semijoin", ["0", "1"])
+@pytest.mark.parametrize(
+    "predicate,expected",
+    [
+        ("x.a = y.b", [31]),
+        ("y.b = x.a", [31]),
+        ("x.a <> y.b", [32]),
+        ("y.b <> x.a", [32]),
+        ("x.a < y.b", [32]),
+        ("y.b > x.a", [32]),
+        ("x.b < y.a", [31]),
+        ("y.a > x.b", [31]),
+        ("x.b >= y.a", [32]),
+        ("y.a <= x.b", [32]),
+    ],
+)
+def test_edge_semijoin_keeps_each_property_with_its_step(
+    frame_engine, monkeypatch, semijoin, predicate, expected
+):
+    """#2656: with the later relationship written first, each property must
+    still be read from its own relationship, not swapped with the other.
+    The edge id is left unbound: a bound one is #2648."""
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN_AUTO", "0")
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", semijoin)
+    g = _graph(
+        frame_engine,
+        {"id": [1, 2, 3]},
+        {"s": [1, 1, 2], "d": [2, 2, 3], "eid": [31, 32, 42], "a": [5, 4, 9], "b": [0, 9, 5]},
+        bind_edge=False,
+    )
+    out = g.gfql(
+        f"MATCH ()-[x]->()-[y]->() WHERE {predicate} RETURN x.eid AS k ORDER BY k",
+        engine=_engine(frame_engine),
+    )
+    assert series_to_pylist(out._nodes["k"]) == expected
 
 
 def test_native_chain_reversed_operand_order(frame_engine):

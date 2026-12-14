@@ -210,7 +210,8 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
     if len(aliases) != len(set(aliases)) or any(alias in nodes.columns or alias in edges.columns for alias in aliases):
         return None
     n0, row = ops[0], ops[boundary]
-    assert isinstance(n0, ASTNode) and isinstance(row, ASTCall) and n0.filter_dict
+    if not (isinstance(n0, ASTNode) and isinstance(row, ASTCall) and n0.filter_dict):  # pragma: no cover - admission checked the shape
+        raise TypeError("point rows lane expects a filtered seed node and a rows() call")
     source = row.params.get("source")
     nid_ctx = _resident_node_id_index(g, nodes, node)
     scan = nid_ctx is None
@@ -224,12 +225,14 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
             return None
         seed, _ = seed_result
     if boundary == 1:
-        assert isinstance(source, str)
+        if not isinstance(source, str):  # pragma: no cover - admission requires a rows() source for a node-only chain
+            raise TypeError(f"point rows lane expects a string rows() source, got {source!r}")
         selected = _with_true_alias(seed, source)
         kept_edges = edges.clear()
     else:
         edge, tail_op = ops[1:3]
-        assert isinstance(edge, ASTEdge) and isinstance(tail_op, ASTNode)
+        if not (isinstance(edge, ASTEdge) and isinstance(tail_op, ASTNode)):  # pragma: no cover - admission checked the shape
+            raise TypeError("point rows lane expects an edge then a node after the seed")
         node_dtype = nodes.get_column(node).dtype
         if node_dtype != edges.get_column(src).dtype or node_dtype != edges.get_column(dst).dtype:
             return None
@@ -276,7 +279,8 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
             kept_edges = kept_edges.filter(is_in_ids(pl.col(to_col), tail.get_column(node)))
         if source is None:
             projection = ops[boundary + 1]
-            assert isinstance(projection, ASTCall) and isinstance(n0._name, str) and isinstance(tail_op._name, str)
+            if not (isinstance(projection, ASTCall) and isinstance(n0._name, str) and isinstance(tail_op._name, str)):  # pragma: no cover - admission checked the shape
+                raise TypeError("point rows projection expects a call and named seed and tail nodes")
             selected_joined = _guarded(scan, _joined_projection, seed, kept_edges, tail, node, from_col, to_col,
                                        n0._name, tail_op._name, edge._name, projection,
                                        frozenset(payload_edges.columns) - {src, dst})
@@ -289,7 +293,8 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
             adapter._node = adapter._edge = adapter._source = adapter._destination = None
             if len(ops) == boundary + 3:
                 order = ops[-1]
-                assert isinstance(order, ASTCall)
+                if not isinstance(order, ASTCall):  # pragma: no cover - admission checked the shape
+                    raise TypeError(f"point rows lane expects an order_by() call, got {type(order).__name__}")
                 ordered = _guarded(scan, order_by_polars, row_table(adapter, selected_joined), order.params["keys"])
                 if ordered is None or not isinstance(ordered._nodes, pl.DataFrame):
                     return None
@@ -313,7 +318,8 @@ def _try_point_rows_polars(g: Plottable, ops: List[ASTObject], start_nodes: Opti
             kept_edges = _with_true_alias(kept_edges, edge._name)
     out = row_table(_RowPipelineAdapter(g.edges(kept_edges)), selected)
     for call in ops[boundary + 1:]:
-        assert isinstance(call, ASTCall)
+        if not isinstance(call, ASTCall):  # pragma: no cover - admission checked the shape
+            raise TypeError(f"point rows lane expects select()/order_by() calls, got {type(call).__name__}")
         stepped = (_guarded(scan, select_polars, out, call.params["items"]) if call.function == "select"
                    else _guarded(scan, order_by_polars, out, call.params["keys"]))
         if stepped is None:
@@ -356,7 +362,8 @@ def _guarded(scan: bool, call: Callable[..., Optional[_R]], *args: object) -> Op
 
 def _rows_with_ids(frame: "pl.DataFrame", columns: Tuple[str, ...], ids: SeriesT) -> "pl.DataFrame":
     rows_found = _rows_with_ids_within(frame, columns, ids, None)
-    assert rows_found is not None
+    if rows_found is None:  # pragma: no cover - only a limit makes the lookup decline
+        raise RuntimeError("unlimited id lookup must return rows")
     return rows_found
 
 
