@@ -4,6 +4,8 @@ The compile cache key asks for node dtypes on every string query; reading them s
 object column's values, which on a wide node table cost more than the query. The memo keys on
 frame identity plus a length/columns fingerprint (the resident indexes' contract).
 """
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -156,6 +158,7 @@ def test_node_only_lazy_chain_does_not_collect_unused_edges(tmp_path, engine):
 @pytest.mark.parametrize("edge_type", ["FOLLOWS", "MISSING"])
 @pytest.mark.parametrize("direction", ["forward", "reverse"])
 @pytest.mark.parametrize("duplicate_seed", [False, True])
+@pytest.mark.route_engaged("cypher-fast")
 def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
     tmp_path, engine, edge_type, direction, duplicate_seed,
 ):
@@ -198,17 +201,63 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
     )
     query = query.replace("FOLLOWS", edge_type)
     expected = eager.gfql(query, engine="polars")
-    calls = []
-    original_collect = pl.LazyFrame.collect
+    from graphistry.compute.gfql import lazy
 
-    def collect_spy(frame, *args, **kwargs):
-        calls.append(frame)
-        return original_collect(frame, *args, **kwargs)
-
-    with patch.object(pl.LazyFrame, "collect", collect_spy):
+    with patch.object(lazy, "collect", wraps=lazy.collect) as collect_spy:
         actual = lazy_graph.gfql(query, engine=engine)
 
-    assert len(calls) == 1
+    assert collect_spy.call_count == 1
+    assert_frame_equal(
+        actual._nodes.sort(["src_id", "dst_id"]),
+        expected._nodes.sort(["src_id", "dst_id"]),
+    )
+    assert isinstance(actual._edges, pl.DataFrame) and actual._edges.height == 0
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+@pytest.mark.parametrize("edge_type", ["FOLLOWS", "MISSING"])
+@pytest.mark.parametrize("direction", ["forward", "reverse"])
+@pytest.mark.parametrize("duplicate_seed", [False, True])
+def test_lazy_seeded_cypher_projection_matches_eager_when_route_is_off(
+    tmp_path: Path, engine: str, edge_type: str, direction: str, duplicate_seed: bool,
+) -> None:
+    pl = pytest.importorskip("polars")
+    from polars.testing import assert_frame_equal
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    nodes = pl.DataFrame({
+        "id": [0, 1, 2, 3],
+        "name": ["a", "b", "c", "d"],
+        "__gfql_seeded_lazy_from__": [10, 11, 12, 13],
+    })
+    edges = pl.DataFrame({
+        "src": [0, 0, 0, 1, 2, 3, None],
+        "dst": [1, 2, 2, 2, 3, 0, 1],
+        "edge_type": ["FOLLOWS", "FOLLOWS", "FOLLOWS", "FOLLOWS", "LIKES", "FOLLOWS", "FOLLOWS"],
+        "__gfql_seeded_lazy_from__": [20, 21, 22, 23, 24, 25, 26],
+    })
+    if duplicate_seed:
+        nodes = pl.concat([nodes, nodes.filter(pl.col("id") == 0)])
+    node_path = tmp_path / "seed-nodes.parquet"
+    edge_path = tmp_path / "seed-edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    eager = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    lazy_graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst",
+    )
+    pattern = (
+        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
+        if direction == "forward"
+        else "MATCH (a)<-[e {edge_type: 'FOLLOWS'}]-(b) "
+    )
+    query = (
+        pattern + "WHERE a.id IN [0, 1] "
+        "RETURN a.id AS src_id, b.id AS dst_id "
+        "ORDER BY src_id, dst_id LIMIT 10000"
+    )
+    query = query.replace("FOLLOWS", edge_type)
+    expected = eager.gfql(query, engine="polars")
+    actual = lazy_graph.gfql(query, engine=engine)
     assert_frame_equal(
         actual._nodes.sort(["src_id", "dst_id"]),
         expected._nodes.sort(["src_id", "dst_id"]),
