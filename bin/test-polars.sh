@@ -59,6 +59,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
+    # so module-level gate scans cannot discover that this file needs the Polars lane.
+    graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in
     # test-gfql-core, but only this lane has polars installed
     graphistry/tests/compute/gfql/test_power_operator_tck.py
