@@ -97,13 +97,17 @@ def gfql_merge_preserve_integer_payloads(
     engine: Union[Engine, EngineAbstract] = EngineAbstract.AUTO,
     sort: bool = False,
     suffixes: Tuple[str, str] = ("_x", "_y"),
+    left_non_payload_columns: Optional[Set[str]] = None,
+    right_non_payload_columns: Optional[Set[str]] = None,
 ) -> DataFrameT:
     """Merge engine-native frames without losing integer precision to null promotion.
 
     cuDF 26.10 may promote integer payloads from the nullable side of left/outer/right
-    joins to float64. Run the native merge first; only promoted columns take a second
-    full merge with nullable integer inputs, then restore source dtypes (int64 with a
-    null mask when unmatched). pandas and other engines keep their native merge.
+    joins to float64. Run the native merge first; only promoted payload columns take a
+    second full merge with nullable integer inputs, then restore source dtypes (int64
+    with a null mask when unmatched). Callers may exclude internal marker/order columns
+    that are consumed only for nullness or sorting and do not carry user values.
+    pandas and other engines keep their native merge.
     """
     if on is not None and (left_on is not None or right_on is not None):
         raise ValueError("Cannot specify both 'on' and 'left_on'/'right_on'")
@@ -133,11 +137,15 @@ def gfql_merge_preserve_integer_payloads(
     if is_cudf:
         from cudf.api.types import is_integer_dtype as is_cudf_integer_dtype
 
+        left_non_payloads = left_non_payload_columns or set()
+        right_non_payloads = right_non_payload_columns or set()
         left_integer_payloads = {
-            col: left[col].dtype for col in left.columns if col not in left_keys and is_cudf_integer_dtype(left[col].dtype)
+            col: left[col].dtype for col in left.columns
+            if col not in left_keys and col not in left_non_payloads and is_cudf_integer_dtype(left[col].dtype)
         }
         right_integer_payloads = {
-            col: right[col].dtype for col in right.columns if col not in right_keys and is_cudf_integer_dtype(right[col].dtype)
+            col: right[col].dtype for col in right.columns
+            if col not in right_keys and col not in right_non_payloads and is_cudf_integer_dtype(right[col].dtype)
         }
 
     merge_args: Dict[str, Any] = {"how": how, "sort": sort, "suffixes": suffixes}
