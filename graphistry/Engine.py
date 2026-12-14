@@ -9,6 +9,8 @@ from enum import Enum
 
 from graphistry.models.types import ValidationParam
 
+ShortestPathBackend = Literal["auto", "bfs", "cugraph", "igraph"]
+
 if TYPE_CHECKING:
     # Frame aliases (pandas types for mypy; ``Any`` at runtime). Imported under TYPE_CHECKING
     # and referenced via string annotations below so Engine.py — imported very early — never

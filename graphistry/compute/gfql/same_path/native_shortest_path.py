@@ -24,16 +24,14 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import Any, Dict, Hashable, Literal, Optional, Tuple
+from typing import Any, Dict, Hashable, Optional, Tuple
 
+from graphistry.Engine import ShortestPathBackend
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 
 logger = logging.getLogger(__name__)
-
-ShortestPathBackend = Literal["auto", "igraph", "cugraph", "bfs"]
-
 
 IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
 NativeShortestPathCache = Dict[Hashable, Any]
@@ -264,6 +262,9 @@ def try_native_shortest_path(
     Always logs at DEBUG which backend ran (or why it was skipped).
     """
     from graphistry.Engine import Engine as _Engine
+
+    if backend not in ("auto", "bfs", "cugraph", "igraph"):
+        raise ValueError(f"unsupported shortest-path backend: {backend!r}")
 
     if backend == "bfs":
         logger.debug("shortestPath: backend=bfs, skipping native dispatch")
