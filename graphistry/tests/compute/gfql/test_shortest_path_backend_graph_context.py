@@ -9,6 +9,7 @@ import pytest
 
 import graphistry
 from graphistry.compute import e_forward, n, rows, select
+from graphistry.compute.exceptions import GFQLCallExecutionError
 from graphistry.compute.gfql.exec_context import attach_row_exec_context
 from graphistry.compute.gfql.identifiers import shortest_path_hops_column
 from graphistry.compute import gfql_unified
@@ -199,15 +200,11 @@ def test_row_context_copy_preserves_typed_backend_for_polars_boundary(engine: st
 
 
 def test_invalid_shortest_path_backend_is_rejected() -> None:
-    with pytest.raises(ValueError, match="unsupported shortest-path backend"):
-        native_shortest_path.try_native_shortest_path(
-            pd.DataFrame({"__from__": ["p1"], "__to__": ["p2"]}),
-            pd.Series(["p1"]),
-            pd.Series(["p2"]),
-            max_hops=None,
-            directed=False,
-            engine=Engine.PANDAS,
-            backend="unknown",
+    with pytest.raises(
+        GFQLCallExecutionError, match="unsupported shortest-path backend"
+    ):
+        _graph("pandas").gfql(
+            _row_suffix_query(), shortest_path_backend="unknown"
         )
 
 
