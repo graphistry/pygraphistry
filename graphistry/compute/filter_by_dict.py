@@ -680,7 +680,8 @@ def _read_node_dtypes_uncached(
         # (`bool` empty, `object` with a null in it). Identity for pandas; for other engines
         # this costs a real conversion, which is why the caller defers it until a pushdown
         # decision actually needs it.
-        resolved_engine = resolve_engine(engine, nodes)
+        engine_value = EngineAbstract(engine) if isinstance(engine, str) else engine
+        resolved_engine = resolve_engine(engine_value, nodes)
         if resolved_engine in POLARS_ENGINES:
             import polars as pl
             if isinstance(nodes, pl.LazyFrame):
