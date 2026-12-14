@@ -1732,6 +1732,29 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
+    projection_items = items
+    edge_aliases = g._gfql_rows_edge_aliases or set()
+    if extend and edge_aliases:
+        lowered_items: List[SelectItem] = []
+        for item in items:
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+                and item[1] in edge_aliases
+            ):
+                marker = _edge_alias_presence_column(item[1])
+                if marker not in table.columns:
+                    marker = item[1]
+                if marker not in table.columns:
+                    return None
+                lowered_items.append((item[0], marker))
+            else:
+                lowered_items.append(item)
+        projection_items = lowered_items
+
     all_null_columns: FrozenSet[str] = frozenset()
     if active_target() == ExecutionTarget.GPU and table.height > 0 and any(
         isinstance(dtype, (pl.List, pl.Array)) for dtype in table.schema.values()
@@ -1743,7 +1766,7 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     null_columns_token = _ALL_NULL_COLUMNS.set(all_null_columns)
     try:
         exprs = _lower_with_schema(
-            table, lambda: lower_select_items(items, list(table.columns)),
+            table, lambda: lower_select_items(projection_items, list(table.columns)),
             node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
         )
     finally:
@@ -1767,6 +1790,10 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
         result._gfql_rows_node_aliases = node_aliases
         result._gfql_rows_edge_aliases = edge_aliases
     return result
+
+
+def _edge_alias_presence_column(alias: str) -> str:
+    return f"{HIDDEN_ALIAS_COLUMN_PREFIX}edge_{alias}"
 
 
 def _projected_row_alias_sets(
@@ -2489,6 +2516,7 @@ def binding_rows_polars(
     attach_prop_aliases: Optional[Sequence[str]] = None,
     alias_prefilters: "Optional[AliasPrefilters]" = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    edge_alias_markers: Optional[Set[str]] = None,
 ) -> Optional[Plottable]:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3030,6 +3058,10 @@ def binding_rows_polars(
                     )
                 _new_trail = trail_column_name(len(trail_cols_pl))
                 state = state.rename({_ident_col: _new_trail})
+                if isinstance(edge_alias, str) and edge_alias in (edge_alias_markers or set()):
+                    state = state.with_columns(
+                        pl.col(_new_trail).alias(_edge_alias_presence_column(edge_alias))
+                    )
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
             # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.

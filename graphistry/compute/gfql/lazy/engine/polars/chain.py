@@ -8,6 +8,7 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 undirected multi-edge combos, node query=.
 """
 from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Tuple, Type, cast
+from typing import Set
 
 from typing_extensions import TypedDict
 
@@ -593,6 +594,51 @@ def _call_native_on_polars(op) -> bool:
     return True
 
 
+_POLARS_NATIVE_CYPHER_ROW_CALLS = frozenset({
+    "rows", "semi_apply_mark", "anti_semi_apply", "search_any",
+    "where_rows", "select", "with_", "return_", "order_by", "skip",
+    "limit", "distinct", "unwind", "group_by", "fill_empty_row",
+    "drop_cols", "count_table", "get_degrees", "get_indegrees",
+    "get_outdegrees",
+})
+
+
+def _cypher_aggregate_edge_aliases(calls: Sequence[ASTObject]) -> Set[str]:
+    aliases: Set[str] = set()
+    from graphistry.compute.ast import ASTCall
+
+    for op in calls:
+        if not isinstance(op, ASTCall) or op.function != "with_":
+            continue
+        for item in op.params.get("items", []):
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+            ):
+                aliases.add(item[1])
+    return aliases
+
+
+def _validate_polars_post_match_calls(calls: Sequence[ASTObject]) -> None:
+    """Reject unsupported Cypher row calls before MATCH materializes bindings."""
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+    for op in calls:
+        if (
+            isinstance(op, ASTCall)
+            and is_row_pipeline_call(op.function)
+            and op.function not in _POLARS_NATIVE_CYPHER_ROW_CALLS
+        ):
+            raise NotImplementedError(
+                f"polars engine does not yet natively support cypher row op "
+                f"{op.function!r}; use engine='pandas' or engine='cudf' for this "
+                f"query (no silent fallback; parity-or-error by design)"
+            )
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -647,6 +693,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
     from .row_pipeline import PropertyOfValueError
+    edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
     for op in calls:
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
@@ -655,7 +702,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            native = _try_native_row_op(g_cur, op)
+            native = _try_native_row_op(g_cur, op, edge_alias_markers=edge_alias_markers)
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -727,7 +774,7 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
-def _try_native_row_op(g_cur, op):
+def _try_native_row_op(g_cur, op, edge_alias_markers: Sequence[str] = ()):
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
     from .row_pipeline import (
@@ -762,6 +809,7 @@ def _try_native_row_op(g_cur, op):
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
+                edge_alias_markers=edge_alias_markers,
             )
             if bindings_result is not None:
                 return bindings_result
@@ -899,9 +947,18 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
 
     if not has_traversal:
         # Pure call chain (e.g. let() bodies): no traversal, just run the calls.
+        binding_rows_index = next(
+            (index for index, op in enumerate(ops)
+             if isinstance(op, ASTCall) and op.function == "rows"
+             and op.params.get("binding_ops") is not None),
+            None,
+        )
+        if binding_rows_index is not None:
+            _validate_polars_post_match_calls(ops[binding_rows_index + 1:])
         return _run_calls_polars(self, ops, start_nodes, base_graph=self, middle=[])
 
     prefix, middle, suffix = _get_boundary_calls(ops)
+    _validate_polars_post_match_calls(suffix)
 
     # has_traversal is True here, so middle is non-empty.
     has_call_in_middle = any(isinstance(op, ASTCall) for op in middle)
