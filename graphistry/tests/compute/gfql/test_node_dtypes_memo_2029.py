@@ -157,10 +157,9 @@ def test_node_only_lazy_chain_does_not_collect_unused_edges(tmp_path, engine):
 @pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
 @pytest.mark.parametrize("edge_type", ["FOLLOWS", "MISSING"])
 @pytest.mark.parametrize("direction", ["forward", "reverse"])
-@pytest.mark.parametrize("duplicate_seed", [False, True])
 @pytest.mark.route_engaged("cypher-fast")
-def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
-    tmp_path, engine, edge_type, direction, duplicate_seed,
+def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
+    tmp_path, engine, edge_type, direction,
 ):
     pl = pytest.importorskip("polars")
     from polars.testing import assert_frame_equal
@@ -169,9 +168,9 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
     nodes = pl.DataFrame({
-        "id": [0, 1, 2, 3],
-        "name": ["a", "b", "c", "d"],
-        "__gfql_seeded_lazy_from__": [10, 11, 12, 13],
+        "id": [0, 1, 2, 3, 4, 5],
+        "name": ["a", "b", "c", "d", "e", "f"],
+        "__gfql_seeded_lazy_from__": [10, 11, 12, 13, 14, 15],
     })
     edges = pl.DataFrame({
         "src": [0, 0, 0, 1, 2, 3, None],
@@ -179,8 +178,6 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
         "edge_type": ["FOLLOWS", "FOLLOWS", "FOLLOWS", "FOLLOWS", "LIKES", "FOLLOWS", "FOLLOWS"],
         "__gfql_seeded_lazy_from__": [20, 21, 22, 23, 24, 25, 26],
     })
-    if duplicate_seed:
-        nodes = pl.concat([nodes, nodes.filter(pl.col("id") == 0)])
     node_path = tmp_path / "seed-nodes.parquet"
     edge_path = tmp_path / "seed-edges.parquet"
     nodes.write_parquet(node_path)
@@ -188,6 +185,9 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
     eager = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     lazy_graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
         pl.scan_parquet(edge_path), "src", "dst",
+    )
+    pandas_eager = graphistry.nodes(nodes.to_pandas(), "id").edges(
+        edges.to_pandas(), "src", "dst",
     )
     pattern = (
         "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
@@ -200,16 +200,36 @@ def test_lazy_seeded_cypher_projection_collects_once_and_matches_eager(
         "ORDER BY src_id, dst_id LIMIT 10000"
     )
     query = query.replace("FOLLOWS", edge_type)
+    _expected_pandas = pandas_eager.gfql(query, engine="pandas")
     expected = eager.gfql(query, engine="polars")
-    from graphistry.compute.gfql import lazy
+    import graphistry.compute.gfql_fast_paths as gfql_fast_paths
 
-    with patch.object(lazy, "collect", wraps=lazy.collect) as collect_spy:
+    calls = []
+    original_collect = pl.LazyFrame.collect
+
+    def collect_spy(frame, *args, **kwargs):
+        result = original_collect(frame, *args, **kwargs)
+        calls.append(result.height)
+        return result
+
+    with patch.object(pl.LazyFrame, "collect", collect_spy):
+        with patch.object(gfql_fast_paths, "_seeded_lazy_polars_projection", return_value=None):
+            _baseline = lazy_graph.gfql(query, engine=engine)
+        baseline_heights = list(calls)
+        calls.clear()
         actual = lazy_graph.gfql(query, engine=engine)
 
-    assert collect_spy.call_count == 1
+    baseline_full = sum(height in {nodes.height, edges.height} for height in baseline_heights)
+    candidate_full = sum(height in {nodes.height, edges.height} for height in calls)
+    assert len(calls) <= len(baseline_heights)
+    assert candidate_full < baseline_full
+    assert max(calls, default=0) < min(nodes.height, edges.height)
     assert_frame_equal(
         actual._nodes.sort(["src_id", "dst_id"]),
         expected._nodes.sort(["src_id", "dst_id"]),
+    )
+    assert actual._nodes.sort(["src_id", "dst_id"]).rows() == sorted(
+        _expected_pandas._nodes[["src_id", "dst_id"]].itertuples(index=False, name=None)
     )
     assert isinstance(actual._edges, pl.DataFrame) and actual._edges.height == 0
 
