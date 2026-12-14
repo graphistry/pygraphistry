@@ -9,7 +9,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -2714,7 +2714,7 @@ def _auto_cudf_polars_gpu_route(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
 ) -> Plottable:
     """The routed attempt for AUTO on a cudf-frame graph, as ONE seam: recurse with the
     engine pinned to the lazy polars engine's GPU target (cudf frames cross to polars via
@@ -2740,7 +2740,7 @@ def gfql(self: Plottable,
          language: Optional[Literal["cypher", "gremlin"]] = None,
          params: Optional[CypherParams] = None,
          validate: bool = False,
-         shortest_path_backend: str = "auto",
+         shortest_path_backend: ShortestPathBackend = "auto",
          strict: StrictInput = None) -> Plottable:
     """
     Execute a GFQL query - either a chain or a DAG
@@ -2790,7 +2790,7 @@ def _gfql_with_strictness(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
     strict: StrictLevel,
 ) -> Plottable:
     if _policied_auto_serves_via_pandas_until_the_polars_route_emits_hooks(engine, policy, self):
@@ -2991,10 +2991,10 @@ def _gfql_with_strictness(
                 params=params,
             )
             if isinstance(compiled_query, CompiledCypherGraphQuery):
-                return _execute_graph_query(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                return _execute_graph_query(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
             if isinstance(compiled_query, CompiledCypherQuery):
                 if compiled_query.graph_bindings or compiled_query.use_ref:
-                    return _execute_query_with_graph_context(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                    return _execute_query_with_graph_context(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
                 query = compiled_query.chain
 
         if isinstance(query, dict) and query.get("type") == "Let":

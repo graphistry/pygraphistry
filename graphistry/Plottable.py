@@ -14,7 +14,7 @@ from graphistry.plugins_types.graphviz_types import EdgeAttr, Format, GraphAttr,
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.plugins_types.umap_types import UMAPEngine
 from graphistry.privacy import Mode as PrivacyMode, Privacy, ModeAction
-from graphistry.Engine import EngineAbstractType
+from graphistry.Engine import EngineAbstractType, ShortestPathBackend
 from graphistry.utils.json import JSONVal
 from graphistry.client_session import ClientSession, AuthManagerProtocol
 from graphistry.models.collections import CollectionsInput
@@ -83,7 +83,7 @@ class Plottable(Protocol):
     _gfql_rows_node_aliases: Optional[Iterable[str]]
     _gfql_search_any_categorical_columns: Dict[str, FrozenSet[str]]
     _gfql_schema: Optional["GraphSchema"]
-    _gfql_shortest_path_backend: str
+    _gfql_shortest_path_backend: ShortestPathBackend
     _cypher_entity_projection_kinds: Optional[Dict[str, GraphEntityKind]]
     _cypher_entity_projection_presence: Dict[str, "DataFrameT"]
     _cypher_entity_projection_meta: Dict[str, "WholeRowProjectionMeta"]
