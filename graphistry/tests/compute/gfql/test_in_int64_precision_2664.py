@@ -1,11 +1,11 @@
 """#2664: ``IN`` with a float in the list must not round int64 values above 2**53."""
-import os
 
 import pandas as pd
 import pytest
 
 import graphistry
 from graphistry.compute.predicates.is_in import IsIn
+from graphistry.tests.gpu_lanes import requires_cudf
 
 BIG = 2 ** 53
 KEYS = list("abcdef")
@@ -78,14 +78,14 @@ def test_is_in_predicate_keeps_exact_integers_on_arrow_dtype():
     assert IsIn([1.0, 1.5, BIG + 1])(s).tolist() == [True, False, True]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@requires_cudf
 def test_is_in_predicate_keeps_exact_integers_on_cudf():
     cudf = pytest.importorskip("cudf")
     s = cudf.Series([1, 2, BIG, BIG + 1, BIG + 2, 7], dtype="int64")
     assert IsIn([1.0, 1.5, BIG + 1])(s).to_arrow().to_pylist() == [True, False, False, True, False, False]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")
+@requires_cudf
 @pytest.mark.parametrize(
     ("where", "expected"),
     [
