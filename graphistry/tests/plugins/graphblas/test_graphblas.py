@@ -493,9 +493,10 @@ def test_graphblas_weighted_katz_matches_closed_form(directed, edges, node_ids):
     np.testing.assert_allclose(values, expected, atol=1e-6, rtol=1e-6)
 
 
-def test_graphblas_weighted_beta_vector_keeps_unweighted_result_identical():
+def test_graphblas_unweighted_scalar_beta_matches_dense_beta_vector():
     pytest.importorskip("graphblas")
     pytest.importorskip("graphblas_algorithms")
+    import graphblas as gb
     import graphblas_algorithms as ga
     import graphistry
     from graphistry.plugins.graphblas._algorithms import _node_values
@@ -506,7 +507,10 @@ def test_graphblas_weighted_beta_vector_keeps_unweighted_result_identical():
     )
     params = {"alpha": 0.01, "beta": 1.0, "max_iter": 1000, "tol": 1e-9}
     adjacency, data = _to_graphblas_with_data(graph, True, None)
-    baseline = ga.katz_centrality(ga.DiGraph(adjacency), **params)
+    beta_vector = gb.Vector.from_dense(
+        np.full(len(data.row_vids), params["beta"], dtype=np.float64), dtype=gb.dtypes.FP64
+    )
+    baseline = ga.katz_centrality(ga.DiGraph(adjacency), **{**params, "beta": beta_vector})
     baseline_values = _node_values(baseline, len(data.row_vids))
     result = graph.compute_graphblas("katz_centrality", directed=True, params=params)
     actual = result._nodes.set_index("id").loc[["a", "b", "c"], "katz_centrality"].to_numpy(dtype=np.float64)
@@ -2476,3 +2480,35 @@ def test_graphblas_complement_cap_precedes_backend_complement(monkeypatch):
     monkeypatch.setattr(ga, "complement", backend_must_not_run)
     with pytest.raises(ValueError, match="limited to at most 1,000,000"):
         graph.compute_graphblas("complement")
+
+
+@pytest.mark.parametrize(
+    ("edges", "node_ids"),
+    [
+        ([("a", "b")], ["a", "b"]),
+        ([("a", "b")], ["a", "b", "z"]),
+        ([("a", "b"), ("b", "a")], ["a", "b", "z"]),
+    ],
+)
+def test_graphblas_unweighted_katz_matches_closed_form(edges, node_ids):
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": node_ids})
+    edge_frame = pd.DataFrame(edges, columns=["src", "dst"])
+    graph = graphistry.nodes(nodes, "id").edges(edge_frame, "src", "dst")
+    alpha, beta = 0.01, 1.0
+    actual = graph.compute_graphblas(
+        "katz_centrality",
+        directed=True,
+        params={"alpha": alpha, "beta": beta, "max_iter": 1000, "tol": 1e-9},
+    )._nodes.set_index("id")["katz_centrality"].reindex(node_ids).to_numpy(dtype=np.float64)
+
+    adjacency = np.zeros((len(node_ids), len(node_ids)), dtype=np.float64)
+    id_to_index = {node: index for index, node in enumerate(node_ids)}
+    for source, target in edges:
+        adjacency[id_to_index[source], id_to_index[target]] += 1.0
+    raw = np.linalg.solve(np.eye(len(node_ids)) - alpha * adjacency.T, beta * np.ones(len(node_ids)))
+    expected = raw / np.linalg.norm(raw)
+    np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-6)

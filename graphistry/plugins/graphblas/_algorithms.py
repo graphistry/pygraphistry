@@ -346,10 +346,10 @@ def run_graphblas_algorithm(
         node_index=node_index,
         run_algorithm=_run_algorithm,
     )
-    if alg == "katz_centrality" and weights is not None:
-        gb = _graphblas()
+    if alg == "katz_centrality":
         beta = options.get("beta", 1.0)
         if np.isscalar(beta):
+            gb = _graphblas()
             options["beta"] = gb.Vector.from_dense(
                 np.full(len(data.row_vids), float(beta), dtype=np.float64),
                 dtype=gb.dtypes.FP64,

@@ -43,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **Unweighted GraphBLAS Katz centrality applies beta to every node** (#2670): scalar beta now contributes to every node, including isolates.
 - **GFQL `size()` and `sign()` over `OPTIONAL MATCH` on pandas** (#2468, #2480, thanks @Burakceliks): preserves nullable `Int64` dtype instead of coercing integer results to `float64` when `OPTIONAL MATCH` introduces missing rows.
 - **GFQL Polars temporal text equality** (#2663): microsecond-aligned datetime strings compared with nanosecond columns retain exact signed epoch precision in lazy filters and indexed residuals, including dates before 1970. Parsed timestamps with a nonzero nanosecond remainder are declined.
 - **GFQL checks report xdist worker startup failures** (#2653): `bin/check-gfql.sh` only treats pytest exit 5 as an unmatched filter when a filter was supplied and no worker or internal error was reported.
