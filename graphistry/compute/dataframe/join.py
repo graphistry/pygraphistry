@@ -4,6 +4,7 @@ import operator
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union, cast
 
 from graphistry.Engine import Engine, POLARS_ENGINES, is_polars_df, is_polars_series
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
 from graphistry.compute.gfql.identifiers import HIDDEN_ALIAS_COLUMN_PREFIX
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
@@ -271,8 +272,11 @@ def semijoin_eval_pairs(
             ]
             .rename(columns={left_value: left_only_col})
         )
-        left_eval = left_pairs.merge(right_unique, on="__mid__", how="inner").merge(
-            right_only, on="__mid__", how="left"
+        left_eval = gfql_merge_preserve_integer_payloads(
+            left_pairs.merge(right_unique, on="__mid__", how="inner"),
+            right_only,
+            on="__mid__",
+            how="left",
         )
         left_differs = left_eval[right_only_col] != left_eval[left_value]
         left_differs = _fill_null_mask_false(left_differs)
@@ -281,8 +285,11 @@ def semijoin_eval_pairs(
             | left_eval[right_only_col].isna()
             | left_differs
         ]
-        right_eval = right_pairs.merge(left_unique, on="__mid__", how="inner").merge(
-            left_only, on="__mid__", how="left"
+        right_eval = gfql_merge_preserve_integer_payloads(
+            right_pairs.merge(left_unique, on="__mid__", how="inner"),
+            left_only,
+            on="__mid__",
+            how="left",
         )
         right_differs = right_eval[left_only_col] != right_eval[right_value]
         right_differs = _fill_null_mask_false(right_differs)
