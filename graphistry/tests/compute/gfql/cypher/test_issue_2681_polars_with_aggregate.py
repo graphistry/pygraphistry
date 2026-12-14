@@ -9,6 +9,13 @@ try:
 except ImportError:
     pl = None
 
+ALL_ENGINES = [
+    pytest.param("pandas"),
+    pytest.param("polars", marks=pytest.mark.skipif(pl is None, reason="polars is not installed")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires the cuDF test lane")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires the Polars-GPU test lane")),
+]
+
 ENGINES = [
     pytest.param("polars", marks=pytest.mark.skipif(pl is None, reason="polars is not installed")),
     pytest.param(
@@ -28,6 +35,7 @@ def _graph(engine):
         "d": [2, 3, 3, 4],
         "edge_type": ["FOLLOWS"] * 4,
         "src": [1, 1, 2, None],
+        "w": [1.0, None, 3.0, 4.0],
     })
     if engine in {"polars", "polars-gpu"}:
         nodes = pl.from_pandas(nodes)
@@ -135,3 +143,185 @@ def test_issue_2681_unsupported_post_match_row_op_fails_before_traversal(engine,
     with pytest.raises(NotImplementedError, match="join_apply"):
         graph.gfql(operations, engine=engine)
     assert traversal_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_real_cypher_unsupported_with_expression_fails_before_lazy_collect(engine, monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    graph = _graph(engine)
+    graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+        graph._edges.lazy(), graph._source, graph._destination
+    )
+    collect_calls = []
+
+    def refuse_collect(frame):
+        collect_calls.append(frame)
+        raise AssertionError("unsupported WITH must fail before lazy input collection")
+
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    query = "MATCH (a)-[e]->(b) WITH a.id[0] AS unsupported RETURN unsupported"
+    with pytest.raises(NotImplementedError, match="WITH expression"):
+        graph.gfql(query, engine=engine, language="cypher")
+    assert collect_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_non_native_suffix_call_fails_before_lazy_collect(engine, monkeypatch):
+    from graphistry.compute.ast import e, join_apply, n, rows
+    from graphistry.compute.gfql import lazy
+
+    graph = _graph(engine)
+    graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+        graph._edges.lazy(), graph._source, graph._destination
+    )
+    collect_calls = []
+
+    def refuse_collect(frame):
+        collect_calls.append(frame)
+        raise AssertionError("unsupported suffix must fail before lazy input collection")
+
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    with pytest.raises(NotImplementedError, match="join_apply"):
+        graph.gfql(
+            [n(name="a"), e(name="r"), n(name="b"), rows(binding_ops=[]), join_apply(
+                binding_ops=[{"type": "Node", "filter_dict": {}, "name": "a"}],
+                join_aliases=["a"],
+            )],
+            engine=engine,
+        )
+    assert collect_calls == []
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_optional_match_count_ignores_unmatched_edges(engine):
+    graph = _graph(engine)
+    queries = [
+        (
+            "MATCH (a) OPTIONAL MATCH (a)-[e]->(b) "
+            "RETURN a.id AS k, count(e) AS c",
+            [(1, 2), (2, 1), (3, 1), (4, 0)],
+        ),
+        (
+            "MATCH (a) OPTIONAL MATCH (a)-[e]->(b) "
+            "RETURN a.id AS k, count(e) AS c",
+            [(1, 0), (2, 0), (3, 0), (4, 0)],
+        ),
+    ]
+    empty_edges = graph._edges.head(0) if engine in {"polars", "polars-gpu"} else graph._edges.iloc[:0]
+    graphs = [graph, graph.edges(empty_edges, graph._source, graph._destination)]
+    for current_graph, (query, expected) in zip(graphs, queries):
+        result = current_graph.gfql(query, engine=engine, language="cypher")._nodes
+        if engine in {"polars", "polars-gpu", "cudf"}:
+            result = result.to_pandas()
+        assert _normalized(result.to_dict("records"), ["k", "c"]) == sorted(expected, key=repr)
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_unbound_optional_match_declines_with_structured_error(engine):
+    from graphistry.compute.exceptions import GFQLValidationError
+
+    graph = _graph(engine)
+    query = "OPTIONAL MATCH (a)-[e]->(b) RETURN a.id, count(e)"
+    with pytest.raises(GFQLValidationError):
+        graph.gfql(query, engine=engine, language="cypher")
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_with_post_aggregate_where_filter(engine):
+    query = (
+        "MATCH (a)-[e]->(b) WITH e.src AS k, count(e) AS c "
+        "WHERE c > 1 RETURN k, c"
+    )
+    _assert_parity(engine, query, ["k", "c"], [(1, 2)])
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_multiple_edge_aliases_count_each_path_edge(engine):
+    query = (
+        "MATCH (a)-[e1]->(b)-[e2]->(c) "
+        "RETURN a.id AS k, count(e1) AS c1, count(e2) AS c2"
+    )
+    _assert_parity(engine, query, ["k", "c1", "c2"], [(1, 2, 2), (2, 1, 1)])
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_with_edge_property_aggregates_and_distinct_count(engine):
+    query = (
+        "MATCH (a)-[e]->(b) "
+        "WITH e.src AS k, count(e) AS c, count(DISTINCT e) AS d, "
+        "sum(e.w) AS total, avg(e.w) AS mean, min(e.w) AS lo, max(e.w) AS hi "
+        "RETURN k, c, d, total, mean, lo, hi ORDER BY k"
+    )
+    expected = [
+        (1, 2, 2, 1.0, 1.0, 1.0, 1.0),
+        (2, 1, 1, 3.0, 3.0, 3.0, 3.0),
+        (None, 1, 1, 4.0, 4.0, 4.0, 4.0),
+    ]
+    _assert_parity(engine, query, ["k", "c", "d", "total", "mean", "lo", "hi"], expected)
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_undirected_edge_count_matches_pandas(engine):
+    query = "MATCH (a)-[e]-(b) RETURN a.id AS k, count(e) AS c"
+    _assert_parity(engine, query, ["k", "c"], [(1, 2), (2, 2), (3, 3), (4, 1)])
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_variable_length_edge_count_declines_cleanly(engine):
+    from graphistry.compute.exceptions import GFQLValidationError
+
+    graph = _graph(engine)
+    query = "MATCH (a)-[e*1..2]->(b) RETURN a.id, count(e)"
+    with pytest.raises((GFQLValidationError, NotImplementedError)):
+        graph.gfql(query, engine=engine, language="cypher")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_pure_rows_call_chain_rejects_unsupported_suffix_before_collect(engine, monkeypatch):
+    from graphistry.compute.ast import join_apply, rows
+    from graphistry.compute.gfql import lazy
+
+    graph = _graph(engine)
+    graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+        graph._edges.lazy(), graph._source, graph._destination
+    )
+    collect_calls = []
+
+    def refuse_collect(frame):
+        collect_calls.append(frame)
+        raise AssertionError("unsupported pure rows suffix must fail before collection")
+
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    with pytest.raises(NotImplementedError, match="join_apply"):
+        graph.gfql(
+            [rows(binding_ops=[{"type": "Node", "filter_dict": {}, "name": "a"}]),
+             join_apply(binding_ops=[{"type": "Node", "filter_dict": {}, "name": "a"}],
+                        join_aliases=["a"])],
+            engine=engine,
+        )
+    assert collect_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_issue_2681_non_row_pipeline_suffix_call_fails_before_lazy_collect(engine, monkeypatch):
+    from graphistry.compute.ast import ASTCall, e, n
+    from graphistry.compute.gfql import lazy
+
+    graph = _graph(engine)
+    graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+        graph._edges.lazy(), graph._source, graph._destination
+    )
+    collect_calls = []
+
+    def refuse_collect(frame):
+        collect_calls.append(frame)
+        raise AssertionError("unsupported suffix must fail before lazy input collection")
+
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    with pytest.raises(NotImplementedError, match="materialize_nodes"):
+        graph.gfql(
+            [n(name="a"), e(name="r"), n(name="b"), ASTCall("materialize_nodes", {})],
+            engine=engine,
+        )
+    assert collect_calls == []
