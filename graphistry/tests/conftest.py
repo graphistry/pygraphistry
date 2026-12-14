@@ -59,7 +59,10 @@ if not CUDF_LANE:
 
 def pytest_configure(config):
     global _XDIST_CONTROLLER_ACTIVE, _XDIST_FAILURES
-    _XDIST_CONTROLLER_ACTIVE = config.pluginmanager.hasplugin("xdist") and "workerinput" not in vars(config)
+    pluginmanager = getattr(config, "pluginmanager", None)
+    _XDIST_CONTROLLER_ACTIVE = (
+        pluginmanager is not None and pluginmanager.hasplugin("xdist") and "workerinput" not in vars(config)
+    )
     _XDIST_FAILURES = []
     if CUDF_LANE:
         _check_cudf_runtime()
