@@ -43,7 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **GFQL Polars edge-property CALLs**: NetworkX edge procedures such as `graphistry.nx.edge_betweenness_centrality.write` now run on Polars graphs. Before, the call raised an error when it wrote the computed property back to the edges.
+- **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges.
 - **Edge-WHERE semijoin keeps each property with its relationship** (#2656, #2657, thanks @Leeyuno0419): with the semijoin on, `MATCH ()-[x]->()-[y]->() WHERE y.b = x.a` reordered the two relationships by step and flipped the operator but kept the property names in clause order, so it compared `x.b` with `y.a` and could select the wrong edge. The property names are now swapped with their steps, so writing the later relationship first gives the same rows as `x.a = y.b`.
 - **Unweighted GraphBLAS Katz centrality applies beta to every node** (#2670): scalar beta now contributes to every node, including isolates.
 - **GFQL `size()` and `sign()` over `OPTIONAL MATCH` on pandas** (#2468, #2480, thanks @Burakceliks): preserves nullable `Int64` dtype instead of coercing integer results to `float64` when `OPTIONAL MATCH` introduces missing rows.
