@@ -55,14 +55,21 @@ def _non_null_id_rows(
 ) -> Tuple[DataFrameT, Optional[ArrayLike]]:
     """Remove unlinked null ids before conversion; retain original row positions."""
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
-        import polars as pl
-
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
-        valid = frame.select(pl.all_horizontal(
-            pl.col(column).is_not_null() & pl.col(column).is_not_nan() if exclude_nan
-            else pl.col(column).is_not_null() for column in columns
-        )).to_series()
+        masks = []
+        for index, column in enumerate(columns):
+            # Polars 1.29 reinterprets regex-like labels in Series null checks.
+            series = frame.get_column(column).alias(f"__gfql_non_null_{index}")
+            mask = series.is_not_null()
+            if exclude_nan:
+                mask = mask & series.is_not_nan()
+            masks.append(mask)
+        if not masks:
+            return frame, None
+        valid = masks[0]
+        for mask in masks[1:]:
+            valid = valid & mask
         if bool(valid.all()):
             return frame, None
         positions = xp.nonzero(valid.to_numpy())[0]
@@ -690,7 +697,8 @@ def build_category_index(
         from graphistry.compute.gfql.polars_compat import categorical_approx_n_unique_supported_here
 
         if not categorical_approx_n_unique_supported_here():
-            sketch_series = series.to_physical()
+            # Cast the Series directly; to_physical() can interpret regex-like names via an expression.
+            sketch_series = series.cast(pl.UInt32)
     # Everything near the cap is still decided by the exact pass below.
     try:
         if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
@@ -782,6 +790,7 @@ def build_temporal_text_fact(
     if engine != Engine.POLARS:
         return None
     import polars as pl
+    import polars.selectors as cs
 
     from graphistry.compute.gfql.temporal.constructors import TEMPORAL_CALL_EXPR_RE
 
@@ -795,7 +804,10 @@ def build_temporal_text_fact(
     if columns:
         try:
             row = frame.select(
-                [pl.col(column).str.contains(pattern).any().alias(column) for column in columns]
+                [
+                    cs.by_name(column, require_all=True).str.contains(pattern).any().alias(column)
+                    for column in columns
+                ]
             ).row(0)
         except Exception:
             return None

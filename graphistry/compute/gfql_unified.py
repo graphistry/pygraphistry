@@ -9,7 +9,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -2232,6 +2232,11 @@ def _materialize_split_alias_columns(
             df = result._edges
             result_id_col = result._edge
             frame_id_col = executor._edge_column
+        # an edge in two roles has one row per step; a user column named like the alias can't mark them
+        marker = executor.step_markers.get(alias) if binding.kind == "edge" else None
+        step_rows = (
+            df[marker].notna() if df is not None and marker is not None and marker in df.columns else None
+        )
         if (
             df is None
             or result_id_col is None
@@ -2239,8 +2244,12 @@ def _materialize_split_alias_columns(
             or result_id_col not in df.columns
             or frame_id_col not in frame.columns
         ):
+            if step_rows is not None:
+                edge_updates[alias] = step_rows
             continue
         mask = df[result_id_col].isin(frame[frame_id_col])
+        if step_rows is not None:
+            mask = mask & step_rows
         if binding.kind == "node":
             node_updates[alias] = mask
         else:
@@ -2248,8 +2257,12 @@ def _materialize_split_alias_columns(
 
     if node_updates and result._nodes is not None:
         result._nodes = result._nodes.assign(**node_updates)
-    if edge_updates and result._edges is not None:
-        result._edges = result._edges.assign(**edge_updates)
+    markers = [c for c in executor.step_markers.values() if result._edges is not None and c in result._edges.columns]
+    if (edge_updates or markers) and result._edges is not None:
+        edges = result._edges.assign(**edge_updates) if edge_updates else result._edges
+        if markers:
+            edges = edges.drop(columns=markers)
+        result._edges = edges
     return result
 
 
@@ -2701,7 +2714,7 @@ def _auto_cudf_polars_gpu_route(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
 ) -> Plottable:
     """The routed attempt for AUTO on a cudf-frame graph, as ONE seam: recurse with the
     engine pinned to the lazy polars engine's GPU target (cudf frames cross to polars via
@@ -2727,7 +2740,7 @@ def gfql(self: Plottable,
          language: Optional[Literal["cypher", "gremlin"]] = None,
          params: Optional[CypherParams] = None,
          validate: bool = False,
-         shortest_path_backend: str = "auto",
+         shortest_path_backend: ShortestPathBackend = "auto",
          strict: StrictInput = None) -> Plottable:
     """
     Execute a GFQL query - either a chain or a DAG
@@ -2777,7 +2790,7 @@ def _gfql_with_strictness(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
     strict: StrictLevel,
 ) -> Plottable:
     if _policied_auto_serves_via_pandas_until_the_polars_route_emits_hooks(engine, policy, self):
@@ -2978,10 +2991,10 @@ def _gfql_with_strictness(
                 params=params,
             )
             if isinstance(compiled_query, CompiledCypherGraphQuery):
-                return _execute_graph_query(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                return _execute_graph_query(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
             if isinstance(compiled_query, CompiledCypherQuery):
                 if compiled_query.graph_bindings or compiled_query.use_ref:
-                    return _execute_query_with_graph_context(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                    return _execute_query_with_graph_context(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
                 query = compiled_query.chain
 
         if isinstance(query, dict) and query.get("type") == "Let":
@@ -3142,6 +3155,11 @@ def _chain_dispatch(
                 include_paths=False,
             )
             executor = DFSamePathExecutor(inputs)
+            executor.step_markers = {
+                alias: generate_safe_column_name(f"step_{alias}", g._edges, prefix="__gfql_", suffix="__")
+                for alias, binding in inputs.alias_bindings.items()
+                if binding.kind == "edge"
+            }
             matched = _materialize_split_alias_columns(executor.run(), executor)
             return chain_impl(matched, row_suffix, engine, policy=policy, context=context)
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
