@@ -587,8 +587,9 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
 
     seen = fast_path_decisions(graph, query, engine="polars")
     assert seen.get("seeded_lazy_two_hop") is True
-    with patch.object(seeded_lazy, "_collect", collect_spy):
-        actual = graph.gfql(query, engine="polars")._nodes
+    with patch.object(pl.LazyFrame, "collect", collect_spy):
+        with patch.object(seeded_lazy, "_collect", collect_spy):
+            actual = graph.gfql(query, engine="polars")._nodes
     assert len(calls) == 5
     assert max(calls) < min(nodes.height, edges.height)
     assert actual.rows() == [(2,), (3,), (4,)]
@@ -617,3 +618,37 @@ def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
     )
     assert result is not None
     assert result[0].rows() == [(2,), (3,), (4,)]
+
+
+def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.ast import ASTEdge
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        _two_hop_edge_matches, _two_hop_pattern_ops, execute_seeded_lazy_two_hop,
+    )
+
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "WHERE a.id IN [0] RETURN DISTINCT c.id AS target_id"
+    ))
+    base_ops = list(compiled.chain.chain)[:7]
+    n0, e1, n1, e2, n2, rows, _select = base_ops
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1]}), "id").edges(
+        pl.DataFrame({"src": [0], "dst": [1], "edge_type": ["T"]}), "src", "dst"
+    )
+    assert _two_hop_edge_matches(rows, None, "e1", "e1") is None
+    assert _two_hop_edge_matches(
+        rows, "e1.kind = 'T' OR e2.kind = 'T'", "e1", "e2"
+    ) is None
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, [("target_id", "dst", "id")],
+        "src", "dst", "id", e1_match={"edge_type": "F"}, e2_match={},
+    ) is None
+    reverse = ASTEdge(direction="reverse", edge_match={"edge_type": "T"}, name="e2")
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, reverse, n2, [("target_id", "dst", "id")],
+        "src", "dst", "id",
+    ) is None
+    assert _two_hop_pattern_ops(rows) is not None
