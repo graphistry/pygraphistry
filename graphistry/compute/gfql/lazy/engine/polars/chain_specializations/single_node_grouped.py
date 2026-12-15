@@ -149,9 +149,6 @@ def try_execute_single_node_grouped_aggregate(
             return None
         outputs.append(output)
         sources[output] = source_prop
-    if len(outputs) != len(set(outputs)):
-        return None
-
     aggregate_columns = {
         str(aggregation[2]) for aggregation in (group_op.params or {}).get("aggregations", [])
         if isinstance(aggregation, (list, tuple)) and len(aggregation) == 3 and isinstance(aggregation[2], str)
@@ -181,9 +178,6 @@ def try_execute_single_node_grouped_aggregate(
     else:
         return None
     plan = plan.group_by(keys, maintain_order=False).agg(aggregate)
-    for key in keys:
-        if key not in sources:
-            return None
     grouped = collect(plan, engine="streaming")
     if any(
         grouped.schema[key] == pl.String and _columns_have_temporal_constructor_text(grouped, [key])

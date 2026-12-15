@@ -1,6 +1,7 @@
 """Boundaries for fused required single-node grouped aggregates."""
 
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pandas as pd
@@ -13,6 +14,7 @@ from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped import (
     try_execute_single_node_grouped_aggregate,
+    _suffix_plan,
 )
 from graphistry.tests.compute.gfql.engagement import fast_path_decisions
 
@@ -53,6 +55,111 @@ def _decline(graph, query: str):
         graph, compiled, SimpleNamespace(route="row_pipeline"),
         engine="polars", policy=None, start_nodes=None,
     )
+
+
+def test_suffix_plan_boundaries():
+    plan = pl.DataFrame({"kind": ["b", "a"]}).lazy()
+    order = ASTCall("order_by", {"keys": [("kind", "asc")]})
+    skip = ASTCall("skip", {"value": 1})
+    limit = ASTCall("limit", {"value": 1})
+    assert _suffix_plan(plan, [ASTCall("distinct", {})], ["kind"]) is None
+    assert _suffix_plan(plan, [skip, order], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("order_by", {})], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("order_by", {"keys": [1]})], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("order_by", {"keys": [("missing", "asc")]})], ["kind"]) is None
+    assert _suffix_plan(plan, [skip, skip], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("skip", {"value": -1})], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("skip", {"value": 10})], ["kind"]).collect().height == 0
+    assert _suffix_plan(plan, [limit, limit], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("limit", {"value": -1})], ["kind"]) is None
+    assert _suffix_plan(plan, [ASTCall("limit", {"value": 1})], ["kind"]).collect().height == 1
+
+
+def test_helper_admission_boundaries(tmp_path):
+    nodes, graph = _graph(tmp_path)
+    query = "MATCH (n) RETURN n.kind AS kind, count(n) AS total ORDER BY kind ASC"
+    compiled = compile_cypher_query(parse_cypher(query))
+    def runner(graph):
+        return try_execute_single_node_grouped_aggregate(
+            graph, compiled, SimpleNamespace(route="row_pipeline"),
+            engine="polars", policy=None, start_nodes=None,
+        )
+    assert try_execute_single_node_grouped_aggregate(
+        graph, compiled, SimpleNamespace(route="row_pipeline"),
+        engine="polars", policy={"route": True}, start_nodes=None,
+    ) is None
+    assert try_execute_single_node_grouped_aggregate(
+        graphistry.nodes(nodes, "id"), compiled, SimpleNamespace(route="invalid"),
+        engine="polars", policy=None, start_nodes=None,
+    ) is None
+    extras = replace(compiled, execution_extras=SimpleNamespace(
+        connected_match_join=object(), connected_optional_match=None,
+        optional_reentry=False, reentry_plan=None,
+    ))
+    assert try_execute_single_node_grouped_aggregate(
+        graph, extras, SimpleNamespace(route="row_pipeline"),
+        engine="polars", policy=None, start_nodes=None,
+    ) is None
+    assert runner(graphistry.nodes(None, "id")) is None
+    node_op = compiled.chain.chain[0]
+    node_op._name = "id"
+    assert runner(graph) is None
+    node_op._name = "n"
+    node_op.filter_dict = {"missing": 1}
+    assert runner(graph) is None
+    node_op.filter_dict = {}
+    compiled.chain.chain[1].function = "limit"
+    assert runner(graph) is None
+    compiled.chain.chain[1].function = "rows"
+    compiled.chain.chain[1] = object()
+    assert runner(graph) is None
+    compiled.chain.chain[1] = compiled.chain.chain[2]
+    compiled.chain.chain[2].params["items"] = [("kind", "n.missing")]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = "bad"
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [42]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [("kind", "n.kind.hidden")]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [("kind", "other.kind")]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [("kind", "n.kind"), ("kind", "n.status")]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [("kind", "n.missing")]
+    assert runner(graph) is None
+    compiled.chain.chain[2].params["items"] = [("kind", "n.kind")]
+    compiled.chain.chain[3].params["keys"] = []
+    assert runner(graph) is None
+    compiled.chain.chain[3].params["keys"] = ["kind"]
+    compiled.chain.chain[3].params["aggregations"] = ["bad"]
+    assert runner(graph) is None
+    compiled.chain.chain[3].params["aggregations"] = [("total", "sum", "kind")]
+    assert runner(graph) is None
+    compiled.chain.chain[3].params["aggregations"] = [("total", "count", "__cypher_agg__")]
+    bad_ops = list(compiled.chain.chain)
+    bad_ops[4] = ASTCall("order_by", {"keys": [("missing", "asc")]})
+    new_chain = compiled.chain
+    new_chain.chain = bad_ops
+    bad_compiled = replace(compiled, chain=new_chain)
+    assert try_execute_single_node_grouped_aggregate(
+        graph, bad_compiled, SimpleNamespace(route="row_pipeline"),
+        engine="polars", policy=None, start_nodes=None,
+    ) is None
+    compiled.chain.chain[2].params["items"] = []
+    assert runner(graph) is None
+
+
+def test_lowering_and_suffix_decline_boundaries(tmp_path, monkeypatch):
+    _, graph = _graph(tmp_path)
+    query = "MATCH (n) RETURN n.kind AS kind, count(n) AS total ORDER BY kind ASC"
+    import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+    import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped as specialization
+
+    monkeypatch.setattr(row_pipeline, "lower_select_items", lambda *args, **kwargs: None)
+    assert _decline(graph, query) is None
+    monkeypatch.setattr(specialization, "_suffix_plan", lambda *args, **kwargs: None)
+    assert _decline(graph, query) is None
 
 
 @pytest.mark.parametrize("lazy", [False, True])
