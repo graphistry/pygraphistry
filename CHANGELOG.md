@@ -15,7 +15,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **GFQL staged lazy seeded traversals** (#1884, #2686): CPU Polars lazy Parquet seeded one-hop and distinct two-hop property projections push seed/frontier IDs into scans, collect bounded frontiers, and preserve eager results. For example, `MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id` avoids full node/edge-table collection.
+- **GFQL staged lazy seeded one-hop traversals** (#1884, #2686): CPU Polars lazy Parquet seeded property projections push seed IDs into scans and collect bounded frontiers. For example, `MATCH (a)-[e {edge_type: 'T'}]->(b) WHERE a.id IN [0, 1] RETURN a.id AS src, b.id AS dst` avoids full node/edge-table collection.
 - **NetworKit algorithm specifications** (#2611): declare the exposed algorithms with their parameter and graph constraints, and validate calls against those specifications.
 - **Shared GraphBLAS and NetworKit algorithm specifications** (#2612): derive plugin registries and validation from shared specifications. GraphBLAS `mutual_weight` now raises `ValueError` when `params.u` or `params.v` is missing.
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.

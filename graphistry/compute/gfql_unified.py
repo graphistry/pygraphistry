@@ -1668,94 +1668,13 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_typed_hop", "seeded_node_lookup"]
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
-
-        fast_two_hop = None
-        if (
-            policy is None
-            and start_nodes is None
-            and compiled_query.empty_result_row is None
-            and compiled_query.result_projection is None
-            and compiled_query.chain.where == []
-            and resolve_engine(
-                EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph
-            ) == Engine.POLARS
-            and compiled_query.execution_extras is not None
-            and compiled_query.execution_extras.connected_match_join is None
-            and compiled_query.execution_extras.connected_optional_match is None
-            and is_polars_df(base_graph._nodes)
-            and is_polars_df(base_graph._edges)
-        ):
-            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
-                execute_seeded_lazy_two_hop,
-            )
-
-            ops = list(compiled_query.chain.chain)
-            if len(ops) >= 7:
-                base_ops, suffix_ops = ops[:7], ops[7:]
-                raw_select = base_ops[6]
-                select_items: Optional[list] = None
-                if (
-                    isinstance(base_ops[0], ASTNode)
-                    and isinstance(base_ops[1], ASTEdge)
-                    and isinstance(base_ops[2], ASTNode)
-                    and isinstance(base_ops[3], ASTEdge)
-                    and isinstance(base_ops[4], ASTNode)
-                    and isinstance(raw_select, ASTCall)
-                    and raw_select.function == "select"
-                ):
-                    select_items = []
-                    raw_items = (raw_select.params or {}).get("items")
-                    if isinstance(raw_items, (list, tuple)) and base_ops[4]._name is not None:
-                        prefix = base_ops[4]._name + "."
-                        for item in raw_items:
-                            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                                select_items = None
-                                break
-                            output, reference = map(str, item)
-                            if not reference.startswith(prefix):
-                                select_items = None
-                                break
-                            select_items.append((output, "dst", reference[len(prefix):]))
-                if (
-                    select_items is not None
-                    and len(base_ops) == 7
-                    and isinstance(base_ops[5], ASTCall)
-                    and base_ops[5].function == "rows"
-                    and all(
-                        isinstance(op, ASTCall)
-                        and op.function in ("distinct", "order_by", "skip", "limit")
-                        for op in suffix_ops
-                    )
-                    and any(isinstance(op, ASTCall) and op.function == "distinct" for op in suffix_ops)
-                ):
-                    def run_two_hop() -> Optional[Plottable]:
-                        two_hop_result = execute_seeded_lazy_two_hop(
-                            base_graph,
-                            base_ops[0], base_ops[1], base_ops[2], base_ops[3], base_ops[4],
-                            select_items,
-                            base_graph._source, base_graph._destination, base_graph._node,
-                        )
-                        if two_hop_result is None:
-                            return None
-                        two_hop_graph = base_graph.bind()
-                        two_hop_graph._nodes, two_hop_graph._edges = two_hop_result
-                        if suffix_ops:
-                            return chain_impl(
-                                two_hop_graph, suffix_ops, engine=engine, policy=policy, context=context
-                            )
-                        return two_hop_graph
-
-                    fast_two_hop = _try_fast("seeded_lazy_two_hop", run_two_hop)
-                    if fast_two_hop is not None:
-                        return fast_two_hop
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
