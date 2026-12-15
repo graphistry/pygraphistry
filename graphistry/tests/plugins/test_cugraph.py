@@ -2211,17 +2211,64 @@ def test_cugraph_projection_cache_hits_and_invalidates():
     assert calls == [0]
 
     rebound = graph.bind(edge_weight="w")
+    assert rebound._cugraph_projection_cache is None
     assert _get_or_build_cugraph_projection(rebound, "generic", "Graph", True, builder) is not first
     assert calls == [0, 1]
 
     nodes = pd.DataFrame({"id": [0, 1]})
     node_changed = graph.nodes(nodes, "id")
+    assert node_changed._cugraph_projection_cache is None
     assert _get_or_build_cugraph_projection(node_changed, "generic", "Graph", True, builder) is not first
     assert calls == [0, 1, 2]
 
     edge_changed = graph.edges(pd.DataFrame({"s": [0], "d": [1]}), "s", "d")
+    assert edge_changed._cugraph_projection_cache is None
     assert _get_or_build_cugraph_projection(edge_changed, "generic", "Graph", True, builder) is not first
     assert calls == [0, 1, 2, 3]
+
+
+def test_cugraph_projection_derived_copy_does_not_retain_projection():
+    edges = pd.DataFrame({"s": [0], "d": [1]})
+    graph = graphistry.edges(edges, "s", "d")
+    projection = object()
+    graph._cugraph_projection_cache = {
+        ("key",): (edges, None, projection)
+    }
+
+    edge_changed = graph.edges(pd.DataFrame({"s": [0], "d": [1]}), "s", "d")
+
+    assert edge_changed._cugraph_projection_cache is None
+    assert graph._cugraph_projection_cache == {("key",): (edges, None, projection)}
+
+
+def test_cugraph_projection_bypasses_dask_like_frames():
+    from types import SimpleNamespace
+
+    from graphistry.plugins.cugraph import _get_or_build_cugraph_projection
+
+    class DaskEdges:
+        def __len__(self):
+            raise AssertionError("cugraph projection cache called len()")
+
+    graph = SimpleNamespace(
+        _source="s",
+        _destination="d",
+        _edge_weight=None,
+        _edges=DaskEdges(),
+        _node=None,
+        _nodes=None,
+        _cugraph_projection_cache={"key": "cached"},
+    )
+    calls = []
+
+    def builder():
+        calls.append(len(calls))
+        return "projection"
+
+    result = _get_or_build_cugraph_projection(graph, "generic", "Graph", True, builder)
+    assert result == "projection"
+    assert calls == [0]
+    assert graph._cugraph_projection_cache == {"key": "cached"}
 
 
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")

@@ -277,7 +277,9 @@ class PlotterBase(Plottable):
     _polars_hash_to_arrow : WeakValueDictionary = WeakValueDictionary()
     _umap_param_to_g : WeakValueDictionary = WeakValueDictionary()
     _feat_param_to_g : WeakValueDictionary = WeakValueDictionary()
-    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], "Graph"]] = None
+    _cugraph_projection_cache: Optional[
+        Dict[Tuple[object, ...], Tuple[object, object, "Graph"]]
+    ] = None
 
     def reset_caches(self):
         """Reset memoization caches"""
@@ -1814,6 +1816,15 @@ class PlotterBase(Plottable):
         res._source = source or self._source
         res._destination = destination or self._destination
         res._node = node or self._node
+        res._edge_weight = edge_weight or self._edge_weight
+        if any([
+            res._source != self._source,
+            res._destination != self._destination,
+            res._node != self._node,
+            res._edge_weight != self._edge_weight,
+        ]):
+            res._cugraph_projection_cache = None
+
         res._edge = edge or self._edge
 
         res._edge_title = edge_title or self._edge_title
@@ -1822,7 +1833,6 @@ class PlotterBase(Plottable):
         res._edge_source_color = edge_source_color or self._edge_source_color
         res._edge_destination_color = edge_destination_color or self._edge_destination_color
         res._edge_size = edge_size or self._edge_size
-        res._edge_weight = edge_weight or self._edge_weight
         res._edge_icon = edge_icon or self._edge_icon
         res._edge_opacity = edge_opacity or self._edge_opacity
 
@@ -1945,7 +1955,7 @@ class PlotterBase(Plottable):
             res._edges_file_id = None
 
         if res._nodes is not self._nodes or res._node != self._node:
-            res._cugraph_projection_cache = {}
+            res._cugraph_projection_cache = None
 
         return res
 
@@ -2059,7 +2069,12 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('edges', 'edges', args, kwargs)
             res = copy.copy(base)
             res._edges = edges
-            res._cugraph_projection_cache = {}
+            if res._edges is not self._edges or any([
+                res._source != self._source,
+                res._destination != self._destination,
+                res._edge != self._edge,
+            ]):
+                res._cugraph_projection_cache = None
             res._gfql_search_any_categorical_columns = {
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }

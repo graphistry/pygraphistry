@@ -778,12 +778,18 @@ def _cugraph_projection_key(
         self._source,
         self._destination,
         self._edge_weight,
-        id(self._edges),
-        len(self._edges) if self._edges is not None else None,
         self._node,
-        id(self._nodes),
-        len(self._nodes) if self._nodes is not None else None,
     )
+
+
+def _supports_cugraph_projection_cache(frame: Optional[DataFrameT]) -> bool:
+    if frame is None or isinstance(frame, pd.DataFrame):
+        return True
+    try:
+        import cudf
+    except ImportError:
+        return False
+    return isinstance(frame, cudf.DataFrame)
 
 
 def _get_or_build_cugraph_projection(
@@ -793,15 +799,23 @@ def _get_or_build_cugraph_projection(
     directed: bool,
     builder: Callable[[], 'cugraph.Graph'],
 ) -> 'cugraph.Graph':
+    if not _supports_cugraph_projection_cache(self._edges) or not _supports_cugraph_projection_cache(self._nodes):
+        return builder()
+
     cache = self._cugraph_projection_cache
     if cache is None:
         cache = {}
         self._cugraph_projection_cache = cache
 
     key = _cugraph_projection_key(self, route, kind, directed)
-    if key not in cache:
-        cache[key] = builder()
-    return cache[key]
+    entry = cache.get(key)
+    if entry is not None and entry[0] is self._edges and entry[1] is self._nodes:
+        return entry[2]
+
+    cache.clear()
+    projection = builder()
+    cache[key] = (self._edges, self._nodes, projection)
+    return projection
 
 graph_compute_algs = [
     'ego_graph',

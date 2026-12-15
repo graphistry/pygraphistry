@@ -152,7 +152,7 @@ class Plottable(Protocol):
     _weighted_edges_df_from_edges : Optional[pd.DataFrame]
     _xy: Optional[pd.DataFrame]
 
-    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], "Graph"]]
+    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], Tuple[object, object, "Graph"]]]
 
     _umap : Optional[UMAP]
     _umap_engine: Optional[UMAPEngineConcrete]
