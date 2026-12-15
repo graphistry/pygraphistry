@@ -232,6 +232,11 @@ def _step_edges_with_source_columns(g: Plottable, g_step: Plottable, edge_id: st
     edges = g._edges
     if edges is None or g_step._edges is None:  # pragma: no cover - chain steps always carry edges
         raise RuntimeError("chain step edge lookup requires edges on the graph and the step")
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    edge_ids = g_step._edges.select(pl.col(edge_id))
+    if isinstance(edges, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+        return collect(edges.lazy().join(edge_ids.lazy(), on=edge_id, how="semi"))
     return edges.join(g_step._edges.select(pl.col(edge_id)), on=edge_id, how="semi")
 
 
@@ -239,7 +244,15 @@ def _with_source_column_instead_of_marker(frame: "PolarsT", g: Plottable, node_c
     """``frame`` with ``column`` re-read from the graph's node table: an alias marker stamped by
     an earlier pass must not be what the step's own filter on that column sees."""
     import polars as pl
-    return frame.drop(column).join(g._nodes.select(pl.col(node_col), pl.col(column)), on=node_col, how="left")
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    source_column = g._nodes.select(pl.col(node_col), pl.col(column))
+    plan = frame.drop(column).lazy().join(source_column.lazy(), on=node_col, how="left")
+    if isinstance(frame, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+        return collect(plan)
+    return plan if isinstance(frame, pl.LazyFrame) else frame.drop(column).join(
+        g._nodes.select(pl.col(node_col), pl.col(column)), on=node_col, how="left"
+    )
 
 
 def _exec(op: ASTObject, g: Plottable, prev_wf: Optional[Any], target_wf: Optional[Any],
@@ -1423,7 +1436,11 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         if isinstance(col, str) and col.startswith("__cypher_reentry_")
     ]
     if seed_carry_cols:
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
         carry_map = start_nodes.select([node_col, *seed_carry_cols])
+        if active_target() == ExecutionTarget.GPU:
+            carry_map = carry_map.lazy()
         from graphistry.compute.gfql.cypher.reentry.naming import (
             REENTRY_ROW_TOKEN_OUTPUT,
             _reentry_hidden_column_name,
@@ -1476,6 +1493,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 subset=[node_col, occurrence_token_col],
                 maintain_order=True,
             )
+        if active_target() == ExecutionTarget.GPU:
+            carries_to_attach = collect(carries_to_attach.lazy())
         final_nodes_eager = final_nodes_eager.drop(seed_carry_cols).join(
             carries_to_attach, on=node_col, how="left"
         )
