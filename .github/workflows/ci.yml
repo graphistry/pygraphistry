@@ -1812,6 +1812,8 @@ jobs:
           graphistry/tests/compute/gfql/cypher/test_lowering.py \
           graphistry/tests/compute/gfql/cypher/test_parser.py \
           graphistry/tests/compute/gfql/test_row_pipeline_ops.py \
+          graphistry/tests/compute/gfql/test_join_apply_left_int_precision.py \
+          graphistry/tests/compute/gfql/test_in_int64_precision_2664.py \
           graphistry/tests/compute/gfql/test_schema_changers.py \
           graphistry/tests/compute/gfql/test_let_schema_changers.py \
           graphistry/tests/compute/gfql/test_rollout.py \
