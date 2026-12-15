@@ -1465,11 +1465,12 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 edge_parts.append((edge_src, edge_dst))
             if edge_op.direction != "forward":
                 edge_parts.append((edge_dst, edge_src))
+            edge_projection = edge_step._edges.lazy() if isinstance(carry_map, pl.LazyFrame) else edge_step._edges
             next_carry_frames = []
             for from_col, to_col in edge_parts:
                 next_carry_frames.append(
                     carry_map.join(
-                        edge_step._edges.select([from_col, to_col]),
+                        edge_projection.select([from_col, to_col]),
                         left_on=node_col, right_on=from_col, how="inner")
                     .drop(node_col)
                     .rename({to_col: node_col})
