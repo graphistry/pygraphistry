@@ -264,6 +264,8 @@ def try_execute_seeded_converging_two_hop(
             edges, e2_op.edge_match, source, b_ids, source, destination,
             b_key, mid_key, edge_key,
         )
+        if left_edges.height == 0 or right_edges.height == 0:
+            return empty_result()
         left_stats = left_edges.group_by(mid_key).agg(
             pl.col(edge_key).n_unique().alias(left_count_key),
             pl.col(edge_key).first().alias(left_one_key),
