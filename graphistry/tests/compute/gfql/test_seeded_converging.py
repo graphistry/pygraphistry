@@ -1,6 +1,8 @@
 """Staged converging two-hop CPU-Polars route and pandas parity."""
 
 from pathlib import Path
+from dataclasses import replace as replace_dataclass
+import math
 
 import pandas as pd
 import pytest
@@ -366,3 +368,109 @@ def test_edge_where_declines_and_matches_general_path(tmp_path):
     assert actual.to_dicts() == expected.to_dict("records")
     seen = fast_path_decisions(graph, query, engine="polars")
     assert seen.get("seeded_lazy_converging") is not True
+
+
+def _random_multigraph(seed: int, id_dtype: str):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    if id_dtype == "int64":
+        ids = list(range(30))
+        dangling = 999
+    else:
+        ids = [f"node-{index}" for index in range(30)]
+        dangling = "missing"
+    sources = [int(value) for value in rng.integers(0, 30, 76)] + [0, 0, 2, None]
+    destinations = [int(value) for value in rng.integers(0, 30, 76)] + [0, 0, 2, 1]
+    sources[79] = dangling
+    edge_types = ["T" if value % 2 == 0 else "U" for value in range(80)]
+    if id_dtype == "int64":
+        edge_sources = [None if value is None else value for value in sources]
+        edge_destinations = destinations
+        node_ids = ids + [None]
+    else:
+        edge_sources = [None if value is None else f"node-{value}" for value in sources]
+        edge_destinations = [f"node-{value}" for value in destinations]
+        node_ids = ids + [None]
+    nodes = pl.DataFrame({
+        "id": pl.Series(node_ids, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "x_kind": [f"kind-{index % 3}" for index in range(len(node_ids))],
+    })
+    edges = pl.DataFrame({
+        "src": pl.Series(edge_sources, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "dst": pl.Series(edge_destinations, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "edge_type": edge_types,
+        "weight": [float(index) for index in range(80)],
+    })
+    return nodes, edges
+
+
+def _random_converging_query(id_dtype: str, seed: int, variant: int):
+    if id_dtype == "int64":
+        left, right = "[0, 1, 2]", "[0, 2, 3]"
+        scalar_left, scalar_right = 0, 2
+    else:
+        left, right = "['node-0', 'node-1', 'node-2']", "['node-0', 'node-2', 'node-3']"
+        scalar_left, scalar_right = "'node-0'", "'node-2'"
+    if variant == 0:
+        return (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(x)<-[e2 {{edge_type: 'U'}}]-(b) "
+                f"WHERE a.id IN {left} AND b.id IN {right} "
+                "RETURN DISTINCT x.x_kind AS entity, x.id AS entity_id "
+                "ORDER BY entity, entity_id"), True
+    if variant == 1:
+        return (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(x)<-[e2 {{edge_type: 'U'}}]-(b) "
+                f"WHERE a.id = {scalar_left} RETURN DISTINCT x.id AS entity_id"), False
+    if variant == 2:
+        return (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(x {{x_kind: 'kind-1'}})<-[e2 {{edge_type: 'T'}}]-(b) "
+                f"WHERE b.id = {scalar_right} RETURN DISTINCT x.id AS entity_id"), False
+    if variant == 3:
+        return (f"MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN {left} AND b.id IN {right} "
+                "RETURN DISTINCT x.id AS entity_id ORDER BY entity_id"), True
+    return (f"MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN {left} AND b.id IN {right} "
+            "RETURN DISTINCT x.id AS entity_id ORDER BY entity_id SKIP 1 LIMIT 5"), True
+
+
+def _normalized_rows(frame):
+    frame = frame.to_pandas() if hasattr(frame, "to_pandas") else frame
+    rows = []
+    source = frame.to_dicts() if isinstance(frame, pl.DataFrame) else frame.to_dict("records")
+    for row in source:
+        rows.append(tuple(None if value is None or (isinstance(value, float) and math.isnan(value)) else value for value in row.values()))
+    return rows
+
+
+@pytest.mark.parametrize("variant", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("id_dtype", ["int64", "string"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_randomized_multigraph_converging_parity(tmp_path, seed, id_dtype, lazy, variant):
+    nodes, edges = _random_multigraph(seed, id_dtype)
+    if lazy:
+        node_path, edge_path = tmp_path / f"nodes-{seed}.parquet", tmp_path / f"edges-{seed}.parquet"
+        nodes.write_parquet(node_path)
+        edges.write_parquet(edge_path)
+        graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+            pl.scan_parquet(edge_path), "src", "dst"
+        )
+        oracle_nodes, oracle_edges = nodes, edges
+    else:
+        graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+        oracle_nodes, oracle_edges = nodes, edges
+    query, ordered = _random_converging_query(id_dtype, seed, variant)
+    pandas_graph = graphistry.nodes(oracle_nodes.to_pandas(), "id").edges(
+        oracle_edges.to_pandas(), "src", "dst"
+    )
+    actual = graph.gfql(query, engine="polars", language="cypher")._nodes
+    expected = pandas_graph.gfql(query, engine="pandas", language="cypher")._nodes
+    actual_rows, expected_rows = _normalized_rows(actual), _normalized_rows(expected)
+    if not ordered:
+        actual_rows, expected_rows = sorted(actual_rows, key=repr), sorted(expected_rows, key=repr)
+    assert actual_rows == expected_rows
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    with routes_off(["cypher-fast"]):
+        fallback = graph.gfql(query, engine="polars", language="cypher")._nodes
+    fallback_rows = _normalized_rows(fallback)
+    if not ordered:
+        fallback_rows = sorted(fallback_rows, key=repr)
+    assert fallback_rows == actual_rows
