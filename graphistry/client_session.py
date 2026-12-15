@@ -1,4 +1,6 @@
+import base64
 import os
+import time
 from dataclasses import is_dataclass, replace
 from typing import Any, Optional, Literal, cast, Protocol, TypedDict, Dict, MutableMapping, Type, TypeVar, Union, overload, Iterator, Tuple
 from functools import lru_cache
@@ -31,6 +33,46 @@ config_paths = [
     os.path.join(os.path.expanduser("~"), ".pygraphistry"),
     os.environ.get("PYGRAPHISTRY_CONFIG", ""),  # user-override path
 ]
+
+
+def _jwt_payload(token: str) -> Optional[Dict[str, Any]]:  # hygiene-ok: explicit-any -- decoded JWT claims are arbitrary server-provided JSON
+    """Best-effort decode of a JWT's payload, without verifying its signature --
+    the token is already trusted (this client received it from the server over
+    the auth flow it just completed); this only reads claims out of a token
+    it already holds, never validates one from an untrusted source."""
+    try:
+        payload_b64 = token.split(".")[1]
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+        return payload if isinstance(payload, dict) else None
+    except Exception:
+        return None
+
+
+def _jwt_exp(token: str) -> Optional[float]:
+    payload = _jwt_payload(token)
+    if payload is None:
+        return None
+    try:
+        exp = payload.get("exp")
+        return float(exp) if exp is not None else None
+    except Exception:
+        return None
+
+
+def _jwt_user_id(token: str) -> Optional[str]:
+    """The Hub's "user_id" claim as a string, or None when the token is opaque / has no such claim."""
+    payload = _jwt_payload(token)
+    if payload is None:
+        return None
+    user_id = payload.get("user_id")
+    return str(user_id) if user_id is not None and user_id != "" else None
+
+
+def _jwt_expired(token: str) -> bool:
+    exp = _jwt_exp(token)
+    # No readable exp claim -> not expired by this check; let the server reject it if it's actually stale.
+    return exp is not None and exp <= time.time()
 
 
 class ClientSession:
@@ -79,6 +121,8 @@ class ClientSession:
 
         self.idp_name: Optional[str] = None
         self.sso_state: Optional[str] = None
+        # org_name the in-flight SSO login was initiated for: self.org_name still holds the previous org until the switch is confirmed.
+        self.sso_requested_org_name: Optional[str] = None
 
         self.personal_key: Optional[str] = None
         self.personal_key_id: Optional[str] = None
@@ -96,8 +140,63 @@ class ClientSession:
 
         # TODO: Migrate to a pattern like Kusto or Spanner
         self._bolt_driver: Optional[Any] = None
-        # Tracks the last (org_slug, jwt_token) we successfully switched to on the Hub server
-        self._last_switched_org_token: Optional[Tuple[str, str]] = None
+        # Per-org token cache (org_name -> (token, exp)) so re-switching to any previously verified org skips the server round trip until that token's own exp passes.
+        self._verified_org_tokens: Dict[str, Tuple[str, Optional[float]]] = {}
+
+    def is_org_verified(self, token: Optional[str], org_name: str) -> bool:
+        """Has org_name already been switched-to under this exact, still-unexpired token?"""
+        if not token:
+            return False
+        entry = self._verified_org_tokens.get(org_name)
+        return entry is not None and entry[0] == token and not _jwt_expired(token)
+
+    def mark_org_verified(self, token: Optional[str], org_name: str) -> None:
+        """Record org_name as switched-to under this token."""
+        if not token:
+            return
+        # The server keeps ONE active org per token: switching token T to org_name un-verifies every other org previously recorded under T.
+        for other_org in [o for o, (t, _exp) in self._verified_org_tokens.items() if t == token and o != org_name]:
+            del self._verified_org_tokens[other_org]
+        self._verified_org_tokens[org_name] = (token, _jwt_exp(token))
+
+    def forget_verified_org(self, org_name: str) -> None:
+        """Drop any cached verification for org_name.
+
+        Callers that just rotated the active token (e.g. refresh()) must call
+        this for the current org before re-checking verification: the server
+        resets the active org on every token reissue, so a cache entry from
+        before the rotation is stale, and get_verified_token()'s same_user_as
+        guard would otherwise happily swap the old (superseded) token back in
+        as active since it still belongs to the same user.
+        """
+        self._verified_org_tokens.pop(org_name, None)
+
+    def get_verified_token(self, org_name: str, same_user_as: Optional[str] = None) -> Optional[str]:
+        """Return a still-unexpired token previously verified for org_name, if any.
+
+        May differ from the currently-active token (e.g. a later SSO login
+        for a different org minted a new one) -- callers that use this to
+        skip a switch should swap it in as the active token.
+
+        When ``same_user_as`` is given, the cached token is only returned if
+        both it and ``same_user_as`` carry a readable Hub ``user_id`` claim and
+        the two match. The cache is keyed by org only, and login()/api_token()
+        can change the active principal without resetting the session, so
+        without this guard a switch could silently reinstate another user's
+        token. Opaque tokens (no claim) never qualify.
+        """
+        entry = self._verified_org_tokens.get(org_name)
+        if entry is None:
+            return None
+        token, _exp = entry
+        if _jwt_expired(token):
+            del self._verified_org_tokens[org_name]
+            return None
+        if same_user_as is not None:
+            cached_user = _jwt_user_id(token)
+            if cached_user is None or cached_user != _jwt_user_id(same_user_as):
+                return None
+        return token
 
     def copy(self) -> "ClientSession":
         """

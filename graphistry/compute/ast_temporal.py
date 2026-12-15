@@ -15,7 +15,11 @@ from graphistry.compute.gfql.temporal.constructors import _named_timezone
 def _resolve_timezone(timezone: str) -> Optional[py_tzinfo]:
     if timezone.upper() == "UTC":
         return py_timezone.utc
-    return _named_timezone(timezone)
+    zone = _named_timezone(timezone)
+    # pandas 2.x silently returns naive timestamps for dateutil>=3 zones.
+    if zone is not None and type(zone).__module__.startswith("dateutil."):
+        return None
+    return zone
 
 
 # Epoch units are explicit because guessing s vs ms silently misreads timestamps.

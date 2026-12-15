@@ -469,8 +469,10 @@ def restrict_connected_join_rows_to_reentry_seed(
     seed_ids = start_nodes[node_col]
     if _is_polars_df(joined_rows):
         import polars as pl
+        from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_values
         seed_values = seed_ids.to_list() if hasattr(seed_ids, "to_list") else list(seed_ids)
-        return joined_rows.filter(pl.col(alias_col).is_in(seed_values))  # type: ignore[attr-defined]
+        alias_dtype = joined_rows.collect_schema()[alias_col]  # type: ignore[attr-defined]
+        return joined_rows.filter(is_in_values(pl.col(alias_col), seed_values, alias_dtype))  # type: ignore[attr-defined]
     return joined_rows[joined_rows[alias_col].isin(seed_ids)]
 
 

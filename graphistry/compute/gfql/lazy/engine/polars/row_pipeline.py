@@ -52,6 +52,7 @@ from graphistry.compute.gfql.agg_types import (
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
 from graphistry.compute.util import generate_safe_column_name_from
+from .membership import is_in_values
 from .dtypes import (
     is_float as _dtype_is_float,
     is_int as _dtype_is_int,
@@ -694,7 +695,8 @@ def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) 
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]
         member_expr = _strip_utc_z_expr(left)
-    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(member_expr.is_in(values))
+    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
+        is_in_values(member_expr, values, _expr_output_dtype(left)))
 
 
 def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
@@ -1553,7 +1555,7 @@ def where_rows_polars(
                 # IN: `is_in` on a null cell -> null -> filter drops it, i.e. openCypher 3VL
                 # (`null IN [...]` = null -> excluded), matching the filter_by_dict membership
                 # fix. (Equality below also drops nulls: `null == v` -> null -> dropped.)
-                preds.append(pl.col(col).is_in(list(val)))
+                preds.append(is_in_values(pl.col(col), list(val), table.schema[col]))
             else:
                 try:
                     preds.append(pl.col(col) == val)
@@ -1949,7 +1951,7 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
     if isinstance(node, ListLiteral) and all(isinstance(it, Literal) for it in node.items):
         values = [it.value for it in node.items if isinstance(it, Literal)]
         rhs = pl.DataFrame({as_: values})
-        return _rewrap(g, table.join(rhs, how="cross"))
+        return _rewrap(g, table.join(rhs, how="cross", maintain_order="left_right"))
     if isinstance(node, Identifier) and node.name in table.columns:
         col = node.name
         if not isinstance(table.schema[col], pl.List):
@@ -2072,7 +2074,7 @@ def _cartesian_node_bindings_polars(
     state = per_alias[0]
     for frame in per_alias[1:]:
         # Left-major cross join → same row order as the pandas constant-key merge.
-        state = state.join(frame, how="cross")
+        state = state.join(frame, how="cross", maintain_order="left_right")
     try:
         out_df = _lazy_collect(state)
     except pl.exceptions.SchemaError:  # pragma: no cover - defensive: cross-join schema clash declines
