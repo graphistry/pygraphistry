@@ -465,50 +465,48 @@ def _has_dense_contiguous_cugraph_ids(
     Dask inputs are deliberately excluded: the safety proof should not launch
     distributed reductions merely to avoid GPU renumbering.
     """
-    if isinstance(edges_df, pd.DataFrame):
-        endpoint_frames = [edges_df[source], edges_df[destination]]
-        endpoint_values = pd.concat(endpoint_frames, ignore_index=True)
-        nodes = nodes_df
-    else:
+    if nodes_df is None or node_column is None:
+        return False
+
+    if not isinstance(edges_df, pd.DataFrame):
         try:
             import cudf
         except ImportError:
             return False
         if not isinstance(edges_df, cudf.DataFrame):
             return False
-        endpoint_frames = [edges_df[source], edges_df[destination]]
-        endpoint_values = cudf.concat(endpoint_frames, ignore_index=True)
-        nodes = nodes_df
 
-    if nodes is None or node_column is None:
+    node_values = nodes_df[node_column]
+    if node_values.isna().any():
         return False
-    if nodes is not None and node_column is not None:
-        node_values = nodes[node_column]
-        if node_values.isna().any():
-            return False
-        if not pd.api.types.is_integer_dtype(node_values.dtype):
-            return False
-        if len(nodes) == 0:
-            return False
-        minimum, maximum, unique_count = (
-            int(node_values.min()), int(node_values.max()), int(node_values.nunique())
-        )
-        if minimum != 0 or maximum != len(nodes) - 1 or unique_count != len(nodes):
-            return False
-    else:
+
+    vertex_count = len(nodes_df)
+    if vertex_count == 0:
         return False
-    vertex_count = len(nodes)
-    if len(endpoint_values) == 0:
-        return True
-    if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
+
+    if not pd.api.types.is_integer_dtype(node_values.dtype):
         return False
-    if endpoint_values.isna().any():
+
+    unique_count = int(node_values.nunique())
+    if (
+        int(node_values.min()) != 0
+        or int(node_values.max()) != vertex_count - 1
+        or unique_count != vertex_count
+    ):
         return False
-    vertex_count = len(nodes)
-    return (
-        int(endpoint_values.min()) >= 0
-        and int(endpoint_values.max()) < vertex_count
-    )
+
+    for endpoint_column in (source, destination):
+        endpoint_values = edges_df[endpoint_column]
+        if endpoint_values.isna().any():
+            return False
+        if len(endpoint_values) == 0:
+            continue
+        if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
+            return False
+        if int(endpoint_values.min()) < 0 or int(endpoint_values.max()) >= vertex_count:
+            return False
+
+    return True
 
 
 def to_cugraph(
