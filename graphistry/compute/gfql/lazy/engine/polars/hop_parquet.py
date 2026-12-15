@@ -14,7 +14,7 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.hop_limits import HopLimitError, HopLimits
 from graphistry.compute.typing import DataFrameT
 
-from .membership import id_set, is_in_ids
+from .membership import id_set, is_in_expr_ids, is_in_ids
 from .nan_clean import _pl_nan_to_null
 
 if TYPE_CHECKING:
@@ -31,25 +31,46 @@ def _check_running(limits: HopLimits, deadline: float) -> None:
 def _bounded_scan(
     plan: "pl.LazyFrame", rows: int, limit_name: str, limits: HopLimits, deadline: float,
 ) -> "pl.DataFrame":
-    from graphistry.compute.gfql.lazy import collect_cpu
+    from graphistry.compute.gfql.lazy import collect
 
     _check_running(limits, deadline)
-    result = collect_cpu(plan.limit(rows + 1))
+    result = collect(plan.limit(rows + 1))
     _check_running(limits, deadline)
     if result.height > rows:
         raise HopLimitError(f"Parquet hop exceeded {limit_name}")
     return result
 
 
-def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
+def _scan_membership(
+    key: str, ids: "pl.Series", *, gpu_literal: bool = False,
+) -> "pl.Expr":
     import polars as pl
 
     # Some Parquet readers need an explicit range to prune membership predicates.
     column = pl.col(key)
     low, high = ids.min(), ids.max()
-    return is_in_ids(column, ids) & column.is_between(
+    membership = is_in_expr_ids(column, ids) if gpu_literal else is_in_ids(column, ids)
+    return membership & column.is_between(
         pl.lit(low, dtype=ids.dtype), pl.lit(high, dtype=ids.dtype),
     )
+
+
+def _gpu_membership_scan(
+    scan: "pl.LazyFrame", key: str, ids: "pl.Series",
+) -> "pl.LazyFrame":
+    """Use an expression literal so cudf-polars can execute Parquet membership scans."""
+    return scan.filter(_scan_membership(key, ids, gpu_literal=True))
+
+
+def _gpu_filter_ids(
+    source: "pl.LazyFrame", key: str, ids: "pl.Series",
+) -> "pl.LazyFrame":
+    """Keep the CPU semi-join cutoff while spelling small GPU scans compatibly."""
+    import polars as pl
+
+    if len(ids) <= _MAX_PREDICATE_IDS and not pl.col(key).meta.has_multiple_outputs():
+        return _gpu_membership_scan(source, key, ids)
+    return _filter_ids(source, key, ids)
 
 
 # Keep one comparison per ID within the tested sparse frontier sizes.
@@ -89,8 +110,9 @@ def _filter_ids(source: "pl.LazyFrame", key: str, ids: "pl.Series", sparse: bool
 
 def _lookup_nodes(
     nodes: "pl.LazyFrame", key: str, ids: "pl.Series", limits: HopLimits, deadline: float,
+    *, gpu: bool,
 ) -> "pl.Series":
-    lookup = _filter_ids(nodes, key, ids).select(key)
+    lookup = (_gpu_filter_ids(nodes, key, ids) if gpu else _filter_ids(nodes, key, ids)).select(key)
     found = _bounded_scan(
         lookup, min(len(ids), limits.max_nodes), "max_nodes or duplicate identities in node lookup", limits, deadline,
     )[key]
@@ -116,26 +138,32 @@ def _validate_keys(
 def _visit(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", keys: tuple[str, str, str, str], edge_dtype: "pl.DataType",
     seeds: "pl.Series", hops: int, limits: HopLimits, deadline: float,
+    *, gpu: bool,
 ) -> tuple["pl.Series", "pl.Series", "pl.Series"]:
     import polars as pl
 
     node, src, dst, edge = keys
     visited = seeds.clear()
     sources = seeds.clear()
-    frontier = _lookup_nodes(nodes, node, seeds, limits, deadline) if len(seeds) else seeds
+    frontier = (
+        _lookup_nodes(nodes, node, seeds, limits, deadline, gpu=gpu) if len(seeds) else seeds
+    )
     edge_ids = pl.Series(edge, [], dtype=edge_dtype)
     for step in range(hops):
         if frontier.is_empty():
             break
         sources = pl.concat([sources, frontier])
+        frontier_scan = (
+            _gpu_filter_ids(edges, src, frontier) if gpu else _filter_ids(edges, src, frontier, sparse=True)
+        ).filter(pl.col(dst).is_not_null())
         candidates = _bounded_scan(
-            _filter_ids(edges, src, frontier, sparse=True).filter(pl.col(dst).is_not_null()).select(src, dst, edge),
+            frontier_scan.select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
         )
         if candidates.is_empty():
             break
         targets = candidates[dst].unique()
-        destinations = _lookup_nodes(nodes, node, targets, limits, deadline)
+        destinations = _lookup_nodes(nodes, node, targets, limits, deadline, gpu=gpu)
         matches = candidates if len(destinations) == len(targets) else candidates.filter(is_in_ids(pl.col(dst), destinations))
         if len(edge_ids) + matches.height > limits.max_edges:
             raise HopLimitError("Parquet hop exceeded max_edges")
@@ -172,13 +200,15 @@ def _use_scalar_edge_ids(
 
 def _rehydrate(
     source: "pl.LazyFrame", schema: "pl.Schema", key: str, ids: "pl.Series",
-    limits: HopLimits, deadline: float, scalar_ids: bool = False,
+    limits: HopLimits, deadline: float, scalar_ids: bool = False, *, gpu: bool = False,
 ) -> "pl.DataFrame":
     import polars as pl
 
     if ids.is_empty():
         return pl.DataFrame(schema=schema)
-    if scalar_ids and not pl.col(key).meta.has_multiple_outputs():
+    if gpu:
+        plan = _gpu_filter_ids(source, key, ids)
+    elif scalar_ids and not pl.col(key).meta.has_multiple_outputs():
         plan = source.filter(pl.col(key).is_in(pl.lit(ids.to_list(), dtype=pl.List(ids.dtype))))
     else:
         plan = _filter_ids(source, key, ids)
@@ -193,15 +223,23 @@ def _rehydrate(
 
 def hop_parquet(
     g: Plottable, seeds: Optional[DataFrameT], hops: Optional[int], limits: HopLimits,
+    *, gpu: bool = False,
 ) -> Plottable:
-    from graphistry.compute.gfql.lazy import CollectProfile, collect_profile_mode
+    from graphistry.compute.gfql.lazy import (
+        CollectProfile,
+        ExecutionTarget,
+        collect_profile_mode,
+        target_mode,
+    )
 
-    with collect_profile_mode(CollectProfile.OUT_OF_CORE):
-        return _hop_parquet_in_scope(g, seeds, hops, limits)
+    target = ExecutionTarget.GPU if gpu else ExecutionTarget.CPU
+    with collect_profile_mode(CollectProfile.OUT_OF_CORE), target_mode(target):
+        return _hop_parquet_in_scope(g, seeds, hops, limits, gpu=gpu)
 
 
 def _hop_parquet_in_scope(
     g: Plottable, seeds: Optional[DataFrameT], hops: Optional[int], limits: HopLimits,
+    *, gpu: bool,
 ) -> Plottable:
     try:
         import polars as pl
@@ -239,15 +277,18 @@ def _hop_parquet_in_scope(
     _check_running(limits, deadline)
     _validate_keys(node_schema, edge_schema, seeds.schema, node, src, dst, edge)
     node_ids, sources, edge_ids = _visit(
-        nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(), hops, limits, deadline,
+        nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(),
+        hops, limits, deadline, gpu=gpu,
     )
     scalar_ids = _use_scalar_edge_ids(node_schema, edge_schema, len(node_ids), len(edge_ids), limits.max_result_bytes)
-    traversed = _filter_ids(edges, src, sources, sparse=True)
-    out_edges = _rehydrate(traversed, edge_schema, edge, edge_ids, limits, deadline, scalar_ids)
+    traversed = _gpu_filter_ids(edges, src, sources) if gpu else _filter_ids(edges, src, sources, sparse=True)
+    out_edges = _rehydrate(
+        traversed, edge_schema, edge, edge_ids, limits, deadline, scalar_ids, gpu=gpu,
+    )
     edge_bytes = out_edges.estimated_size()
     if edge_bytes > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in edge rehydration")
-    out_nodes = _rehydrate(nodes, node_schema, node, node_ids, limits, deadline)
+    out_nodes = _rehydrate(nodes, node_schema, node, node_ids, limits, deadline, gpu=gpu)
     if edge_bytes + out_nodes.estimated_size() > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in node rehydration")
     _check_running(limits, deadline)
