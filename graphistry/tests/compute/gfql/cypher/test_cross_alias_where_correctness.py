@@ -291,6 +291,80 @@ def test_split_match_rows_base_keeps_only_matched_edges(frame_engine, bind_edge,
     assert sorted(series_to_pylist(base._nodes["id"])) == ["a", "b", "c"]
 
 
+_ALIAS_NAMED_VALUES = {
+    "str": ["y1", "y2", "y3", "y4"],
+    "str_null": ["y1", None, "y3", None],
+    "datetime": list(pd.to_datetime(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"])),
+    "bool": [True, False, True, False],
+    "int": [1, 2, 3, 4],
+    "float": [1.5, 2.5, 3.5, 4.5],
+}
+
+
+def _alias_named_graph(frame_engine, columns, *, bind_edge=True):
+    edges = {"s": list("abcd"), "d": list("bcde"), "v": [7, 7, 7, 7], "eid": ["ab", "bc", "cd", "de"]}
+    edges.update(columns)
+    return _graph(frame_engine, {"id": list("abcde")}, edges, bind_edge=bind_edge)
+
+
+@pytest.mark.parametrize("value_kind", sorted(_ALIAS_NAMED_VALUES))
+@pytest.mark.parametrize("prop_aliases", [("r1",), ("r2",), ("r1", "r2"), ("r1", "r2", "r3")])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN r1.eid AS eid", ["ab", "bc", "cd"]),
+        ("MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN r2.eid AS eid", ["bc", "cd", "de"]),
+        ("MATCH ()-[r1]->()-[r2]->()-[r3]->() WHERE r1.v = r3.v RETURN r2.eid AS eid", ["bc", "cd"]),
+        ("MATCH ()-[r1]->()-[r2]->()-[r3]->() WHERE r1.v = r3.v RETURN r3.eid AS eid", ["cd", "de"]),
+        ("MATCH ()-[r1]-()-[r2]-() WHERE r1.v = r2.v RETURN DISTINCT r2.eid AS eid", ["ab", "bc", "cd", "de"]),
+        ("MATCH (a)-[r1]->()-[]->(c) WHERE a.id <> c.id RETURN r1.eid AS eid", ["ab", "bc", "cd"]),
+    ],
+)
+def test_relationship_where_alias_named_edge_column_of_any_type(frame_engine, value_kind, prop_aliases, query, expected):
+    # the step frames must concatenate whatever type the alias-named user columns hold
+    values = _ALIAS_NAMED_VALUES[value_kind]
+    g = _alias_named_graph(frame_engine, {alias: values for alias in prop_aliases})
+    out = g.gfql(f"{query} ORDER BY eid", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize(
+    "columns,query,expected",
+    [
+        ({"r1": ["y1", "y2", "y3", "y4"], "r2": [1, 2, 3, 4]}, "WHERE r1.v = r2.v RETURN r2.eid AS x", ["bc", "cd", "de"]),
+        ({"r3": ["y1", "y2", "y3", "y4"]}, "WHERE r1.v = r2.v RETURN r1.r3 AS x", ["y1", "y2", "y3"]),
+        ({"r3": ["y1", "y2", "y3", "y4"]}, "WHERE r1.v = r2.v RETURN r2.r3 AS x", ["y2", "y3", "y4"]),
+        ({"r1": ["k", "k", "z", "k"]}, "WHERE r1.v = r2.v AND r1.r1 = 'k' RETURN r1.eid AS x", ["ab", "bc"]),
+        ({"r1": ["k", "k", "z", "k"]}, "WHERE r1.v = r2.v AND r2.r1 = 'k' RETURN r1.eid AS x", ["ab", "cd"]),
+        ({"a": ["y1", "y2", "y3", "y4"]}, "WHERE r1.v = r2.v RETURN r1.eid AS x", ["ab", "bc", "cd"]),
+    ],
+)
+def test_relationship_where_keeps_other_edge_columns_beside_alias_named_ones(frame_engine, bind_edge, columns, query, expected):
+    # only another step's alias tag leaves a step frame: other properties still filter and project
+    g = _alias_named_graph(frame_engine, columns, bind_edge=bind_edge)
+    out = g.gfql(f"MATCH (a)-[r1]->()-[r2]->() {query} ORDER BY x", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["x"]) == expected
+
+
+@pytest.mark.parametrize("prop_alias", [None, "r1", "r2"])
+@pytest.mark.parametrize("value_kind", ["str", "int"])
+def test_chain_where_alias_columns_tag_steps_beside_alias_named_edge_column(frame_engine, prop_alias, value_kind):
+    # an alias column holds that step's tag only, never the user values of a same-named column
+    columns = {prop_alias: _ALIAS_NAMED_VALUES[value_kind]} if prop_alias else {}
+    g = _alias_named_graph(frame_engine, columns)
+    out = g.gfql(
+        [n(), e_forward(name="r1"), n(), e_forward(name="r2"), n()],
+        where=[compare(col("r1", "v"), "==", col("r2", "v"))],
+        engine=_engine(frame_engine),
+    )
+    eids = series_to_pylist(out._edges["eid"])
+    for alias, step_eids in (("r1", ["ab", "bc", "cd"]), ("r2", ["bc", "cd", "de"])):
+        tags = series_to_pylist(out._edges[alias])
+        assert sorted(eid for eid, tag in zip(eids, tags) if tag is True) == step_eids
+        assert all(tag is True or pd.isna(tag) for tag in tags)
+
+
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])
 def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     g = _graph(
