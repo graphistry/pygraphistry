@@ -47,6 +47,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL two-hop edge-only `RETURN` with `WHERE`** (#2697): `MATCH (p)-[r1]->(m)-[r2]->(q) WHERE r1.v = r2.v RETURN r1.eid AS k` (and `r2.eid`, `r1.eid, r2.eid`, edge or node predicates) returns one row per match, as a mixed node+edge `RETURN` does. Before, fan-out matches collapsed to one row per edge and a self-loop could play both `r1` and `r2`; `RETURN r1.eid, r2.eid` raised an unsupported-query error.
 - **GFQL two-hop bare edge-property `RETURN`** (#2673, thanks @ivanho-git): without `WHERE`, match multiplicity is preserved and self-loop reuse is rejected.
 - **GFQL two-hop relationship `WHERE` keeps binding rows** (#2678, #2680, thanks @HarshDubey23): one row per match is preserved when an edge plays both relationship roles.
 - **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges. On every engine, the write-back now keeps one row per edge when the graph has parallel edges; before, each parallel edge was repeated once per parallel edge.
