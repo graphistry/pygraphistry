@@ -80,7 +80,7 @@ def _edge_frontier(
 
 
 def _suffix_allowed(ops: Sequence[ASTObject]) -> bool:
-    return bool(ops) and ops[0].function == "distinct" and all(
+    return bool(ops) and isinstance(ops[0], ASTCall) and ops[0].function == "distinct" and all(
         isinstance(op, ASTCall) and op.function in ("distinct", "order_by", "skip", "limit")
         for op in ops
     )
@@ -284,6 +284,8 @@ def try_execute_seeded_converging_two_hop(
     skip_value: Optional[int] = None
     limit_value: Optional[int] = None
     for suffix in ops[6:]:
+        if not isinstance(suffix, ASTCall):
+            return None
         if suffix.function == "order_by":
             keys = suffix.params.get("keys", [])
             output_names = {output for output, _, _ in select_items}
