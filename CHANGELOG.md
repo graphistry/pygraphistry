@@ -47,6 +47,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL two-hop bare edge-property `RETURN`** (#2673, thanks @ivanho-git): without `WHERE`, match multiplicity is preserved and self-loop reuse is rejected.
 - **GFQL two-hop relationship `WHERE` keeps binding rows** (#2678, #2680, thanks @HarshDubey23): one row per match is preserved when an edge plays both relationship roles.
 - **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges. On every engine, the write-back now keeps one row per edge when the graph has parallel edges; before, each parallel edge was repeated once per parallel edge.
 - **GFQL cuDF relationship `WHERE` with an edge column named like an alias** (#2689): `MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v` raised `ValueError: All columns must be the same type` on cuDF when the edge table had a string or datetime column named `r1` or `r2`. On pandas, the chain result's `r1` column mixed alias tags with that column's values. Each step frame now drops the other steps' alias-named columns before they are combined, so the alias column holds only the tag.

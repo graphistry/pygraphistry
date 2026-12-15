@@ -2558,7 +2558,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     the per-alias node table collapses row multiplicity (bag semantics).
 
     Scope: every projected/ordered expression must be either alias-free or a
-    bare ``node_alias.prop`` ref -- whole-row refs, edge-alias refs, and
+    bare ``alias.prop`` ref -- whole-row refs and
     function-wrapped alias refs (``keys(r)``, entity markers) keep the
     conservative source-table path; variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
@@ -2591,7 +2591,11 @@ def _forces_relationship_multiplicity_projection_bindings(
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
         if bare is None or bare.group(1) not in alias_targets:
             return False
-        if not isinstance(alias_targets[bare.group(1)], ASTNode):
+        if isinstance(alias_targets[bare.group(1)], ASTEdge) and (
+            relationship_count < 2
+            or query.where is not None
+            or any(clause.where is not None for clause in query.matches)
+        ):
             return False
         referenced_aliases.add(bare.group(1))
         saw_node_prop_ref = True
