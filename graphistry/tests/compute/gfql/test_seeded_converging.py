@@ -58,7 +58,7 @@ def _query(a_ids: str, b_ids: str, *, suffix: str = "ORDER BY entity_id LIMIT 10
 
 def _assert_pandas_parity(graph, nodes: pl.DataFrame, query: str) -> pl.DataFrame:
     expected = graphistry.nodes(nodes.to_pandas(), "id").edges(
-        graph._edges.collect().to_pandas() if hasattr(graph._edges, "collect") else graph._edges.to_pandas(),
+        graph._edges.collect().to_pandas() if isinstance(graph._edges, pl.LazyFrame) else graph._edges.to_pandas(),
         "src", "dst",
     ).gfql(query, engine="pandas", language="cypher")._nodes
     actual = graph.gfql(query, engine="polars", language="cypher")._nodes
@@ -179,6 +179,22 @@ def test_one_sided_seeded_converging_matches_pandas_and_engages(tmp_path, seed_s
     assert fast_path_decisions(graph, query, engine="polars")[
         "seeded_lazy_converging"
     ] is True
+
+
+def test_one_sided_dangling_endpoint_and_filtered_unseeded_decline(tmp_path):
+    nodes = pl.DataFrame({"id": [0, 1], "kind": ["A", "X"]})
+    edges = pl.DataFrame({
+        "src": [0, 2], "dst": [1, 1], "edge_type": ["T", "T"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) "
+        "WHERE a.id IN [0] "
+        "RETURN DISTINCT x.id AS entity_id ORDER BY entity_id LIMIT 1000"
+    )
+    assert _assert_pandas_parity(graph, nodes, query).height == 0
+    filtered_query = query.replace("-(b)", "-(b {kind: 'X'})")
+    assert _decline(graph, filtered_query) is None
 
 
 def test_same_relationship_is_excluded(tmp_path):
