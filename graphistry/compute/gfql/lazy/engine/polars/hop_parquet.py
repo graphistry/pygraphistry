@@ -52,9 +52,9 @@ def _scan_membership(key: str, ids: "pl.Series") -> "pl.Expr":
     )
 
 
-# Keep one comparison per ID within the tested sparse frontier sizes.
-_MAX_SPARSE_FRONTIER = 16
-_SPARSE_FRONTIER_POLARS_FLOOR = Version("2.1.0")
+# CPU Polars 1.29-2.0 tuning; GPU plans decline by design.
+_MAX_SPARSE_FRONTIER = 16  # GPU tuning: #2701, #2606
+_SPARSE_FRONTIER_POLARS_FLOOR = Version("2.1.0")  # GPU tuning: #2701, #2606
 
 
 def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
@@ -73,8 +73,8 @@ def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
     return reduce(or_, (column == pl.lit(value, dtype=ids.dtype) for value in ids))
 
 
-# Membership predicates slow scans superlinearly past this many IDs.
-_MAX_PREDICATE_IDS = 16_384
+# Membership predicates slow scans superlinearly past this CPU-tuned cutoff.
+_MAX_PREDICATE_IDS = 16_384  # Polars 1.29-2.0; GPU tuning: #2701, #2606
 
 
 def _filter_ids(source: "pl.LazyFrame", key: str, ids: "pl.Series", sparse: bool = False) -> "pl.LazyFrame":

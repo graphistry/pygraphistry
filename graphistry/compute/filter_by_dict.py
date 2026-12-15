@@ -680,7 +680,18 @@ def _read_node_dtypes_uncached(
         # (`bool` empty, `object` with a null in it). Identity for pandas; for other engines
         # this costs a real conversion, which is why the caller defers it until a pushdown
         # decision actually needs it.
-        probe = df_to_engine(nodes, resolve_engine(cast(Any, engine), nodes), warn=False)
+        engine_value = EngineAbstract(engine) if isinstance(engine, str) else engine
+        resolved_engine = resolve_engine(engine_value, nodes)
+        if resolved_engine in POLARS_ENGINES:
+            import polars as pl
+            if isinstance(nodes, pl.LazyFrame):
+                schema = nodes.collect_schema()
+                return {
+                    str(column): dtype
+                    for column, dtype in schema.items()
+                    if dtype != pl.Object
+                }
+        probe = df_to_engine(nodes, resolved_engine, warn=False)
         # zip rather than `.items()`: pandas/cuDF expose a column-indexed Series, polars a list.
         dtypes = {str(col): dtype for col, dtype in zip(list(probe.columns), list(probe.dtypes))}
         return {

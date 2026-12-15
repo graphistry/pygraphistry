@@ -207,7 +207,6 @@
       "graphistry/compute/chain_let.py": 3,
       "graphistry/compute/dataframe/join.py": 20,
       "graphistry/compute/dataframe_utils.py": 2,
-      "graphistry/compute/filter_by_dict.py": 1,
       "graphistry/compute/gfql/call/executor.py": 4,
       "graphistry/compute/gfql/cypher/call_procedures.py": 9,
       "graphistry/compute/gfql/cypher/lowering.py": 59,
