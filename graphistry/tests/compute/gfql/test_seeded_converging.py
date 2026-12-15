@@ -11,8 +11,11 @@ from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.ast import ASTCall
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
-from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
+from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import (
+    _MAX_PREDICATE_IDS,
     _filter_ids,
+)
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
     try_execute_seeded_converging_two_hop,
     _project_items,
     _suffix_allowed,
@@ -192,9 +195,7 @@ def test_relationship_identity_is_original_edge_row(tmp_path):
 
 
 def test_semi_join_applies_id_range_before_join(monkeypatch):
-    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import seeded_converging
-
-    monkeypatch.setattr(seeded_converging, "_SEMI_JOIN_THRESHOLD", 1)
+    monkeypatch.setattr("graphistry.compute.gfql.lazy.engine.polars.hop_parquet._MAX_PREDICATE_IDS", 1)
     ids = pl.Series("id", [1, 2])
     filtered = _filter_ids(pl.LazyFrame({"id": [0, 1, 2, 3]}), "id", ids)
     assert filtered.collect()["id"].to_list() == [1, 2]
@@ -256,6 +257,64 @@ def test_lazy_parquet_matches_eager(tmp_path):
     assert actual.to_dicts() == expected.to_dicts()
     assert actual.to_dicts() == [{"entity_id": 1}, {"entity_id": 4}]
     assert nodes.height == 6
+
+
+def test_skip_beyond_rows_and_zero_limit(tmp_path):
+    nodes, _, graph = _graph(tmp_path)
+    skip_query = _query("[0]", "[0, 2]", suffix="ORDER BY entity_id SKIP 10")
+    zero_query = _query("[0]", "[0, 2]", suffix="ORDER BY entity_id LIMIT 0")
+    assert _assert_pandas_parity(graph, nodes, skip_query).height == 0
+    assert _assert_pandas_parity(graph, nodes, zero_query).height == 0
+
+
+def test_order_by_desc_with_tie_breaker_matches_pandas(tmp_path):
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3], "kind": ["A", "X", "Y", "B"]})
+    edges = pl.DataFrame({
+        "src": [0, 0, 3, 3], "dst": [1, 2, 1, 2], "edge_type": ["T", "T", "T", "T"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) "
+        "WHERE a.id IN [0] AND b.id IN [3] "
+        "RETURN DISTINCT x.kind AS kind, x.id AS entity_id "
+        "ORDER BY kind DESC, entity_id ASC"
+    )
+    actual = _assert_pandas_parity(graph, nodes, query)
+    assert actual.rows() == [("Y", 2), ("X", 1)]
+
+
+def test_identical_seed_sets_exclude_same_relationship():
+    nodes = pl.DataFrame({"id": [0, 1], "kind": ["A", "X"]})
+    edges = pl.DataFrame({"src": [0, 0], "dst": [1, 1], "edge_type": ["T", "T"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    actual = graph.gfql(_query("[0]", "[0]"), engine="polars", language="cypher")._nodes
+    assert actual["entity_id"].to_list() == [1]
+
+
+def test_null_ids_and_endpoints_match_pandas():
+    nodes = pl.DataFrame({"id": [0, 1, 2, None], "kind": ["A", "X", "B", "NULL"]})
+    edges = pl.DataFrame({
+        "src": [0, 2, 3, None], "dst": [1, 1, 1, None], "edge_type": ["T", "T", "T", "T"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    actual = _assert_pandas_parity(graph, nodes, _query("[0]", "[2]"))
+    assert actual["entity_id"].to_list() == [1]
+
+
+def test_large_frontier_semi_join_matches_pandas(tmp_path, monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars import hop_parquet
+
+    nodes = pl.DataFrame({"id": list(range(8)), "kind": [f"X{i}" for i in range(8)]})
+    edges = pl.DataFrame({
+        "src": [0] * 4 + [7] * 4, "dst": [1, 2, 3, 4] * 2, "edge_type": ["T"] * 8,
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    monkeypatch.setattr(
+        "graphistry.compute.gfql.lazy.engine.polars.hop_parquet._MAX_PREDICATE_IDS", 1,
+    )
+    assert hop_parquet._MAX_PREDICATE_IDS == 1
+    actual = _assert_pandas_parity(graph, nodes, _query("[0]", "[7]"))
+    assert actual["entity_id"].to_list() == [1, 2, 3, 4]
 
 
 def test_edge_where_declines_and_matches_general_path(tmp_path):

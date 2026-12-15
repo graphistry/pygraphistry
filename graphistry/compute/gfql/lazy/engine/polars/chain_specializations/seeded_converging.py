@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple, Union
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
-from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids
 
 _EdgeMatch = Dict[str, Union[str, int, float, bool]]
 
@@ -41,27 +41,6 @@ def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
         return plan
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
-
-
-# Empirically tuned for CPU Polars >=1.29,<2.0; GPU requests decline this path.
-_SEMI_JOIN_THRESHOLD = 100_000
-
-
-def _filter_ids(
-    plan: "pl.DataFrame | pl.LazyFrame", column: str, ids: "pl.Series",
-) -> "pl.LazyFrame":
-    import polars as pl
-
-    lazy = plan.lazy() if not isinstance(plan, pl.LazyFrame) else plan
-    if ids.len() == 0:
-        return lazy.limit(0)
-    if ids.len() > _SEMI_JOIN_THRESHOLD:
-        return lazy.filter(pl.col(column).is_between(
-            pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype),
-        )).join(ids.to_frame(column).lazy(), on=column, how="semi")
-    return lazy.filter(is_in_ids(pl.col(column), ids) & pl.col(column).is_between(
-        pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype)
-    ))
 
 
 def _edge_frontier(
@@ -289,7 +268,7 @@ def try_execute_seeded_converging_two_hop(
         return empty_result()
 
     target_plan = _filter_ids(
-        filter_by_dict_polars(nodes, x_op.filter_dict), node, entities.get_column(mid_key).unique(),
+        filter_by_dict_polars(nodes, x_op.filter_dict).lazy(), node, entities.get_column(mid_key).unique(),
     )
     target_columns = list(dict.fromkeys(
         [node] + [prop for _, _, prop in select_items if prop != node]
