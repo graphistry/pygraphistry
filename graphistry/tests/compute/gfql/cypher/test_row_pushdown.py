@@ -205,6 +205,7 @@ def test_pass_is_noop_on_plain_chain():
     assert apply_row_prefilter_pushdown(ch) is ch
 
 
+@pytest.mark.route_engaged("edge-where-pushdown")
 def test_cross_edge_join_predicate_hint_and_route_off(monkeypatch):
     from graphistry.tests.compute.gfql.routes.switch import routes_off
 

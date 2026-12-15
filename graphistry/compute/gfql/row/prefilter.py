@@ -1,7 +1,7 @@
 """Typed row-pipeline alias prefilter hints."""
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Mapping, Sequence, TypedDict, Union
+from typing import Dict, List, Literal, Mapping, Sequence, TypedDict
 from typing_extensions import TypeGuard
 
 

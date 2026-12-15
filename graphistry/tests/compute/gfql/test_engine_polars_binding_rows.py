@@ -921,7 +921,7 @@ def test_relationship_predicate_join_pushdown_parity(direction, arrow, graph_kin
     graph = PRED_BASE
     if graph_kind == "lazy":
         graph = graphistry.nodes(pl.from_pandas(PRED_NODES), "id").edges(
-            pl.from_pandas(PRED_EDGES), "s", "d")
+                pl.from_pandas(PRED_EDGES).lazy(), "s", "d")
     left, right = arrow
     query = (
         f"MATCH (a){left}[r1]{right}(n){left}[r2]{right}(b) "
@@ -974,3 +974,41 @@ def test_cross_dtype_relationship_equality_uses_oracle_filter():
     expected = graph.gfql(query, engine="pandas")._nodes
     actual = graph.gfql(query, engine="polars")._nodes
     assert _records(actual) == _records(expected)
+
+
+def test_reversed_and_duplicate_relationship_keys_parity():
+    reversed_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE (r2.k = r1.k) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    duplicate_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE (r1.k = r2.k) AND (r1.k2 = r2.k) "
+        "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    nodes = pd.DataFrame({"id": [0, 1, 2], "kind": ["a", "b", "c"]})
+    edges = pd.DataFrame({
+        "s": [0, 1, 1, 1],
+        "d": [1, 2, 2, 2],
+        "k": [10, 10, 10, 11],
+        "k2": [7, 7, 8, 7],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    for query in (reversed_query, duplicate_query):
+        expected = graph.gfql(query, engine="pandas")._nodes
+        actual = graph.gfql(query, engine="polars")._nodes
+        assert _records(actual) == _records(expected)
+
+
+def test_node_edge_predicate_is_not_join_hint():
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+
+    for predicate in ("(a.id = r2.k)", "(a.id < r2.x)"):
+        query = (
+            f"MATCH (a)-[r1]->(n)-[r2]->(b) WHERE {predicate} "
+            "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt"
+        )
+        compiled = cypher_to_gfql(query)
+        rows_op = next(op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows")
+        assert "edge_join_predicates" not in rows_op.params

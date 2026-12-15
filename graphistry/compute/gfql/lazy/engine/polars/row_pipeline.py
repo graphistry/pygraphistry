@@ -3209,22 +3209,18 @@ def binding_rows_polars(
                     trail_cols_pl = trail_cols_pl + _seg_trail_cols
             else:
                 def _spec_filters() -> List[EdgeJoinPredicateSpec]:
-                    if edge_join_predicates is None:
+                    if edge_join_predicates is None or not isinstance(edge_alias, str):
                         return []
-                    aliases = [
-                        alias for alias in edge_aliases + [edge_alias]
-                        if isinstance(alias, str)
-                    ]
                     specs: List[EdgeJoinPredicateSpec] = []
-                    for left_index, left_alias in enumerate(aliases[:-1]):
-                        for right_alias in aliases[left_index + 1:]:
-                            key = f"{min(left_alias, right_alias)}|{max(left_alias, right_alias)}"
-                            for spec in edge_join_predicates.get(key, []):
-                                specs.append(spec)
+                    for prev_alias in edge_aliases:
+                        key = f"{min(prev_alias, edge_alias)}|{max(prev_alias, edge_alias)}"
+                        specs.extend(edge_join_predicates.get(key, []))
                     return specs
 
                 equi_keys: List[Tuple[str, str]] = []
                 residual_exprs: List[str] = []
+                seen_left = {WALK_CURRENT_COL}
+                seen_right = {WALK_FROM_COL}
                 for spec in _spec_filters():
                     if spec["kind"] != "equi":
                         residual_exprs.append(spec["text"])
@@ -3232,9 +3228,11 @@ def binding_rows_polars(
                     text = spec["text"]
                     left_ref = f"{spec['left_alias']}.{spec['left_column']}"
                     right_ref = f"{spec['right_alias']}.{spec['right_column']}"
-                    left_alias, left_column = left_ref.split(".", 1)
-                    right_alias, right_column = right_ref.split(".", 1)
-                    if right_alias != edge_alias:
+                    if spec["right_alias"] == edge_alias and spec["left_alias"] in edge_aliases:
+                        state_ref, edge_ref = left_ref, right_ref
+                    elif spec["left_alias"] == edge_alias and spec["right_alias"] in edge_aliases:
+                        state_ref, edge_ref = right_ref, left_ref
+                    else:
                         continue
                     state_schema = state.collect_schema()
                     edge_schema = oriented.collect_schema()
@@ -3251,7 +3249,12 @@ def binding_rows_polars(
                     ):
                         residual_exprs.append(text)
                         continue
-                    equi_keys.append((f"{left_alias}.{left_column}", f"{right_alias}.{right_column}"))
+                    if state_ref in seen_left or edge_ref in seen_right:
+                        residual_exprs.append(text)
+                        continue
+                    seen_left.add(state_ref)
+                    seen_right.add(edge_ref)
+                    equi_keys.append((state_ref, edge_ref))
 
                 path_order = generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
                 left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _ in equi_keys]
