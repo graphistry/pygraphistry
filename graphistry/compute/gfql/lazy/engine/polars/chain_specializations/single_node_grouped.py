@@ -72,12 +72,8 @@ def try_execute_single_node_grouped_aggregate(
     start_nodes: Optional["DataFrameT"],
 ) -> Optional[Plottable]:
     """Fuse one required-node MATCH with native filter, group, and paging ops."""
-    import polars as pl
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
-    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
-    from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
-    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import lower_select_items
 
     if (
         policy is not None or start_nodes is not None
@@ -92,6 +88,12 @@ def try_execute_single_node_grouped_aggregate(
         or active_target() == ExecutionTarget.GPU
     ):
         return None
+
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+    from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import lower_select_items
+
     extras = compiled_query.execution_extras
     if extras is not None and (
         extras.connected_match_join is not None or extras.connected_optional_match is not None
