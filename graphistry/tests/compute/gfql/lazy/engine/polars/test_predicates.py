@@ -153,10 +153,13 @@ def test_missing_column_error_after_mismatch():
 
 
 def test_gpu_target_declines_scalar_read(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"x": [1]})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must not extract a Python scalar")
     monkeypatch.setattr(pl.Series, "item", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert _filter_singleton_equalities(frame, {"x": 1}) is None
         assert _verify_scalar_filters_on_hit(frame, {"x": 1}, Engine.POLARS) is None
@@ -204,10 +207,13 @@ def test_small_filter_preserves_later_fallback_or_error(height, filters):
 
 
 def test_small_gpu_filter_does_not_extract_values(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"x": [1, 2, None]})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must not extract Python values")
     monkeypatch.setattr(pl.Series, "to_list", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert _filter_small_equalities(frame, {"x": 1}) is None
         assert _verify_scalar_filters_on_hit(frame, {"x": 1}, Engine.POLARS) is None
@@ -259,9 +265,13 @@ def test_native_partial_nullable_scalar_filter_preserves_values_without_planning
     (pl.Duration("us"), "1 day"),
 ])
 @pytest.mark.parametrize("gpu_target", [False, True])
-def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target):
+def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target, monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame(schema={"time": dtype, "payload": pl.String})
     original = frame.clone()
+    if gpu_target:
+        monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU if gpu_target else ExecutionTarget.CPU):
         assert_frame_equal(filter_by_dict_polars(frame, {"time": text}), original)
     assert_frame_equal(frame, original)
@@ -269,9 +279,13 @@ def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target):
 
 @pytest.mark.parametrize("dtype", [pl.Datetime("us"), pl.Date, pl.Time, pl.Duration("us")])
 @pytest.mark.parametrize("gpu_target", [False, True])
-def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target):
+def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target, monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame(schema={"time": dtype})
     original = frame.clone()
+    if gpu_target:
+        monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU if gpu_target else ExecutionTarget.CPU):
         if isinstance(dtype, pl.Duration):
             assert_frame_equal(filter_by_dict_polars(frame, {"time": "invalid-temporal"}), original)
