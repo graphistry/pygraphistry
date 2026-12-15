@@ -54,7 +54,6 @@ def test_dense_id_helper_rejects_empty_or_mismatched_frames():
     class OtherFrame:
         pass
 
-    nodes = pd.DataFrame({"id": [0, 1]})
     assert not _has_dense_contiguous_cugraph_ids(
         edges, "src", "dst", OtherFrame(), "id"
     )
