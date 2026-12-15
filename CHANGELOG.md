@@ -16,6 +16,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **GFQL Polars Cypher edge-count aggregates** (#2681 partial, #2687): Polars and Polars-GPU now natively run grouped `WITH`/`RETURN` counts by bound node ID or relationship payload, including ordering, limits, and chained `WITH`, instead of raising `NotImplementedError`. For example, `MATCH (a)-[e]->(b) WITH a.id AS src, count(e) AS deg RETURN src, deg ORDER BY deg DESC LIMIT 10` is served. Ungrouped relationship counts and aggregates keyed on a configured endpoint column, including `e['src']`, decline before traversal with guidance.
 - **NetworKit algorithm specifications** (#2611): declare the exposed algorithms with their parameter and graph constraints, and validate calls against those specifications.
 - **Shared GraphBLAS and NetworKit algorithm specifications** (#2612): derive plugin registries and validation from shared specifications. GraphBLAS `mutual_weight` now raises `ValueError` when `params.u` or `params.v` is missing.
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.
