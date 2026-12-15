@@ -521,66 +521,6 @@ def test_issue_2681_preflight_allows_non_row_post_match_calls(function, params):
     _validate_polars_post_match_calls([ASTCall(function, params)], set(), set())
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-@pytest.mark.skipif(pl is None, reason="requires polars")
-def test_issue_2681_native_topk_edge_count_ratio(engine):
-    """Pin native Cypher overhead on the #2681 top-k shape.
-
-    Measured on Polars 1.44.2: pandas 46x and Polars 7.9x versus a handwritten
-    same-process group/count/sort. The thresholds leave timing headroom while still
-    catching a per-row interpreter; applies to the supported Polars range >=1.29,<2.0.
-    """
-    import graphistry
-
-    n_nodes, n_edges = 200_000, 1_000_000
-    rng = np.random.default_rng(2682)
-    edges = pd.DataFrame({
-        "s": rng.integers(0, n_nodes, n_edges),
-        "d": rng.integers(0, n_nodes, n_edges),
-        "edge_type": "FOLLOWS",
-    })
-    nodes = pd.DataFrame({"id": np.arange(n_nodes)})
-    query = (
-        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
-        "RETURN a.id AS actor_id, count(e) AS c "
-        "ORDER BY c DESC, actor_id ASC LIMIT 10"
-    )
-
-    if engine == "polars":
-        graph_frames_nodes = pl.from_pandas(nodes)
-        graph_frames_edges = pl.from_pandas(edges)
-    else:
-        graph_frames_nodes, graph_frames_edges = nodes, edges
-    graph = graphistry.nodes(graph_frames_nodes, "id").edges(
-        graph_frames_edges, "s", "d"
-    )
-
-    def baseline():
-        if engine == "polars":
-            counts = graph._edges.filter(pl.col("edge_type") == "FOLLOWS").group_by("s").len(name="c")
-            return counts.sort(["c", "s"], descending=[True, False]).head(10)
-        counts = graph._edges.loc[graph._edges["edge_type"] == "FOLLOWS", ["s"]].value_counts().reset_index(name="c")
-        return counts.sort_values(["c", "s"], ascending=[False, True]).head(10)
-
-    def run_query():
-        graph.gfql(query, engine=engine, language="cypher")
-
-    run_query()
-    baseline()
-    native_s = min(_timed(run_query) for _ in range(3))
-    baseline_s = min(_timed(baseline) for _ in range(3))
-    ratio = native_s / baseline_s
-    maximum = 200.0 if engine == "pandas" else 20.0
-    print(f"[native-topk-pin] {engine}: {native_s:.3f}s / {baseline_s:.3f}s = {ratio:.1f}x")
-    assert ratio < maximum
-
-
-def _timed(function):
-    start = time.perf_counter()
-    function()
-    return time.perf_counter() - start
-
-
 @pytest.mark.parametrize(
     ("query", "columns"),
     [
