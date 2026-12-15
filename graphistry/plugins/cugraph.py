@@ -454,10 +454,10 @@ def from_cugraph(self,
     return g
 
 def _has_dense_contiguous_cugraph_ids(
-    edges_df: Any,
+    edges_df: DataFrameT,
     source: str,
     destination: str,
-    nodes_df: Any,
+    nodes_df: Optional[DataFrameT],
     node_column: Optional[str],
 ) -> bool:
     """Return whether IDs are integer and exactly dense ``0..N-1``.
@@ -465,21 +465,27 @@ def _has_dense_contiguous_cugraph_ids(
     Dask inputs are deliberately excluded: the safety proof should not launch
     distributed reductions merely to avoid GPU renumbering.
     """
-    import cudf
-
     if isinstance(edges_df, pd.DataFrame):
         endpoint_frames = [edges_df[source], edges_df[destination]]
         endpoint_values = pd.concat(endpoint_frames, ignore_index=True)
         nodes = nodes_df
-    elif isinstance(edges_df, cudf.DataFrame):
+    else:
+        try:
+            import cudf
+        except ImportError:
+            return False
+        if not isinstance(edges_df, cudf.DataFrame):
+            return False
         endpoint_frames = [edges_df[source], edges_df[destination]]
         endpoint_values = cudf.concat(endpoint_frames, ignore_index=True)
         nodes = nodes_df
-    else:
-        return False
 
+    if nodes is None or node_column is None:
+        return False
     if nodes is not None and node_column is not None:
         node_values = nodes[node_column]
+        if node_values.isna().any():
+            return False
         if not pd.api.types.is_integer_dtype(node_values.dtype):
             return False
         if len(nodes) == 0:
@@ -489,20 +495,16 @@ def _has_dense_contiguous_cugraph_ids(
         )
         if minimum != 0 or maximum != len(nodes) - 1 or unique_count != len(nodes):
             return False
-        vertex_count = len(nodes)
     else:
-        if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
-            return False
-        if len(endpoint_values) == 0:
-            return False
-        minimum, maximum, unique_count = (
-            int(endpoint_values.min()), int(endpoint_values.max()), int(endpoint_values.nunique())
-        )
-        if minimum != 0 or unique_count != maximum + 1:
-            return False
-        vertex_count = maximum + 1
+        return False
+    vertex_count = len(nodes)
     if len(endpoint_values) == 0:
         return True
+    if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
+        return False
+    if endpoint_values.isna().any():
+        return False
+    vertex_count = len(nodes)
     return (
         int(endpoint_values.min()) >= 0
         and int(endpoint_values.max()) < vertex_count
@@ -527,6 +529,9 @@ def to_cugraph(
     """
 
     import cudf, cugraph
+    if self._source is None or self._destination is None:
+        raise ValueError('Graph must bind source and destination columns before cuGraph conversion')
+
     if kind == 'Graph':
         CG = cugraph.Graph
     elif kind == 'MultiGraph':
@@ -550,14 +555,19 @@ def to_cugraph(
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        cudf_opts: dict[str, Any] = dict(opts)
+        cudf_opts: Dict[str, Union[str, bool]] = dict(opts)
         if renumber is not None:
             cudf_opts['renumber'] = renumber
         if store_transposed is not None:
             cudf_opts['store_transposed'] = store_transposed
         G.from_cudf_edgelist(edges_df, **cudf_opts)
     elif isinstance(edges_df, pd.DataFrame):
-        G.from_pandas_edgelist(edges_df, **opts)
+        pandas_opts: Dict[str, Union[str, bool]] = dict(opts)
+        if renumber is not None:
+            pandas_opts['renumber'] = renumber
+        if store_transposed is not None:
+            pandas_opts['store_transposed'] = store_transposed
+        G.from_pandas_edgelist(edges_df, **pandas_opts)
     else:
         was_dask = False
         try:
@@ -913,15 +923,17 @@ def compute_cugraph_core(
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
-            edges_df = self._edges[list({self._source, self._destination})]
-            assert self._source is not None and self._destination is not None
-            can_skip_renumber = _has_dense_contiguous_cugraph_ids(
-                edges_df,
-                self._source,
-                self._destination,
-                self._nodes,
-                self._node,
-            )
+            if self._source is not None and self._destination is not None:
+                edges_df = self._edges[list({self._source, self._destination})]
+                can_skip_renumber = _has_dense_contiguous_cugraph_ids(
+                    edges_df,
+                    self._source,
+                    self._destination,
+                    self._nodes,
+                    self._node,
+                )
+            else:
+                can_skip_renumber = False
             G = to_cugraph(
                 self,
                 kind=kind,
