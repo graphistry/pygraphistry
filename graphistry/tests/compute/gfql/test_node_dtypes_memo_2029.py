@@ -732,6 +732,159 @@ def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
     assert _two_hop_pattern_ops(rows) is not None
 
 
+def test_lazy_seeded_two_hop_execution_declines_schema_and_frontiers(tmp_path):
+    from graphistry.compute.ast import ASTNode
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        execute_seeded_lazy_two_hop,
+    )
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a {id: 0})-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "RETURN DISTINCT c.id AS target_id"
+    ))
+    n0, e1, n1, e2, n2 = list(compiled.chain.chain)[:5]
+    select_items = [("target_id", "dst", "id")]
+    eager_graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    assert execute_seeded_lazy_two_hop(
+        eager_graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is not None
+    n0.query = "id > 0"
+    e1.source_node_match = {"kind": "A"}
+    e2.destination_node_match = {"kind": "B"}
+    e2.direction = "reverse"
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    n0.query, e1.source_node_match = None, None
+    e2.direction, e2.destination_node_match = "forward", None
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+        e1_match={"edge_type": "T"}, e2_match={"edge_type": "F"},
+    ) is None
+    n0._name = "src"
+    e1._name = "src"
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, [("value", "seed", "id")], "src", "dst", "id",
+    ) is None
+
+
+def test_try_execute_two_hop_admission_boundaries(tmp_path):
+    from types import SimpleNamespace
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        try_execute_seeded_lazy_two_hop,
+    )
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a {id: 0})-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "RETURN DISTINCT c.id AS target_id"
+    ))
+    eager_graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    plan = SimpleNamespace(route="row_pipeline")
+    context = SimpleNamespace()
+    assert try_execute_seeded_lazy_two_hop(
+        eager_graph, compiled, plan, engine="polars", policy=None,
+        context=context, start_nodes=None,
+    ) is None
+    assert try_execute_seeded_lazy_two_hop(
+        graph, compiled, plan, engine="polars", policy=None,
+        context=context, start_nodes=None,
+    ) is not None
+    rows = compiled.chain.chain[5]
+    for mutation in (
+        lambda: rows.params.update({"source": "bad"}),
+        lambda: rows.params.update({"alias_prefilters": "bad"}),
+        lambda: rows.params["binding_ops"].__setitem__(1, "edge"),
+        lambda: compiled.chain.chain[7].__setattr__("function", "skip"),
+        lambda: compiled.chain.chain[6].params["items"].clear(),
+        lambda: rows.params["binding_ops"][0].__setitem__("filter_dict", {}),
+        lambda: rows.params["binding_ops"].__setitem__(
+            1, {"type": "Edge", "hops": 1, "to_fixed_point": False, "direction": "forward",
+                "edge_match": {"missing": "T"}, "name": "e1"},
+        ),
+    ):
+        mutation()
+        assert try_execute_seeded_lazy_two_hop(
+            graph, compiled, plan, engine="polars", policy=None,
+            context=context, start_nodes=None,
+        ) is None
+
+
+@pytest.mark.parametrize("case", [
+    "source-match", "destination-match", "direction", "node-alias", "same-node-alias",
+    "dtype", "e1-match-column", "e2-match-column", "bad-side",
+])
+def test_two_hop_execution_schema_matrix(tmp_path, case):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        execute_seeded_lazy_two_hop,
+    )
+    from types import SimpleNamespace
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a {id: 0})-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "WHERE e1.edge_type = 'T' AND e2.edge_type = 'T' "
+        "RETURN DISTINCT c.id AS target_id"
+    ))
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a {id: 0})-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "RETURN DISTINCT c.id AS target_id"
+    ))
+    n0, e1, n1, e2, n2 = list(compiled.chain.chain)[:5]
+    items = [("target_id", "dst", "id")]
+    if case == "source-match":
+        e1.source_node_match = {"kind": "A"}
+    elif case == "destination-match":
+        e2.destination_node_match = {"kind": "B"}
+    elif case == "direction":
+        e2.direction = "reverse"
+    elif case == "node-alias":
+        n0._name = "src"
+    elif case == "same-node-alias":
+        n0._name = "c"
+    elif case == "dtype":
+        int_nodes = pl.DataFrame({"id": pl.Series([0, 1], dtype=pl.Int32)})
+        int_edges = pl.DataFrame({"src": pl.Series([0], dtype=pl.Int64), "dst": pl.Series([1], dtype=pl.Int64)})
+        return execute_seeded_lazy_two_hop(
+            graphistry.nodes(int_nodes, "id").edges(int_edges, "src", "dst"),
+            n0, e1, n1, e2, n2, items, "src", "dst", "id",
+        )
+    elif case == "e1-match-column":
+        return execute_seeded_lazy_two_hop(
+            graph, n0, e1, n1, e2, n2, items, "src", "dst", "id", e1_match={"missing": "T"},
+        )
+    elif case == "e2-match-column":
+        return execute_seeded_lazy_two_hop(
+            graph, n0, e1, n1, e2, n2, items, "src", "dst", "id", e2_match={"missing": "T"},
+        )
+    else:
+        return execute_seeded_lazy_two_hop(
+            graph, n0, e1, n1, e2, n2, [("target_id", "seed", "id")], "src", "dst", "id",
+        )
+        assert execute_seeded_lazy_two_hop(
+            graph, n0, e1, n1, e2, n2, items, "src", "dst", "id",
+        ) is None
+
+
 def test_lazy_seeded_two_hop_schema_admission_declines():
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
