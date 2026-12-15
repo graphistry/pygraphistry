@@ -691,6 +691,17 @@ class RowPipelineMixin:
             return True  # alias identity is not carried on this frame: keep the column-value inference
         return name in set(node_aliases or ()) | set(edge_aliases or ())
 
+    def _gfql_alias_names_user_column(self, alias: str) -> bool:
+        """The matched entity has its own property named like its alias, so ``alias.alias`` holds that and not the marker."""
+        base_graph = self._gfql_base_graph()
+        if base_graph is None:
+            return False
+        if alias in (self._gfql_rows_edge_aliases or ()):
+            return base_graph._edges is not None and alias in base_graph._edges.columns
+        if alias in (self._gfql_rows_node_aliases or ()):
+            return base_graph._nodes is not None and alias in base_graph._nodes.columns
+        return False
+
     def _gfql_node_id_column(self) -> Optional[str]:
         node_id = self._node
         if node_id is not None:
@@ -1567,7 +1578,10 @@ class RowPipelineMixin:
                     ):
                         self._gfql_report_absent_property(f"{alias_name}.{node.property}")
                         return True, self._gfql_broadcast_scalar(table_df, pd.NA)
-                    if RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name):
+                    if (
+                        RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name)
+                        and not self._gfql_alias_names_user_column(alias_name)
+                    ):
                         self._gfql_report_absent_property(f"{alias_name}.{node.property}")
                         return True, self._gfql_broadcast_scalar(table_df, pd.NA)
                 # Quoted aliases are raw user identifiers; punctuation in their spelling
@@ -5131,6 +5145,8 @@ class RowPipelineMixin:
         frame: DataFrameT,
         alias: Optional[str],
         alias_prefilters: Optional[AliasPrefilters],
+        base_frame: Optional[DataFrameT],
+        key_col: str,
         *,
         is_edge: bool = False,
         src_col: Optional[str] = None,
@@ -5154,6 +5170,13 @@ class RowPipelineMixin:
         specs = alias_prefilters.get(alias)
         if not specs or len(frame) == 0:
             return frame
+        names_user_column = base_frame is not None and alias in base_frame.columns
+        if names_user_column:
+            # the step stamped its marker over this column: filter on the user's values
+            unshadowed = self._gfql_unshadow_alias_marker_column(frame, alias, base_frame, key_col)
+            if unshadowed is None:  # pragma: no cover - a frame in returns a frame
+                raise RuntimeError('unshadowing an alias column must keep the frame')
+            frame = unshadowed
         reserved = set()
         if is_edge:
             if src_col is not None:
@@ -5166,6 +5189,8 @@ class RowPipelineMixin:
                 # Rename to alias-qualified columns so the shared evaluator resolves
                 # ``alias.prop`` exactly as it would against the full binding table.
                 view = frame.rename(columns={c: f"{alias}.{c}" for c in frame.columns})
+                if names_user_column:
+                    view[shadow_restore_column(alias)] = view[f"{alias}.{alias}"]
                 value = self._gfql_eval_string_expr(view, spec["text"])
                 mask = self._gfql_bool_mask(view, value)
                 frame = _rows_where(frame, mask)
@@ -5295,7 +5320,7 @@ class RowPipelineMixin:
         # BEFORE it becomes the traversal wavefront (shrinks every downstream hop).
         first_alias = first_op._name
         first_nodes = self._gfql_apply_alias_prefilter(
-            first_nodes, first_alias, alias_prefilters
+            first_nodes, first_alias, alias_prefilters, base_nodes, node_id_col
         )
         owner_graph = self._g
         if owner_graph is None:
@@ -5396,7 +5421,7 @@ class RowPipelineMixin:
             # the post-join binding table (where they are consumed as join keys).
             if not sem.is_multihop and isinstance(edge_alias, str) and edges_df_step is not None:
                 edges_df_step = self._gfql_apply_alias_prefilter(
-                    edges_df_step, edge_alias, alias_prefilters,
+                    edges_df_step, edge_alias, alias_prefilters, base_graph._edges, ident_col,
                     is_edge=True, src_col=src_col, dst_col=dst_col,
                 )
             if not sem.is_multihop and (edges_df_step is None or len(edges_df_step) == 0):
@@ -5591,7 +5616,7 @@ class RowPipelineMixin:
             # residual before the isin-restrict, so only satisfying endpoints survive.
             node_alias = next_node_op._name
             next_nodes = self._gfql_apply_alias_prefilter(
-                next_nodes, node_alias, alias_prefilters
+                next_nodes, node_alias, alias_prefilters, base_nodes, node_id_col
             )
             state_df = state_df[state_df[WALK_CURRENT_COL].isin(next_nodes[node_id_col])].copy()
             if isinstance(node_alias, str):
@@ -6053,7 +6078,7 @@ class RowPipelineMixin:
             # L4 pushdown: pre-filter each disconnected-pattern node alias frame.
             alias = node_op._name
             matched_nodes = self._gfql_apply_alias_prefilter(
-                matched_nodes, alias, alias_prefilters
+                matched_nodes, alias, alias_prefilters, base_nodes, str(node_id)
             )
 
             if isinstance(alias, str):

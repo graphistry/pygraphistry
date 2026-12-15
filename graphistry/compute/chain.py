@@ -265,7 +265,8 @@ def combine_steps(
                 prev_src = label_steps[idx - 1][1]._nodes if label_steps and idx > 0 else g_step._nodes
                 prev_wf = (safe_merge(full_nodes, prev_src[[node_id]], on=node_id, how='inner', engine=engine)
                            if full_nodes is not None and node_id and prev_src is not None else prev_src)
-                new_steps.append((op, op.execute(g=g.edges(g_step._edges), prev_node_wavefront=prev_wf, target_wave_front=None, engine=engine)))
+                step_edges = _step_with_source_edge_columns(g, g_step, op)._edges
+                new_steps.append((op, op.execute(g=g.edges(step_edges), prev_node_wavefront=prev_wf, target_wave_front=None, engine=engine)))
             steps = new_steps
         else:
             logger.debug('EDGES << filter by valid endpoints (optimized)')

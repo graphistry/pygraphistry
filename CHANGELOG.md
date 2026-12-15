@@ -48,6 +48,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL reads an edge property named like a relationship alias** (#2695): `MATCH ()-[r1]->()-[r2]->() WHERE r1.r1 = r2.r1 RETURN r1.r1` compared and returned the alias tag (`True`) instead of the edge table's `r1` column. `RETURN`, `WITH`, `WHERE`, `OPTIONAL MATCH`, `UNION`, `USE` and `GRAPH { }` filters now read the column, as does `where=` on a chain, and a filter such as `WHERE r1.r1 = 'no'` beside a variable-length relationship no longer fails on pandas. Cross-alias `WHERE` on a node property named like a node alias (`MATCH (k)-[]->(b) WHERE k.k = b.k`) is fixed the same way. The alias tag columns of a `chain()` result are unchanged.
 - **GFQL two-hop bare edge-property `RETURN`** (#2673, thanks @ivanho-git): without `WHERE`, match multiplicity is preserved and self-loop reuse is rejected.
 - **GFQL two-hop relationship `WHERE` keeps binding rows** (#2678, #2680, thanks @HarshDubey23): one row per match is preserved when an edge plays both relationship roles.
 - **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges. On every engine, the write-back now keeps one row per edge when the graph has parallel edges; before, each parallel edge was repeated once per parallel edge.
