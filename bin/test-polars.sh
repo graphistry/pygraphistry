@@ -214,6 +214,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
+    graphistry/tests/compute/gfql/cypher/test_issue_2681_polars_with_aggregate.py
     graphistry/tests/compute/gfql/cypher/test_single_alias_where_2019.py
     graphistry/tests/compute/gfql/cypher/test_in_null_three_valued_2123.py
     graphistry/tests/compute/gfql/cypher/test_projected_literal_named_like_column_2346.py
