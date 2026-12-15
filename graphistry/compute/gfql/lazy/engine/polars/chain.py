@@ -622,7 +622,7 @@ def _validate_polars_post_match_calls(
     calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
 ) -> None:
     """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
-    for op in calls:
+    for index, op in enumerate(calls):
         if not isinstance(op, ASTCall):
             continue
         if op.function == "rows" and op.params.get("binding_ops") is not None:
@@ -727,7 +727,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     )
     from .row_pipeline import PropertyOfValueError
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
-    for op in calls:
+    for index, op in enumerate(calls):
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
                 f"polars engine does not yet natively support cypher row op "
@@ -735,7 +735,19 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            native = _try_native_row_op(g_cur, op, edge_alias_markers=edge_alias_markers)
+            next_op = calls[index + 1] if index + 1 < len(calls) else None
+            maintain_order = True
+            if (
+                isinstance(next_op, ASTCall)
+                and next_op.function == "order_by"
+                and {str(key) for key, _ in next_op.params.get("keys", [])}
+                >= set((op.params or {}).get("keys", []))
+            ):
+                maintain_order = False
+            native = _try_native_row_op(
+                g_cur, op, edge_alias_markers=edge_alias_markers,
+                group_maintain_order=maintain_order,
+            )
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -808,7 +820,8 @@ class _GroupByParams(TypedDict, total=False):
     key_prefixes: Optional[List[str]]
 
 def _try_native_row_op(
-    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None
+    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
+    group_maintain_order: bool = True,
 ) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
@@ -898,6 +911,7 @@ def _try_native_row_op(
             gb.get("keys", []),
             gb.get("aggregations", []),
             key_prefixes=gb.get("key_prefixes"),
+            maintain_order=group_maintain_order,
         )
     if fn == "unwind":
         return unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value"))

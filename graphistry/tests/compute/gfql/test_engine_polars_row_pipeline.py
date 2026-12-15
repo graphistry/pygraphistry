@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.lazy.engine.polars import row_pipeline as native_row_pipeline
 from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError
 
 pl = pytest.importorskip("polars")
@@ -1054,7 +1055,7 @@ def test_projection_temporal_text_guard_across_columns(values, expected, column)
     table = pl.DataFrame(data, schema={"first": pl.String, "last": pl.String})
     assert _select_emits_temporal_constructor_text(table) is expected
     result = select_polars(graphistry.nodes(table), [("a", "first"), ("b", "last")])
-    assert (result is None) is expected
+    assert result is not None
     if result is not None:
         assert result._nodes.to_dicts() == table.rename({"first": "a", "last": "b"}).to_dicts()
 
@@ -1224,3 +1225,39 @@ def test_uniform_coalesce_preserves_nonprimitive_dtypes(dtype, values, size, mon
     assert result is not None
     assert_frame_equal(result._nodes, expected)
     assert result._nodes["value"].to_list() == values[:size]
+
+
+def test_bare_stored_temporal_constructor_text_is_unchanged():
+    nodes = pl.DataFrame({"id": [1], "node_type": ["date({year: 2020})"]})
+    query = "MATCH (n) RETURN n.node_type AS node_type"
+    expected = graphistry.nodes(nodes.to_pandas(), "id").gfql(
+        query, engine="pandas", language="cypher"
+    )._nodes
+    actual = graphistry.nodes(nodes, "id").gfql(
+        query, engine="polars", language="cypher"
+    )._nodes
+    assert actual["node_type"].item() == expected["node_type"].item()
+    assert actual["node_type"].item() == "date({year: 2020})"
+
+
+def test_temporal_constructor_projection_still_declines():
+    result = native_row_pipeline._project_polars(
+        graphistry.nodes(pl.DataFrame({"id": [1]})),
+        [("value", "date({year: 2020})")],
+        extend=False,
+    )
+    assert result is None
+
+
+@pytest.mark.parametrize("maintain_order", [False, True])
+def test_group_by_maintain_order_boundary(maintain_order):
+    result = native_row_pipeline.group_by_polars(
+        graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "kind": ["b", "a", "a"]})),
+        ["kind"],
+        [("count", "count", "id")],
+        maintain_order=maintain_order,
+    )
+    assert result is not None
+    assert result._nodes.sort("kind").to_dicts() == [
+        {"kind": "a", "count": 2}, {"kind": "b", "count": 1},
+    ]
