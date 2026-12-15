@@ -1289,3 +1289,42 @@ def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, e
         _to_pandas(expected).reset_index(drop=True), _to_pandas(actual).reset_index(drop=True),
         check_dtype=False,
     )
+
+
+@pytest.mark.parametrize("projection,order,expected_maintain_order", [
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "node_type", True),
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "in_p0, node_type", False),
+    ("n.node_type AS node_type, count(n) AS shared_count",
+     "shared_count DESC, node_type ASC", False),
+])
+def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
+    projection, order, expected_maintain_order, monkeypatch,
+):
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2, 3],
+        "node_type": ["a", "b", "b", "a"],
+        "in_p0": [True, True, False, False],
+    })
+    graph = graphistry.nodes(nodes, "id")
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(frame, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(
+            frame, keys, aggregations, key_prefixes=key_prefixes,
+            maintain_order=maintain_order,
+        )
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = f"MATCH (n) RETURN {projection} ORDER BY {order}"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True),
+        _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )
