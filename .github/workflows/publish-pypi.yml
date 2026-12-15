@@ -3,7 +3,9 @@ name: Publish Python 🐍 distributions 📦 to PyPI and TestPyPI
 on:
   push:
     tags:
-      - '*'
+      # Release tags only (X.Y.Z[extra]); the job re-checks the exact format.
+      # Keeps `screenshot-*` PR asset tags from starting a publish run.
+      - '[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
     inputs:
       release_mode:
