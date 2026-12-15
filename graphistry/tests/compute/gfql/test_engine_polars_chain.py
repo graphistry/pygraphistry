@@ -8,6 +8,7 @@ import pytest
 import graphistry
 from graphistry import gt, lt, ge, le, eq, ne, between, is_in, contains, startswith, endswith, match, fullmatch
 from graphistry.compute.ast import n, e, e_forward, e_reverse, e_undirected
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 
 pl = pytest.importorskip("polars")
 
@@ -822,6 +823,99 @@ def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
 
     assert attempted == [(frames, {"engine": "streaming"})]
     assert collected == ["streaming", "streaming"]
+
+
+def _hop_graph():
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4], "kind": ["x", "y", "y", "z", None]})
+    edges = pl.DataFrame({
+        "eid": [0, 1, 2, 3, 4, 5],
+        "src": [0, 0, 1, 2, 3, 3],
+        "dst": [1, 2, 3, 3, 4, 4],
+        "rel": ["r1", "r2", "r1", "r2", "r1", "r2"],
+    })
+    return graphistry.edges(edges, "src", "dst").nodes(nodes, "id")
+
+
+def test_multi_hop_gpu_collect_checkpoints_and_cpu_stays_eager(monkeypatch):
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql import lazy
+
+    calls = []
+
+    def collect_spy(lazy_frame, **kwargs):
+        calls.append(lazy_frame)
+        return lazy_frame.collect(engine="cpu")
+
+    monkeypatch.setattr(lazy, "collect", collect_spy)
+    gpu_graph = _hop_graph()
+    expected = gpu_graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=2, engine="pandas")
+    gpu = gpu_graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=2, engine="polars")
+    assert calls == []
+    assert gpu._nodes is not None and gpu._edges is not None
+
+    with target_mode(ExecutionTarget.GPU):
+        two_hop = gpu_graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=2, engine="polars-gpu")
+        two_hop_calls = len(calls)
+        three_hop = gpu_graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=3, engine="polars-gpu")
+    assert two_hop_calls >= 2
+    assert len(calls) > two_hop_calls
+    assert two_hop._nodes is not None and two_hop._edges is not None
+    assert two_hop._nodes["id"].to_list() == expected._nodes["id"].to_list()
+    assert two_hop._edges["eid"].to_list() == expected._edges["eid"].to_list()
+    expected_three = gpu_graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=3, engine="pandas")
+    assert three_hop._nodes is not None and three_hop._edges is not None
+    assert three_hop._nodes["id"].to_list() == expected_three._nodes["id"].to_list()
+    assert three_hop._edges["eid"].to_list() == expected_three._edges["eid"].to_list()
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+@pytest.mark.parametrize("fixed_point", [False, True], ids=["bounded", "closure"])
+@pytest.mark.parametrize("seeded", [False, True], ids=["all", "seeded"])
+@pytest.mark.parametrize("filters", [False, True], ids=["plain", "filtered"])
+def test_multi_hop_gpu_parity(direction, fixed_point, seeded, filters):
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    graph = _hop_graph()
+    source = {"kind": "x"} if filters and seeded else None
+    destination = {"kind": "y"} if filters and not seeded else None
+    edge_match = {"rel": "r1"} if filters else None
+    nodes = pl.DataFrame({"id": [0]}) if seeded else None
+    common = {
+        "nodes": nodes,
+        "direction": direction,
+        "to_fixed_point": fixed_point,
+        "hops": None if fixed_point else 3,
+        "edge_match": edge_match,
+        "source_node_match": source,
+        "destination_node_match": destination,
+        "return_as_wave_front": seeded,
+    }
+    expected = graph.hop(engine="pandas", **common)
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.hop(engine="polars-gpu", **common)
+    assert actual._nodes is not None and actual._edges is not None
+    assert expected._nodes is not None and expected._edges is not None
+    assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
+    assert sorted(actual._edges["eid"].to_list()) == sorted(expected._edges["eid"].to_list())
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_multi_hop_gpu_empty_frontier_and_duplicates_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    base = _hop_graph()
+    empty_graph = base.edges(base._edges.filter(pl.col("src") == 99), "src", "dst")
+    duplicate_graph = base.edges(pl.concat([
+        base._edges,
+        base._edges.with_columns((pl.col("eid") + 100).alias("eid")),
+    ], how="vertical"), "src", "dst")
+    for graph in (empty_graph, duplicate_graph):
+        expected = graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=2, engine="pandas")
+        with target_mode(ExecutionTarget.GPU):
+            actual = graph.hop(nodes=pl.DataFrame({"id": [0]}), hops=2, engine="polars-gpu")
+        assert actual._edges is not None and expected._edges is not None
+        assert sorted(actual._edges["eid"].to_list()) == sorted(expected._edges["eid"].to_list())
 
 
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):

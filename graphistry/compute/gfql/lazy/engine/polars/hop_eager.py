@@ -10,7 +10,7 @@ NotImplementedError.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, Tuple, Union
 
 from graphistry.Plottable import Plottable
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
@@ -18,7 +18,7 @@ from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.util import generate_safe_column_name
 from .dtypes import endpoint_ids
 from .membership import id_set
-from .predicates import filter_by_dict_polars
+from .predicates import filter_by_dict_polars, filter_expr_by_dict_polars
 
 if TYPE_CHECKING:
     import polars as pl
@@ -33,6 +33,10 @@ def _unsupported(**kwargs: Any) -> None:
             + ", ".join(sorted(unsupported))
             + ". Use engine='pandas' or extend graphistry/compute/gfql/lazy/engine/polars/hop_eager.py."
         )
+
+
+HopPathDirection = Literal["forward", "reverse", "undirected"]
+FilterDict = Dict[str, object]
 
 
 def _dedup_output_node_rows(
@@ -82,7 +86,7 @@ def _hop_setup_columns(
 
 
 def _build_hop_pairs(
-    frame: "PolarsT", direction: str, src: str, dst: str,
+    frame: "PolarsT", direction: HopPathDirection, src: str, dst: str,
     node_dtype: "pl.DataType", FROM: str, TO: str, EID: str,
 ) -> "PolarsT":
     """Directed-(FROM,TO,EID) builder with join-key dtype aligned. `frame` = edge-id frame,
@@ -149,6 +153,135 @@ def _min_hops_labeled_node_output(
     return pl.concat([full, stub], how="vertical_relaxed")
 
 
+def _gpu_multi_hop_lazy(
+    g: Plottable,
+    all_nodes: "pl.DataFrame",
+    edges_idx: "pl.DataFrame",
+    node_col: str,
+    src: str,
+    dst: str,
+    node_dtype: "pl.DataType",
+    FROM: str,
+    TO: str,
+    EID: str,
+    NID: str,
+    direction: HopPathDirection,
+    nodes: "Optional[pl.DataFrame]",
+    max_hops: Optional[int],
+    min_hops: Optional[int],
+    to_fixed_point: bool,
+    source_node_match: Optional[FilterDict],
+    destination_node_match: Optional[FilterDict],
+    return_as_wave_front: bool,
+    target_wave_front: Optional["pl.DataFrame"],
+    label_node_hops: Optional[str],
+    label_edge_hops: Optional[str],
+    label_seeds: bool,
+    synth_eid: bool,
+) -> "Optional[Plottable]":
+    """Run plain multi-hop BFS lazily on GPU, collecting only checkpoints and output."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    multi_hop = to_fixed_point or (max_hops is not None and max_hops >= 2)
+    unsupported = (
+        active_target() != ExecutionTarget.GPU
+        or not multi_hop
+        or (min_hops is not None and min_hops > 1)
+        or target_wave_front is not None
+        or label_node_hops is not None
+        or label_edge_hops is not None
+        or label_seeds
+    )
+    if unsupported:
+        return None
+
+    def _lazy_ids(frame: "Union[pl.DataFrame, pl.LazyFrame]", column: str) -> "pl.LazyFrame":
+        return frame.lazy().select(pl.col(column).cast(node_dtype).alias(NID)).unique()
+
+    def _height(frame: "pl.LazyFrame") -> int:
+        return collect(frame.limit(1)).height
+
+    edges_lf = edges_idx.lazy()
+    pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
+
+    def _allowed_lf(frame: "pl.DataFrame") -> "pl.LazyFrame":
+        return _lazy_ids(frame, node_col)
+
+    allowed_source_lf = (
+        _allowed_lf(filter_by_dict_polars(all_nodes.lazy(), source_node_match))
+        if source_node_match is not None else None
+    )
+    allowed_dest_lf = (
+        _allowed_lf(filter_by_dict_polars(all_nodes.lazy(), destination_node_match))
+        if destination_node_match is not None else None
+    )
+
+    seed_lf = _lazy_ids(nodes if nodes is not None else all_nodes, node_col)
+    frontier_lf = seed_lf
+    if allowed_source_lf is not None:
+        frontier_lf = frontier_lf.join(allowed_source_lf, on=NID, how="semi")
+    visited_nodes_lf = seed_lf.limit(0)
+    visited_edge_frames: "list[pl.LazyFrame]" = []
+    current_hop = 0
+
+    while True:
+        if not to_fixed_point and max_hops is not None and current_hop >= max_hops:
+            break
+        if _height(frontier_lf) == 0:
+            break
+        current_hop += 1
+        frontier_iter_lf = (
+            frontier_lf if allowed_source_lf is None
+            else frontier_lf.join(allowed_source_lf, on=NID, how="semi")
+        )
+        hop_edges_lf = pairs_lf.join(frontier_iter_lf.rename({NID: FROM}), on=FROM, how="semi")
+        if allowed_dest_lf is not None:
+            hop_edges_lf = hop_edges_lf.join(allowed_dest_lf.rename({NID: TO}), on=TO, how="semi")
+
+        if current_hop == 1 and not return_as_wave_front:
+            visited_nodes_lf = hop_edges_lf.select(pl.col(FROM).alias(NID)).unique()
+        visited_edge_frames.append(hop_edges_lf.select(pl.col(EID)))
+        candidates_lf = hop_edges_lf.select(pl.col(TO).alias(NID)).unique()
+        new_frontier_lf = candidates_lf.join(visited_nodes_lf, on=NID, how="anti")
+        visited_nodes_lf = pl.concat(
+            [visited_nodes_lf, new_frontier_lf], how="vertical_relaxed"
+        ).unique(subset=[NID])
+        frontier_height = _height(new_frontier_lf)
+        frontier_lf = new_frontier_lf
+        if frontier_height == 0:
+            break
+
+    visited_edges_lf = (
+        pl.concat(visited_edge_frames, how="vertical_relaxed").unique(subset=[EID])
+        if visited_edge_frames else edges_lf.select(pl.col(EID)).limit(0)
+    )
+    out_edges_lf = edges_lf.join(visited_edges_lf, on=EID, how="semi")
+    if synth_eid:
+        out_edges_lf = out_edges_lf.drop(EID)
+    out_edges = collect(out_edges_lf)
+
+    needed_lf = visited_nodes_lf
+    materialize_endpoints = not (return_as_wave_front and nodes is not None)
+    if materialize_endpoints:
+        endpoints_lf = endpoint_ids(out_edges_lf, src, dst, NID, node_dtype).unique(subset=[NID])
+        needed_lf = pl.concat([needed_lf, endpoints_lf], how="vertical_relaxed").unique(subset=[NID])
+
+    if (direction == "undirected" and return_as_wave_front and nodes is not None
+            and not (not to_fixed_point and max_hops is not None and max_hops <= 1)):
+        from .seed_rediscovery import rediscovered_seed_ids
+
+        kept_seeds = rediscovered_seed_ids(out_edges, src, dst, collect(seed_lf), NID)
+        dropped_seeds_lf = seed_lf.join(kept_seeds.lazy(), on=NID, how="anti")
+        if collect(dropped_seeds_lf.limit(1)).height > 0:
+            needed_lf = needed_lf.join(dropped_seeds_lf, on=NID, how="anti")
+
+    out_nodes_lf = all_nodes.lazy().join(needed_lf.rename({NID: node_col}), on=node_col, how="semi")
+    out_nodes = collect(out_nodes_lf)
+    out_nodes = _dedup_output_node_rows(out_nodes, out_edges, node_col)
+    return g.nodes(out_nodes, node_col).edges(out_edges, src, dst)
+
+
 def hop_polars(
     self: Plottable,
     nodes: Optional[Any] = None,
@@ -162,7 +295,7 @@ def hop_polars(
     label_edge_hops: Optional[str] = None,
     label_seeds: bool = False,
     to_fixed_point: bool = False,
-    direction: str = "forward",
+    direction: HopPathDirection = "forward",
     edge_match: Optional[dict] = None,
     source_node_match: Optional[dict] = None,
     destination_node_match: Optional[dict] = None,
@@ -246,9 +379,14 @@ def hop_polars(
     if edge_match is not None:
         from graphistry.Engine import Engine
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
 
         edges = property_candidate_frame(g, "edges", edges, edge_match, Engine.POLARS)
-        edges = filter_by_dict_polars(edges, edge_match)
+        edge_expr = filter_expr_by_dict_polars(edges, edge_match)
+        if active_target() == ExecutionTarget.GPU:
+            edges = edges if edge_expr is None else collect(edges.lazy().filter(edge_expr))
+        else:
+            edges = filter_by_dict_polars(edges, edge_match)
 
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
@@ -268,6 +406,15 @@ def hop_polars(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
     pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
+
+    gpu_multi_hop = _gpu_multi_hop_lazy(
+        g, all_nodes, edges_idx, node_col, src, dst, node_dtype, FROM, TO, EID, NID,
+        direction, nodes, resolved_max_hops, min_hops, to_fixed_point, source_node_match,
+        destination_node_match, return_as_wave_front, target_wave_front,
+        label_node_hops, label_edge_hops, label_seeds, synth_eid,
+    )
+    if gpu_multi_hop is not None:
+        return gpu_multi_hop
 
     def _idframe(df: "pl.DataFrame", col: str) -> "pl.DataFrame":
         return df.select(pl.col(col).cast(node_dtype).alias(NID)).unique()
