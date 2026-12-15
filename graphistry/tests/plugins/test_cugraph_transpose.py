@@ -127,6 +127,37 @@ def test_dense_positional_results_preserve_node_order_and_dtype():
     assert empty["score"].tolist() == []
 
 
+def test_dense_positional_result_guards_fall_back_to_none():
+    nodes = pd.DataFrame({"id": [0]})
+    results = pd.DataFrame({"id": [0], "score": [1.0]})
+    assert _dense_positional_node_results(None, "id", results, "score") is None
+    assert _dense_positional_node_results(nodes, None, results, "score") is None
+    assert _dense_positional_node_results(nodes, "id", pd.DataFrame(), "score") is None
+    assert _dense_positional_node_results(nodes, "id", results.to_dict(), "score") is None
+
+
+def test_dense_positional_result_accepts_matching_cudf_frames(monkeypatch):
+    from types import SimpleNamespace
+
+    class DataFrame:
+        pass
+
+    class Nodes(DataFrame):
+        def __init__(self):
+            self.values = pd.DataFrame({"id": [1, 0]})
+
+        def __getitem__(self, column):
+            return self.values[column]
+
+        def take(self, values):
+            raise AssertionError("take should run on results, not nodes")
+
+    monkeypatch.setitem(sys.modules, "cudf", SimpleNamespace(DataFrame=DataFrame))
+    monkeypatch.setitem(sys.modules, "cudf", None)
+    results = pd.DataFrame({"id": [0, 1], "score": [0.2, 0.1]})
+    assert _dense_positional_node_results(Nodes(), "id", results, "score") is None
+
+
 def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
     class FakeDataFrame:
         def __getitem__(self, columns):

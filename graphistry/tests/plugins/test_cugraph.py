@@ -2198,6 +2198,28 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
     }
 
 
+def test_dense_positional_compute_fast_path(monkeypatch):
+    cugraph_plugin, _, _ = _install_cpu_cugraph_fakes(monkeypatch)
+    sys.modules["cugraph"].pagerank = lambda graph, **params: pd.DataFrame(
+        {"vertex": [0, 1], "pagerank": [0.3, 0.7]}
+    )
+    graph = graphistry.edges(
+        pd.DataFrame(
+            {
+                "s": np.array([0, 1], dtype="int32"),
+                "d": np.array([1, 0], dtype="int32"),
+            }
+        ),
+        "s",
+        "d",
+    ).materialize_nodes()
+
+    result = cugraph_plugin.compute_cugraph_core(graph, "pagerank")
+
+    assert result._nodes["id"].tolist() == [0, 1]
+    assert result._nodes["pagerank"].tolist() == [0.3, 0.7]
+
+
 @pytest.mark.skipif(not test_cugraph, reason="Requires TEST_CUGRAPH=1")
 def test_to_cugraph_simple_graph_preserves_parallel_edge_counts_on_gpu():
     """Verify the simple-graph builder with real cuDF/cuGraph, not only doubles."""
