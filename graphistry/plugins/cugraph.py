@@ -759,6 +759,50 @@ edge_compute_algs_to_attr: Dict[str, str] = {
 # Weighted variants removed in cugraph 24.04; remap to base algorithm with use_weight=True
 _W_FALLBACKS = {'jaccard_w': 'jaccard', 'overlap_w': 'overlap', 'sorensen_w': 'sorensen'}
 
+_CUGRAPH_PROJECTION_CACHE_VERSION = 1
+
+
+def _cugraph_projection_key(
+    self: Plottable,
+    route: str,
+    kind: CuGraphKind,
+    directed: bool,
+) -> Tuple[object, ...]:
+    return (
+        _CUGRAPH_PROJECTION_CACHE_VERSION,
+        route,
+        kind,
+        directed,
+        None,
+        True if route == 'arc' else None,
+        self._source,
+        self._destination,
+        self._edge_weight,
+        id(self._edges),
+        len(self._edges) if self._edges is not None else None,
+        self._node,
+        id(self._nodes),
+        len(self._nodes) if self._nodes is not None else None,
+    )
+
+
+def _get_or_build_cugraph_projection(
+    self: Plottable,
+    route: str,
+    kind: CuGraphKind,
+    directed: bool,
+    builder: Callable[[], Any],
+) -> Any:
+    cache = getattr(self, '_cugraph_projection_cache', None)
+    if not isinstance(cache, dict):
+        cache = {}
+        self._cugraph_projection_cache = cache
+
+    key = _cugraph_projection_key(self, route, kind, directed)
+    if key not in cache:
+        cache[key] = builder()
+    return cache[key]
+
 graph_compute_algs = [
     'ego_graph',
     #'k_truss',  # not implemented in CUDA 11.4 for 22.04
@@ -843,13 +887,18 @@ def compute_cugraph_core(
     params = dict(params)
 
     if G is None:
-        if (
-            alg in _TRANSPOSED_ARC_ALGS
-            and kind != 'BiPartiteGraph'
-        ):
-            G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
-        else:
-            G = to_cugraph(self, kind=kind, directed=directed)
+        def build_projection() -> Any:
+            if alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph':
+                return to_cugraph_arc_graph(self, directed=directed, kind=kind)
+            return to_cugraph(self, kind=kind, directed=directed)
+
+        G = _get_or_build_cugraph_projection(
+            self,
+            'arc' if alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph' else 'generic',
+            kind,
+            directed,
+            build_projection,
+        )
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
@@ -1085,7 +1134,10 @@ def layout_cugraph_core(
         raise ValueError('Unsupported algorithm: %s', layout)
 
     if G is None:
-        G = to_cugraph(self, kind=kind, directed=directed)
+        G = _get_or_build_cugraph_projection(
+            self, 'generic', kind, directed,
+            lambda: to_cugraph(self, kind=kind, directed=directed),
+        )
 
     out = getattr(cugraph, layout)(G, **params)
     if 'source' in out.columns:

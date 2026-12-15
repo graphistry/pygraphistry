@@ -276,6 +276,7 @@ class PlotterBase(Plottable):
     _polars_hash_to_arrow : WeakValueDictionary = WeakValueDictionary()
     _umap_param_to_g : WeakValueDictionary = WeakValueDictionary()
     _feat_param_to_g : WeakValueDictionary = WeakValueDictionary()
+    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], Any]] = None
 
     def reset_caches(self):
         """Reset memoization caches"""
@@ -284,6 +285,8 @@ class PlotterBase(Plottable):
         self._polars_hash_to_arrow.clear()
         self._umap_param_to_g.clear()
         self._feat_param_to_g.clear()
+        if self._cugraph_projection_cache is not None:
+            self._cugraph_projection_cache.clear()
         cache_coercion_helper.cache_clear()
 
 
@@ -375,6 +378,8 @@ class PlotterBase(Plottable):
         self._weighted_edges_df_from_nodes = None
         self._weighted_edges_df_from_edges = None
         self._xy = None
+
+        self._cugraph_projection_cache = {}
 
         # the fit umap instance
         self._umap = None
@@ -1938,6 +1943,9 @@ class PlotterBase(Plottable):
             res._nodes_file_id = None
             res._edges_file_id = None
 
+        if res._nodes is not self._nodes or res._node != self._node:
+            res._cugraph_projection_cache = {}
+
         return res
 
     def name(self, name):
@@ -2050,6 +2058,7 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('edges', 'edges', args, kwargs)
             res = copy.copy(base)
             res._edges = edges
+            res._cugraph_projection_cache = {}
             res._gfql_search_any_categorical_columns = {
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }

@@ -2093,6 +2093,8 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
         "a": 0.4, "b": 0.6,
     }
 
+    graph._cugraph_projection_cache = {}
+
     selected_builders = []
 
     def builder_spy(name):
@@ -2117,6 +2119,17 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
     assert selected_builders == [
         ("generic", graph, {"kind": "BiPartiteGraph", "directed": True})
     ]
+
+    first_builders = list(selected_builders)
+    cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", params={}, kind="BiPartiteGraph"
+    )
+    assert selected_builders == first_builders
+    graph.reset_caches()
+    cugraph_plugin.compute_cugraph_core(
+        graph, "pagerank", params={}, kind="BiPartiteGraph"
+    )
+    assert len(selected_builders) == len(first_builders) + 1
 
     selected_builders.clear()
     cugraph_plugin.compute_cugraph_core(
