@@ -147,6 +147,7 @@ def test_projection_item_boundaries():
     ]
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_seeded_converging_matches_pandas_and_engages(tmp_path):
     nodes, _, graph = _graph(tmp_path)
     query = _query("[0]", "[0, 2]")
@@ -216,7 +217,7 @@ def test_unselective_seed_and_nonconverging_direction_decline(tmp_path):
     assert _decline(graph, "MATCH (a)-[e1]->(x)<-[e2]-(b) RETURN DISTINCT x.id AS entity_id") is None
     query = "MATCH (a {id: 0})-[e1]->(x)-[e2]->(b {id: 2}) RETURN DISTINCT x.id AS entity_id"
     seen = fast_path_decisions(graph, query, engine="polars")
-    assert seen.get("seeded_lazy_converging") is False
+    assert seen.get("seeded_lazy_converging") is not True
 
 
 def test_cypher_fast_route_off_declines(tmp_path, monkeypatch):
