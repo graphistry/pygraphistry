@@ -588,7 +588,6 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
         result = original_collect(frame, *args, **kwargs)
         all_heights.append(result.height)
         return result
-        return original_collect(frame, *args, **kwargs)
 
     def helper_collect_spy(frame, *args, **kwargs):
         helper_active["active"] = True
@@ -667,3 +666,88 @@ def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
         "src", "dst", "id",
     ) is None
     assert _two_hop_pattern_ops(rows) is not None
+
+
+def _two_hop_rows():
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+
+    return list(compile_cypher_query(parse_cypher(
+        "MATCH (a {id: 0})-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "RETURN DISTINCT c.id AS target_id"
+    )).chain.chain)[5]
+
+
+@pytest.mark.parametrize("case", ["non-dict", "invalid-kind", "invalid-hops", "fixed-point", "mixed-direction"])
+def test_two_hop_pattern_operator_admission_declines_invalid_shapes(case):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        _two_hop_pattern_ops,
+    )
+
+    rows = _two_hop_rows()
+    bindings = rows.params["binding_ops"]
+    if case == "non-dict":
+        bindings[1] = "edge"
+    elif case == "invalid-kind":
+        bindings[1] = {**bindings[1], "type": "Let"}
+    elif case == "invalid-hops":
+        bindings[1] = {**bindings[1], "hops": 2}
+    elif case == "fixed-point":
+        bindings[1] = {**bindings[1], "to_fixed_point": True}
+    else:
+        bindings[3] = {**bindings[3], "direction": "reverse"}
+    assert _two_hop_pattern_ops(rows) is None
+
+
+@pytest.mark.parametrize("case", ["query", "source-match", "destination-match", "edge-query"])
+def test_two_hop_pattern_operator_admission_declines_edge_filters(case):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        _two_hop_pattern_ops,
+    )
+
+    rows = _two_hop_rows()
+    bindings = rows.params["binding_ops"]
+    if case == "query":
+        bindings[2] = {**bindings[2], "query": "id > 0"}
+    elif case == "source-match":
+        bindings[1] = {**bindings[1], "source_node_match": {"id": 0}}
+    elif case == "destination-match":
+        bindings[3] = {**bindings[3], "destination_node_match": {"id": 2}}
+    else:
+        bindings[1] = {**bindings[1], "edge_query": "edge_type = 'T'"}
+    assert _two_hop_pattern_ops(rows) is None
+
+
+@pytest.mark.parametrize("case", ["shape", "prefilter-type", "prefilter-spec", "non-equality", "where-mismatch"])
+def test_two_hop_edge_match_admission_declines_unsafe_shapes(case):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        _two_hop_edge_matches,
+    )
+
+    rows = _two_hop_rows()
+    if case == "shape":
+        rows.params["binding_ops"] = rows.params["binding_ops"][:4]
+        assert _two_hop_edge_matches(rows, None, "e1", "e2") is None
+        return
+    if case == "prefilter-type":
+        rows.params["alias_prefilters"] = "invalid"
+    elif case == "prefilter-spec":
+        rows.params["alias_prefilters"] = {
+            "e1": [{"kind": "sql", "text": "e1.edge_type = 'T'"}],
+            "e2": [{"kind": "expr", "text": "e2.edge_type = 'T'"}],
+        }
+    elif case == "non-equality":
+        rows.params["alias_prefilters"] = {
+            "e1": [{"kind": "expr", "text": "e1.edge_type != 'T'"}],
+            "e2": [{"kind": "expr", "text": "e2.edge_type = 'T'"}],
+        }
+    else:
+        rows.params["alias_prefilters"] = {
+            "e1": [{"kind": "expr", "text": "e1.edge_type = 'T'"}],
+            "e2": [{"kind": "expr", "text": "e2.edge_type = 'T'"}],
+        }
+        assert _two_hop_edge_matches(
+            rows, "e1.edge_type = 'U' AND e2.edge_type = 'T'", "e1", "e2"
+        ) is None
+        return
+    assert _two_hop_edge_matches(rows, None, "e1", "e2") is None
