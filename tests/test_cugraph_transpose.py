@@ -17,8 +17,9 @@ def test_dense_contiguous_ids_accept_positions_and_reject_sparse():
 
 
 def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
-    class FakeDataFrame(pd.DataFrame):
-        pass
+    class FakeDataFrame:
+        def __getitem__(self, columns):
+            return self
 
     captured = {}
 
