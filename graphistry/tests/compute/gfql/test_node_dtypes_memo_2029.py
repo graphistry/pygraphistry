@@ -698,6 +698,148 @@ def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path, monkeypatc
     assert result[0].rows() == [(2,), (3,), (4,)]
 
 
+def _random_two_hop_multigraph(seed: int, id_dtype: str):
+    pl = pytest.importorskip("polars")
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    if id_dtype == "int64":
+        ids = list(range(30)) + [None]
+        dangling = 999
+    else:
+        ids = [f"node-{index}" for index in range(30)] + [None]
+        dangling = "missing"
+    sources = [int(value) for value in rng.integers(0, 30, 76)] + [0, 0, 2, None]
+    destinations = [int(value) for value in rng.integers(0, 30, 76)] + [0, 0, 2, 1]
+    sources[79] = dangling
+    types = ["T" if index % 2 == 0 else "U" for index in range(80)]
+    if id_dtype == "int64":
+        edge_sources = sources
+        edge_destinations = destinations
+    else:
+        edge_sources = [None if value is None else f"node-{value}" for value in sources]
+        edge_destinations = [f"node-{value}" for value in destinations]
+    nodes = pl.DataFrame({
+        "id": pl.Series(ids, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "kind": [f"kind-{index % 3}" for index in range(len(ids))],
+    })
+    edges = pl.DataFrame({
+        "src": pl.Series(edge_sources, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "dst": pl.Series(edge_destinations, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "edge_type": types,
+    })
+    return nodes, edges
+
+
+def _normalized_two_hop_rows(frame):
+    pl = pytest.importorskip("polars")
+    source = frame.to_dicts() if isinstance(frame, pl.DataFrame) else frame.to_dict("records")
+    return sorted(
+        tuple(None if value is None or (isinstance(value, float) and value != value) else value for value in row.values())
+        for row in source
+    )
+
+
+@pytest.mark.parametrize("variant", [0, 1, 2, 3])
+@pytest.mark.parametrize("id_dtype", ["int64", "string"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant):
+    pl = pytest.importorskip("polars")
+    nodes, edges = _random_two_hop_multigraph(seed, id_dtype)
+    node_path = tmp_path / f"nodes-{seed}.parquet"
+    node_path.mkdir(exist_ok=True)
+    edge_dir = tmp_path / f"edges-{seed}"
+    edge_dir.mkdir()
+    nodes.write_parquet(node_path / "part.parquet")
+    edges.head(40).write_parquet(edge_dir / "part-0.parquet")
+    edges.tail(40).write_parquet(edge_dir / "part-1.parquet")
+    graph = graphistry.nodes(pl.scan_parquet(node_path / "*.parquet"), "id").edges(
+        pl.scan_parquet(edge_dir / "*.parquet"), "src", "dst"
+    )
+    if id_dtype == "int64":
+        membership, scalar = "[0, 1, 2]", 0
+    else:
+        membership, scalar = "['node-0', 'node-1', 'node-2']", "'node-0'"
+    if variant == 0:
+        query = (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(b)-[e2 {{edge_type: 'U'}}]->(c) "
+                 f"WHERE a.id IN {membership} RETURN DISTINCT c.kind AS target")
+    elif variant == 1:
+        query = (f"MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id = {scalar} "
+                 "AND e1.edge_type = 'T' AND e2.edge_type = 'U' RETURN DISTINCT c.id AS target")
+    elif variant == 2:
+        query = (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(b {{kind: 'kind-1'}})-"
+                 f"[e2 {{edge_type: 'T'}}]->(c) WHERE a.id IN {membership} "
+                 "RETURN DISTINCT c.id AS target ORDER BY target")
+    else:
+        query = (f"MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN {membership} "
+                 "RETURN DISTINCT c.id AS target ORDER BY target LIMIT 7")
+    pandas_graph = graphistry.nodes(nodes.to_pandas(), "id").edges(edges.to_pandas(), "src", "dst")
+    from graphistry.tests.compute.gfql.polars_test_utils import run_status
+
+    oracle_status = run_status(pandas_graph, query, "pandas")
+    if oracle_status[0] != "ok":
+        pytest.skip(f"pandas oracle fails on randomized multigraph: {oracle_status}")
+    expected = pandas_graph.gfql(
+        query, engine="pandas", language="cypher"
+    )._nodes
+    actual = graph.gfql(query, engine="polars", language="cypher")._nodes
+    assert _normalized_two_hop_rows(actual) == _normalized_two_hop_rows(expected)
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    with routes_off(["polars-seeded"]):
+        fallback = graph.gfql(query, engine="polars", language="cypher")._nodes
+    assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(actual)
+
+
+def test_multi_file_lazy_two_hop_bounded_collects_and_semi_join(tmp_path, monkeypatch):
+    pl = pytest.importorskip("polars")
+    from unittest.mock import patch
+
+    import graphistry.compute.gfql.lazy.engine.polars.hop_parquet as hop_parquet
+    import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy as seeded_lazy
+    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
+
+    nodes, edges, _, _ = _two_hop_graph(tmp_path)
+    node_path = tmp_path / "multi-nodes.parquet"
+    edge_dir = tmp_path / "multi-edges"
+    edge_dir.mkdir()
+    nodes.write_parquet(node_path)
+    edges.head(4).write_parquet(edge_dir / "part-0.parquet")
+    edges.tail(3).write_parquet(edge_dir / "part-1.parquet")
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_dir / "*.parquet"), "src", "dst"
+    )
+    query = ("MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+             "WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id")
+    seen = fast_path_decisions(graph, query, engine="polars")
+    assert seen.get("seeded_lazy_two_hop") is True
+
+    calls = []
+    all_heights = []
+    original_collect = pl.LazyFrame.collect
+
+    def collect_spy(frame, *args, **kwargs):
+        result = original_collect(frame, *args, **kwargs)
+        all_heights.append(result.height)
+        return result
+
+    original_filter_ids = seeded_lazy.filter_lazy_by_ids
+
+    def filter_ids_spy(frame, key, ids, **kwargs):
+        result = original_filter_ids(frame, key, ids, **kwargs)
+        calls.append(getattr(result, "height", None))
+        return result
+
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 1)
+    with patch.object(pl.LazyFrame, "collect", collect_spy):
+        with patch.object(seeded_lazy, "filter_lazy_by_ids", filter_ids_spy):
+            actual = graph.gfql(query, engine="polars")._nodes
+    assert len(calls) >= 1
+    assert len(calls) <= 5
+    assert max(height for height in all_heights if height is not None) < min(nodes.height, edges.height)
+    assert actual.rows() == [(2,), (3,), (4,)]
+
+
 def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
     pl = pytest.importorskip("polars")
     from graphistry.compute.ast import ASTEdge
