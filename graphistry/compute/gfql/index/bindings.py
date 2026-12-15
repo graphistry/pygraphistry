@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union, c
 from graphistry.Engine import Engine, df_concat
 from graphistry.Plottable import Plottable
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
+from graphistry.compute.util import generate_safe_column_name_from
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL
 
 from .api import (
@@ -329,8 +330,22 @@ def _orient_edges(
         import polars as pl
 
         work = gathered
+        endpoint_renames: Dict[str, str] = {}
         if isinstance(alias, str):
             renames = {col: f"{alias}.{col}" for col in payload}
+            taken_cols = set(map(str, gathered.columns))
+            endpoint_exprs = []
+            for endpoint_col in dict.fromkeys((src, dst)):
+                if endpoint_col not in taken_cols:
+                    continue
+                temp_col = generate_safe_column_name_from(
+                    f"__gfql_edge_endpoint_{endpoint_col}__", list(taken_cols)
+                )
+                taken_cols.add(temp_col)
+                endpoint_exprs.append(pl.col(endpoint_col).alias(temp_col))
+                endpoint_renames[temp_col] = f"{alias}.{endpoint_col}"
+            if endpoint_exprs:
+                work = work.with_columns(endpoint_exprs)
         else:
             work = work.select([src, dst, _EDGE_ORD])
             renames = {}
@@ -339,6 +354,8 @@ def _orient_edges(
             out = work.rename({from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(renames)
+            if endpoint_renames:
+                out = out.rename(endpoint_renames)
             return cast(
                 DataFrameT,
                 out.with_columns(pl.lit(orient).alias(_ORIENT_ORD)),
@@ -346,12 +363,26 @@ def _orient_edges(
 
     else:
         work = gathered
+        endpoint_renames = {}
         if isinstance(alias, str):
             # Canonical bindings restore user payload shadowed by alias markers.
             if alias not in gathered.columns:
                 work = gathered.assign(**{alias: True})
                 payload = payload + [alias]
             renames = {col: f"{alias}.{col}" for col in payload}
+            taken_cols = set(map(str, gathered.columns))
+            endpoint_copies: Dict[str, Any] = {}
+            for endpoint_col in dict.fromkeys((src, dst)):
+                if endpoint_col not in taken_cols:
+                    continue
+                temp_col = generate_safe_column_name_from(
+                    f"__gfql_edge_endpoint_{endpoint_col}__", list(taken_cols)
+                )
+                taken_cols.add(temp_col)
+                endpoint_copies[temp_col] = gathered[endpoint_col]
+                endpoint_renames[temp_col] = f"{alias}.{endpoint_col}"
+            if endpoint_copies:
+                work = work.assign(**endpoint_copies)
         else:
             renames = {}
 
@@ -359,6 +390,8 @@ def _orient_edges(
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(columns=renames)
+            if endpoint_renames:
+                out = out.rename(columns=endpoint_renames)
             return cast(DataFrameT, out.assign(**{_ORIENT_ORD: orient}))
 
     if direction == "undirected":

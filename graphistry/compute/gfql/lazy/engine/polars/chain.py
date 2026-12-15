@@ -619,7 +619,7 @@ def _cypher_aggregate_edge_aliases(calls: Sequence[ASTObject]) -> Set[str]:
 
 
 def _validate_polars_post_match_calls(
-    calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
+    calls: Sequence[ASTObject], edge_aliases: Set[str]
 ) -> None:
     """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
     for op in calls:
@@ -636,18 +636,11 @@ def _validate_polars_post_match_calls(
             )
         if op.function != "with_":
             continue
-        from .row_pipeline import polars_endpoint_property, preflight_polars_with_items
+        from .row_pipeline import preflight_polars_with_items
         items = op.params.get("items")
         if not isinstance(items, list):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"
-            )
-        endpoint = polars_endpoint_property(items, edge_aliases, endpoint_columns)
-        if endpoint is not None:
-            raise NotImplementedError(
-                f"polars engine does not support relationship property access to configured "
-                f"endpoint column {endpoint!r}; use the bound node ID (for example, "
-                f"a.id) for endpoint grouping"
             )
         has_ungrouped_relationship_count = (
             any(
@@ -951,12 +944,9 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
                 and isinstance(binding_op.get("name"), str)
             ):
                 edge_aliases.add(binding_op["name"])
-    endpoint_columns = {
-        endpoint for endpoint in (self._source, self._destination) if isinstance(endpoint, str)
-    }
     if has_call and has_traversal:
         _, _, early_suffix = _get_boundary_calls(ops)
-        _validate_polars_post_match_calls(early_suffix, edge_aliases, endpoint_columns)
+        _validate_polars_post_match_calls(early_suffix, edge_aliases)
     elif has_call:
         binding_rows_index = next(
             (index for index, op in enumerate(ops)
@@ -966,7 +956,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
         )
         if binding_rows_index is not None:
             _validate_polars_post_match_calls(
-                ops[binding_rows_index + 1:], edge_aliases, endpoint_columns
+                ops[binding_rows_index + 1:], edge_aliases
             )
 
     needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(

@@ -70,6 +70,7 @@ from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedu
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
+    graph_edge_endpoint_columns,
     is_polars_projection_ids,
     entity_projection_meta_entry as _entity_projection_meta_entry,
 )
@@ -1842,6 +1843,7 @@ def _execute_compiled_query_chain_non_union(
             compiled_query.result_projection,
             structured=not row_guard_needs_single_column_entity_text,
             source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
     if compiled_query.optional_projection_row_guard is not None:
         expected_rows = 1
@@ -1879,6 +1881,7 @@ def _execute_compiled_query_chain_non_union(
             ),
             compiled_query.optional_null_fill.alignment_projection,
             structured=False,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
         result = _apply_optional_null_fill(
             result,
@@ -2097,6 +2100,7 @@ def _execute_compiled_query_with_reentry_impl(
                             compiled_query.optional_projection_row_guard is None
                         ),
                         source_node_id=base_graph._node,
+                        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
                     )
                 if compiled_query.empty_result_row is not None:
                     combined_result = _apply_empty_result_row(
