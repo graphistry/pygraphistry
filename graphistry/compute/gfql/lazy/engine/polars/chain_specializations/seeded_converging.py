@@ -41,6 +41,7 @@ def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
 
 
+# Empirically tuned for CPU Polars >=1.29,<2.0; GPU requests decline this path.
 _SEMI_JOIN_THRESHOLD = 100_000
 
 
@@ -53,7 +54,9 @@ def _filter_ids(
     if ids.len() == 0:
         return lazy.limit(0)
     if ids.len() > _SEMI_JOIN_THRESHOLD:
-        return lazy.join(ids.to_frame(column).lazy(), on=column, how="semi")
+        return lazy.filter(pl.col(column).is_between(
+            pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype),
+        )).join(ids.to_frame(column).lazy(), on=column, how="semi")
     return lazy.filter(is_in_ids(pl.col(column), ids) & pl.col(column).is_between(
         pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype)
     ))
@@ -80,10 +83,18 @@ def _edge_frontier(
 
 
 def _suffix_allowed(ops: Sequence[ASTObject]) -> bool:
-    return bool(ops) and isinstance(ops[0], ASTCall) and ops[0].function == "distinct" and all(
-        isinstance(op, ASTCall) and op.function in ("distinct", "order_by", "skip", "limit")
-        for op in ops
-    )
+    if not ops or not isinstance(ops[0], ASTCall) or ops[0].function != "distinct":
+        return False
+    state = {"order_by": False, "skip": False, "limit": False}
+    for op in ops[1:]:
+        if not isinstance(op, ASTCall) or op.function not in state or state[op.function]:
+            return False
+        if op.function == "skip" and (state["skip"] or state["limit"]):
+            return False
+        if op.function == "order_by" and (state["skip"] or state["limit"]):
+            return False
+        state[op.function] = True
+    return True
 
 
 def _project_items(
@@ -122,6 +133,7 @@ def try_execute_seeded_converging_two_hop(
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
     from graphistry.compute.predicates.is_in import IsIn
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
 
     if (
@@ -164,7 +176,8 @@ def try_execute_seeded_converging_two_hop(
     ):
         return None
     if (
-        e1_op.direction != "forward" or e2_op.direction != "reverse"
+        active_target() == ExecutionTarget.GPU
+        or e1_op.direction != "forward" or e2_op.direction != "reverse"
         or e1_op.to_fixed_point or e2_op.to_fixed_point
         or not e1_op.is_simple_single_hop() or not e2_op.is_simple_single_hop()
         or e1_op.source_node_match or e1_op.destination_node_match or e1_op.edge_query is not None
@@ -175,11 +188,14 @@ def try_execute_seeded_converging_two_hop(
         or len({a_op._name, x_op._name, b_op._name}) != 3
         or e1_op._name == e2_op._name
         or rows_op.params.get("table") != "nodes"
+        or set(rows_op.params) != {"table", "binding_ops"}
     ):
         return None
 
     node_schema = nodes.collect_schema()
     edge_schema = edges.collect_schema()
+    if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
+        return None
     used = set(node_schema.names()) | set(edge_schema.names())
     for alias in (a_op._name, x_op._name, b_op._name):
         if alias in used:
@@ -210,12 +226,17 @@ def try_execute_seeded_converging_two_hop(
     if not selective_id(a_op) or not selective_id(b_op):
         return None
 
-    temporary = f"__gfql_converging_{len(used)}__"
-    while temporary in used:
-        temporary += "_"
-    a_key, b_key, mid_key, edge_key = (
-        temporary + suffix for suffix in ("_a", "_b", "_x", "_e")
-    )
+    from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
+
+    temporary_names = set(used)
+    a_key = _fresh_temp_name(temporary_names, "__gfql_converging_a__")
+    b_key = _fresh_temp_name(temporary_names, "__gfql_converging_b__")
+    mid_key = _fresh_temp_name(temporary_names, "__gfql_converging_x__")
+    edge_key = _fresh_temp_name(temporary_names, "__gfql_converging_e__")
+    left_count_key = _fresh_temp_name(temporary_names, "__gfql_converging_left_n__")
+    left_one_key = _fresh_temp_name(temporary_names, "__gfql_converging_left_one__")
+    right_count_key = _fresh_temp_name(temporary_names, "__gfql_converging_right_n__")
+    right_one_key = _fresh_temp_name(temporary_names, "__gfql_converging_right_one__")
     empty_edges = _empty_edges_with_alias_marker(
         pl.DataFrame(schema=dict(edge_schema)), e1_op._name, True
     )
@@ -249,17 +270,17 @@ def try_execute_seeded_converging_two_hop(
         return empty_result()
 
     left_stats = left_edges.group_by(mid_key).agg(
-        pl.col(edge_key).n_unique().alias("__left_n__"),
-        pl.col(edge_key).first().alias("__left_one__"),
+        pl.col(edge_key).n_unique().alias(left_count_key),
+        pl.col(edge_key).first().alias(left_one_key),
     )
     right_stats = right_edges.group_by(mid_key).agg(
-        pl.col(edge_key).n_unique().alias("__right_n__"),
-        pl.col(edge_key).first().alias("__right_one__"),
+        pl.col(edge_key).n_unique().alias(right_count_key),
+        pl.col(edge_key).first().alias(right_one_key),
     )
     matched_entities = left_stats.join(right_stats, on=mid_key, how="inner").filter(
-        (pl.col("__left_n__") >= 2)
-        | (pl.col("__right_n__") >= 2)
-        | (pl.col("__left_one__") != pl.col("__right_one__"))
+        (pl.col(left_count_key) >= 2)
+        | (pl.col(right_count_key) >= 2)
+        | (pl.col(left_one_key) != pl.col(right_one_key))
     ).select(mid_key).unique()
     entities = _collect_frontier(matched_entities)
     if entities.height == 0:
@@ -280,6 +301,14 @@ def try_execute_seeded_converging_two_hop(
         pl.col(mid_key if prop == node else prop).alias(output)
         for output, _, prop in select_items
     ])
+    from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
+
+    if any(
+        node_schema[prop] == pl.String
+        and _columns_have_temporal_constructor_text(target_rows, [prop])
+        for _, _, prop in select_items
+    ):
+        return None
     output_frame = output_frame.unique(subset=[output for output, _, _ in select_items], keep="first", maintain_order=True)
     skip_value: Optional[int] = None
     limit_value: Optional[int] = None
@@ -298,8 +327,12 @@ def try_execute_seeded_converging_two_hop(
             )
         elif suffix.function == "skip":
             skip_value = suffix.params.get("value")
+            if type(skip_value) is not int or skip_value < 0:
+                return None
         elif suffix.function == "limit":
             limit_value = suffix.params.get("value")
+            if type(limit_value) is not int or limit_value < 0:
+                return None
     if skip_value is not None:
         output_frame = output_frame.slice(skip_value)
     if limit_value is not None:

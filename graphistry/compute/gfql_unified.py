@@ -3,6 +3,7 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import os
 import re
 import threading
 import pandas as pd
@@ -1682,20 +1683,27 @@ def _execute_compiled_query_via_physical_plan(
             and start_nodes is None
             and base_graph._nodes is not None
             and base_graph._edges is not None
+            and len(compiled_query.chain.chain) >= 8
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
         ):
             from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
                 try_execute_seeded_converging_two_hop,
             )
 
-            fast_converging = _try_fast(
-                "seeded_lazy_converging",
-                lambda: try_execute_seeded_converging_two_hop(
-                    base_graph, compiled_query, physical_plan,
-                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
-                ),
-            )
-            if fast_converging is not None:
-                return fast_converging
+            if is_polars_df(base_graph._nodes) and is_polars_df(base_graph._edges):
+                fast_converging = _try_fast(
+                    "seeded_lazy_converging",
+                    lambda: try_execute_seeded_converging_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_converging is not None:
+                    return fast_converging
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
