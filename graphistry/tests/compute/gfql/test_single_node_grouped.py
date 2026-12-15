@@ -163,6 +163,8 @@ def test_lowering_and_suffix_decline_boundaries(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.route_engaged("polars-single-node")
+@pytest.mark.route_engaged("cypher-fast")
 def test_count_required_node_matches_pandas_and_engages(tmp_path, lazy):
     nodes, graph = _graph(tmp_path, lazy=lazy)
     query = (
@@ -192,6 +194,28 @@ def test_count_star_and_property_null_semantics_match_pandas(tmp_path, lazy):
     ]
     assert _assert_pandas(graph, nodes, prop) == [
         {"kind": "a", "total": 1}, {"kind": "b", "total": 1}, {"kind": None, "total": 0},
+    ]
+
+
+def test_node_identity_count_null_semantics_matches_pandas():
+    nodes = pl.DataFrame({"id": [1, None, 3, None], "kind": ["a", "a", "b", "b"]})
+    graph = graphistry.nodes(nodes, "id")
+    id_query = "MATCH (n) RETURN n.kind AS kind, count(n.id) AS total ORDER BY kind ASC"
+    all_query = "MATCH (n) RETURN n.kind AS kind, count(n) AS total ORDER BY kind ASC"
+    assert _assert_pandas(graph, nodes, id_query) == [
+        {"kind": "a", "total": 1}, {"kind": "b", "total": 1},
+    ]
+    assert _assert_pandas(graph, nodes, all_query) == [
+        {"kind": "a", "total": 2}, {"kind": "b", "total": 2},
+    ]
+
+
+def test_unordered_grouping_preserves_first_seen_order():
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4], "kind": ["b", "a", "b", "a"]})
+    graph = graphistry.nodes(nodes, "id")
+    query = "MATCH (n) RETURN n.kind AS kind, count(n) AS total"
+    assert _assert_pandas(graph, nodes, query) == [
+        {"kind": "b", "total": 2}, {"kind": "a", "total": 2},
     ]
 
 

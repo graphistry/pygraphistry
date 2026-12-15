@@ -106,7 +106,10 @@ def try_execute_single_node_grouped_aggregate(
         return None
     node_op = ops[0]
     rows_op, projection_op, group_op = ops[1:4]
-    if not all(isinstance(op, ASTCall) for op in (rows_op, projection_op, group_op)):
+    if not (
+        isinstance(rows_op, ASTCall) and isinstance(projection_op, ASTCall)
+        and isinstance(group_op, ASTCall)
+    ):
         return None
     if (
         node_op.query is not None or node_op._name is None
@@ -124,19 +127,20 @@ def try_execute_single_node_grouped_aggregate(
     if not isinstance(items, list):
         return None
     source_plan = filter_by_dict_polars(nodes, node_op.filter_dict).lazy()
-    plan = source_plan.with_columns(pl.lit(True).alias(alias))
     lower_columns = list(node_schema.names()) + [alias]
     lowered = lower_select_items(items, lower_columns)
     if lowered is None:
         return None
     outputs: list[str] = []
     sources: dict[str, str] = {}
+    alias_presence_outputs: set[str] = set()
     for item in items:
         if not isinstance(item, (list, tuple)) or len(item) != 2:
             return None
         output, expression = map(str, item)
         if expression == alias:
             source_prop = node
+            alias_presence_outputs.add(output)
         elif expression.startswith(alias + ".") and expression[len(alias) + 1:]:
             source_prop = expression[len(alias) + 1:]
             if "." in source_prop:
@@ -173,18 +177,32 @@ def try_execute_single_node_grouped_aggregate(
         return None
     if function == "count" and (operand is None or operand == "*"):
         aggregate = pl.len().fill_null(0).alias(output_alias)
-    elif isinstance(operand, str) and operand in sources and sources[operand] == node:
+    elif isinstance(operand, str) and operand in alias_presence_outputs:
         aggregate = pl.len().fill_null(0).alias(output_alias)
+    elif isinstance(operand, str) and operand in sources:
+        aggregate = pl.col(operand).count().fill_null(0).alias(output_alias)
     else:
         return None
-    plan = plan.group_by(keys, maintain_order=False).agg(aggregate)
+    order_calls = [
+        op for op in ops[4:]
+        if isinstance(op, ASTCall) and op.function == "order_by"
+    ]
+    covers_all_keys = bool(order_calls) and all(
+        any(
+            isinstance(key, (list, tuple)) and len(key) == 2 and key[0] == group_key
+            for order_call in order_calls
+            for key in (order_call.params or {}).get("keys", [])
+        )
+        for group_key in keys
+    )
+    plan = plan.group_by(keys, maintain_order=not covers_all_keys).agg(aggregate)
     grouped = collect(plan, engine="streaming")
     if any(
         grouped.schema[key] == pl.String and _columns_have_temporal_constructor_text(grouped, [key])
         for key in keys
     ):
         return None
-    final_plan = _suffix_plan(grouped.lazy(), ops[4:], outputs + [output_alias])
+    final_plan = _suffix_plan(grouped.lazy(), ops[4:], keys + [output_alias])
     if final_plan is None:
         return None
     result = base_graph.bind()
