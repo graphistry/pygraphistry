@@ -460,52 +460,42 @@ def _has_dense_contiguous_cugraph_ids(
     nodes_df: Optional[DataFrameT],
     node_column: Optional[str],
 ) -> bool:
-    """Return whether IDs are integer and exactly dense ``0..N-1``.
-
-    Dask inputs are deliberately excluded: the safety proof should not launch
-    distributed reductions merely to avoid GPU renumbering.
-    """
+    """Return whether IDs are non-null integers and exactly dense ``0..N-1``."""
     if nodes_df is None or node_column is None:
         return False
 
-    if not isinstance(edges_df, pd.DataFrame):
+    if isinstance(edges_df, pd.DataFrame):
+        if not isinstance(nodes_df, pd.DataFrame):
+            return False
+    else:
         try:
             import cudf
         except ImportError:
             return False
-        if not isinstance(edges_df, cudf.DataFrame):
+        if not isinstance(edges_df, cudf.DataFrame) or not isinstance(nodes_df, cudf.DataFrame):
             return False
-
-    node_values = nodes_df[node_column]
-    if node_values.isna().any():
-        return False
 
     vertex_count = len(nodes_df)
     if vertex_count == 0:
         return False
-
-    if not pd.api.types.is_integer_dtype(node_values.dtype):
+    node_values = nodes_df[node_column]
+    if not pd.api.types.is_integer_dtype(node_values.dtype) or node_values.isna().any():
         return False
-
-    unique_count = int(node_values.nunique())
     if (
         int(node_values.min()) != 0
         or int(node_values.max()) != vertex_count - 1
-        or unique_count != vertex_count
+        or int(node_values.nunique()) != vertex_count
     ):
         return False
 
-    for endpoint_column in (source, destination):
-        endpoint_values = edges_df[endpoint_column]
-        if endpoint_values.isna().any():
+    if len(edges_df) == 0:
+        return True
+    for col in (source, destination):
+        vals = edges_df[col]
+        if not pd.api.types.is_integer_dtype(vals.dtype) or vals.isna().any():
             return False
-        if len(endpoint_values) == 0:
-            continue
-        if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
+        if int(vals.min()) < 0 or int(vals.max()) >= vertex_count:
             return False
-        if int(endpoint_values.min()) < 0 or int(endpoint_values.max()) >= vertex_count:
-            return False
-
     return True
 
 
