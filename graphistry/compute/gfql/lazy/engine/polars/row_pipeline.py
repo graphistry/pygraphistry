@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
     from graphistry.compute.ast import ASTObject
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
+    from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
 
     # Within ONE call the path bag and its per-alias frames are the same polars
     # flavour — the generic builder works in LazyFrames, the indexed one in eager
@@ -2677,6 +2678,7 @@ def binding_rows_polars(
     alias_prefilters: "Optional[AliasPrefilters]" = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     edge_alias_markers: Optional[Set[str]] = None,
+    edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
 ) -> Optional[Plottable]:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3010,6 +3012,7 @@ def binding_rows_polars(
             ).unique(subset=[WALK_CURRENT_COL], maintain_order=True)
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
+        edge_aliases: List[str] = []
         first_alias = first_op._name
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(first_alias))
@@ -3205,13 +3208,67 @@ def binding_rows_polars(
                     )
                     trail_cols_pl = trail_cols_pl + _seg_trail_cols
             else:
+                def _spec_filters() -> List[EdgeJoinPredicateSpec]:
+                    if edge_join_predicates is None:
+                        return []
+                    aliases = [
+                        alias for alias in edge_aliases + [edge_alias]
+                        if isinstance(alias, str)
+                    ]
+                    specs: List[EdgeJoinPredicateSpec] = []
+                    for left_index, left_alias in enumerate(aliases[:-1]):
+                        for right_alias in aliases[left_index + 1:]:
+                            key = f"{min(left_alias, right_alias)}|{max(left_alias, right_alias)}"
+                            for spec in edge_join_predicates.get(key, []):
+                                specs.append(spec)
+                    return specs
+
+                equi_keys: List[Tuple[str, str]] = []
+                residual_exprs: List[str] = []
+                for spec in _spec_filters():
+                    if spec["kind"] != "equi":
+                        residual_exprs.append(spec["text"])
+                        continue
+                    text = spec["text"]
+                    left_ref = f"{spec['left_alias']}.{spec['left_column']}"
+                    right_ref = f"{spec['right_alias']}.{spec['right_column']}"
+                    left_alias, left_column = left_ref.split(".", 1)
+                    right_alias, right_column = right_ref.split(".", 1)
+                    if right_alias != edge_alias:
+                        continue
+                    state_schema = state.collect_schema()
+                    edge_schema = oriented.collect_schema()
+                    left_dtype = state_schema.get(left_ref)
+                    right_dtype = edge_schema.get(right_ref)
+                    if left_dtype is None or right_dtype is None or left_dtype != right_dtype:
+                        residual_exprs.append(text)
+                        continue
+                    if not (
+                        left_dtype == right_dtype
+                        and (left_dtype == pl.Boolean or _dtype_is_numeric(left_dtype)
+                             or left_dtype in (pl.String, pl.Date, pl.Time)
+                             or isinstance(left_dtype, pl.Datetime))
+                    ):
+                        residual_exprs.append(text)
+                        continue
+                    equi_keys.append((f"{left_alias}.{left_column}", f"{right_alias}.{right_column}"))
+
                 path_order = generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
+                left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _ in equi_keys]
+                right_keys = [WALK_FROM_COL] + [right_key for _, right_key in equi_keys]
                 state = (
                     state.with_row_index(path_order)
-                    .join(oriented, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+                    .join(oriented, left_on=left_keys, right_on=right_keys, how="inner")
                     .drop(WALK_CURRENT_COL)
                     .rename({WALK_TO_COL: WALK_CURRENT_COL})
                 )
+                for left_ref, right_ref in equi_keys:
+                    state = state.with_columns(pl.col(left_ref).alias(right_ref))
+                for text in residual_exprs:
+                    schema = state.collect_schema()
+                    lowered = _lower_with_schema_map(schema, lambda: lower_expr_str(text, list(schema)))
+                    if lowered is not None:
+                        state = state.filter(lowered)
                 for _used in trail_cols_pl:
                     state = state.filter(
                         (pl.col(_ident_col) != pl.col(_used)) | pl.col(_used).is_null()
@@ -3239,6 +3296,8 @@ def binding_rows_polars(
                 state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(next_alias))
                 alias_frames[next_alias] = next_nodes
                 node_aliases.append(next_alias)
+            if isinstance(edge_alias, str):
+                edge_aliases.append(edge_alias)
 
         if trail_cols_pl:
             _present = [c for c in trail_cols_pl if c in _names(state)]

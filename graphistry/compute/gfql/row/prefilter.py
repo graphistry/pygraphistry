@@ -1,7 +1,7 @@
 """Typed row-pipeline alias prefilter hints."""
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Mapping, Sequence, TypedDict
+from typing import Dict, List, Literal, Mapping, Sequence, TypedDict, Union
 from typing_extensions import TypeGuard
 
 
@@ -16,6 +16,19 @@ class AliasPrefilterSpec(TypedDict, total=False):
 
 AliasPrefilters = Mapping[str, Sequence[AliasPrefilterSpec]]
 MutableAliasPrefilters = Dict[str, List[AliasPrefilterSpec]]
+
+
+class EdgeJoinPredicateSpec(TypedDict, total=False):
+    kind: Literal["expr", "equi"]
+    text: str
+    left_alias: str
+    right_alias: str
+    left_column: str
+    right_column: str
+
+
+EdgeJoinPredicates = Mapping[str, Sequence[EdgeJoinPredicateSpec]]
+MutableEdgeJoinPredicates = Dict[str, List[EdgeJoinPredicateSpec]]
 
 
 def _is_string_list(value: object) -> bool:
@@ -41,5 +54,31 @@ def is_alias_prefilters(value: object) -> TypeGuard[MutableAliasPrefilters]:
         if not isinstance(alias, str) or not isinstance(specs, list):
             return False
         if not all(_is_alias_prefilter_spec(spec) for spec in specs):
+            return False
+    return True
+
+
+def _is_edge_join_predicate_spec(value: object) -> TypeGuard[EdgeJoinPredicateSpec]:
+    if not isinstance(value, dict):
+        return False
+    if value.get("kind") == "expr":
+        return isinstance(value.get("text"), str)
+    return (
+        value.get("kind") == "equi"
+        and isinstance(value.get("text"), str)
+        and isinstance(value.get("left_alias"), str)
+        and isinstance(value.get("right_alias"), str)
+        and isinstance(value.get("left_column"), str)
+        and isinstance(value.get("right_column"), str)
+    )
+
+
+def is_edge_join_predicates(value: object) -> TypeGuard[MutableEdgeJoinPredicates]:
+    if not isinstance(value, dict):
+        return False
+    for alias_pair, specs in value.items():
+        if not isinstance(alias_pair, str) or not isinstance(specs, list):
+            return False
+        if not all(_is_edge_join_predicate_spec(spec) for spec in specs):
             return False
     return True

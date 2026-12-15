@@ -1439,3 +1439,59 @@ def test_cudf_tostring_float_matches_pandas():
     g = graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
     q = [n(), rows(), call("select", {"items": [("id", "id"), ("sf", "toString(f)")]})]
     assert _run(g, q, "cudf") == _run(g, q, "pandas"), "cudf toString(float) must match pandas (#1663)"
+
+
+# ---- #2684 relationship-predicate aware binding joins ----
+def _relationship_pushdown_graph(seed=0):
+    rng = np.random.default_rng(seed)
+    nodes = 30
+    edge_count = 80
+    node_ids = pd.DataFrame({"id": np.arange(nodes), "kind": [f"k{i % 3}" for i in range(nodes)]})
+    src = rng.integers(0, nodes, edge_count)
+    dst = rng.integers(0, nodes, edge_count)
+    edges = pd.DataFrame({
+        "s": src,
+        "d": dst,
+        "eid": np.arange(edge_count),
+        "k": rng.integers(0, 7, edge_count),
+        "date": pd.to_datetime("2020-01-01") + pd.to_timedelta(rng.integers(0, 4, edge_count), unit="D"),
+        "x": rng.integers(0, 20, edge_count),
+    })
+    return graphistry.nodes(node_ids, "id").edges(edges, "s", "d").bind(edge="eid")
+
+
+_RELATIONSHIP_CASES = [
+    ("two-hop-equi-ineq",
+     "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE (r1.k = r2.k) AND (r1.date = r2.date) "
+     "AND (r1.x < r2.x) WITH b.id AS bid, count(DISTINCT r1.k) AS cnt "
+     "RETURN bid, cnt ORDER BY bid, cnt"),
+    ("three-hop-chained-keys",
+     "MATCH (a)-[r1]->(n)-[r2]->(m)-[r3]->(b) WHERE (r1.k = r2.k) AND (r2.k = r3.k) "
+     "AND (r1.x < r2.x) AND (r2.x < r3.x) WITH b.id AS bid, r2.k AS key, "
+     "count(DISTINCT r1.k) AS cnt RETURN bid, key, cnt ORDER BY bid, key, cnt"),
+    ("two-hop-reverse",
+     "MATCH (a)<-[r1]-(n)<-[r2]-(b) WHERE (r1.k = r2.k) AND (r1.x < r2.x) "
+     "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt RETURN bid, cnt ORDER BY bid, cnt"),
+    ("two-hop-undirected",
+     "MATCH (a)-[r1]-(n)-[r2]-(b) WHERE (r1.k = r2.k) AND (r1.x < r2.x) "
+     "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt RETURN bid, cnt ORDER BY bid, cnt"),
+]
+
+
+@pytest.mark.parametrize("label,query", _RELATIONSHIP_CASES)
+def test_conformance_relationship_join_pushdown(label, query):
+    _assert_invariant(_relationship_pushdown_graph(0), query, f"relationship {label}")
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_conformance_relationship_join_randomized(seed):
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    g = _relationship_pushdown_graph(seed)
+    query = _RELATIONSHIP_CASES[0][1]
+    _assert_invariant(g, query, f"relationship randomized seed={seed}")
+    if "polars" in _NONPANDAS_ENGINES:
+        expected = _run(g, query, "pandas")
+        with routes_off(["edge-where-pushdown"]):
+            declined = _run(g, query, "polars")
+        assert declined == expected

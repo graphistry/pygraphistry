@@ -7,6 +7,7 @@ query must return an identical result table, polars-typed (no pandas bridge).
 Out-of-subset shapes must raise NotImplementedError, never silently diverge.
 See plans/gfql-1709-polars-binding-ops.
 """
+import datetime
 import pandas as pd
 import pytest
 
@@ -891,3 +892,85 @@ def test_cartesian_row_binding_keeps_polars_default_engine(monkeypatch):
         assert seen and set(seen) == {"<polars-default>"}, seen
     finally:
         set_cpu_streaming(None)
+
+
+PRED_NODES = pd.DataFrame({"id": [0, 1, 2, 3], "kind": ["a", "b", "c", "d"]})
+PRED_EDGES = pd.DataFrame({
+    "s": [0, 1, 1, 1, 1, 2],
+    "d": [1, 2, 2, 2, 2, 3],
+    "k": [10, 10, 11, 10, None, 10],
+    "date": [datetime.date(2020, 1, 1)] * 6,
+    "x": [-1, 0, 0, 5, 0, 1],
+})
+PRED_BASE = graphistry.nodes(PRED_NODES, "id").edges(PRED_EDGES, "s", "d")
+
+
+def _records(frame):
+    if "polars" in type(frame).__module__:
+        return frame.to_dicts()
+    return frame.to_dict(orient="records")
+
+
+@pytest.mark.parametrize("direction,arrow", [
+    ("forward", ("-", "->")),
+    ("reverse", ("<-", "-")),
+    ("undirected", ("-", "-")),
+])
+@pytest.mark.parametrize("graph_kind", ["eager", "lazy"])
+def test_relationship_predicate_join_pushdown_parity(direction, arrow, graph_kind):
+    graph = PRED_BASE
+    if graph_kind == "lazy":
+        graph = graphistry.nodes(pl.from_pandas(PRED_NODES), "id").edges(
+            pl.from_pandas(PRED_EDGES), "s", "d")
+    left, right = arrow
+    query = (
+        f"MATCH (a){left}[r1]{right}(n){left}[r2]{right}(b) "
+        "WHERE (r1.k = r2.k) AND (r1.date = r2.date) AND (r1.x < r2.x) "
+        "WITH b.id AS bid, count(DISTINCT r1.k) AS cnt "
+        "RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+
+
+def test_three_hop_relationship_keys_preserve_right_payload():
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(m)-[r3]->(b) "
+        "WHERE (r1.k = r2.k) AND (r2.k = r3.k) AND (r2.date = r3.date) "
+        "AND (r1.x < r2.x) AND (r2.x < r3.x) "
+        "WITH b.id AS bid, r2.k AS middle_key, count(DISTINCT r1.k) AS cnt "
+        "RETURN bid, middle_key, cnt ORDER BY bid, middle_key, cnt"
+    )
+    expected = PRED_BASE.gfql(query, engine="pandas")._nodes
+    actual = PRED_BASE.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+    assert [row["middle_key"] for row in _records(actual)] == [10]
+
+
+def test_cross_edge_null_and_oracle_filter_parity():
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE ((r1.k = r2.k) OR (r1.x < r2.x)) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid, cnt"
+    )
+    expected = PRED_BASE.gfql(query, engine="pandas")._nodes
+    actual = PRED_BASE.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
+
+
+def test_cross_dtype_relationship_equality_uses_oracle_filter():
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([10, 10], dtype=pl.Int64),
+        "kf": pl.Series([10.0, 10.0], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE (r1.k = r2.kf) "
+        "WITH b.id AS bid, count(*) AS cnt RETURN bid, cnt ORDER BY bid"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert _records(actual) == _records(expected)
