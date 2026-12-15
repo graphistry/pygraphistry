@@ -3721,7 +3721,9 @@ def _execute_seeded_typed_hop_fast_path(
     def _frame_columns(frame: Optional[DataFrameT]) -> Set[str]:
         if frame is None:
             return set()
-        if requested_engine in POLARS_ENGINES:
+        from graphistry.Engine import is_polars_df
+
+        if is_polars_df(frame):
             import polars as pl
             if isinstance(frame, pl.LazyFrame):
                 return set(map(str, frame.collect_schema().names()))

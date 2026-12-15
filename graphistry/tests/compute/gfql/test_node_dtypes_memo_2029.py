@@ -309,10 +309,15 @@ def test_lazy_seeded_empty_result_preserves_edge_schema(tmp_path):
     )
     n0, e1, n2, _, _ = compiled.chain.chain
     nodes_result, edges_result = execute_seeded_lazy_single_hop(
-        graph, n0, e1, n2, [("s", "seed", "id"), ("d", "dst", "id")],
+        graph, n0, e1, n2,
+        [("s", "seed", "id"), ("edge_kind", "edge", "edge_type"), ("d", "dst", "id")],
         "src", "dst", "id",
     )
     assert nodes_result.height == 0
+    expected_node_schema = pl.DataFrame(
+        schema={"s": pl.Int64, "edge_kind": pl.String, "d": pl.Int64}
+    ).schema
+    assert nodes_result.schema == expected_node_schema
     expected_edge_schema = pl.DataFrame(
         schema={"e": pl.Boolean, **dict(edges.schema)}
     ).schema
