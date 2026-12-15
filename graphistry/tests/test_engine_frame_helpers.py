@@ -241,6 +241,25 @@ def test_ordered_left_join_polars_preserves_order_and_coerces_right() -> None:
 
 
 @polars_only
+def test_ordered_left_join_polars_list_keys_keeps_left_rows_and_order() -> None:
+    left = pl.DataFrame({"s": ["c", "a", "a", "b"], "d": ["a", "b", "b", "c"], "eid": [10, 11, 12, 13]})
+    right = pd.DataFrame({"s": ["b", "a", "a"], "d": ["c", "b", "z"], "v": [1, 2, 3]})
+    out = ordered_left_join(left, right, on=["s", "d"])
+    assert out.columns == ["s", "d", "eid", "v"]
+    assert out["eid"].to_list() == [10, 11, 12, 13]
+    assert out["v"].to_list() == [None, 2, 2, 1]
+
+
+def test_ordered_left_join_pandas_list_keys_keeps_left_rows_and_order() -> None:
+    left = pd.DataFrame({"s": ["c", "a", "a", "b"], "d": ["a", "b", "b", "c"], "eid": [10, 11, 12, 13]})
+    right = pd.DataFrame({"s": ["b", "a", "a"], "d": ["c", "b", "z"], "v": [1, 2, 3]})
+    out = ordered_left_join(left, right, on=("s", "d"))
+    assert list(out.columns) == ["s", "d", "eid", "v"]
+    assert out["eid"].tolist() == [10, 11, 12, 13]
+    assert out["v"].fillna(-1).tolist() == [-1, 2, 2, 1]
+
+
+@polars_only
 def test_row_as_mapping_polars() -> None:
     df = pl.DataFrame({"a": [1, 2], "b": [3, 4]})
     assert dict(row_as_mapping(df, 1)) == {"a": 2, "b": 4}

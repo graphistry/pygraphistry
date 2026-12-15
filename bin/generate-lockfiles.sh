@@ -90,7 +90,7 @@ PROFILE_DEFS=(
     "test-networkx-policy-lower-no-scipy:test,networkx:3.8:3.8:networkx-lower:"
     "test-networkx-policy-lower-scipy:test,networkx-scipy:3.8:3.8:networkx-lower:"
     "test-networkx-policy-upper-scipy:test,networkx-scipy:3.12:3.12:networkx-upper:"
-    "test-polars:test,polars,igraph:3.9:::"
+    "test-polars:test,polars,igraph,networkx:3.9:::"
     "test-cpu-graph-plugins::3.12:3.12::requirements/test-cpu-graph-plugins-py3.12.in"
     "test-graphviz:test,pygraphviz:3.8:::"
     "test-umap:test,testai,umap-learn:3.9::no-emit-torch:"
