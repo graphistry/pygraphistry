@@ -102,16 +102,18 @@ def _validate_keys(
 def _visit(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", keys: tuple[str, str, str, str], edge_dtype: "pl.DataType",
     seeds: "pl.Series", hops: int, limits: HopLimits, deadline: float,
-) -> tuple["pl.Series", "pl.Series"]:
+) -> tuple["pl.Series", "pl.Series", "pl.Series"]:
     import polars as pl
 
     node, src, dst, edge = keys
     visited = seeds.clear()
+    sources = seeds.clear()
     frontier = _lookup_nodes(nodes, node, seeds, limits, deadline) if len(seeds) else seeds
     edge_ids = pl.Series(edge, [], dtype=edge_dtype)
     for step in range(hops):
         if frontier.is_empty():
             break
+        sources = pl.concat([sources, frontier])
         candidates = _bounded_scan(
             edges.filter(_frontier_predicate(src, frontier) & pl.col(dst).is_not_null()).select(src, dst, edge),
             limits.max_edges, "max_edges in frontier scan", limits, deadline,
@@ -132,7 +134,7 @@ def _visit(
         visited = pl.concat([visited, frontier])
     if edge_ids.null_count() or edge_ids.n_unique() != len(edge_ids):
         raise ValueError("Parquet hop requires unique non-null edge identities")
-    return visited, edge_ids
+    return visited, sources, edge_ids
 
 
 def _use_scalar_edge_ids(
@@ -221,11 +223,12 @@ def _hop_parquet_in_scope(
     edge_schema = edges.collect_schema()
     _check_running(limits, deadline)
     _validate_keys(node_schema, edge_schema, seeds.schema, node, src, dst, edge)
-    node_ids, edge_ids = _visit(
+    node_ids, sources, edge_ids = _visit(
         nodes, edges, (node, src, dst, edge), edge_schema[edge], seeds[node].drop_nulls().unique(), hops, limits, deadline,
     )
     scalar_ids = _use_scalar_edge_ids(node_schema, edge_schema, len(node_ids), len(edge_ids), limits.max_result_bytes)
-    out_edges = _rehydrate(edges, edge_schema, edge, edge_ids, limits, deadline, scalar_ids)
+    traversed = edges.filter(_frontier_predicate(src, sources))
+    out_edges = _rehydrate(traversed, edge_schema, edge, edge_ids, limits, deadline, scalar_ids)
     edge_bytes = out_edges.estimated_size()
     if edge_bytes > limits.max_result_bytes:
         raise HopLimitError("Parquet hop exceeded max_result_bytes in edge rehydration")
