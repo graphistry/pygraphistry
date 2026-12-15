@@ -74,7 +74,7 @@ def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
 
 
 # Membership predicates slow scans superlinearly past this many IDs.
-_MAX_PREDICATE_IDS = 100_000
+_MAX_PREDICATE_IDS = 16_384
 
 
 def _filter_ids(source: "pl.LazyFrame", key: str, ids: "pl.Series", sparse: bool = False) -> "pl.LazyFrame":
