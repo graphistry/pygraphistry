@@ -59,6 +59,26 @@ def _filter_ids(
     ))
 
 
+def _edge_frontier(
+    edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[dict], column: str, ids: "pl.Series",
+    source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
+) -> "pl.DataFrame":
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    return _collect_frontier(_filter_ids(
+        filter_by_dict_polars(edges.lazy().with_row_index(identity), edge_match).filter(
+            pl.col(source).is_not_null() & pl.col(destination).is_not_null()
+        ),
+        column,
+        ids,
+    ).select(
+        pl.col(source).alias(source_alias),
+        pl.col(destination).alias(middle_alias),
+        pl.col(identity),
+    ))
+
+
 def _suffix_allowed(ops: Sequence[ASTObject]) -> bool:
     return bool(ops) and ops[0].function == "distinct" and all(
         isinstance(op, ASTCall) and op.function in ("distinct", "order_by", "skip", "limit")
@@ -217,29 +237,13 @@ def try_execute_seeded_converging_two_hop(
     if a_ids.len() == 0 or b_ids.len() == 0:
         return empty_result()
 
-    left_plan = _filter_ids(
-        filter_by_dict_polars(edges, e1_op.edge_match).filter(
-            pl.col(source).is_not_null() & pl.col(destination).is_not_null()
-        ),
-        source,
-        a_ids,
+    left_edges = _edge_frontier(
+        edges, e1_op.edge_match, source, a_ids, source, destination,
+        a_key, mid_key, edge_key,
     )
-    right_plan = _filter_ids(
-        filter_by_dict_polars(edges, e2_op.edge_match).filter(
-            pl.col(source).is_not_null() & pl.col(destination).is_not_null()
-        ),
-        source,
-        b_ids,
-    )
-    left_edges = _collect_frontier(
-        left_plan.with_row_index(edge_key).select(
-            pl.col(source).alias(a_key), pl.col(destination).alias(mid_key), pl.col(edge_key)
-        )
-    )
-    right_edges = _collect_frontier(
-        right_plan.with_row_index(edge_key).select(
-            pl.col(source).alias(b_key), pl.col(destination).alias(mid_key), pl.col(edge_key)
-        )
+    right_edges = _edge_frontier(
+        edges, e2_op.edge_match, source, b_ids, source, destination,
+        b_key, mid_key, edge_key,
     )
     if left_edges.height == 0 or right_edges.height == 0:
         return empty_result()

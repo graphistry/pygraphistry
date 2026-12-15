@@ -83,6 +83,19 @@ def test_parallel_relationships_are_included(tmp_path):
     assert actual["entity_id"].to_list() == [1]
 
 
+def test_relationship_identity_is_original_edge_row(tmp_path):
+    nodes = pl.DataFrame({"id": [0, 1, 2], "kind": list("AXB")})
+    edges = pl.DataFrame({
+        "src": [2, 0],
+        "dst": [1, 1],
+        "edge_type": ["T", "T"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = _query("[0]", "[2]")
+    actual = graph.gfql(query, engine="polars", language="cypher")._nodes
+    assert actual["entity_id"].to_list() == [1]
+
+
 def test_missing_seed_middle_or_target_is_empty(tmp_path):
     nodes, _, graph = _graph(tmp_path)
     for query in (_query("[5]", "[0, 2]"), _query("[0]", "[5]")):
