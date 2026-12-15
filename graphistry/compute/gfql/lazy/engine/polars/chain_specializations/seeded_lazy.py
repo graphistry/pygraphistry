@@ -28,6 +28,8 @@ def filter_lazy_by_ids(
 
     if ids.len() == 0:
         return lf.limit(0)
+    if ids.len() > semi_threshold:
+        return lf.join(ids.to_frame(column).lazy(), on=column, how="semi")
     column_expr = pl.col(column)
     if (
         1 <= ids.len() <= 16
@@ -41,9 +43,7 @@ def filter_lazy_by_ids(
     membership = is_in_ids(column_expr, ids) & column_expr.is_between(
         pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype)
     )
-    if ids.len() <= semi_threshold:
-        return lf.filter(membership)
-    return lf.join(ids.to_frame(column).lazy(), on=column, how="semi")
+    return lf.filter(membership)
 
 
 def _temporary_name(used: set[str], stem: str) -> str:
@@ -81,7 +81,7 @@ def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
 def execute_seeded_lazy_single_hop(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", n0: ASTNode, e1: ASTEdge, n2: ASTNode,
     select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
-) -> Optional[Tuple[object, object]]:
+) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
     """Serve a seeded one-hop property projection with scan-level ID pushdown."""
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
@@ -108,6 +108,9 @@ def execute_seeded_lazy_single_hop(
     for prop in (n2.filter_dict or {}):
         if prop not in node_schema:
             return None
+    for prop in (e1.edge_match or {}):
+        if prop not in edge_schema:
+            return None
     for _, side, prop in select_items:
         if side not in ("seed", "dst", "edge"):
             return None
@@ -121,9 +124,22 @@ def execute_seeded_lazy_single_hop(
     order_key = _temporary_name(used, "order")
     from_key = _temporary_name(used, "from")
     to_key = _temporary_name(used, "to")
-    seed_aliases = {prop: _temporary_name(used, "seed") for _, side, prop in select_items if side == "seed"}
-    dst_aliases = {prop: _temporary_name(used, "dst") for _, side, prop in select_items if side == "dst"}
+    seed_aliases = {
+        prop: _temporary_name(used, "seed")
+        for _, side, prop in select_items
+        if side == "seed" and prop != node
+    }
+    dst_aliases = {
+        prop: _temporary_name(used, "dst")
+        for _, side, prop in select_items
+        if side == "dst" and prop != node
+    }
     edge_aliases = {prop: _temporary_name(used, "edge") for _, side, prop in select_items if side == "edge"}
+    from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
+
+    empty_edges = _empty_edges_with_alias_marker(
+        pl.DataFrame(schema=dict(edge_schema)), e1._name, True
+    )
 
     seed_plan = filter_by_dict_polars(nodes, n0.filter_dict).select(
         [pl.col(node).alias(from_key)]
@@ -131,10 +147,10 @@ def execute_seeded_lazy_single_hop(
     )
     seed_rows = _collect(seed_plan)
     if seed_rows.height == 0:
-        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+        return _empty_output(select_items, node_schema, node_schema), empty_edges
     seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
     if seed_ids.len() == 0:
-        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+        return _empty_output(select_items, node_schema, node_schema), empty_edges
     edge_plan = filter_lazy_by_ids(
         filter_by_dict_polars(edges, e1.edge_match).filter(pl.col(to_column).is_not_null()),
         from_column,
@@ -145,7 +161,7 @@ def execute_seeded_lazy_single_hop(
     )
     matched_edges = _collect(edge_plan)
     if matched_edges.height == 0:
-        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+        return _empty_output(select_items, node_schema, node_schema), empty_edges
     dst_ids = matched_edges.get_column(to_key).drop_nulls().unique()
     dst_plan = filter_by_dict_polars(nodes, n2.filter_dict)
     dst_plan = filter_lazy_by_ids(dst_plan, node, dst_ids).select(
@@ -154,7 +170,7 @@ def execute_seeded_lazy_single_hop(
     )
     dst_rows = _collect(dst_plan)
     if dst_rows.height == 0:
-        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+        return _empty_output(select_items, node_schema, node_schema), empty_edges
     combined = matched_edges.join(seed_rows, on=from_key, maintain_order="left").join(
         dst_rows, on=to_key, maintain_order="left"
     ).sort(order_key)
@@ -168,9 +184,16 @@ def execute_seeded_lazy_single_hop(
             alias = edge_aliases[prop]
         output_columns.append(pl.col(alias).alias(output))
     output_frame = combined.select(output_columns)
-    from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.api import _record_indexed_traversal
 
-    empty_edges = _empty_edges_with_alias_marker(
-        pl.DataFrame(schema=dict(edge_schema)), e1._name, True
+    _record_indexed_traversal(
+        seam="seeded_lazy_projection",
+        engine=Engine.POLARS,
+        served=True,
+        reason="native_lazy_projection",
+        hop_count=1,
+        public_seed_scan=node not in (n0.filter_dict or {}),
+        hop_details=[{"hop": 1}],
     )
     return output_frame, empty_edges

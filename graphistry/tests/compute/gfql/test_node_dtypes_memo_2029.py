@@ -213,7 +213,7 @@ def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
         return result
 
     with patch.object(pl.LazyFrame, "collect", collect_spy):
-        with patch.object(gfql_fast_paths, "_seeded_lazy_polars_projection", return_value=None):
+        with patch.object(gfql_fast_paths, "execute_seeded_lazy_single_hop", return_value=None):
             _baseline = lazy_graph.gfql(query, engine=engine)
         baseline_heights = list(calls)
         calls.clear()
@@ -264,6 +264,60 @@ def test_lazy_polars_scan_honors_non_polars_requested_engine(tmp_path, engine):
         assert isinstance(result._edges, pd.DataFrame)
     result_nodes = result._nodes.to_pandas() if engine == "cudf" else result._nodes
     assert result_nodes.to_dict("records") == [{"s": 0, "d": 1}]
+
+
+def test_lazy_filter_by_ids_uses_semi_join_above_threshold():
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        filter_lazy_by_ids,
+    )
+
+    ids = pl.Series("id", [1, 2, 3])
+    filtered = filter_lazy_by_ids(
+        pl.LazyFrame({"id": [1, 2, 3, 4], "value": ["a", "b", "c", "d"]}),
+        "id",
+        ids,
+        semi_threshold=1,
+    )
+    assert filtered.collect().to_dicts() == [
+        {"id": 1, "value": "a"},
+        {"id": 2, "value": "b"},
+        {"id": 3, "value": "c"},
+    ]
+
+
+def test_lazy_seeded_empty_result_preserves_edge_schema(tmp_path):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql_fast_paths import execute_seeded_lazy_single_hop
+
+    nodes = pl.DataFrame({"id": [0, 1], "kind": ["seed", "missing"]})
+    edges = pl.DataFrame({"src": [0], "dst": [1], "edge_type": ["T"]})
+    node_path = tmp_path / "nodes.parquet"
+    edge_path = tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst"
+    )
+    compiled = compile_cypher_query(
+        parse_cypher(
+            "MATCH (a {id: 0})-[e {edge_type: 'T'}]->(b {kind: 'absent'}) "
+            "RETURN a.id AS s, b.id AS d"
+        )
+    )
+    n0, e1, n2, _, _ = compiled.chain.chain
+    nodes_result, edges_result = execute_seeded_lazy_single_hop(
+        graph, n0, e1, n2, [("s", "seed", "id"), ("d", "dst", "id")],
+        "src", "dst", "id",
+    )
+    assert nodes_result.height == 0
+    expected_edge_schema = pl.DataFrame(
+        schema={"e": pl.Boolean, **dict(edges.schema)}
+    ).schema
+    assert edges_result.height == 0
+    assert edges_result.schema == expected_edge_schema
 
 
 def test_lazy_seeded_route_is_repeat_run_deterministic(tmp_path):
@@ -332,10 +386,11 @@ def _shape_case(case):
     "case",
     ["basic", "all-properties", "dst-filter", "suffix", "self-loop", "parallel", "string", "null-endpoints", "dtype-mismatch", "unseeded"],
 )
-def test_lazy_seeded_projection_shape_matrix(tmp_path, case, monkeypatch):
+def test_lazy_seeded_projection_shape_matrix(tmp_path, case):
     pl = pytest.importorskip("polars")
     import graphistry
     import graphistry.compute.gfql_fast_paths as gfql_fast_paths
+    from unittest.mock import patch
 
     nodes, edges, query = _shape_case(case)
     node_path = tmp_path / "nodes.parquet"
@@ -345,15 +400,15 @@ def test_lazy_seeded_projection_shape_matrix(tmp_path, case, monkeypatch):
     graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
         pl.scan_parquet(edge_path), "src", "dst"
     )
-    real_route = gfql_fast_paths._seeded_lazy_polars_projection
+    real_route = gfql_fast_paths.execute_seeded_lazy_single_hop
     route_calls = []
 
     def route_spy(*args, **kwargs):
         route_calls.append(True)
         return real_route(*args, **kwargs)
 
-    monkeypatch.setattr(gfql_fast_paths, "_seeded_lazy_polars_projection", route_spy)
-    result = graph.gfql(query, engine="polars", language="cypher")
+    with patch.object(gfql_fast_paths, "execute_seeded_lazy_single_hop", route_spy):
+        result = graph.gfql(query, engine="polars", language="cypher")
     expected_frame = graphistry.nodes(nodes.to_pandas(), "id").edges(
         edges.to_pandas(), "src", "dst"
     ).gfql(query, engine="pandas", language="cypher")._nodes
@@ -407,7 +462,7 @@ def test_lazy_seeded_cypher_projection_matches_general_path_when_route_declines(
     import graphistry.compute.gfql_fast_paths as gfql_fast_paths
     from unittest.mock import patch
 
-    with patch.object(gfql_fast_paths, "_seeded_lazy_polars_projection", return_value=None):
+    with patch.object(gfql_fast_paths, "execute_seeded_lazy_single_hop", return_value=None):
         actual = lazy_graph.gfql(query, engine=engine)
     assert_frame_equal(
         actual._nodes.sort(["src_id", "dst_id"]),
