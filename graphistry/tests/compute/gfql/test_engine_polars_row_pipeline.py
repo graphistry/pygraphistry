@@ -1055,7 +1055,7 @@ def test_projection_temporal_text_guard_across_columns(values, expected, column)
     table = pl.DataFrame(data, schema={"first": pl.String, "last": pl.String})
     assert _select_emits_temporal_constructor_text(table) is expected
     result = select_polars(graphistry.nodes(table), [("a", "first"), ("b", "last")])
-    assert result is not None
+    assert (result is None) is expected
     if result is not None:
         assert result._nodes.to_dicts() == table.rename({"first": "a", "last": "b"}).to_dicts()
 
@@ -1227,17 +1227,19 @@ def test_uniform_coalesce_preserves_nonprimitive_dtypes(dtype, values, size, mon
     assert result._nodes["value"].to_list() == values[:size]
 
 
-def test_bare_stored_temporal_constructor_text_is_unchanged():
-    nodes = pl.DataFrame({"id": [1], "node_type": ["date({year: 2020})"]})
-    query = "MATCH (n) RETURN n.node_type AS node_type"
-    expected = graphistry.nodes(nodes.to_pandas(), "id").gfql(
-        query, engine="pandas", language="cypher"
-    )._nodes
-    actual = graphistry.nodes(nodes, "id").gfql(
-        query, engine="polars", language="cypher"
-    )._nodes
-    assert actual["node_type"].item() == expected["node_type"].item()
-    assert actual["node_type"].item() == "date({year: 2020})"
+def test_extended_projection_skips_unprojected_constructor_text():
+    stored = "date({year: 1910, month: 5, day: 6})"
+    table = pl.DataFrame({"id": [1], "node_type": [stored], "other": ["x"]})
+    graph = graphistry.nodes(table)
+    extended = native_row_pipeline.select_extend_polars(graph, [("new", "'value'")])
+    assert extended is not None
+    assert extended._nodes["node_type"].item() == stored
+    assert native_row_pipeline._project_polars(
+        graph, [("new", "'value'")], extend=True
+    ) is not None
+    assert native_row_pipeline.select_polars(
+        graph, [("node_type", "node_type")]
+    ) is None
 
 
 def test_temporal_constructor_projection_still_declines():

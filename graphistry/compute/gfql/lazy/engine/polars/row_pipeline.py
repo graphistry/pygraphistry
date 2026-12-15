@@ -2000,23 +2000,6 @@ def _projected_row_alias_sets(
     return kept_nodes, kept_edges
 
 
-def _select_may_emit_temporal_constructor(item: SelectItem) -> bool:
-    """A bare property read carries stored text unchanged; constructors, literals and
-    compound expressions can newly materialize temporal-constructor text."""
-    from graphistry.compute.gfql.expr_parser import (
-        Identifier, PropertyAccessExpr, parse_expr,
-    )
-
-    source = item[1] if isinstance(item, (list, tuple)) else item
-    if not isinstance(source, str):
-        return False
-    try:
-        expression = parse_expr(source)
-    except Exception:
-        return True
-    return not isinstance(expression, (Identifier, PropertyAccessExpr))
-
-
 def _select_emits_temporal_constructor_text(
     out: PolarsFrameT, items: Optional[Sequence[SelectItem]] = None,
 ) -> bool:
@@ -2026,19 +2009,14 @@ def _select_emits_temporal_constructor_text(
     if items is None:
         columns = [name for name, dtype in out.schema.items() if dtype == pl.String]
     else:
-        sources = {
-            (item if isinstance(item, str) else item[0]): (
-                item if isinstance(item, str) else item[1]
-            )
+        projected = {
+            item if isinstance(item, str) else item[0]
             for item in items if isinstance(item, (str, list, tuple))
         }
-        columns = []
-        for name, dtype in out.schema.items():
-            source = sources.get(name)
-            if dtype == pl.String and source is not None and _select_may_emit_temporal_constructor(
-                (name, source)
-            ):
-                columns.append(name)
+        columns = [
+            name for name, dtype in out.schema.items()
+            if dtype == pl.String and name in projected
+        ]
     return _columns_have_temporal_constructor_text(out, columns)
 
 
