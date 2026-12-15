@@ -544,6 +544,53 @@ def test_frontier_predicate_polars_version_floor(
         assert "is_in" in plan and "is_between" in plan
 
 
+@pytest.mark.parametrize("hops", [1, 2, 3])
+@pytest.mark.parametrize("cutoff,joins", [(0, True), (100_000, False)])
+def test_large_id_sets_use_semi_join_with_same_result(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
+    hops: int, cutoff: int, joins: bool,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    g = _scan_graph(tmp_path, *frames)
+    starts = pl.DataFrame({"id": [0, 5]})
+    expected = g.hop(starts, hops=hops, limits=HopLimits())
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", cutoff)
+    original_collect = pl.LazyFrame.collect
+    plans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        plan = frame.explain()
+        if "Parquet SCAN" in plan:
+            plans.append(plan)
+            assert "SELECTION:" in plan
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    result = g.hop(starts, hops=hops, limits=HopLimits())
+    monkeypatch.undo()
+    assert plans and all(("SEMI JOIN" in plan) == joins for plan in plans)
+    assert_frame_equal(result._nodes, expected._nodes)
+    assert_frame_equal(result._edges, expected._edges)
+    assert result._edges.height > 0
+
+
+def test_semi_join_lookup_keeps_limits_and_identity_checks(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes, edges = frames
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 0)
+    starts = pl.DataFrame({"id": [0]})
+    g = _scan_graph(tmp_path, nodes, edges)
+    with pytest.raises(HopLimitError, match="max_nodes"):
+        g.hop(starts, hops=2, limits=HopLimits(max_nodes=2))
+    with pytest.raises(HopLimitError, match="max_edges"):
+        g.hop(starts, hops=2, limits=HopLimits(max_edges=2))
+    duplicated = _scan_graph(tmp_path, pl.concat([nodes, nodes.head(2)]), edges)
+    with pytest.raises((ValueError, HopLimitError), match="identities"):
+        duplicated.hop(starts, hops=1, limits=HopLimits())
+
+
 @pytest.mark.parametrize("n_seeds", [2, 16, 17])
 def test_sparse_frontier_clustered_multi_row_group_parity(tmp_path: Path, n_seeds: int) -> None:
     from polars.testing import assert_frame_equal
