@@ -510,7 +510,7 @@ def try_execute_seeded_lazy_two_hop(
     raw_select: Optional[ASTObject] = None
     where_expr: Optional[str] = None
     if (
-        len(ops) >= 6
+        len(ops) >= 4
         and isinstance(ops[0], ASTCall) and ops[0].function == "rows"
         and isinstance(ops[1], ASTCall) and ops[1].function == "where_rows"
         and isinstance(ops[2], ASTCall) and ops[2].function == "select"
