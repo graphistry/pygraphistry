@@ -87,14 +87,14 @@ def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
 
 
 def _two_hop_edge_matches(
-    raw_rows: ASTObject, where_expr: Optional[str], first_alias: Optional[str], second_alias: Optional[str],
+    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
 ) -> Optional[_TwoHopMatches]:
     from graphistry.compute.gfql.expr_parser import (
         BinaryOp, ExprNode, Identifier, Literal, PropertyAccessExpr, parse_expr,
     )
 
     aliases = (first_alias, second_alias)
-    if any(alias is None for alias in aliases) or first_alias == second_alias:
+    if first_alias == second_alias:
         return None
 
     def merge(
@@ -135,7 +135,9 @@ def _two_hop_edge_matches(
         prefilter_specs and set(prefilter_specs) != set(aliases)
     ):
         return None
-    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {first_alias: {}, second_alias: {}}
+    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {
+        first_alias: {}, second_alias: {},
+    }
     for alias, specs in prefilter_specs.items():
         if not isinstance(specs, list) or len(specs) != 1:
             return None
@@ -155,7 +157,7 @@ def _two_hop_edge_matches(
 
 
 def _two_hop_pattern_ops(
-    raw_rows: ASTObject,
+    raw_rows: ASTCall,
 ) -> Optional[Tuple[ASTNode, ASTEdge, ASTNode, ASTEdge, ASTNode]]:
     binding_ops = (raw_rows.params or {}).get("binding_ops")
     if not isinstance(binding_ops, list) or len(binding_ops) != 5:
@@ -505,9 +507,9 @@ def try_execute_seeded_lazy_two_hop(
 
     ops = list(compiled_query.chain.chain)
     suffix_ops: list = []
-    raw_rows: Optional[ASTObject] = None
-    raw_where: Optional[ASTObject] = None
-    raw_select: Optional[ASTObject] = None
+    raw_rows: Optional[ASTCall] = None
+    raw_where: Optional[ASTCall] = None
+    raw_select: Optional[ASTCall] = None
     where_expr: Optional[str] = None
     if (
         len(ops) >= 4
@@ -539,6 +541,9 @@ def try_execute_seeded_lazy_two_hop(
     if pattern_ops is None:
         return None
     seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
+    first_alias, second_alias = first_edge._name, second_edge._name
+    if not isinstance(first_alias, str) or not isinstance(second_alias, str):
+        return None
     if not first_edge.is_simple_single_hop() or not second_edge.is_simple_single_hop():
         return None
     if not (
@@ -578,7 +583,7 @@ def try_execute_seeded_lazy_two_hop(
         return None
 
     edge_matches = _two_hop_edge_matches(
-        raw_rows, where_expr, first_edge._name, second_edge._name
+        raw_rows, where_expr, first_alias, second_alias
     )
     if edge_matches is None:
         return None
