@@ -578,18 +578,31 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
         "WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id"
     )
     calls = []
+    helper_active = {"active": False}
+    stray_collects = []
     original_collect = pl.LazyFrame.collect
 
     def collect_spy(frame, *args, **kwargs):
-        result = original_collect(frame, *args, **kwargs)
-        calls.append(result.height)
-        return result
+        if helper_active["active"]:
+            return original_collect(frame, *args, **kwargs)
+        stray_collects.append(frame)
+        return original_collect(frame, *args, **kwargs)
+
+    def helper_collect_spy(frame, *args, **kwargs):
+        helper_active["active"] = True
+        try:
+            result = original_collect(frame, *args, **kwargs)
+            calls.append(result.height)
+            return result
+        finally:
+            helper_active["active"] = False
 
     seen = fast_path_decisions(graph, query, engine="polars")
     assert seen.get("seeded_lazy_two_hop") is True
     with patch.object(pl.LazyFrame, "collect", collect_spy):
-        with patch.object(seeded_lazy, "_collect", collect_spy):
+        with patch.object(seeded_lazy, "_collect", helper_collect_spy):
             actual = graph.gfql(query, engine="polars")._nodes
+    assert stray_collects == []
     assert len(calls) == 5
     assert max(calls) < min(nodes.height, edges.height)
     assert actual.rows() == [(2,), (3,), (4,)]
