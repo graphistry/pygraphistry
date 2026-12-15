@@ -87,10 +87,13 @@ def test_typed_native_equality_preserves_later_schema_error_after_no_match():
 
 
 def test_gpu_target_declines_native_typed_series_comparison(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"v": [0.1] * 33})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must retain canonical expression execution")
     monkeypatch.setattr(pl.Series, "__eq__", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert_frame_equal(filter_by_dict_polars(frame, {"v": 0.1}), oracle(frame, {"v": 0.1}))
 
