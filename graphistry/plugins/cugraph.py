@@ -550,7 +550,7 @@ def to_cugraph(
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        cudf_opts = dict(opts)
+        cudf_opts: dict[str, Any] = dict(opts)
         if renumber is not None:
             cudf_opts['renumber'] = renumber
         if store_transposed is not None:
@@ -914,6 +914,7 @@ def compute_cugraph_core(
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
             edges_df = self._edges[list({self._source, self._destination})]
+            assert self._source is not None and self._destination is not None
             can_skip_renumber = _has_dense_contiguous_cugraph_ids(
                 edges_df,
                 self._source,
