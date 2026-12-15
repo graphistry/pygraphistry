@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry import gt, lt, ge, le, eq, ne, between, is_in, contains, startswith, endswith, match, fullmatch
 from graphistry.compute.ast import n, e, e_forward, e_reverse, e_undirected
 
@@ -774,6 +775,40 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
         lazy.set_cpu_streaming(None)
     assert captured == [gpu_engine, gpu_engine, gpu_engine, gpu_engine]
     assert collect_all_calls == []
+
+
+def test_gpu_chain_combine_uses_central_collect_all(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    collect_all_calls = []
+
+    def collect_all_spy(lazy_frames, *args, **kwargs):
+        collect_all_calls.append(len(lazy_frames))
+        return [frame.collect(engine="cpu") for frame in lazy_frames]
+
+    monkeypatch.setattr(lazy, "collect_all", collect_all_spy)
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(pl.from_pandas(EDGES), "s", "d")
+    traversal = [n({"id": "a"}), e_forward(hops=2), n()]
+    expected = graph.gfql(traversal, engine="pandas")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(traversal, engine="polars")
+    assert collect_all_calls
+    assert actual._nodes is not None and expected._nodes is not None
+    assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_gpu_chain_combine_rapids_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(pl.from_pandas(EDGES), "s", "d")
+    traversal = [n({"id": "a"}), e_forward(hops=2), n()]
+    expected = graph.gfql(traversal, engine="pandas")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(traversal, engine="polars-gpu")
+    assert actual._nodes is not None and expected._nodes is not None
+    assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
 
 
 def test_gpu_collect_all_uses_individual_collects(monkeypatch):
