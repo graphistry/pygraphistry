@@ -43,6 +43,7 @@ from graphistry.compute.dataframe_utils import (
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
+from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.predicates.str import _str_ops_series
 from graphistry.compute.gfql.row.prefilter import AliasPrefilters
 from graphistry.compute.typing import ArrayLike, DataFrameT, SeriesT
@@ -308,6 +309,7 @@ GFQLRuntimeParserBundle = Tuple[GFQLParseExprFn, GFQLValidateExprFn, ModuleType]
 _GFQL_MISSING_BOOL_OPERAND = object()
 _GFQL_STRING_PREDICATE_PAIR_OPS: Dict[str, Callable[[str, str], bool]] = {"contains": operator.contains, "starts_with": str.startswith, "ends_with": str.endswith}  # (left, right) -> bool
 _GFQL_STRING_PREDICATE_MAX_PATTERNS = 4096  # cuDF: distinct column patterns answered before it declines by name; pandas has no cap
+_FLOAT64_EXACT_INT_MAX = 2 ** 53  # float64 holds every integer up to here exactly
 _INT64_MIN = -(2**63)
 _INT64_LIMIT_HIGH = 2**63
 _INT64_MIN_AS_FLOAT = float(_INT64_MIN)
@@ -4713,6 +4715,7 @@ class RowPipelineMixin:
         if probe and (any(probe_bools) != all(probe_bools) or any(probe_bools) != series_is_bool):
             return None  # `True == 1` holds in the loop but not in every engine's isin; the loop decides
         try:
+            probe = integer_column_isin_options(left_series, probe)
             hit = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isin(probe)), dtype=bool) if probe \
                 else np.zeros(len(left_series), dtype=bool)
             missing = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isna()), dtype=bool)
@@ -6610,6 +6613,29 @@ class RowPipelineMixin:
         )
         return self._gfql_row_table(out_df)
 
+    @staticmethod
+    def _gfql_left_join_exact_int_dtypes(right_payload: DataFrameT, joined: DataFrameT, join_cols: Sequence[str]) -> Dict[str, str]:
+        """Nullable dtypes for the integer payload columns a left join rounded.
+
+        pandas holds the unmatched rows as NaN, so an int64/uint64 payload comes
+        back float64, which is exact only up to 2**53. Columns that fit keep
+        float64. pandas only: cuDF integers stay exact in the shared merge helper.
+        """
+        exact_dtypes: Dict[str, str] = {}
+        for col in right_payload.columns:
+            dtype = right_payload[col].dtype
+            if (
+                col in join_cols
+                or not pd.api.types.is_integer_dtype(dtype)
+                or dtype.itemsize < 8
+                or not pd.api.types.is_float_dtype(joined[col].dtype)
+            ):
+                continue
+            values = right_payload[col]
+            if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
+                exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
+        return exact_dtypes
+
     def join_apply(
         self,
         binding_ops: List[Dict[str, Any]],
@@ -6662,21 +6688,18 @@ class RowPipelineMixin:
                     out_df = out_df.assign(**{col: self._gfql_broadcast_scalar(out_df, None)})
             return self._gfql_row_table(out_df)
 
+        right_payload = right_df[right_payload_cols]
         if how == "left":
-            joined = gfql_merge_preserve_integer_payloads(
-                left_df,
-                right_df[right_payload_cols],
-                on=join_cols,
-                how="left",
-                sort=False,
-            )
+            joined = gfql_merge_preserve_integer_payloads(left_df, right_payload, on=join_cols, how="left", sort=False)
+            if isinstance(joined, pd.DataFrame):
+                exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(right_payload, joined, join_cols)
+                if exact_dtypes:
+                    del joined  # release the rounded frame before the second merge
+                    joined = gfql_merge_preserve_integer_payloads(
+                            left_df, right_payload.astype(exact_dtypes), on=join_cols, how="left", sort=False
+                        )
         else:
-            joined = left_df.merge(
-                right_df[right_payload_cols],
-                on=join_cols,
-                how="inner",
-                sort=False,
-            )
+            joined = left_df.merge(right_payload, on=join_cols, how="inner", sort=False)
         return self._gfql_row_table(joined)
 
     def return_(self, items: List[Any]) -> "Plottable":
