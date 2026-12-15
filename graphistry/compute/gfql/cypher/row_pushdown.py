@@ -238,7 +238,12 @@ def prepare_edge_join_predicates(
         if not isinstance(expr, str):
             break
         for conjunct in _flatten_and_conjuncts(expr):
-            parsed = parse_expr(conjunct)
+            if "__gfql_" in conjunct or "__cypher_" in conjunct:
+                continue
+            try:
+                parsed = parse_expr(conjunct)
+            except Exception:
+                continue
             if not isinstance(parsed, BinaryOp) or parsed.op not in {"=", "!=", "<", "<=", ">", ">="}:
                 continue
             left = _property_reference(parsed.left)
@@ -255,7 +260,7 @@ def prepare_edge_join_predicates(
             ):
                 continue
             kind: Literal["equi", "expr"] = "equi" if parsed.op == "=" else "expr"
-            key = f"{left_alias}|{right_alias}"
+            key = f"{min(left_alias, right_alias)}|{max(left_alias, right_alias)}"
             spec: EdgeJoinPredicateSpec = {"kind": kind, "text": conjunct}
             if kind == "equi":
                 spec.update({

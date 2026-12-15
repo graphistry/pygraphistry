@@ -219,6 +219,16 @@ def test_cross_edge_join_predicate_hint_and_route_off(monkeypatch):
     assert set(hints) == {"r1|r2"}
     kinds = [spec["kind"] for spec in hints["r1|r2"]]
     assert kinds == ["equi", "equi", "expr"]
+    assert all(spec["left_alias"] == "r1" and spec["right_alias"] == "r2" for spec in hints["r1|r2"] if spec["kind"] == "equi")
+    reversed_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k "
+        "WITH n.id AS nid, count(DISTINCT r1.k) AS cnt RETURN nid, cnt"
+    )
+    reversed_pushed = cypher_to_gfql(reversed_query)
+    reversed_rows = next(op for op in reversed_pushed.chain if isinstance(op, ASTCall) and op.function == "rows")
+    reversed_hints = reversed_rows.params["edge_join_predicates"]["r1|r2"]
+    assert len(reversed_hints) == 1 and reversed_hints[0]["kind"] == "equi"
+    assert reversed_hints[0]["left_alias"] == "r2" and reversed_hints[0]["right_alias"] == "r1"
     assert [spec["text"] for spec in hints["r1|r2"]] == [
         "r1.k = r2.k", "r1.date = r2.date", "r1.x < r2.x",
     ]

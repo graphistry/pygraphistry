@@ -3236,8 +3236,8 @@ def binding_rows_polars(
                         continue
                     state_schema = state.collect_schema()
                     edge_schema = oriented.collect_schema()
-                    left_dtype = state_schema.get(left_ref)
-                    right_dtype = edge_schema.get(right_ref)
+                    left_dtype = state_schema.get(state_ref)
+                    right_dtype = edge_schema.get(edge_ref)
                     if left_dtype is None or right_dtype is None or left_dtype != right_dtype:
                         residual_exprs.append(text)
                         continue
