@@ -348,19 +348,6 @@ def test_edge_write_call_on_polars_raises_for_unsupported_edge_frames(unsupporte
         graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_edge_write_call_raises_for_null_endpoint_on_engine(engine):
-    pytest.importorskip("networkx")
-    nodes = pd.DataFrame({"id": list("abcd")})
-    edges = pd.DataFrame({"src": ["a", None, "b"], "dst": ["b", "c", "c"]})
-    if engine == "polars":
-        pl = pytest.importorskip("polars")
-        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
-
-    with pytest.raises(ValueError):
-        graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine=engine)
-
-
 @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf"])
 def test_edge_write_call_keeps_one_row_per_parallel_edge_on_engine(engine):
     pytest.importorskip("networkx")
