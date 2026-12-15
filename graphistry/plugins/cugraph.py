@@ -520,7 +520,7 @@ def to_cugraph(
     kind: CuGraphKind = 'Graph',
     renumber: Optional[bool] = None,
     store_transposed: Optional[bool] = None,
-):
+    ) -> 'cugraph.Graph':
     """Convert current graph to a cugraph.Graph object
 
     To assign an edge weight, use `g.bind(edge_weight='some_col').to_cugraph()`
