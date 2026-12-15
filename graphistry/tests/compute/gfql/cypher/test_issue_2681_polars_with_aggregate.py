@@ -1,4 +1,7 @@
 """Native Polars Cypher WITH aggregation coverage for issue 2681."""
+import time
+
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -75,7 +78,7 @@ def _assert_parity(engine, query, columns, expected):
         assert got == _normalized(_records("cudf", query), columns)
 
 
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("engine", ALL_ENGINES)
 def test_issue_2681_exact_edge_count_top_k_runs_natively(engine):
     query = (
         "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
@@ -93,6 +96,16 @@ def test_issue_2681_served_source_node_grouping_variant(engine):
     )
     expected = [(1, 2), (2, 1), (3, 1)]
     _assert_parity(engine, query, ["actor_id", "c"], expected)
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_issue_2681_served_payload_subscript_grouping_variant(engine):
+    query = (
+        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
+        "RETURN e['w'] AS payload, count(e) AS c ORDER BY payload"
+    )
+    expected = [(1.0, 1), (3.0, 1), (4.0, 1), (None, 1)]
+    _assert_parity(engine, query, ["payload", "c"], expected)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -118,6 +131,75 @@ def test_issue_2681_endpoint_column_access_fails_before_traversal(engine, monkey
         "RETURN e.src AS actor_id, count(e) AS c ORDER BY c DESC LIMIT 10"
     )
     with pytest.raises(NotImplementedError, match="endpoint column 'src'.*a.id"):
+        graph.gfql(query, engine=engine, language="cypher")
+    assert traversal_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("input_lazy", [False, True], ids=["eager-input", "lazy-input"])
+def test_issue_2681_ungrouped_relationship_count_declines_before_traversal(
+    engine, input_lazy, monkeypatch
+):
+    query = "MATCH (a)-[e]->(b) RETURN count(e) AS c"
+    message = "ungrouped relationship count"
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain
+
+    traversal_calls = []
+
+    def refuse_traversal(*args, **kwargs):
+        traversal_calls.append((args, kwargs))
+        raise AssertionError("unsupported aggregate must fail before MATCH traversal")
+
+    def refuse_collect(frame):
+        raise AssertionError("unsupported aggregate must fail before lazy collection")
+
+    monkeypatch.setattr(polars_chain, "_chain_traversal_polars", refuse_traversal)
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    graph = _graph(engine)
+    if input_lazy:
+        graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+            graph._edges.lazy(), graph._source, graph._destination
+        )
+    with pytest.raises(NotImplementedError, match=message):
+        graph.gfql(query, engine=engine, language="cypher")
+    assert traversal_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("input_lazy", [False, True], ids=["eager-input", "lazy-input"])
+def test_issue_2681_endpoint_subscript_aggregate_declines_before_traversal(
+    engine, input_lazy, monkeypatch
+):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain
+
+    traversal_calls = []
+
+    def refuse_traversal(*args, **kwargs):
+        traversal_calls.append((args, kwargs))
+        raise AssertionError("unsupported aggregate must fail before MATCH traversal")
+
+    def refuse_collect(frame):
+        raise AssertionError("unsupported aggregate must fail before lazy collection")
+
+    monkeypatch.setattr(polars_chain, "_chain_traversal_polars", refuse_traversal)
+    monkeypatch.setattr(lazy, "collect_cpu", refuse_collect)
+    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    edges = pd.DataFrame({
+        "src": [1, 1, 2], "dst": [2, 3, 3], "edge_type": ["FOLLOWS"] * 3,
+    })
+    if engine in {"polars", "polars-gpu"}:
+        nodes = pl.from_pandas(nodes)
+        edges = pl.from_pandas(edges)
+    import graphistry
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    if input_lazy:
+        graph = graph.nodes(graph._nodes.lazy(), graph._node).edges(
+            graph._edges.lazy(), graph._source, graph._destination
+        )
+    query = "MATCH (a)-[e]->(b) RETURN e['src'] AS actor_id, count(e) AS c"
+    with pytest.raises(NotImplementedError, match="endpoint column 'src'"):
         graph.gfql(query, engine=engine, language="cypher")
     assert traversal_calls == []
 
@@ -355,13 +437,15 @@ POST_TRAVERSAL_CALLS = [
 ]
 
 
-def _frame_rows(frame):
+def _frame_rows(frame, *, drop_index=False):
     if frame is None:
         return None
     if isinstance(frame, pl.LazyFrame):
         frame = frame.collect()
     if isinstance(frame, pl.DataFrame):
         frame = frame.to_pandas()
+    if drop_index and "index" in frame.columns:
+        frame = frame.drop(columns="index")
     return _normalized(frame.to_dict("records"), sorted(frame.columns))
 
 
@@ -369,7 +453,9 @@ def _frame_rows(frame):
 @pytest.mark.parametrize("input_lazy", [False, True], ids=["eager-input", "lazy-input"])
 @pytest.mark.parametrize(("function", "params"), POST_TRAVERSAL_CALLS)
 @pytest.mark.skipif(pl is None, reason="requires polars")
-def test_issue_2681_post_traversal_non_row_calls_match_pandas(engine, input_lazy, function, params):
+def test_issue_2681_post_traversal_non_row_calls_match_pandas(
+    engine, input_lazy, function, params, request
+):
     from graphistry.compute.ast import ASTCall, e_forward, n
 
     operations = [
@@ -386,8 +472,18 @@ def test_issue_2681_post_traversal_non_row_calls_match_pandas(engine, input_lazy
         )
     result = graph.gfql(operations, engine=engine)
 
-    assert _frame_rows(result._nodes) == _frame_rows(pandas_result._nodes)
-    assert _frame_rows(result._edges) == _frame_rows(pandas_result._edges)
+    assert _frame_rows(result._nodes, drop_index=True) == _frame_rows(
+        pandas_result._nodes, drop_index=True
+    )
+    assert _frame_rows(result._edges, drop_index=True) == _frame_rows(
+        pandas_result._edges, drop_index=True
+    )
+    if engine == "polars-gpu" and function in {
+        "prune_self_edges", "drop_nodes", "filter_edges_by_dict", "hop",
+    }:
+        request.applymarker(pytest.mark.xfail(reason="#2691 stray index column", strict=True))
+        assert list(result._nodes.columns) == list(pandas_result._nodes.columns)
+        assert list(result._edges.columns) == list(pandas_result._edges.columns)
 
 
 def test_issue_2681_post_match_preflight_sweeps_every_safelisted_call():
@@ -423,6 +519,66 @@ def test_issue_2681_preflight_allows_non_row_post_match_calls(function, params):
     )
 
     _validate_polars_post_match_calls([ASTCall(function, params)], set(), set())
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.skipif(pl is None, reason="requires polars")
+def test_issue_2681_native_topk_edge_count_ratio(engine):
+    """Pin native Cypher overhead on the #2681 top-k shape.
+
+    Measured on Polars 1.44.2: pandas 46x and Polars 7.9x versus a handwritten
+    same-process group/count/sort. The thresholds leave timing headroom while still
+    catching a per-row interpreter; applies to the supported Polars range >=1.29,<2.0.
+    """
+    import graphistry
+
+    n_nodes, n_edges = 200_000, 1_000_000
+    rng = np.random.default_rng(2682)
+    edges = pd.DataFrame({
+        "s": rng.integers(0, n_nodes, n_edges),
+        "d": rng.integers(0, n_nodes, n_edges),
+        "edge_type": "FOLLOWS",
+    })
+    nodes = pd.DataFrame({"id": np.arange(n_nodes)})
+    query = (
+        "MATCH (a)-[e {edge_type: 'FOLLOWS'}]->(b) "
+        "RETURN a.id AS actor_id, count(e) AS c "
+        "ORDER BY c DESC, actor_id ASC LIMIT 10"
+    )
+
+    if engine == "polars":
+        graph_frames_nodes = pl.from_pandas(nodes)
+        graph_frames_edges = pl.from_pandas(edges)
+    else:
+        graph_frames_nodes, graph_frames_edges = nodes, edges
+    graph = graphistry.nodes(graph_frames_nodes, "id").edges(
+        graph_frames_edges, "s", "d"
+    )
+
+    def baseline():
+        if engine == "polars":
+            counts = graph._edges.filter(pl.col("edge_type") == "FOLLOWS").group_by("s").len(name="c")
+            return counts.sort(["c", "s"], descending=[True, False]).head(10)
+        counts = graph._edges.loc[graph._edges["edge_type"] == "FOLLOWS", ["s"]].value_counts().reset_index(name="c")
+        return counts.sort_values(["c", "s"], ascending=[False, True]).head(10)
+
+    def run_query():
+        graph.gfql(query, engine=engine, language="cypher")
+
+    run_query()
+    baseline()
+    native_s = min(_timed(run_query) for _ in range(3))
+    baseline_s = min(_timed(baseline) for _ in range(3))
+    ratio = native_s / baseline_s
+    maximum = 100.0 if engine == "pandas" else 20.0
+    print(f"[native-topk-pin] {engine}: {native_s:.3f}s / {baseline_s:.3f}s = {ratio:.1f}x")
+    assert ratio < maximum
+
+
+def _timed(function):
+    start = time.perf_counter()
+    function()
+    return time.perf_counter() - start
 
 
 @pytest.mark.parametrize(

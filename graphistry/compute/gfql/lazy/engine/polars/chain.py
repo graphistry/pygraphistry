@@ -649,6 +649,23 @@ def _validate_polars_post_match_calls(
                 f"endpoint column {endpoint!r}; use the bound node ID (for example, "
                 f"a.id) for endpoint grouping"
             )
+        has_ungrouped_relationship_count = (
+            any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_group__" and item[1] == 1
+                for item in items
+            )
+            and any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_agg__" and item[1] in edge_aliases
+                for item in items
+            )
+        )
+        if has_ungrouped_relationship_count:
+            raise NotImplementedError(
+                "polars engine does not yet natively support ungrouped relationship count; "
+                "group by a bound node ID (for example, a.id) or use engine='pandas'/'cudf'"
+            )
         if not preflight_polars_with_items(items):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"

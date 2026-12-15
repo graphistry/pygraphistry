@@ -863,6 +863,15 @@ def polars_endpoint_property(
             ):
                 return node.property
             return visit(node.value)
+        if isinstance(node, SubscriptExpr):
+            property_key = _polars_static_property_subscript_key(node.key)
+            if (
+                isinstance(node.value, Identifier)
+                and node.value.name in edge_aliases
+                and property_key in endpoint_columns
+            ):
+                return property_key
+            return visit(node.value) or visit(node.key)
         if isinstance(node, BinaryOp):
             return visit(node.left) or visit(node.right)
         if isinstance(node, UnaryOp):
@@ -894,8 +903,6 @@ def polars_endpoint_property(
                 found = visit(value)
                 if found is not None:
                     return found
-        if isinstance(node, SubscriptExpr):
-            return visit(node.value) or visit(node.key)
         if isinstance(node, SliceExpr):
             return (
                 visit(node.value)
