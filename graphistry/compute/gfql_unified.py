@@ -2209,16 +2209,20 @@ def _execute_compiled_query_with_reentry_impl(
 
 
 def _split_match_rows_base(graph: Plottable, matched: Plottable) -> Plottable:
-    """Row bindings re-walk the match, so they need one row per edge, while the split listing repeats an edge
-    for each step it plays (#2678). Keep the original edges between matched nodes, and WHERE re-applies on the rows."""
-    node_col, src, dst = graph._node, graph._source, graph._destination
-    if graph._nodes is None or graph._edges is None or matched._nodes is None or node_col is None or src is None or dst is None:
+    """The original nodes and edges that some match uses: one row per edge, where the split listing repeats an edge per step."""
+    node_col, src, dst, edge_id = graph._node, graph._source, graph._destination, graph._edge
+    nodes, edges, matched_nodes, matched_edges = graph._nodes, graph._edges, matched._nodes, matched._edges
+    if nodes is None or edges is None or matched_nodes is None or matched_edges is None or node_col is None or src is None or dst is None:
         return graph
-    matched_ids = matched._nodes[node_col]
-    edges = graph._edges
-    return graph.nodes(graph._nodes[graph._nodes[node_col].isin(matched_ids)]).edges(
-        edges[edges[src].isin(matched_ids) & edges[dst].isin(matched_ids)]
-    )
+    if edge_id is not None and edge_id in edges.columns and edge_id in matched_edges.columns:
+        used = edges[edge_id].isin(matched_edges[edge_id])
+    else:
+        position = generate_safe_column_name("edge_position", edges, prefix="__gfql_", suffix="__")
+        positions = edges[[src, dst]].assign(**{position: range(len(edges))})
+        used = positions[position].isin(
+            positions.merge(matched_edges[[src, dst]].drop_duplicates(), on=[src, dst], how="inner")[position]
+        )
+    return graph.nodes(nodes[nodes[node_col].isin(matched_nodes[node_col])]).edges(edges[used])
 
 
 def _materialize_split_alias_columns(
