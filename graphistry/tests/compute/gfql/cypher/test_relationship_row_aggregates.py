@@ -91,7 +91,7 @@ CASES: List[Tuple[str, Callable[[pd.DataFrame, pd.DataFrame], List[tuple]], bool
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(*) AS c",
      lambda n, e: _grouped(_paths(n, e), A_ID, [len]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(r) AS c",
-     lambda n, e: _grouped(_paths(n, e), A_ID, [len]), True),
+     lambda n, e: _grouped(_paths(n, e), A_ID, [len]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(r.w) AS c",
      lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len(_vals(v, "r", "w"))]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, sum(r.w) AS s, min(r.w) AS lo, max(r.w) AS hi, avg(r.w) AS m",
@@ -107,7 +107,7 @@ CASES: List[Tuple[str, Callable[[pd.DataFrame, pd.DataFrame], List[tuple]], bool
      lambda n, e: _grouped(_paths(n, e), A_ID, [
          lambda v: len({p["b"]["id"] for p in v}), lambda v: sorted(set(_vals(v, "b", "kind")))]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(DISTINCT r) AS c",
-     lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len({p["r"]["eid"] for p in v})]), True),
+     lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len({p["r"]["eid"] for p in v})]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, b.id AS k2, count(*) AS c, sum(r.w) AS s",
      lambda n, e: _grouped(_paths(n, e), lambda p: (p["a"]["id"], p["b"]["id"]),
                            [len, lambda v: _sum(_vals(v, "r", "w"))]), False),

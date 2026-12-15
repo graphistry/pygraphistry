@@ -49,6 +49,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
+    graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
@@ -213,6 +214,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
+    graphistry/tests/compute/gfql/cypher/test_issue_2681_polars_with_aggregate.py
     graphistry/tests/compute/gfql/cypher/test_single_alias_where_2019.py
     graphistry/tests/compute/gfql/cypher/test_in_null_three_valued_2123.py
     graphistry/tests/compute/gfql/cypher/test_projected_literal_named_like_column_2346.py

@@ -7,7 +7,7 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 (no silent pandas fallback). Deferred: variable-length/multi-hop edge sub-cases, some
 undirected multi-edge combos, node query=.
 """
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Tuple, Type, cast
+from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Set, Tuple, Type, cast
 
 from typing_extensions import TypedDict
 
@@ -17,7 +17,7 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge
+from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
@@ -593,6 +593,89 @@ def _call_native_on_polars(op) -> bool:
     return True
 
 
+_POLARS_NATIVE_ROW_OPS = frozenset({
+    "rows", "semi_apply_mark", "anti_semi_apply", "search_any",
+    "select", "return_", "with_", "where_rows", "order_by", "group_by",
+    "unwind", "skip", "limit", "distinct", "fill_empty_row", "drop_cols",
+    "count_table", "get_degrees", "get_indegrees", "get_outdegrees",
+})
+
+
+def _cypher_aggregate_edge_aliases(calls: Sequence[ASTObject]) -> Set[str]:
+    aliases: Set[str] = set()
+    for op in calls:
+        if not isinstance(op, ASTCall) or op.function != "with_":
+            continue
+        for item in op.params.get("items", []):
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+            ):
+                aliases.add(item[1])
+    return aliases
+
+
+def _validate_polars_post_match_calls(
+    calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
+) -> None:
+    """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
+    for op in calls:
+        if not isinstance(op, ASTCall):
+            continue
+        if op.function == "rows" and op.params.get("binding_ops") is not None:
+            continue
+        from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+        if is_row_pipeline_call(op.function) and op.function not in _POLARS_NATIVE_ROW_OPS:
+            raise NotImplementedError(
+                f"polars engine does not yet natively support cypher row op "
+                f"{op.function!r}; use engine='pandas' or engine='cudf' for this "
+                f"query (no silent fallback; parity-or-error by design)"
+            )
+        if op.function != "with_":
+            continue
+        from .row_pipeline import polars_endpoint_property, preflight_polars_with_items
+        items = op.params.get("items")
+        if not isinstance(items, list):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
+        endpoint = polars_endpoint_property(items, edge_aliases, endpoint_columns)
+        if endpoint is not None:
+            raise NotImplementedError(
+                f"polars engine does not support relationship property access to configured "
+                f"endpoint column {endpoint!r}; use the bound node ID (for example, "
+                f"a.id) for endpoint grouping"
+            )
+        has_ungrouped_relationship_count = (
+            any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_group__" and item[1] == 1
+                for item in items
+            )
+            and any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_agg__" and item[1] in edge_aliases
+                for item in items
+            )
+        )
+        if has_ungrouped_relationship_count:
+            raise NotImplementedError(
+                "polars engine does not yet natively support ungrouped relationship count; "
+                "group by a bound node ID (for example, a.id) or use engine='pandas'/'cudf'"
+            )
+        if not preflight_polars_with_items(items):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
+
+
+def _call_needs_edges(op: ASTCall) -> bool:
+    return op.function != "rows" or op.params.get("binding_ops") is not None
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -647,6 +730,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
     from .row_pipeline import PropertyOfValueError
+    edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
     for op in calls:
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
@@ -655,7 +739,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            native = _try_native_row_op(g_cur, op)
+            native = _try_native_row_op(g_cur, op, edge_alias_markers=edge_alias_markers)
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -727,7 +811,9 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
-def _try_native_row_op(g_cur, op):
+def _try_native_row_op(
+    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None
+) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
     from .row_pipeline import (
@@ -740,6 +826,8 @@ def _try_native_row_op(g_cur, op):
     from .search import search_any_polars
 
     fn = op.function
+    if fn not in _POLARS_NATIVE_ROW_OPS:
+        return None
     if fn == "rows" and op.params.get("binding_ops") is not None:
         # #1731: single-entity boundary rows (MATCH (n) / EXISTS seeds) are handled by
         # the pattern-apply helper; try that narrow shape first. alias_prefilters
@@ -762,6 +850,7 @@ def _try_native_row_op(g_cur, op):
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
+                edge_alias_markers=edge_alias_markers,
             )
             if bindings_result is not None:
                 return bindings_result
@@ -833,14 +922,9 @@ def _try_native_row_op(g_cur, op):
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-    from graphistry.compute.gfql.lazy import collect_cpu
-
-    # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
-    # traversal joins user frames against eager wavefronts throughout.
-    if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(collect_cpu(self._nodes), self._node)
-    if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(collect_cpu(self._edges), self._source, self._destination)
+    from graphistry.compute.gfql.lazy import (
+        CpuCollectSite, ExecutionTarget, PolarsCollectEngine, active_target, collect, collect_cpu,
+    )
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -848,6 +932,61 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
 
     if len(ops) == 0:
         return self
+
+    has_call = any(isinstance(op, ASTCall) for op in ops)
+    has_traversal = any(isinstance(op, (ASTNode, ASTEdge)) for op in ops)
+    edge_aliases = {
+        op._name for op in ops if isinstance(op, ASTEdge) and isinstance(op._name, str)
+    }
+    for row_op in ops:
+        if not isinstance(row_op, ASTCall) or row_op.function != "rows":
+            continue
+        binding_ops = row_op.params.get("binding_ops")
+        if not isinstance(binding_ops, list):
+            continue
+        for binding_op in binding_ops:
+            if (
+                isinstance(binding_op, dict)
+                and binding_op.get("type") == "Edge"
+                and isinstance(binding_op.get("name"), str)
+            ):
+                edge_aliases.add(binding_op["name"])
+    endpoint_columns = {
+        endpoint for endpoint in (self._source, self._destination) if isinstance(endpoint, str)
+    }
+    if has_call and has_traversal:
+        _, _, early_suffix = _get_boundary_calls(ops)
+        _validate_polars_post_match_calls(early_suffix, edge_aliases, endpoint_columns)
+    elif has_call:
+        binding_rows_index = next(
+            (index for index, op in enumerate(ops)
+             if isinstance(op, ASTCall) and op.function == "rows"
+             and op.params.get("binding_ops") is not None),
+            None,
+        )
+        if binding_rows_index is not None:
+            _validate_polars_post_match_calls(
+                ops[binding_rows_index + 1:], edge_aliases, endpoint_columns
+            )
+
+    needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
+        isinstance(op, ASTCall) and _call_needs_edges(op)
+        for op in ops
+    )
+
+    collect_engine: Optional[PolarsCollectEngine] = None if active_target() == ExecutionTarget.GPU else "streaming"
+
+    if self._nodes is not None and is_lazy(self._nodes):
+        self = self.nodes(
+            collect(self._nodes, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._node,
+        )
+    if needs_edges and self._edges is not None and is_lazy(self._edges):
+        self = self.edges(
+            collect(self._edges, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._source,
+            self._destination,
+        )
 
     # Reject duplicate alias names (node/edge aliases scoped separately; mirrors the pandas
     # combine_steps E201 guard). A reused name like [n(name='a'), e(), n(name='a')] would
