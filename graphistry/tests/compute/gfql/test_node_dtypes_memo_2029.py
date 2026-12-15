@@ -474,8 +474,6 @@ def test_lazy_seeded_cypher_projection_matches_general_path_when_route_declines(
         expected._nodes.sort(["src_id", "dst_id"]),
     )
     assert isinstance(actual._edges, pl.DataFrame) and actual._edges.height == 0
-
-
 def _two_hop_graph(tmp_path, *, duplicate_seed=False, self_loop=False, missing_outgoing=False):
     pl = pytest.importorskip("polars")
     nodes = pl.DataFrame({"id": list(range(6)), "kind": ["A", "B", "C", "D", "E", "F"]})
