@@ -16,8 +16,7 @@ def _resolve_timezone(timezone: str) -> Optional[py_tzinfo]:
     if timezone.upper() == "UTC":
         return py_timezone.utc
     zone = _named_timezone(timezone)
-    # pandas 2.x silently returns naive timestamps for dateutil>=3 zones, so
-    # leave those unresolved and let callers hand pandas the zone name.
+    # pandas 2.x silently returns naive timestamps for dateutil>=3 zones.
     if zone is not None and type(zone).__module__.startswith("dateutil."):
         return None
     return zone
