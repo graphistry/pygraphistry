@@ -787,6 +787,176 @@ def _projected_value_read(name: str, prop: str, columns: Sequence[str]) -> Optio
     return value_columns[name]
 
 
+def _polars_static_property_subscript_key(key_node: ExprNode) -> Optional[str]:
+    """Return the static property name admitted by the native projection lowerer."""
+    from graphistry.compute.gfql.expr_parser import BinaryOp, Literal
+    if isinstance(key_node, Literal) and isinstance(key_node.value, str):
+        return key_node.value
+    if isinstance(key_node, BinaryOp) and key_node.op == "+":
+        left_operand, right_operand = key_node.left, key_node.right
+        if (isinstance(left_operand, Literal) and isinstance(left_operand.value, str)
+                and isinstance(right_operand, Literal) and isinstance(right_operand.value, str)):
+            return left_operand.value + right_operand.value
+    return None
+
+
+def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
+    """Find expression forms the shared projection lowerer always declines."""
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, CaseWhen, FunctionCall, IsNullOp, ListComprehension, ListLiteral,
+        MapLiteral, PropertyAccessExpr, QuantifierExpr, SliceExpr, SubscriptExpr, UnaryOp,
+    )
+    if isinstance(node, SubscriptExpr):
+        if _polars_static_property_subscript_key(node.key) is None:
+            return True
+        return (_has_frame_independent_polars_decline(node.value)
+                or _has_frame_independent_polars_decline(node.key))
+    if isinstance(node, SliceExpr):
+        return True
+    if isinstance(node, BinaryOp):
+        return (_has_frame_independent_polars_decline(node.left)
+                or _has_frame_independent_polars_decline(node.right))
+    if isinstance(node, UnaryOp):
+        return _has_frame_independent_polars_decline(node.operand)
+    if isinstance(node, IsNullOp):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, FunctionCall):
+        return any(_has_frame_independent_polars_decline(arg) for arg in node.args)
+    if isinstance(node, CaseWhen):
+        return (_has_frame_independent_polars_decline(node.condition)
+                or _has_frame_independent_polars_decline(node.when_true)
+                or _has_frame_independent_polars_decline(node.when_false))
+    if isinstance(node, ListLiteral):
+        return any(_has_frame_independent_polars_decline(item) for item in node.items)
+    if isinstance(node, MapLiteral):
+        return any(_has_frame_independent_polars_decline(value) for _, value in node.items)
+    if isinstance(node, PropertyAccessExpr):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, QuantifierExpr):
+        return (_has_frame_independent_polars_decline(node.source)
+                or _has_frame_independent_polars_decline(node.predicate))
+    if isinstance(node, ListComprehension):
+        return (_has_frame_independent_polars_decline(node.source)
+                or (node.predicate is not None
+                    and _has_frame_independent_polars_decline(node.predicate))
+                or (node.projection is not None
+                    and _has_frame_independent_polars_decline(node.projection)))
+    return False
+
+
+def polars_endpoint_property(
+    items: Sequence[SelectItem], edge_aliases: Set[str], endpoint_columns: Set[str]
+) -> Optional[str]:
+    """Find a relationship property access that names a configured graph endpoint column."""
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, CaseWhen, FunctionCall, GFQLExprParseError, Identifier, IsNullOp,
+        ListComprehension, ListLiteral, MapLiteral, PropertyAccessExpr, QuantifierExpr,
+        SliceExpr, SubscriptExpr, UnaryOp, parse_expr,
+    )
+
+    def visit(node: ExprNode) -> Optional[str]:
+        if isinstance(node, PropertyAccessExpr):
+            if (
+                isinstance(node.value, Identifier)
+                and node.value.name in edge_aliases
+                and node.property in endpoint_columns
+            ):
+                return node.property
+            return visit(node.value)
+        if isinstance(node, SubscriptExpr):
+            property_key = _polars_static_property_subscript_key(node.key)
+            if (
+                isinstance(node.value, Identifier)
+                and node.value.name in edge_aliases
+                and property_key in endpoint_columns
+            ):
+                return property_key
+            return visit(node.value) or visit(node.key)
+        if isinstance(node, BinaryOp):
+            return visit(node.left) or visit(node.right)
+        if isinstance(node, UnaryOp):
+            return visit(node.operand)
+        if isinstance(node, IsNullOp):
+            return visit(node.value)
+        if isinstance(node, FunctionCall):
+            for arg in node.args:
+                found = visit(arg)
+                if found is not None:
+                    return found
+        if isinstance(node, CaseWhen):
+            return visit(node.condition) or visit(node.when_true) or visit(node.when_false)
+        if isinstance(node, QuantifierExpr):
+            return visit(node.source) or visit(node.predicate)
+        if isinstance(node, ListComprehension):
+            return (
+                visit(node.source)
+                or (visit(node.predicate) if node.predicate is not None else None)
+                or (visit(node.projection) if node.projection is not None else None)
+            )
+        if isinstance(node, ListLiteral):
+            for item in node.items:
+                found = visit(item)
+                if found is not None:
+                    return found
+        if isinstance(node, MapLiteral):
+            for _, value in node.items:
+                found = visit(value)
+                if found is not None:
+                    return found
+        if isinstance(node, SliceExpr):
+            return (
+                visit(node.value)
+                or (visit(node.start) if node.start is not None else None)
+                or (visit(node.stop) if node.stop is not None else None)
+            )
+        return None
+
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        expression = item[1]
+        if not isinstance(expression, str):
+            continue
+        try:
+            parsed = parse_expr(expression)
+        except GFQLExprParseError:
+            continue
+        endpoint = visit(parsed)
+        if endpoint is not None:
+            return endpoint
+    return None
+
+
+def preflight_polars_with_items(items: Sequence[SelectItem]) -> bool:
+    """Reject only WITH items the shared expression lowerer must decline without frame data.
+
+    Entity/label identity and column-type decisions need traversal schemas, so those items are
+    deferred to the ordinary projection path instead of being guessed here.
+    """
+    from graphistry.compute.gfql.expr_parser import GFQLExprParseError, parse_expr
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return False
+        alias, expression = item
+        if not isinstance(alias, str):
+            return False
+        if not isinstance(expression, str):
+            if isinstance(expression, (bool, int, float, type(None))):
+                continue
+            return False
+        try:
+            node = parse_expr(expression)
+        except GFQLExprParseError:
+            continue
+        if _has_frame_independent_polars_decline(node):
+            return False
+    return True
+
+
 def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower a parsed cypher ExprNode to a polars expression, or None to defer."""
     import polars as pl
@@ -822,20 +992,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     if isinstance(node, ListLiteral):
         return _lower_list_literal(node.items, columns)
     if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
-        key_node = node.key
-        if isinstance(key_node, Literal) and isinstance(key_node.value, str):
-            key = key_node.value
-        elif isinstance(key_node, BinaryOp) and key_node.op == "+":
-            left_operand = key_node.left
-            right_operand = key_node.right
-            if (
-                isinstance(left_operand, Literal) and isinstance(left_operand.value, str)
-                and isinstance(right_operand, Literal) and isinstance(right_operand.value, str)
-            ):
-                key = left_operand.value + right_operand.value
-            else:
-                return None
-        else:
+        key = _polars_static_property_subscript_key(node.key)
+        if key is None:
             return None
         alias = node.value.name
         # Bare-property fallback is safe only for Boolean entity markers, not map columns.
@@ -1732,6 +1890,29 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
+    projection_items = items
+    edge_aliases = g._gfql_rows_edge_aliases or set()
+    if extend and edge_aliases:
+        lowered_items: List[SelectItem] = []
+        for item in items:
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+                and item[1] in edge_aliases
+            ):
+                marker = _edge_alias_presence_column(item[1])
+                if marker not in table.columns:
+                    marker = item[1]
+                if marker not in table.columns:
+                    return None
+                lowered_items.append((item[0], marker))
+            else:
+                lowered_items.append(item)
+        projection_items = lowered_items
+
     all_null_columns: FrozenSet[str] = frozenset()
     if active_target() == ExecutionTarget.GPU and table.height > 0 and any(
         isinstance(dtype, (pl.List, pl.Array)) for dtype in table.schema.values()
@@ -1743,7 +1924,7 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     null_columns_token = _ALL_NULL_COLUMNS.set(all_null_columns)
     try:
         exprs = _lower_with_schema(
-            table, lambda: lower_select_items(items, list(table.columns)),
+            table, lambda: lower_select_items(projection_items, list(table.columns)),
             node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
         )
     finally:
@@ -1762,11 +1943,17 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
         # Only String columns are scanned, so numeric/bool projections pay nothing.
         return None
     result = _rewrap(g, out)
-    node_aliases, edge_aliases = _projected_row_alias_sets(g, items, extend=extend)
-    if node_aliases is not None and edge_aliases is not None:
-        result._gfql_rows_node_aliases = node_aliases
-        result._gfql_rows_edge_aliases = edge_aliases
+    projected_node_aliases, projected_edge_aliases = _projected_row_alias_sets(
+        g, items, extend=extend
+    )
+    if projected_node_aliases is not None and projected_edge_aliases is not None:
+        result._gfql_rows_node_aliases = projected_node_aliases
+        result._gfql_rows_edge_aliases = projected_edge_aliases
     return result
+
+
+def _edge_alias_presence_column(alias: str) -> str:
+    return f"{HIDDEN_ALIAS_COLUMN_PREFIX}edge_{alias}"
 
 
 def _projected_row_alias_sets(
@@ -2489,6 +2676,7 @@ def binding_rows_polars(
     attach_prop_aliases: Optional[Sequence[str]] = None,
     alias_prefilters: "Optional[AliasPrefilters]" = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    edge_alias_markers: Optional[Set[str]] = None,
 ) -> Optional[Plottable]:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3030,6 +3218,10 @@ def binding_rows_polars(
                     )
                 _new_trail = trail_column_name(len(trail_cols_pl))
                 state = state.rename({_ident_col: _new_trail})
+                if isinstance(edge_alias, str) and edge_alias in (edge_alias_markers or set()):
+                    state = state.with_columns(
+                        pl.col(_new_trail).alias(_edge_alias_presence_column(edge_alias))
+                    )
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
             # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.

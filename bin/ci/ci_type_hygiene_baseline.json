@@ -22,7 +22,7 @@
       "graphistry/compute/gfql/call/executor.py": 1,
       "graphistry/compute/gfql/exceptions.py": 3,
       "graphistry/compute/gfql/expr_parser.py": 1,
-      "graphistry/compute/gfql/lazy/engine/polars/chain.py": 26,
+      "graphistry/compute/gfql/lazy/engine/polars/chain.py": 23,
       "graphistry/compute/gfql/lazy/engine/polars/degrees.py": 3,
       "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py": 1,
       "graphistry/compute/gfql/policy/exceptions.py": 1,
