@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
 from packaging.version import Version
 
+from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTEdge, ASTNode
 
 if TYPE_CHECKING:
@@ -202,3 +203,108 @@ def execute_seeded_lazy_single_hop(
     output_frame = combined.select(output_columns)
     _record_native_lazy_projection()
     return output_frame, empty_edges
+
+
+def execute_seeded_lazy_two_hop(
+    graph: Plottable,
+    n0: ASTNode, e1: ASTEdge, n1: ASTNode, e2: ASTEdge, n2: ASTNode,
+    select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
+    *, semi_threshold: int = _SEMI_JOIN_THRESHOLD,
+) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
+    """Serve a distinct seeded two-hop node projection with staged frontier pushdown."""
+    import polars as pl
+    from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    nodes, edges = graph._nodes, graph._edges
+    if not isinstance(nodes, pl.LazyFrame) or not isinstance(edges, pl.LazyFrame):
+        return None
+    if n0.query is not None or n1.query is not None or n2.query is not None:
+        return None
+    if e1.source_node_match or e1.destination_node_match or e1.edge_query is not None:
+        return None
+    if e2.source_node_match or e2.destination_node_match or e2.edge_query is not None:
+        return None
+    if e1.direction not in ("forward", "reverse") or e1.direction != e2.direction:
+        return None
+
+    node_schema = nodes.collect_schema()
+    edge_schema = edges.collect_schema()
+    from1, to1 = (source, destination) if e1.direction == "forward" else (destination, source)
+    from2, to2 = from1, to1
+    if node not in node_schema:
+        return None
+    if any(column not in edge_schema for column in (from1, to1, from2, to2)):
+        return None
+    if any(node_schema[node] != edge_schema[column] for column in (from1, to1, from2, to2)):
+        return None
+    for filter_dict, schema in ((n0.filter_dict, node_schema), (n1.filter_dict, node_schema), (n2.filter_dict, node_schema)):
+        if any(column not in schema for column in (filter_dict or {})):
+            return None
+    for edge in (e1, e2):
+        if any(column not in edge_schema for column in (edge.edge_match or {})):
+            return None
+    for _, side, prop in select_items:
+        if side != "dst" or prop not in node_schema:
+            return None
+
+    from_key = "__gfql_seeded_lazy_two_hop_from__"
+    to_key = "__gfql_seeded_lazy_two_hop_to__"
+    while from_key in node_schema.names() or from_key in edge_schema.names():
+        from_key += "_"
+    while to_key in node_schema.names() or to_key in edge_schema.names():
+        to_key += "_"
+    empty_edges = _empty_edges_with_alias_marker(
+        pl.DataFrame(schema=dict(edge_schema)), e1._name, True
+    )
+
+    seed_rows = _collect(filter_by_dict_polars(nodes, n0.filter_dict).select(pl.col(node).alias(from_key)))
+    seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
+    if seed_ids.len() == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+
+    hop1_plan = filter_lazy_by_ids(
+        filter_by_dict_polars(edges, e1.edge_match).filter(
+            pl.col(from1).is_not_null() & pl.col(to1).is_not_null()
+        ),
+        from1,
+        seed_ids,
+        semi_threshold=semi_threshold,
+    ).select(pl.col(from1).alias(from_key), pl.col(to1).alias(to_key))
+    hop1_edges = _collect(hop1_plan)
+    if hop1_edges.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    if hop1_edges.filter(pl.col(from_key) == pl.col(to_key)).height:
+        return None
+
+    mid_ids = hop1_edges.get_column(to_key).drop_nulls().unique()
+    mid_rows = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(nodes, n1.filter_dict), node, mid_ids,
+        semi_threshold=semi_threshold,
+    ).select(pl.col(node).alias(to_key)))
+    if mid_rows.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    mid_ids = mid_rows.get_column(to_key).drop_nulls().unique()
+
+    target_rows = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(edges, e2.edge_match).filter(
+            pl.col(from2).is_not_null() & pl.col(to2).is_not_null()
+        ),
+        from2,
+        mid_ids,
+        semi_threshold=semi_threshold,
+    ).select(pl.col(to2)).unique())
+    target_ids = target_rows.get_column(to2).drop_nulls().unique()
+    if target_ids.len() == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+
+    target_nodes = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(nodes, n2.filter_dict), node, target_ids,
+        semi_threshold=semi_threshold,
+    ))
+    if target_nodes.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    output_columns = []
+    for output, _, prop in select_items:
+        output_columns.append(pl.col(node if prop == node else prop).alias(output))
+    return target_nodes.select(output_columns), empty_edges
