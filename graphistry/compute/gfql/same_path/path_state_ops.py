@@ -208,11 +208,20 @@ def materialize_filtered(executor: "DFSamePathExecutor", state: PathState) -> Pl
     src = executor._source_column
     dst = executor._destination_column
     edge_frames = []
+    graph_edges = executor.inputs.graph._edges
+    # an alias tag overwrites a same-named user column in its own step frame only; cuDF cannot concat the two types
+    alias_named_user_columns = {
+        op._name for op in executor.inputs.chain
+        if isinstance(op, ASTEdge) and op._name and graph_edges is not None and op._name in graph_edges.columns
+    }
     for idx, op in enumerate(executor.inputs.chain):
         if isinstance(op, ASTEdge) and (edges := executor.edges_df_for_step(idx, state)) is not None:
             marker = executor.step_markers.get(op._name) if op._name else None
             if marker is not None:
                 edges = edges.assign(**{marker: True})
+            other_tags = [c for c in alias_named_user_columns if c != op._name and c in edges.columns]
+            if other_tags:
+                edges = edges.drop(columns=other_tags)
             edge_frames.append(edges)
     concatenated_edges = concat_frames(edge_frames)
     if concatenated_edges is None and edge_frames:
