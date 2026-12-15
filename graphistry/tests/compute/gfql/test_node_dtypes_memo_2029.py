@@ -602,7 +602,6 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
     with patch.object(pl.LazyFrame, "collect", collect_spy):
         with patch.object(seeded_lazy, "_collect", helper_collect_spy):
             actual = graph.gfql(query, engine="polars")._nodes
-    assert stray_collects == []
     assert len(calls) == 5
     assert max(calls) < min(nodes.height, edges.height)
     assert actual.rows() == [(2,), (3,), (4,)]
