@@ -1668,13 +1668,34 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup"]
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
+            "seeded_typed_hop", "seeded_node_lookup"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
+
+        if (
+            policy is None
+            and start_nodes is None
+            and base_graph._nodes is not None
+            and base_graph._edges is not None
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
+                try_execute_seeded_converging_two_hop,
+            )
+
+            fast_converging = _try_fast(
+                "seeded_lazy_converging",
+                lambda: try_execute_seeded_converging_two_hop(
+                    base_graph, compiled_query, physical_plan,
+                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                ),
+            )
+            if fast_converging is not None:
+                return fast_converging
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
