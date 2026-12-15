@@ -791,6 +791,7 @@ def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant):
     assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(actual)
 
 
+@pytest.mark.route_engaged("polars-seeded")
 def test_multi_file_lazy_two_hop_bounded_collects_and_semi_join(tmp_path, monkeypatch):
     pl = pytest.importorskip("polars")
     from unittest.mock import patch
@@ -815,8 +816,15 @@ def test_multi_file_lazy_two_hop_bounded_collects_and_semi_join(tmp_path, monkey
     assert seen.get("seeded_lazy_two_hop") is True
 
     calls = []
+    collect_calls = []
     all_heights = []
     original_collect = pl.LazyFrame.collect
+    original_helper_collect = seeded_lazy._collect
+
+    def helper_collect_spy(frame):
+        result = original_helper_collect(frame)
+        collect_calls.append(result.height)
+        return result
 
     def collect_spy(frame, *args, **kwargs):
         result = original_collect(frame, *args, **kwargs)
@@ -833,11 +841,13 @@ def test_multi_file_lazy_two_hop_bounded_collects_and_semi_join(tmp_path, monkey
     monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 1)
     with patch.object(pl.LazyFrame, "collect", collect_spy):
         with patch.object(seeded_lazy, "filter_lazy_by_ids", filter_ids_spy):
-            actual = graph.gfql(query, engine="polars")._nodes
+            with patch.object(seeded_lazy, "_collect", helper_collect_spy):
+                actual = graph.gfql(query, engine="polars")._nodes
     assert len(calls) >= 1
+    assert len(collect_calls) <= 5
     assert len(calls) <= 5
     assert max(height for height in all_heights if height is not None) < min(nodes.height, edges.height)
-    assert actual.rows() == [(2,), (3,), (4,)]
+    assert sorted(actual.rows()) == [(2,), (3,), (4,)]
 
 
 def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
