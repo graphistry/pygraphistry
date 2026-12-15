@@ -7,7 +7,7 @@ import warnings
 from graphistry.constants import NODE
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
-from graphistry.Engine import EngineAbstract, is_dask_cudf_df
+from graphistry.Engine import EngineAbstract, assign_columns, is_dask_cudf_df
 from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
 from graphistry.plugins_types.cugraph_types import CuGraphKind
@@ -832,6 +832,34 @@ graph_compute_algs = [
 
 compute_algs: List[str] = list(node_compute_algs_to_attr.keys()) + list(edge_compute_algs_to_attr.keys()) + graph_compute_algs
 
+
+def _dense_positional_node_results(
+    nodes: Optional[DataFrameT],
+    node_column: Optional[str],
+    results: DataFrameT,
+    result_column: str,
+) -> Optional[DataFrameT]:
+    """Align positional results without a hash join for dense input IDs."""
+    if nodes is None or node_column is None or node_column not in results:
+        return None
+    if not isinstance(nodes, pd.DataFrame):
+        try:
+            import cudf
+        except ImportError:
+            return None
+        if not isinstance(nodes, cudf.DataFrame) or not isinstance(results, cudf.DataFrame):
+            return None
+    elif not isinstance(results, pd.DataFrame):
+        return None
+
+    node_ids = nodes[node_column]
+    if len(node_ids) == 0:
+        return nodes.assign(**{result_column: []})
+    result_values = results[result_column].take(node_ids)
+    result_values = result_values.reset_index(drop=True)
+    return assign_columns(nodes, {result_column: result_values})
+
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
@@ -904,6 +932,8 @@ def compute_cugraph_core(
 
     params = dict(params)
 
+    explicit_projection = G is not None
+    can_skip_renumber = False
     if G is None:
         if (
             alg in _TRANSPOSED_ARC_ALGS
@@ -959,6 +989,12 @@ def compute_cugraph_core(
         if out_col is None:
             out_col = alg
         out = out.rename(columns={expected_cols[0]: out_col})            
+        if can_skip_renumber and not explicit_projection:
+            positional_nodes = _dense_positional_node_results(
+                g._nodes, g._node, out, out_col
+            )
+            if positional_nodes is not None:
+                return g.nodes(positional_nodes)
         if alg in ('connected_components', 'strongly_connected_components'):
             import cudf
             component_col = out_col

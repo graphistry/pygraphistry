@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from graphistry.plugins.cugraph import (
+    _dense_positional_node_results,
     _has_dense_contiguous_cugraph_ids,
     to_cugraph,
 )
@@ -107,6 +108,23 @@ def test_pandas_conversion_receives_renumber_and_store_transposed(monkeypatch):
     graph_object = to_cugraph(graph, renumber=False, store_transposed=True)
     assert graph_object.captured["renumber"] is False
     assert graph_object.captured["store_transposed"] is True
+
+
+def test_dense_positional_results_preserve_node_order_and_dtype():
+    nodes = pd.DataFrame({"id": pd.array([2, 0, 1], dtype="int32")})
+    results = pd.DataFrame({"id": [0, 1, 2], "score": [0.1, 0.2, 0.3]})
+
+    aligned = _dense_positional_node_results(nodes, "id", results, "score")
+
+    assert aligned is not None
+    assert aligned["id"].dtype == "int32"
+    assert aligned["score"].tolist() == [0.3, 0.1, 0.2]
+
+    empty = _dense_positional_node_results(
+        pd.DataFrame({"id": []}), "id", results, "score"
+    )
+    assert empty is not None
+    assert empty["score"].tolist() == []
 
 
 def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
