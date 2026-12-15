@@ -833,7 +833,7 @@ def _try_native_row_op(g_cur, op):
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-    from graphistry.compute.gfql.lazy import CpuCollectSite, collect
+    from graphistry.compute.gfql.lazy import CpuCollectSite, ExecutionTarget, PolarsCollectEngine, active_target, collect
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -849,14 +849,16 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
         for op in ops
     )
 
+    collect_engine: Optional[PolarsCollectEngine] = None if active_target() == ExecutionTarget.GPU else "streaming"
+
     if self._nodes is not None and is_lazy(self._nodes):
         self = self.nodes(
-            collect(self._nodes, site=CpuCollectSite.CHAIN, engine="streaming"),
+            collect(self._nodes, site=CpuCollectSite.CHAIN, engine=collect_engine),
             self._node,
         )
     if needs_edges and self._edges is not None and is_lazy(self._edges):
         self = self.edges(
-            collect(self._edges, site=CpuCollectSite.CHAIN, engine="streaming"),
+            collect(self._edges, site=CpuCollectSite.CHAIN, engine=collect_engine),
             self._source,
             self._destination,
         )

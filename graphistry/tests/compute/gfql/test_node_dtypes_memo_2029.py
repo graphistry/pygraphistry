@@ -233,11 +233,138 @@ def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
     )
     assert isinstance(actual._edges, pl.DataFrame) and actual._edges.height == 0
 
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_lazy_polars_scan_honors_non_polars_requested_engine(tmp_path, engine):
+    pl = pytest.importorskip("polars")
+    if engine == "cudf":
+        pytest.importorskip("cudf")
+    import graphistry
+
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({"src": [0, 1], "dst": [1, 2]})
+    node_path = tmp_path / "nodes.parquet"
+    edge_path = tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst"
+    )
+    result = graph.gfql(
+        "MATCH (a {id: 0})-[e]->(b) RETURN a.id AS s, b.id AS d",
+        engine=engine,
+        language="cypher",
+    )
+    if engine == "cudf":
+        import cudf
+        assert isinstance(result._nodes, cudf.DataFrame)
+        assert isinstance(result._edges, cudf.DataFrame)
+    else:
+        assert isinstance(result._nodes, pd.DataFrame)
+        assert isinstance(result._edges, pd.DataFrame)
+    result_nodes = result._nodes.to_pandas() if engine == "cudf" else result._nodes
+    assert result_nodes.to_dict("records") == [{"s": 0, "d": 1}]
+
+
+def test_lazy_seeded_route_is_repeat_run_deterministic(tmp_path):
+    pl = pytest.importorskip("polars")
+    import graphistry
+
+    nodes = pl.DataFrame({"id": list(range(100))})
+    edges = pl.DataFrame({
+        "src": [value % 8 for value in range(400)],
+        "dst": [(value * 7 + 1) % 100 for value in range(400)],
+    })
+    node_path = tmp_path / "nodes.parquet"
+    edge_path = tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst"
+    )
+    query = "MATCH (a)-[e]->(b) WHERE a.id IN [0, 1] RETURN a.id AS s, b.id AS d"
+    runs = [graph.gfql(query, engine="polars")._nodes.rows() for _ in range(5)]
+    limited = [graph.gfql(query + " LIMIT 5", engine="polars")._nodes.rows() for _ in range(5)]
+    assert runs == [runs[0]] * 5
+    assert limited == [limited[0]] * 5
+
+
+def _shape_case(case):
+    import polars as pl
+
+    if case == "basic":
+        nodes, edges = pl.DataFrame({"id": [0, 1, 2]}), pl.DataFrame({"src": [0, 1], "dst": [1, 2]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0, 1] RETURN a.id AS s, b.id AS d"
+    elif case == "all-properties":
+        nodes = pl.DataFrame({"id": [0, 1, 2], "name": ["a", "b", "c"]})
+        edges = pl.DataFrame({"src": [0, 1], "dst": [1, 2], "kind": ["K", "L"]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0] RETURN a.name AS an, e.kind AS ek, b.name AS bn"
+    elif case == "dst-filter":
+        nodes, edges = pl.DataFrame({"id": [0, 1, 2]}), pl.DataFrame({"src": [0, 0], "dst": [1, 2]})
+        query = "MATCH (a)-[e]->(b {id: 2}) WHERE a.id IN [0] RETURN a.id AS s, b.id AS d"
+    elif case == "suffix":
+        nodes, edges = pl.DataFrame({"id": [0, 1, 2]}), pl.DataFrame({"src": [0, 0, 1], "dst": [1, 2, 2]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0, 1] RETURN DISTINCT a.id AS s, b.id AS d ORDER BY s, d SKIP 1 LIMIT 2"
+    elif case == "self-loop":
+        nodes, edges = pl.DataFrame({"id": [0, 1]}), pl.DataFrame({"src": [0], "dst": [0]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0] RETURN a.id AS s, b.id AS d"
+    elif case == "parallel":
+        nodes, edges = pl.DataFrame({"id": [0, 1]}), pl.DataFrame({"src": [0, 0], "dst": [1, 1]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0] RETURN a.id AS s, b.id AS d"
+    elif case == "string":
+        nodes = pl.DataFrame({"id": ["a", "b", "c"]})
+        edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN ['a'] RETURN a.id AS s, b.id AS d"
+    elif case == "null-endpoints":
+        nodes, edges = pl.DataFrame({"id": [0, 1]}), pl.DataFrame({"src": [0, None], "dst": [None, 1]})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0] RETURN a.id AS s, b.id AS d"
+    elif case == "dtype-mismatch":
+        nodes = pl.DataFrame({"id": pl.Series([0, 1], dtype=pl.Int32)})
+        edges = pl.DataFrame({"src": pl.Series([0, 1], dtype=pl.Int64), "dst": pl.Series([1, 0], dtype=pl.Int64)})
+        query = "MATCH (a)-[e]->(b) WHERE a.id IN [0] RETURN a.id AS s, b.id AS d"
+    else:
+        nodes, edges = pl.DataFrame({"id": [0, 1]}), pl.DataFrame({"src": [0], "dst": [1]})
+        query = "MATCH (a)-[e]->(b) RETURN a.id AS s, b.id AS d"
+    return nodes, edges, query
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["basic", "all-properties", "dst-filter", "suffix", "self-loop", "parallel", "string", "null-endpoints", "dtype-mismatch", "unseeded"],
+)
+def test_lazy_seeded_projection_shape_matrix(tmp_path, case, monkeypatch):
+    pl = pytest.importorskip("polars")
+    import graphistry
+    import graphistry.compute.gfql_fast_paths as gfql_fast_paths
+
+    nodes, edges, query = _shape_case(case)
+    node_path = tmp_path / "nodes.parquet"
+    edge_path = tmp_path / "edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst"
+    )
+    real_route = gfql_fast_paths._seeded_lazy_polars_projection
+    route_calls = []
+
+    def route_spy(*args, **kwargs):
+        route_calls.append(True)
+        return real_route(*args, **kwargs)
+
+    monkeypatch.setattr(gfql_fast_paths, "_seeded_lazy_polars_projection", route_spy)
+    result = graph.gfql(query, engine="polars", language="cypher")
+    expected_frame = graphistry.nodes(nodes.to_pandas(), "id").edges(
+        edges.to_pandas(), "src", "dst"
+    ).gfql(query, engine="pandas", language="cypher")._nodes
+    assert result._nodes.to_pandas().to_dict("records") == expected_frame.to_dict("records")
+    assert route_calls == [] if case == "unseeded" else route_calls == [True]
+
 @pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
 @pytest.mark.parametrize("edge_type", ["FOLLOWS", "MISSING"])
 @pytest.mark.parametrize("direction", ["forward", "reverse"])
 @pytest.mark.parametrize("duplicate_seed", [False, True])
-def test_lazy_seeded_cypher_projection_matches_eager_when_route_is_off(
+def test_lazy_seeded_cypher_projection_matches_general_path_when_route_declines(
     tmp_path: Path, engine: str, edge_type: str, direction: str, duplicate_seed: bool,
 ) -> None:
     pl = pytest.importorskip("polars")
@@ -277,7 +404,11 @@ def test_lazy_seeded_cypher_projection_matches_eager_when_route_is_off(
     )
     query = query.replace("FOLLOWS", edge_type)
     expected = eager.gfql(query, engine="polars")
-    actual = lazy_graph.gfql(query, engine=engine)
+    import graphistry.compute.gfql_fast_paths as gfql_fast_paths
+    from unittest.mock import patch
+
+    with patch.object(gfql_fast_paths, "_seeded_lazy_polars_projection", return_value=None):
+        actual = lazy_graph.gfql(query, engine=engine)
     assert_frame_equal(
         actual._nodes.sort(["src_id", "dst_id"]),
         expected._nodes.sort(["src_id", "dst_id"]),

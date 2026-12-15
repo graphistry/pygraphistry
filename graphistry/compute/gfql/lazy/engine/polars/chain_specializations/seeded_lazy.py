@@ -1,0 +1,176 @@
+"""Staged lazy-Parquet helpers for seeded Cypher traversals."""
+
+from __future__ import annotations
+
+from functools import reduce
+from operator import or_
+from typing import TYPE_CHECKING, Optional, Sequence, Tuple
+
+from packaging.version import Version
+
+from graphistry.Plottable import Plottable
+from graphistry.compute.ast import ASTEdge, ASTNode
+
+if TYPE_CHECKING:
+    import polars as pl
+
+
+_SEMI_JOIN_THRESHOLD = 100_000
+_SPARSE_FRONTIER_FLOOR = Version("2.1.0")
+
+
+def filter_lazy_by_ids(
+    lf: "pl.LazyFrame", column: str, ids: "pl.Series", *, semi_threshold: int = _SEMI_JOIN_THRESHOLD
+) -> "pl.LazyFrame":
+    """Push a bounded ID frontier into a lazy Parquet scan."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+
+    if ids.len() == 0:
+        return lf.limit(0)
+    column_expr = pl.col(column)
+    if (
+        1 <= ids.len() <= 16
+        and ids.null_count() == 0
+        and Version(pl.__version__) >= _SPARSE_FRONTIER_FLOOR
+    ):
+        return lf.filter(reduce(
+            or_,
+            (column_expr == pl.lit(value, dtype=ids.dtype) for value in ids),
+        ))
+    membership = is_in_ids(column_expr, ids) & column_expr.is_between(
+        pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype)
+    )
+    if ids.len() <= semi_threshold:
+        return lf.filter(membership)
+    return lf.join(ids.to_frame(column).lazy(), on=column, how="semi")
+
+
+def _temporary_name(used: set[str], stem: str) -> str:
+    name = f"__gfql_seeded_lazy_{stem}__"
+    suffix = 0
+    while name in used:
+        suffix += 1
+        name = f"__gfql_seeded_lazy_{stem}_{suffix}__"
+    used.add(name)
+    return name
+
+
+def _empty_output(
+    select_items: Sequence[Tuple[str, str, str]],
+    node_schema: "pl.Schema",
+    edge_schema: "pl.Schema",
+) -> "pl.DataFrame":
+    import polars as pl
+
+    schema = {}
+    for output, side, prop in select_items:
+        schema[output] = edge_schema.get(prop) if side == "edge" else node_schema.get(prop)
+    return pl.DataFrame(schema=schema)
+
+
+def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
+    from graphistry.compute.gfql.lazy import (
+        CollectProfile, CpuCollectSite, collect, collect_profile_mode,
+    )
+
+    with collect_profile_mode(CollectProfile.OUT_OF_CORE):
+        return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
+
+
+def execute_seeded_lazy_single_hop(
+    nodes: "pl.LazyFrame", edges: "pl.LazyFrame", n0: ASTNode, e1: ASTEdge, n2: ASTNode,
+    select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
+) -> Optional[Tuple[object, object]]:
+    """Serve a seeded one-hop property projection with scan-level ID pushdown."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    if not isinstance(nodes, pl.LazyFrame) or not isinstance(edges, pl.LazyFrame):
+        return None
+    if e1.direction not in ("forward", "reverse"):
+        return None
+    if n0.query is not None or n2.query is not None:
+        return None
+    if e1.source_node_match or e1.destination_node_match or e1.edge_query is not None:
+        return None
+
+    node_schema = nodes.collect_schema()
+    edge_schema = edges.collect_schema()
+    from_column, to_column = (source, destination) if e1.direction == "forward" else (destination, source)
+    if node not in node_schema or from_column not in edge_schema or to_column not in edge_schema:
+        return None
+    if node_schema[node] != edge_schema[from_column] or node_schema[node] != edge_schema[to_column]:
+        return None
+    for prop in (n0.filter_dict or {}):
+        if prop not in node_schema:
+            return None
+    for prop in (n2.filter_dict or {}):
+        if prop not in node_schema:
+            return None
+    for _, side, prop in select_items:
+        if side not in ("seed", "dst", "edge"):
+            return None
+        if side == "edge":
+            if prop in (source, destination) or prop not in edge_schema:
+                return None
+        elif prop not in node_schema:
+            return None
+
+    used = set(node_schema.names()) | set(edge_schema.names())
+    order_key = _temporary_name(used, "order")
+    from_key = _temporary_name(used, "from")
+    to_key = _temporary_name(used, "to")
+    seed_aliases = {prop: _temporary_name(used, "seed") for _, side, prop in select_items if side == "seed"}
+    dst_aliases = {prop: _temporary_name(used, "dst") for _, side, prop in select_items if side == "dst"}
+    edge_aliases = {prop: _temporary_name(used, "edge") for _, side, prop in select_items if side == "edge"}
+
+    seed_plan = filter_by_dict_polars(nodes, n0.filter_dict).select(
+        [pl.col(node).alias(from_key)]
+        + [pl.col(prop).alias(alias) for prop, alias in seed_aliases.items()]
+    )
+    seed_rows = _collect(seed_plan)
+    if seed_rows.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+    seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
+    if seed_ids.len() == 0:
+        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+    edge_plan = filter_lazy_by_ids(
+        filter_by_dict_polars(edges, e1.edge_match).filter(pl.col(to_column).is_not_null()),
+        from_column,
+        seed_ids,
+    ).with_row_index(order_key).select(
+        [pl.col(order_key), pl.col(from_column).alias(from_key), pl.col(to_column).alias(to_key)]
+        + [pl.col(prop).alias(alias) for prop, alias in edge_aliases.items()]
+    )
+    matched_edges = _collect(edge_plan)
+    if matched_edges.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+    dst_ids = matched_edges.get_column(to_key).drop_nulls().unique()
+    dst_plan = filter_by_dict_polars(nodes, n2.filter_dict)
+    dst_plan = filter_lazy_by_ids(dst_plan, node, dst_ids).select(
+        [pl.col(node).alias(to_key)]
+        + [pl.col(prop).alias(alias) for prop, alias in dst_aliases.items()]
+    )
+    dst_rows = _collect(dst_plan)
+    if dst_rows.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), _empty_output([], node_schema, edge_schema)
+    combined = matched_edges.join(seed_rows, on=from_key, maintain_order="left").join(
+        dst_rows, on=to_key, maintain_order="left"
+    ).sort(order_key)
+    output_columns = []
+    for output, side, prop in select_items:
+        if side == "seed":
+            alias = from_key if prop == node else seed_aliases[prop]
+        elif side == "dst":
+            alias = to_key if prop == node else dst_aliases[prop]
+        else:
+            alias = edge_aliases[prop]
+        output_columns.append(pl.col(alias).alias(output))
+    output_frame = combined.select(output_columns)
+    from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
+
+    empty_edges = _empty_edges_with_alias_marker(
+        pl.DataFrame(schema=dict(edge_schema)), e1._name, True
+    )
+    return output_frame, empty_edges
