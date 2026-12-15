@@ -199,15 +199,11 @@ def _gpu_multi_hop_lazy(
     def _lazy_ids(frame: "Union[pl.DataFrame, pl.LazyFrame]", column: str) -> "pl.LazyFrame":
         return frame.lazy().select(pl.col(column).cast(node_dtype).alias(NID)).unique()
 
-    def _height(frame: "pl.LazyFrame") -> int:
-        return collect(frame.limit(1)).height
-
-    edges_lf = edges_idx.lazy()
-    pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
-
     def _allowed_lf(frame: "pl.DataFrame") -> "pl.LazyFrame":
         return _lazy_ids(frame, node_col)
 
+    edges_lf = edges_idx.lazy()
+    pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
     allowed_source_lf = (
         _allowed_lf(filter_by_dict_polars(all_nodes.lazy(), source_node_match))
         if source_node_match is not None else None
@@ -221,16 +217,19 @@ def _gpu_multi_hop_lazy(
     frontier_lf = seed_lf
     if allowed_source_lf is not None:
         frontier_lf = frontier_lf.join(allowed_source_lf, on=NID, how="semi")
-    visited_nodes_lf = seed_lf.limit(0)
+    frontier = collect(frontier_lf)
+    visited_nodes = collect(seed_lf.limit(0))
     visited_edge_frames: "list[pl.LazyFrame]" = []
     current_hop = 0
 
     while True:
         if not to_fixed_point and max_hops is not None and current_hop >= max_hops:
             break
-        if _height(frontier_lf) == 0:
+        if frontier.height == 0:
             break
         current_hop += 1
+        frontier_lf = frontier.lazy()
+        visited_nodes_lf = visited_nodes.lazy()
         frontier_iter_lf = (
             frontier_lf if allowed_source_lf is None
             else frontier_lf.join(allowed_source_lf, on=NID, how="semi")
@@ -247,10 +246,11 @@ def _gpu_multi_hop_lazy(
         visited_nodes_lf = pl.concat(
             [visited_nodes_lf, new_frontier_lf], how="vertical_relaxed"
         ).unique(subset=[NID])
-        frontier_height = _height(new_frontier_lf)
-        frontier_lf = new_frontier_lf
-        if frontier_height == 0:
+        visited_nodes = collect(visited_nodes_lf)
+        frontier = collect(new_frontier_lf)
+        if frontier.height == 0:
             break
+    visited_nodes_lf = visited_nodes.lazy()
 
     visited_edges_lf = (
         pl.concat(visited_edge_frames, how="vertical_relaxed").unique(subset=[EID])
@@ -264,7 +264,7 @@ def _gpu_multi_hop_lazy(
     needed_lf = visited_nodes_lf
     materialize_endpoints = not (return_as_wave_front and nodes is not None)
     if materialize_endpoints:
-        endpoints_lf = endpoint_ids(out_edges_lf, src, dst, NID, node_dtype).unique(subset=[NID])
+        endpoints_lf = endpoint_ids(out_edges.lazy(), src, dst, NID, node_dtype).unique(subset=[NID])
         needed_lf = pl.concat([needed_lf, endpoints_lf], how="vertical_relaxed").unique(subset=[NID])
 
     if (direction == "undirected" and return_as_wave_front and nodes is not None
@@ -405,8 +405,6 @@ def hop_polars(
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
-    pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
-
     gpu_multi_hop = _gpu_multi_hop_lazy(
         g, all_nodes, edges_idx, node_col, src, dst, node_dtype, FROM, TO, EID, NID,
         direction, nodes, resolved_max_hops, min_hops, to_fixed_point, source_node_match,
@@ -415,6 +413,8 @@ def hop_polars(
     )
     if gpu_multi_hop is not None:
         return gpu_multi_hop
+
+    pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
 
     def _idframe(df: "pl.DataFrame", col: str) -> "pl.DataFrame":
         return df.select(pl.col(col).cast(node_dtype).alias(NID)).unique()
