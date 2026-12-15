@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL temporal timezones**: when `zoneinfo` cannot load a named zone, datetime values no longer pass a `dateutil` timezone to pandas, which with `dateutil>=3` silently produced unconverted, timezone-naive results.
 - **SSO login and org switching**: fixes for site-wide / org-scoped SSO (reserved `SITE` org, org switching after login).
   - Blocking `sso_login()` polling works again (regression since 0.45.10): a not-ready token is retried until `sso_timeout`, while an unrecognized poll response (proxy error page, DRF `{"detail": ...}`) now fails after the consecutive-error limit and is logged instead of retrying silently.
   - A `SITE` active organization from older Hubs is treated as unbound: the requested org (or the server-confirmed personal org, looked up via the new `/api/v2/my/organizations/` endpoint) is used instead.
