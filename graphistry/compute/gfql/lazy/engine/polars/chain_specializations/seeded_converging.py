@@ -264,6 +264,20 @@ def try_execute_seeded_converging_two_hop(
             edges, e2_op.edge_match, source, b_ids, source, destination,
             b_key, mid_key, edge_key,
         )
+        left_stats = left_edges.group_by(mid_key).agg(
+            pl.col(edge_key).n_unique().alias(left_count_key),
+            pl.col(edge_key).first().alias(left_one_key),
+        )
+        right_stats = right_edges.group_by(mid_key).agg(
+            pl.col(edge_key).n_unique().alias(right_count_key),
+            pl.col(edge_key).first().alias(right_one_key),
+        )
+        matched_entities = left_stats.join(right_stats, on=mid_key, how="inner").filter(
+            (pl.col(left_count_key) >= 2)
+            | (pl.col(right_count_key) >= 2)
+            | (pl.col(left_one_key) != pl.col(right_one_key))
+        ).select(mid_key).unique()
+        entities = _collect_frontier(matched_entities)
     elif a_selective:
         if b_op.filter_dict:
             return None
@@ -320,21 +334,6 @@ def try_execute_seeded_converging_two_hop(
         )
         matched_entities = opposite_plan.join(seed_stats.lazy(), on=mid_key).filter(
             (pl.col(right_count_key) >= 2) | (pl.col(edge_key) != pl.col(right_one_key))
-        ).select(mid_key).unique()
-        entities = _collect_frontier(matched_entities)
-    if a_selective and b_selective:
-        left_stats = left_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(left_count_key),
-            pl.col(edge_key).first().alias(left_one_key),
-        )
-        right_stats = right_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(right_count_key),
-            pl.col(edge_key).first().alias(right_one_key),
-        )
-        matched_entities = left_stats.join(right_stats, on=mid_key, how="inner").filter(
-            (pl.col(left_count_key) >= 2)
-            | (pl.col(right_count_key) >= 2)
-            | (pl.col(left_one_key) != pl.col(right_one_key))
         ).select(mid_key).unique()
         entities = _collect_frontier(matched_entities)
     if entities.height == 0:
