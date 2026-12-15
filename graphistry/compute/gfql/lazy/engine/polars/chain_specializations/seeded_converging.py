@@ -245,7 +245,7 @@ def try_execute_seeded_converging_two_hop(
 
     def empty_result() -> Plottable:
         empty_graph = base_graph.bind()
-        empty_graph._nodes = _empty_output(select_items, node_schema)
+        empty_graph._nodes = _empty_output(select_items or [], node_schema)
         empty_graph._edges = empty_edges
         return empty_graph
 
