@@ -852,6 +852,8 @@ def test_two_hop_execution_schema_matrix(tmp_path, case):
     ))
     n0, e1, n1, e2, n2 = list(compiled.chain.chain)[:5]
     items = [("target_id", "dst", "id")]
+    e1_match = None
+    e2_match = None
     if case == "source-match":
         e1.source_node_match = {"kind": "A"}
     elif case == "destination-match":
@@ -859,28 +861,22 @@ def test_two_hop_execution_schema_matrix(tmp_path, case):
     elif case == "direction":
         e2.direction = "reverse"
     elif case == "node-alias":
-        n0._name = "src"
+        n0._name = "kind"
     elif case == "same-node-alias":
         n0._name = "c"
     elif case == "dtype":
         int_nodes = pl.DataFrame({"id": pl.Series([0, 1], dtype=pl.Int32)})
         int_edges = pl.DataFrame({"src": pl.Series([0], dtype=pl.Int64), "dst": pl.Series([1], dtype=pl.Int64)})
-        assert execute_seeded_lazy_two_hop(
-            graphistry.nodes(int_nodes.lazy(), "id").edges(int_edges.lazy(), "src", "dst"),
-            n0, e1, n1, e2, n2, items, "src", "dst", "id",
-        ) is None
+        graph = graphistry.nodes(int_nodes.lazy(), "id").edges(int_edges.lazy(), "src", "dst")
     elif case == "e1-match-column":
-        assert execute_seeded_lazy_two_hop(
-            graph, n0, e1, n1, e2, n2, items, "src", "dst", "id", e1_match={"missing": "T"},
-        ) is None
+        e1_match = {"missing": "T"}
     elif case == "e2-match-column":
-        assert execute_seeded_lazy_two_hop(
-            graph, n0, e1, n1, e2, n2, items, "src", "dst", "id", e2_match={"missing": "T"},
-        ) is None
+        e2_match = {"missing": "T"}
     else:
-        assert execute_seeded_lazy_two_hop(
-            graph, n0, e1, n1, e2, n2, [("target_id", "seed", "id")], "src", "dst", "id",
-        ) is None
+        items = [("target_id", "seed", "id")]
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, items, "src", "dst", "id", e1_match=e1_match, e2_match=e2_match,
+    ) is None
 
 
 def test_two_hop_direct_execution_declines():
