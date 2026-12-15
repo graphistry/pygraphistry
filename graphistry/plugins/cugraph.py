@@ -453,12 +453,71 @@ def from_cugraph(self,
 
     return g
 
-def to_cugraph(self: Plottable, 
+def _has_dense_contiguous_cugraph_ids(
+    edges_df: Any,
+    source: str,
+    destination: str,
+    nodes_df: Any,
+    node_column: Optional[str],
+) -> bool:
+    """Return whether IDs are integer and exactly dense ``0..N-1``.
+
+    Dask inputs are deliberately excluded: the safety proof should not launch
+    distributed reductions merely to avoid GPU renumbering.
+    """
+    import cudf
+
+    if isinstance(edges_df, pd.DataFrame):
+        endpoint_frames = [edges_df[source], edges_df[destination]]
+        endpoint_values = pd.concat(endpoint_frames, ignore_index=True)
+        nodes = nodes_df
+    elif isinstance(edges_df, cudf.DataFrame):
+        endpoint_frames = [edges_df[source], edges_df[destination]]
+        endpoint_values = cudf.concat(endpoint_frames, ignore_index=True)
+        nodes = nodes_df
+    else:
+        return False
+
+    if nodes is not None and node_column is not None:
+        node_values = nodes[node_column]
+        if not pd.api.types.is_integer_dtype(node_values.dtype):
+            return False
+        if len(nodes) == 0:
+            return False
+        minimum, maximum, unique_count = (
+            int(node_values.min()), int(node_values.max()), int(node_values.nunique())
+        )
+        if minimum != 0 or maximum != len(nodes) - 1 or unique_count != len(nodes):
+            return False
+        vertex_count = len(nodes)
+    else:
+        if not pd.api.types.is_integer_dtype(endpoint_values.dtype):
+            return False
+        if len(endpoint_values) == 0:
+            return False
+        minimum, maximum, unique_count = (
+            int(endpoint_values.min()), int(endpoint_values.max()), int(endpoint_values.nunique())
+        )
+        if minimum != 0 or unique_count != maximum + 1:
+            return False
+        vertex_count = maximum + 1
+    if len(endpoint_values) == 0:
+        return True
+    return (
+        int(endpoint_values.min()) >= 0
+        and int(endpoint_values.max()) < vertex_count
+    )
+
+
+def to_cugraph(
+    self: Plottable,
     directed: bool = True,
     include_nodes: bool = True,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
-    kind : CuGraphKind = 'Graph'
+    kind: CuGraphKind = 'Graph',
+    renumber: Optional[bool] = None,
+    store_transposed: Optional[bool] = None,
 ):
     """Convert current graph to a cugraph.Graph object
 
@@ -491,7 +550,12 @@ def to_cugraph(self: Plottable,
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        G.from_cudf_edgelist(edges_df, **opts)
+        cudf_opts = dict(opts)
+        if renumber is not None:
+            cudf_opts['renumber'] = renumber
+        if store_transposed is not None:
+            cudf_opts['store_transposed'] = store_transposed
+        G.from_cudf_edgelist(edges_df, **cudf_opts)
     elif isinstance(edges_df, pd.DataFrame):
         G.from_pandas_edgelist(edges_df, **opts)
     else:
@@ -849,7 +913,21 @@ def compute_cugraph_core(
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
-            G = to_cugraph(self, kind=kind, directed=directed)
+            edges_df = self._edges[list({self._source, self._destination})]
+            can_skip_renumber = _has_dense_contiguous_cugraph_ids(
+                edges_df,
+                self._source,
+                self._destination,
+                self._nodes,
+                self._node,
+            )
+            G = to_cugraph(
+                self,
+                kind=kind,
+                directed=directed,
+                renumber=False if can_skip_renumber else None,
+                store_transposed=True if alg in {'pagerank', 'katz_centrality', 'hits'} else None,
+            )
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
