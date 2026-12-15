@@ -2,57 +2,14 @@
 
 from __future__ import annotations
 
-from functools import reduce
-from operator import or_
 from typing import TYPE_CHECKING, Optional, Sequence, Tuple
 
-from packaging.version import Version
-
 from graphistry.compute.ast import ASTEdge, ASTNode
+from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids as filter_lazy_by_ids
+from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
 
 if TYPE_CHECKING:
     import polars as pl
-
-
-_SEMI_JOIN_THRESHOLD = 100_000
-_SPARSE_FRONTIER_FLOOR = Version("2.1.0")
-
-
-def filter_lazy_by_ids(
-    lf: "pl.LazyFrame", column: str, ids: "pl.Series", *, semi_threshold: int = _SEMI_JOIN_THRESHOLD
-) -> "pl.LazyFrame":
-    """Push a bounded ID frontier into a lazy Parquet scan."""
-    import polars as pl
-    from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
-
-    if ids.len() == 0:
-        return lf.limit(0)
-    if ids.len() > semi_threshold:
-        return lf.join(ids.to_frame(column).lazy(), on=column, how="semi")
-    column_expr = pl.col(column)
-    if (
-        1 <= ids.len() <= 16
-        and ids.null_count() == 0
-        and Version(pl.__version__) >= _SPARSE_FRONTIER_FLOOR
-    ):
-        return lf.filter(reduce(
-            or_,
-            (column_expr == pl.lit(value, dtype=ids.dtype) for value in ids),
-        ))
-    membership = is_in_ids(column_expr, ids) & column_expr.is_between(
-        pl.lit(ids.min(), dtype=ids.dtype), pl.lit(ids.max(), dtype=ids.dtype)
-    )
-    return lf.filter(membership)
-
-
-def _temporary_name(used: set[str], stem: str) -> str:
-    name = f"__gfql_seeded_lazy_{stem}__"
-    suffix = 0
-    while name in used:
-        suffix += 1
-        name = f"__gfql_seeded_lazy_{stem}_{suffix}__"
-    used.add(name)
-    return name
 
 
 def _empty_output(
@@ -81,7 +38,7 @@ def execute_seeded_lazy_single_hop(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", n0: ASTNode, e1: ASTEdge, n2: ASTNode,
     select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
 ) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
-    """Serve a seeded one-hop property projection with scan-level ID pushdown."""
+    """Serve a seeded one-hop property projection; ``None`` declines to the general executor."""
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.Engine import Engine
@@ -133,20 +90,23 @@ def execute_seeded_lazy_single_hop(
             return None
 
     used = set(node_schema.names()) | set(edge_schema.names())
-    order_key = _temporary_name(used, "order")
-    from_key = _temporary_name(used, "from")
-    to_key = _temporary_name(used, "to")
+    order_key = _fresh_temp_name(used, "__gfql_seeded_lazy_order__")
+    from_key = _fresh_temp_name(used, "__gfql_seeded_lazy_from__")
+    to_key = _fresh_temp_name(used, "__gfql_seeded_lazy_to__")
     seed_aliases = {
-        prop: _temporary_name(used, "seed")
+        prop: _fresh_temp_name(used, "__gfql_seeded_lazy_seed__")
         for _, side, prop in select_items
         if side == "seed" and prop != node
     }
     dst_aliases = {
-        prop: _temporary_name(used, "dst")
+        prop: _fresh_temp_name(used, "__gfql_seeded_lazy_dst__")
         for _, side, prop in select_items
         if side == "dst" and prop != node
     }
-    edge_aliases = {prop: _temporary_name(used, "edge") for _, side, prop in select_items if side == "edge"}
+    edge_aliases = {
+        prop: _fresh_temp_name(used, "__gfql_seeded_lazy_edge__")
+        for _, side, prop in select_items if side == "edge"
+    }
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
 
     empty_edges = _empty_edges_with_alias_marker(
