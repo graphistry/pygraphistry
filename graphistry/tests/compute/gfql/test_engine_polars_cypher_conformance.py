@@ -205,17 +205,21 @@ def test_cypher_deferred_raises_not_bridges(query):
         BASE.gfql(query, engine="polars")
 
 
-def test_temporal_constructor_property_declines_honestly():
-    """Property projection over a temporal-constructor string column (how Cypher/TCK store temporal
-    values) must NIE, not leak raw constructor text (pandas ISO-normalizes; not yet native)."""
+def test_temporal_constructor_property_passthrough_matches_pandas():
+    """A bare property read carries stored temporal-constructor text unchanged; only
+    expressions that newly construct temporals remain NIE boundaries."""
     nodes = pd.DataFrame({
         "id": [0, 1],
         "date": ["date({year: 1910, month: 5, day: 6})", "date({year: 1980, month: 10, day: 24})"],
     })
     edges = pd.DataFrame({"s": [0], "d": [1]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    with pytest.raises(NotImplementedError):
-        g.gfql("MATCH (n) RETURN n.date", engine="polars")
+    expected = g.gfql("MATCH (n) RETURN n.date", engine="pandas")._nodes
+    actual = g.gfql("MATCH (n) RETURN n.date", engine="polars")._nodes
+    actual_records = actual.to_dicts() if hasattr(actual, "to_dicts") else actual.to_dict("records")
+    expected_records = expected.to_dicts() if hasattr(expected, "to_dicts") else expected.to_dict("records")
+    assert actual_records == expected_records
+    assert actual_records[0] == {"n.date": "date({year: 1910, month: 5, day: 6})"}
 
 
 @pytest.mark.parametrize("edges,chain_cypher", [
