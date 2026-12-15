@@ -579,13 +579,15 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
     )
     calls = []
     helper_active = {"active": False}
-    stray_collects = []
+    all_heights = []
     original_collect = pl.LazyFrame.collect
 
     def collect_spy(frame, *args, **kwargs):
         if helper_active["active"]:
             return original_collect(frame, *args, **kwargs)
-        stray_collects.append(frame)
+        result = original_collect(frame, *args, **kwargs)
+        all_heights.append(result.height)
+        return result
         return original_collect(frame, *args, **kwargs)
 
     def helper_collect_spy(frame, *args, **kwargs):
@@ -603,6 +605,7 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
         with patch.object(seeded_lazy, "_collect", helper_collect_spy):
             actual = graph.gfql(query, engine="polars")._nodes
     assert len(calls) == 5
+    assert max(all_heights, default=0) < min(nodes.height, edges.height)
     assert max(calls) < min(nodes.height, edges.height)
     assert actual.rows() == [(2,), (3,), (4,)]
 
