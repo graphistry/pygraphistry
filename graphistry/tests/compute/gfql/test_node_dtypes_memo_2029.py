@@ -668,6 +668,44 @@ def test_lazy_seeded_two_hop_admission_declines_unsafe_edges():
     assert _two_hop_pattern_ops(rows) is not None
 
 
+def test_lazy_seeded_two_hop_schema_admission_declines():
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        execute_seeded_lazy_two_hop,
+    )
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(Path("/tmp"))
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    compiled = compile_cypher_query(parse_cypher(
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id"
+    ))
+    n0, e1, n1, e2, n2, _rows, _select = list(compiled.chain.chain)[:7]
+    select_items = [("target_id", "dst", "id")]
+    n0.filter_dict = {"missing": 0}
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    n0.filter_dict = {"id": {"type": "IsIn", "options": [0, 1]}}
+    e1.edge_match = {"missing": "T"}
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    e1.edge_match = {"edge_type": "T"}
+    e1._name = "src"
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    n0._name = "src"
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, select_items, "src", "dst", "id",
+    ) is None
+    assert execute_seeded_lazy_two_hop(
+        graph, n0, e1, n1, e2, n2, [("target_id", "seed", "id")], "src", "dst", "id",
+    ) is None
+
+
 def _two_hop_rows():
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
