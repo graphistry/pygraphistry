@@ -567,6 +567,8 @@ def test_lazy_seeded_two_hop_edge_cases(tmp_path, case):
 def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
     pl = pytest.importorskip("polars")
     import graphistry
+    import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy as seeded_lazy
+    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
     from unittest.mock import patch
 
     nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
@@ -583,7 +585,9 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
         calls.append(result.height)
         return result
 
-    with patch.object(pl.LazyFrame, "collect", collect_spy):
+    seen = fast_path_decisions(graph, query, engine="polars")
+    assert seen.get("seeded_lazy_two_hop") is True
+    with patch.object(seeded_lazy, "_collect", collect_spy):
         actual = graph.gfql(query, engine="polars")._nodes
     assert len(calls) == 5
     assert max(calls) < min(nodes.height, edges.height)
