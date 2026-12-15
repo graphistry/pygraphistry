@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     # frames. A constrained TypeVar says that; a plain union does not, and then
     # `state.join(lookup)` cannot type-check.
     PolarsFrameT = TypeVar("PolarsFrameT", "pl.DataFrame", "pl.LazyFrame")
+    PolarsOutT = TypeVar("PolarsOutT", "pl.DataFrame", "pl.LazyFrame")
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.cache_registry import register_clearable_dict
@@ -2018,7 +2019,7 @@ def _select_may_emit_temporal_constructor(item: SelectItem) -> bool:
 
 
 def _select_emits_temporal_constructor_text(
-    out: Any, items: Optional[Sequence[SelectItem]] = None,
+    out: PolarsOutT, items: Optional[Sequence[SelectItem]] = None,
 ) -> bool:
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
