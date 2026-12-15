@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple, Union
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+
+_EdgeMatch = Dict[str, Union[str, int, float, bool]]
 
 if TYPE_CHECKING:
     import polars as pl
@@ -63,7 +65,7 @@ def _filter_ids(
 
 
 def _edge_frontier(
-    edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[dict], column: str, ids: "pl.Series",
+    edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[_EdgeMatch], column: str, ids: "pl.Series",
     source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
 ) -> "pl.DataFrame":
     import polars as pl
