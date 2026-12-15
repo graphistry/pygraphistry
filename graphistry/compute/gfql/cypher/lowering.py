@@ -2591,8 +2591,6 @@ def _forces_relationship_multiplicity_projection_bindings(
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
         if bare is None or bare.group(1) not in alias_targets:
             return False
-        if not isinstance(alias_targets[bare.group(1)], (ASTNode, ASTEdge)):
-            return False
         if isinstance(alias_targets[bare.group(1)], ASTEdge) and (
             relationship_count < 2
             or query.where is not None
