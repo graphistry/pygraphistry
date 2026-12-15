@@ -545,7 +545,7 @@ def test_frontier_predicate_polars_version_floor(
 
 
 @pytest.mark.parametrize("hops", [1, 2, 3])
-@pytest.mark.parametrize("cutoff,joins", [(0, True), (100_000, False)])
+@pytest.mark.parametrize("cutoff,joins", [(0, True), (16_384, False)])
 def test_large_id_sets_use_semi_join_with_same_result(
     tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
     hops: int, cutoff: int, joins: bool,
@@ -589,6 +589,23 @@ def test_semi_join_lookup_keeps_limits_and_identity_checks(
     duplicated = _scan_graph(tmp_path, pl.concat([nodes, nodes.head(2)]), edges)
     with pytest.raises((ValueError, HopLimitError), match="identities"):
         duplicated.hop(starts, hops=1, limits=HopLimits())
+
+
+def test_semi_join_lookup_drops_dangling_edges(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    dangling = pl.DataFrame({"eid": [999_999], "src": [0], "dst": [999_999], "property": ["dangling"]})
+    g = _scan_graph(tmp_path, nodes, pl.concat([edges, dangling]))
+    starts = pl.DataFrame({"id": [0]})
+    expected = g.hop(starts, hops=1, limits=HopLimits())
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 0)
+    result = g.hop(starts, hops=1, limits=HopLimits())
+    assert_frame_equal(result._nodes, expected._nodes)
+    assert_frame_equal(result._edges, expected._edges)
+    assert 999_999 not in result._edges["dst"].to_list()
 
 
 @pytest.mark.parametrize("n_seeds", [2, 16, 17])

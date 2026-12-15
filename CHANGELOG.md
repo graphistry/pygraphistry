@@ -12,7 +12,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
 - **GFQL bounded Parquet hop edge properties** (#2685): `g.hop(seeds, hops=2, limits=HopLimits())` reads edge properties with the IDs of the source nodes it expanded as well as the edge IDs. The reader can skip row groups by source when edge IDs are not clustered, for example in a scan of several files. Behavior change: a duplicate edge ID on an edge of a source node that the traversal did not expand, such as a node returned at the last hop, is no longer reported as an identity conflict.
-- **GFQL bounded Parquet hop large frontiers** (#2692): `g.hop(seeds, hops=2, limits=HopLimits(max_nodes=..., max_edges=...))` matches node and edge IDs with a semi join once a step carries more than 100,000 IDs. Smaller steps keep the pushed-down membership predicate. Results and row order are unchanged.
+- **GFQL bounded Parquet hop large frontiers** (#2692): `g.hop(seeds, hops=2, limits=HopLimits(max_nodes=..., max_edges=...))` matches node and edge IDs with a semi join once a step carries more than 16,384 IDs. Smaller steps keep the pushed-down membership predicate. Results and row order are unchanged.
 - Bounded CPU Parquet hop on Polars `>=1.41.0,<2.2.0` can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.
 
 ### Added
