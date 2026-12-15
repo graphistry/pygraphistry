@@ -133,5 +133,11 @@ def merge_edge_property_rows(
             source_value_col: output_value_col,
         }
     )[[source_col, destination_col, output_value_col]]
+    # one value per endpoint pair, so parallel edges do not multiply in the join
+    endpoint_cols = [source_col, destination_col]
+    if is_polars_df(projected_rows):
+        projected_rows = projected_rows.unique(subset=endpoint_cols, keep="first", maintain_order=True)
+    else:
+        projected_rows = projected_rows.drop_duplicates(subset=endpoint_cols)
     merged_edges = _left_join_property_rows(merge_base, projected_rows, on=[source_col, destination_col])
     return graph_with_edges.edges(merged_edges, source_col, destination_col)
