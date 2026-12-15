@@ -21,7 +21,7 @@ cudf-polars, and the polars CPU engine must run there too.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, List, Optional
 
 from packaging.version import InvalidVersion, Version
 
@@ -71,3 +71,27 @@ def is_in_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
     own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
     """
     return expr.is_in(id_set(ids))
+
+
+def members_as(values: "pl.Series", dtype: "Optional[pl.DataType]") -> "pl.Series":
+    """``values`` as ``dtype`` when only one side is floating point, which polars >= 2 rejects.
+
+    Members with no exact ``dtype`` representation are dropped, so ``1.5`` never matches ``1``.
+    """
+    if dtype is None or not (values.dtype.is_numeric() and dtype.is_numeric()):
+        return values
+    if values.dtype.is_float() == dtype.is_float():
+        return values
+    converted = values.cast(dtype, strict=False)
+    return converted.filter(converted.cast(values.dtype, strict=False) == values)
+
+
+def is_in_values(expr: "pl.Expr", values: List[object], dtype: "Optional[pl.DataType]") -> "pl.Expr":
+    """``expr.is_in`` for a literal list tested against a ``dtype`` column."""
+    import polars as pl
+
+    if dtype is not None and dtype.is_numeric() and all(type(v) in (int, float) for v in values):
+        members = pl.Series(values, strict=False)
+        if members.dtype.is_float() != dtype.is_float():
+            return is_in_ids(expr, members_as(members, dtype))
+    return expr.is_in(values)

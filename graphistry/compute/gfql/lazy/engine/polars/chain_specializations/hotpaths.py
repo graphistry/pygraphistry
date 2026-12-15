@@ -18,7 +18,7 @@ from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
 from graphistry.compute.gfql.lazy.engine.polars.hop_eager import ensure_nodes_polars
-from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids, members_as
 from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 from .admission import polars_seeded_lane_admits
 
@@ -171,10 +171,10 @@ def _seeded_typed_return_dst_polars(
         from graphistry.Engine import Engine
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         candidates = property_candidate_frame(g, "edges", edges_df, e1.edge_match, Engine.POLARS)
-        edges = candidates.filter(is_in_ids(pl.col(from_col), from_ids))
+        edges = candidates.filter(is_in_ids(pl.col(from_col), members_as(from_ids, candidates.schema[from_col])))
         edges = filter_by_dict_polars(edges, e1.edge_match)
         dst_ids = edges.get_column(to_col).drop_nulls().unique()
-        dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids))
+        dstn = nodes_df.filter(is_in_ids(pl.col(node), members_as(dst_ids, nodes_df.schema[node])))
     assert edges is not None and dstn is not None  # both branches above assign
     if direction == "forward":
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
@@ -188,7 +188,7 @@ def _seeded_typed_return_dst_polars(
     # A sole destination was selected from the sole surviving edge.
     if not (edges.height == 1 and dstn.height == 1):
         keep_ids = dstn.get_column(node).drop_nulls()
-        edges = edges.filter(is_in_ids(pl.col(to_col), keep_ids))
+        edges = edges.filter(is_in_ids(pl.col(to_col), members_as(keep_ids, edges.schema[to_col])))
     if dstn.height > 1:
         dstn = dstn.unique(subset=[node], maintain_order=True)
     return dstn, edges, seed_nodes, kernel_admits

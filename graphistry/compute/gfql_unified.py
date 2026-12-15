@@ -358,10 +358,11 @@ def _semi_join_prune_arm_rows_to_base_keys(
     """Arm rows restricted to join-key values already present in the accumulated result."""
     if is_polars_df(joined):
         import polars as pl
-        from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+        from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids, members_as
         if len(join_cols) == 1:
             # polars-stub gap: ``is_polars_df`` cannot narrow the eager-or-lazy union.
-            return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))  # type: ignore[index,arg-type]
+            arm_dtype = opt_rows_df.collect_schema()[join_cols[0]]  # type: ignore[union-attr]
+            return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), members_as(joined[join_cols[0]], arm_dtype)))  # type: ignore[index,arg-type]
         return opt_rows_df.join(joined.select(join_cols).unique(), on=join_cols, how="inner")
     if len(join_cols) == 1:
         return opt_rows_df[opt_rows_df[join_cols[0]].isin(joined[join_cols[0]])]

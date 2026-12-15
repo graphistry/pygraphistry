@@ -24,7 +24,7 @@ from .polars_test_utils import edge_pair_set
 pl = pytest.importorskip("polars")
 from graphistry.compute.gfql.lazy.engine.polars import membership  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars.membership import (  # noqa: E402
-    IMPLODED_RHS_FLOOR, imploded_rhs_supported, is_in_ids,
+    IMPLODED_RHS_FLOOR, imploded_rhs_supported, is_in_ids, is_in_values, members_as,
 )
 
 
@@ -340,3 +340,16 @@ def test_the_routing_lock_scans_the_engine_and_exempts_a_file_that_exists():
 def test_the_routing_lock_detects_the_shape_it_guards(src, caught):
     """The matcher itself, against the spellings it must and must not flag."""
     assert bool(_imploded_is_in_linenos(ast.parse(src))) is caught
+
+
+@pytest.mark.parametrize("dtype,values,expected", [
+    (pl.Int64, [1.0, 2.5, float("nan")], [True, False, False]),
+    (pl.Float64, [1, 3], [True, False, True]),
+    (pl.Int64, [1, 3], [True, False, True]),
+])
+def test_numeric_membership_across_int_and_float_matches_exact_values_only(dtype, values, expected):
+    df = pl.DataFrame({"a": pl.Series([1, 2, 3], dtype=dtype)})
+    by_values = df.select(is_in_values(pl.col("a"), values, dtype)).to_series()
+    by_ids = df.select(is_in_ids(pl.col("a"), members_as(pl.Series(values, strict=False), dtype))).to_series()
+    assert by_values.to_list() == expected
+    assert by_ids.to_list() == expected
