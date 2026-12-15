@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import reduce
 from operator import or_
-from typing import TYPE_CHECKING, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple, Union
 
 from packaging.version import Version
 
@@ -210,11 +210,14 @@ def execute_seeded_lazy_two_hop(
     n0: ASTNode, e1: ASTEdge, n1: ASTNode, e2: ASTEdge, n2: ASTNode,
     select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
     *, semi_threshold: int = _SEMI_JOIN_THRESHOLD,
+    e1_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+    e2_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
 ) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
     """Serve a distinct seeded two-hop node projection with staged frontier pushdown."""
     import polars as pl
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+    from graphistry.compute.predicates.is_in import IsIn
 
     nodes, edges = graph._nodes, graph._edges
     if not isinstance(nodes, pl.LazyFrame) or not isinstance(edges, pl.LazyFrame):
@@ -227,9 +230,21 @@ def execute_seeded_lazy_two_hop(
         return None
     if e1.direction not in ("forward", "reverse") or e1.direction != e2.direction:
         return None
-
     node_schema = nodes.collect_schema()
     edge_schema = edges.collect_schema()
+    e1_match_values = e1_match if e1_match is not None else e1.edge_match
+    e2_match_values = e2_match if e2_match is not None else e2.edge_match
+    for alias in (n0._name, n1._name, n2._name):
+        if alias is not None and alias in node_schema.names():
+            return None
+    for alias in (e1._name, e2._name):
+        if alias is not None and alias in edge_schema.names():
+            return None
+    if (
+        (e1._name is not None and e1._name == e2._name)
+        or (n0._name is not None and n0._name == n2._name)
+    ):
+        return None
     from1, to1 = (source, destination) if e1.direction == "forward" else (destination, source)
     from2, to2 = from1, to1
     if node not in node_schema:
@@ -244,6 +259,10 @@ def execute_seeded_lazy_two_hop(
     for edge in (e1, e2):
         if any(column not in edge_schema for column in (edge.edge_match or {})):
             return None
+    if any(column not in edge_schema for column in (e1_match_values or {})):
+        return None
+    if any(column not in edge_schema for column in (e2_match_values or {})):
+        return None
     for _, side, prop in select_items:
         if side != "dst" or prop not in node_schema:
             return None
@@ -258,13 +277,22 @@ def execute_seeded_lazy_two_hop(
         pl.DataFrame(schema=dict(edge_schema)), e1._name, True
     )
 
-    seed_rows = _collect(filter_by_dict_polars(nodes, n0.filter_dict).select(pl.col(node).alias(from_key)))
-    seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
+    seed_filter = n0.filter_dict or {}
+    seed_predicate = seed_filter[node]
+    if isinstance(seed_predicate, IsIn):
+        seed_values = seed_predicate.options
+    elif isinstance(seed_predicate, dict) and seed_predicate.get("type") == "IsIn" and isinstance(
+        seed_predicate.get("options"), list
+    ):
+        seed_values = seed_predicate["options"]
+    else:
+        return None
+    seed_ids = pl.Series(node, seed_values, dtype=node_schema[node]).drop_nulls().unique()
     if seed_ids.len() == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
 
     hop1_plan = filter_lazy_by_ids(
-        filter_by_dict_polars(edges, e1.edge_match).filter(
+        filter_by_dict_polars(edges, e1_match_values).filter(
             pl.col(from1).is_not_null() & pl.col(to1).is_not_null()
         ),
         from1,
@@ -287,7 +315,7 @@ def execute_seeded_lazy_two_hop(
     mid_ids = mid_rows.get_column(to_key).drop_nulls().unique()
 
     target_rows = _collect(filter_lazy_by_ids(
-        filter_by_dict_polars(edges, e2.edge_match).filter(
+        filter_by_dict_polars(edges, e2_match_values).filter(
             pl.col(from2).is_not_null() & pl.col(to2).is_not_null()
         ),
         from2,
@@ -298,10 +326,13 @@ def execute_seeded_lazy_two_hop(
     if target_ids.len() == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
 
+    target_sources = list(dict.fromkeys(
+        [node] + [prop for _, _, prop in select_items if prop != node]
+    ))
     target_nodes = _collect(filter_lazy_by_ids(
         filter_by_dict_polars(nodes, n2.filter_dict), node, target_ids,
         semi_threshold=semi_threshold,
-    ))
+    ).select([pl.col(column) for column in target_sources]))
     if target_nodes.height == 0:
         return _empty_output(select_items, node_schema, edge_schema), empty_edges
     output_columns = []

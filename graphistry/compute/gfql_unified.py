@@ -1638,6 +1638,109 @@ def _execute_compiled_query_via_physical_plan(
     connected_match_join = None if compiled_extras is None else compiled_extras.connected_match_join
     connected_optional_match = None if compiled_extras is None else compiled_extras.connected_optional_match
 
+    def _two_hop_edge_matches(
+        raw_rows: ASTObject, where_expr: Optional[str],
+    ) -> Optional[Tuple[Dict[str, object], Dict[str, object]]]:
+        from graphistry.compute.gfql.expr_parser import (
+            BinaryOp, ExprNode, Identifier, Literal, PropertyAccessExpr, parse_expr,
+        )
+
+        ScalarValue = Union[str, int, float, bool]
+
+        def merge(
+            matches: Dict[str, Dict[str, ScalarValue]], alias: str, prop: str, value: ScalarValue,
+        ) -> bool:
+            if alias not in ("e1", "e2") or prop in matches[alias]:
+                return False
+            matches[alias][prop] = value
+            return True
+
+        def equalities(node: ExprNode) -> Optional[Dict[str, Dict[str, ScalarValue]]]:
+            matches: Dict[str, Dict[str, ScalarValue]] = {"e1": {}, "e2": {}}
+
+            def visit(current: ExprNode) -> bool:
+                if isinstance(current, BinaryOp) and current.op == "and":
+                    return visit(current.left) and visit(current.right)
+                if not (
+                    isinstance(current, BinaryOp)
+                    and current.op == "="
+                    and isinstance(current.left, PropertyAccessExpr)
+                    and isinstance(current.left.value, Identifier)
+                    and isinstance(current.right, Literal)
+                ):
+                    return False
+                return merge(
+                    matches, current.left.value.name, current.left.property, current.right.value
+                )
+
+            return matches if visit(node) else None
+
+        params = raw_rows.params or {}
+        binding_ops = params.get("binding_ops")
+        raw_prefilters = params.get("alias_prefilters")
+        if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+            return None
+        prefilter_specs = raw_prefilters or {}
+        if not isinstance(prefilter_specs, dict) or (
+            prefilter_specs and set(prefilter_specs) != {"e1", "e2"}
+        ):
+            return None
+        prefilter_matches: Dict[str, Dict[str, object]] = {"e1": {}, "e2": {}}
+        for alias, specs in prefilter_specs.items():
+            if not isinstance(specs, list) or len(specs) != 1:
+                return None
+            spec = specs[0]
+            if not isinstance(spec, dict) or spec.get("kind") != "expr" or not isinstance(spec.get("text"), str):
+                return None
+            parsed = equalities(parse_expr(spec["text"]))
+            if parsed is None:
+                return None
+            prefilter_matches[alias] = parsed[alias]
+        if where_expr is None:
+            return prefilter_matches["e1"], prefilter_matches["e2"]
+        where_matches = equalities(parse_expr(where_expr))
+        if where_matches != prefilter_matches:
+            return None
+        return prefilter_matches["e1"], prefilter_matches["e2"]
+
+    def _two_hop_pattern_ops(
+        raw_rows: ASTObject,
+    ) -> Optional[Tuple[ASTNode, ASTEdge, ASTNode, ASTEdge, ASTNode]]:
+        binding_ops = (raw_rows.params or {}).get("binding_ops")
+        if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+            return None
+        seed, first, middle, second, target = binding_ops
+        if not all(isinstance(item, dict) for item in (seed, first, middle, second, target)):
+            return None
+        if not (
+            seed.get("type") == "Node"
+            and first.get("type") == "Edge"
+            and middle.get("type") == "Node"
+            and second.get("type") == "Edge"
+            and target.get("type") == "Node"
+            and first.get("hops") == 1
+            and second.get("hops") == 1
+            and first.get("to_fixed_point") is False
+            and second.get("to_fixed_point") is False
+        ):
+            return None
+        direction = first.get("direction")
+        if direction not in ("forward", "reverse") or second.get("direction") != direction:
+            return None
+        for item in (seed, middle, target):
+            if item.get("query") is not None or not isinstance(item.get("name", None), (str, type(None))):
+                return None
+        for item in (first, second):
+            if item.get("source_node_match") or item.get("destination_node_match") or item.get("edge_query"):
+                return None
+        return (
+            ASTNode(name=seed.get("name"), filter_dict=seed.get("filter_dict")),
+            ASTEdge(direction=direction, edge_match=first.get("edge_match"), name=first.get("name")),
+            ASTNode(name=middle.get("name"), filter_dict=middle.get("filter_dict")),
+            ASTEdge(direction=direction, edge_match=second.get("edge_match"), name=second.get("name")),
+            ASTNode(name=target.get("name"), filter_dict=target.get("filter_dict")),
+        )
+
     if connected_match_join is not None:
         return _apply_connected_match_join(
             base_graph,
@@ -1677,7 +1780,6 @@ def _execute_compiled_query_via_physical_plan(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
 
-        fast_two_hop = None
         if (
             policy is None
             and start_nodes is None
@@ -1687,34 +1789,45 @@ def _execute_compiled_query_via_physical_plan(
             and resolve_engine(
                 EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph
             ) == Engine.POLARS
-            and compiled_query.execution_extras is not None
-            and compiled_query.execution_extras.connected_match_join is None
-            and compiled_query.execution_extras.connected_optional_match is None
+            and (
+                compiled_query.execution_extras is None
+                or (
+                    compiled_query.execution_extras.connected_match_join is None
+                    and compiled_query.execution_extras.connected_optional_match is None
+                )
+            )
             and is_polars_df(base_graph._nodes)
             and is_polars_df(base_graph._edges)
+            and base_graph._node is not None
+            and base_graph._source is not None
+            and base_graph._destination is not None
         ):
             from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
                 execute_seeded_lazy_two_hop,
             )
 
             ops = list(compiled_query.chain.chain)
-            if len(ops) >= 7:
-                base_ops, suffix_ops = ops[:7], ops[7:]
-                raw_select = base_ops[6]
-                select_items: Optional[list] = None
-                if (
-                    isinstance(base_ops[0], ASTNode)
-                    and isinstance(base_ops[1], ASTEdge)
-                    and isinstance(base_ops[2], ASTNode)
-                    and isinstance(base_ops[3], ASTEdge)
-                    and isinstance(base_ops[4], ASTNode)
-                    and isinstance(raw_select, ASTCall)
-                    and raw_select.function == "select"
-                ):
+            where_only = (
+                len(ops) >= 6
+                and isinstance(ops[0], ASTCall) and ops[0].function == "rows"
+                and isinstance(ops[1], ASTCall) and ops[1].function == "where_rows"
+                and isinstance(ops[2], ASTCall) and ops[2].function == "select"
+                and isinstance(ops[3], ASTCall) and ops[3].function == "distinct"
+                and all(
+                    isinstance(op, ASTCall) and op.function in ("order_by", "skip", "limit")
+                    for op in ops[4:]
+                )
+            )
+            if where_only:
+                raw_rows, raw_where, raw_select = ops[0], ops[1], ops[2]
+                suffix_ops = ops[3:]
+                pattern_ops = _two_hop_pattern_ops(raw_rows)
+                if pattern_ops is not None:
+                    seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
                     select_items = []
                     raw_items = (raw_select.params or {}).get("items")
-                    if isinstance(raw_items, (list, tuple)) and base_ops[4]._name is not None:
-                        prefix = base_ops[4]._name + "."
+                    if isinstance(raw_items, (list, tuple)) and target_op._name is not None:
+                        prefix = target_op._name + "."
                         for item in raw_items:
                             if not isinstance(item, (list, tuple)) or len(item) != 2:
                                 select_items = None
@@ -1724,38 +1837,137 @@ def _execute_compiled_query_via_physical_plan(
                                 select_items = None
                                 break
                             select_items.append((output, "dst", reference[len(prefix):]))
+                    rows_params = raw_rows.params or {}
+                    if (
+                        select_items is not None
+                        and seed_op.filter_dict is not None
+                        and any(not str(key).startswith("label__") for key in seed_op.filter_dict)
+                        and rows_params.get("table") == "nodes"
+                        and rows_params.get("source") is None
+                        and rows_params.get("alias_endpoints") is None
+                        and not (set(rows_params) - {"table", "binding_ops", "alias_prefilters"})
+                    ):
+                        raw_where = raw_where.params or {}
+                        where_expr = raw_where.get("expr")
+                        edge_matches = _two_hop_edge_matches(
+                            raw_rows,
+                            where_expr if isinstance(where_expr, str) else "<invalid>",
+                        )
+                        if edge_matches is not None:
+                            def run_where_two_hop() -> Optional[Plottable]:
+                                node_column = base_graph._node
+                                source_column = base_graph._source
+                                destination_column = base_graph._destination
+                                if node_column is None or source_column is None or destination_column is None:
+                                    return None
+                                two_hop_result = execute_seeded_lazy_two_hop(
+                                    base_graph,
+                                    seed_op, first_edge, middle_op, second_edge, target_op,
+                                    select_items,
+                                    source_column, destination_column, node_column,
+                                    e1_match=edge_matches[0], e2_match=edge_matches[1],
+                                )
+                                if two_hop_result is None:
+                                    return None
+                                two_hop_graph = base_graph.bind()
+                                two_hop_graph._nodes, two_hop_graph._edges = two_hop_result
+                                return chain_impl(
+                                    two_hop_graph, suffix_ops, engine=engine, policy=policy, context=context
+                                )
+
+                            fast_two_hop = _try_fast("seeded_lazy_two_hop", run_where_two_hop)
+                            if fast_two_hop is not None:
+                                return fast_two_hop
+
+            where_rows_offset = 1 if (
+                len(ops) > 7 and isinstance(ops[6], ASTCall) and ops[6].function == "where_rows"
+            ) else 0
+            if len(ops) >= 7 + where_rows_offset:
+                base_ops, suffix_ops = ops[:7 + where_rows_offset], ops[7 + where_rows_offset:]
+                first_edge = base_ops[1]
+                second_edge = base_ops[3]
+                raw_rows = base_ops[5]
+                raw_select = base_ops[6 + where_rows_offset]
+                pattern_ops = (
+                    _two_hop_pattern_ops(raw_rows)
+                    if isinstance(raw_rows, ASTCall) and raw_rows.function == "rows"
+                    else None
+                )
+                select_items: Optional[list] = None
+                if pattern_ops is not None:
+                    seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
+                    if (
+                        first_edge.is_simple_single_hop()
+                        and second_edge.is_simple_single_hop()
+                        and isinstance(raw_select, ASTCall)
+                        and raw_select.function == "select"
+                        and seed_op.filter_dict is not None
+                        and any(not str(key).startswith("label__") for key in seed_op.filter_dict)
+                    ):
+                        raw_items = (raw_select.params or {}).get("items")
+                        if isinstance(raw_items, (list, tuple)) and target_op._name is not None:
+                            prefix = target_op._name + "."
+                            select_items = []
+                            for item in raw_items:
+                                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                                    select_items = None
+                                    break
+                                output, reference = map(str, item)
+                                if not reference.startswith(prefix):
+                                    select_items = None
+                                    break
+                                select_items.append((output, "dst", reference[len(prefix):]))
+                rows_params = raw_rows.params or {}
                 if (
                     select_items is not None
-                    and len(base_ops) == 7
-                    and isinstance(base_ops[5], ASTCall)
-                    and base_ops[5].function == "rows"
+                    and bool(suffix_ops)
+                    and isinstance(suffix_ops[0], ASTCall)
+                    and suffix_ops[0].function == "distinct"
                     and all(
                         isinstance(op, ASTCall)
                         and op.function in ("distinct", "order_by", "skip", "limit")
                         for op in suffix_ops
                     )
-                    and any(isinstance(op, ASTCall) and op.function == "distinct" for op in suffix_ops)
+                    and rows_params.get("table") == "nodes"
+                    and rows_params.get("source") is None
+                    and rows_params.get("alias_endpoints") is None
+                    and not (set(rows_params) - {"table", "binding_ops", "alias_prefilters"})
                 ):
-                    def run_two_hop() -> Optional[Plottable]:
-                        two_hop_result = execute_seeded_lazy_two_hop(
-                            base_graph,
-                            base_ops[0], base_ops[1], base_ops[2], base_ops[3], base_ops[4],
-                            select_items,
-                            base_graph._source, base_graph._destination, base_graph._node,
-                        )
-                        if two_hop_result is None:
-                            return None
-                        two_hop_graph = base_graph.bind()
-                        two_hop_graph._nodes, two_hop_graph._edges = two_hop_result
-                        if suffix_ops:
-                            return chain_impl(
-                                two_hop_graph, suffix_ops, engine=engine, policy=policy, context=context
+                    where_expr = None
+                    if where_rows_offset:
+                        raw_where = base_ops[6].params or {}
+                        if not isinstance(raw_where.get("expr"), str):
+                            where_expr = "<invalid>"
+                        else:
+                            where_expr = raw_where["expr"]
+                    edge_matches = _two_hop_edge_matches(raw_rows, where_expr)
+                    if edge_matches is not None:
+                        def run_two_hop() -> Optional[Plottable]:
+                            node_column = base_graph._node
+                            source_column = base_graph._source
+                            destination_column = base_graph._destination
+                            if node_column is None or source_column is None or destination_column is None:
+                                return None
+                            two_hop_result = execute_seeded_lazy_two_hop(
+                                base_graph,
+                                seed_op, first_edge, middle_op, second_edge, target_op,
+                                select_items,
+                                source_column, destination_column, node_column,
+                                e1_match=edge_matches[0], e2_match=edge_matches[1],
                             )
-                        return two_hop_graph
+                            if two_hop_result is None:
+                                return None
+                            two_hop_graph = base_graph.bind()
+                            two_hop_graph._nodes, two_hop_graph._edges = two_hop_result
+                            if suffix_ops:
+                                return chain_impl(
+                                    two_hop_graph, suffix_ops, engine=engine, policy=policy, context=context
+                                )
+                            return two_hop_graph
 
-                    fast_two_hop = _try_fast("seeded_lazy_two_hop", run_two_hop)
-                    if fast_two_hop is not None:
-                        return fast_two_hop
+                        fast_two_hop = _try_fast("seeded_lazy_two_hop", run_two_hop)
+                        if fast_two_hop is not None:
+                            return fast_two_hop
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
