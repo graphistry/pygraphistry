@@ -58,7 +58,8 @@ def _query(a_ids: str, b_ids: str, *, suffix: str = "ORDER BY entity_id LIMIT 10
 
 def _assert_pandas_parity(graph, nodes: pl.DataFrame, query: str) -> pl.DataFrame:
     expected = graphistry.nodes(nodes.to_pandas(), "id").edges(
-        graph._edges.to_pandas(), "src", "dst"
+        graph._edges.collect().to_pandas() if hasattr(graph._edges, "collect") else graph._edges.to_pandas(),
+        "src", "dst",
     ).gfql(query, engine="pandas", language="cypher")._nodes
     actual = graph.gfql(query, engine="polars", language="cypher")._nodes
     actual_records = actual.to_dicts()
@@ -154,6 +155,25 @@ def test_projection_item_boundaries():
 def test_seeded_converging_matches_pandas_and_engages(tmp_path):
     nodes, _, graph = _graph(tmp_path)
     query = _query("[0]", "[0, 2]")
+    actual = _assert_pandas_parity(graph, nodes, query)
+    assert actual["entity_id"].to_list() == [1, 4]
+    assert fast_path_decisions(graph, query, engine="polars")[
+        "seeded_lazy_converging"
+    ] is True
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("seed_side", ["a", "b"])
+def test_one_sided_seeded_converging_matches_pandas_and_engages(tmp_path, seed_side):
+    nodes, _, graph = _graph(tmp_path, lazy=True)
+    a_ids = "[0]" if seed_side == "a" else ""
+    b_ids = "[0, 2]" if seed_side == "b" else ""
+    predicate = f"a.id IN {a_ids}" if seed_side == "a" else f"b.id IN {b_ids}"
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) "
+        f"WHERE {predicate} "
+        "RETURN DISTINCT x.id AS entity_id ORDER BY entity_id LIMIT 1000"
+    )
     actual = _assert_pandas_parity(graph, nodes, query)
     assert actual["entity_id"].to_list() == [1, 4]
     assert fast_path_decisions(graph, query, engine="polars")[

@@ -46,17 +46,21 @@ def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
 def _edge_frontier(
     edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[_EdgeMatch], column: str, ids: "pl.Series",
     source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
+    valid_sources: Optional["pl.DataFrame | pl.LazyFrame"] = None, source_key: Optional[str] = None,
 ) -> "pl.DataFrame":
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 
-    return _collect_frontier(_filter_ids(
+    plan = _filter_ids(
         filter_by_dict_polars(edges.lazy().with_row_index(identity), edge_match).filter(
             pl.col(source).is_not_null() & pl.col(destination).is_not_null()
         ),
         column,
         ids,
-    ).select(
+    )
+    if valid_sources is not None and source_key is not None:
+        plan = plan.join(valid_sources.lazy().select(source_key), left_on=source, right_on=source_key, how="semi")
+    return _collect_frontier(plan.select(
         pl.col(source).alias(source_alias),
         pl.col(destination).alias(middle_alias),
         pl.col(identity),
@@ -204,7 +208,9 @@ def try_execute_seeded_converging_two_hop(
             and isinstance(predicate.get("options"), list) and bool(predicate["options"])
         )
 
-    if not selective_id(a_op) or not selective_id(b_op):
+    a_selective = selective_id(a_op)
+    b_selective = selective_id(b_op)
+    if not a_selective and not b_selective:
         return None
 
     from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
@@ -228,25 +234,67 @@ def try_execute_seeded_converging_two_hop(
         empty_graph._edges = empty_edges
         return empty_graph
 
-    a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
-        pl.col(node).alias(a_key)
-    ))
-    b_rows = _collect_frontier(filter_by_dict_polars(nodes, b_op.filter_dict).select(
-        pl.col(node).alias(b_key)
-    ))
-    a_ids = a_rows.get_column(a_key).drop_nulls().unique()
-    b_ids = b_rows.get_column(b_key).drop_nulls().unique()
-    if a_ids.len() == 0 or b_ids.len() == 0:
-        return empty_result()
-
-    left_edges = _edge_frontier(
-        edges, e1_op.edge_match, source, a_ids, source, destination,
-        a_key, mid_key, edge_key,
-    )
-    right_edges = _edge_frontier(
-        edges, e2_op.edge_match, source, b_ids, source, destination,
-        b_key, mid_key, edge_key,
-    )
+    if a_selective and b_selective:
+        a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
+            pl.col(node).alias(a_key)
+        ))
+        b_rows = _collect_frontier(filter_by_dict_polars(nodes, b_op.filter_dict).select(
+            pl.col(node).alias(b_key)
+        ))
+        a_ids = a_rows.get_column(a_key).drop_nulls().unique()
+        b_ids = b_rows.get_column(b_key).drop_nulls().unique()
+        if a_ids.len() == 0 or b_ids.len() == 0:
+            return None
+        left_edges = _edge_frontier(
+            edges, e1_op.edge_match, source, a_ids, source, destination,
+            a_key, mid_key, edge_key,
+        )
+        right_edges = _edge_frontier(
+            edges, e2_op.edge_match, source, b_ids, source, destination,
+            b_key, mid_key, edge_key,
+        )
+    elif a_selective:
+        if b_op.filter_dict:
+            return None
+        a_rows = _collect_frontier(filter_by_dict_polars(nodes, a_op.filter_dict).select(
+            pl.col(node).alias(a_key)
+        ))
+        a_ids = a_rows.get_column(a_key).drop_nulls().unique()
+        if a_ids.len() == 0:
+            return empty_result()
+        left_edges = _edge_frontier(
+            edges, e1_op.edge_match, source, a_ids, source, destination,
+            a_key, mid_key, edge_key,
+        )
+        if left_edges.height == 0:
+            return empty_result()
+        right_edges = _edge_frontier(
+            edges, e2_op.edge_match, destination, left_edges.get_column(mid_key),
+            source, destination, b_key, mid_key, edge_key,
+            valid_sources=filter_by_dict_polars(nodes, b_op.filter_dict).select(node),
+            source_key=node,
+        )
+    else:
+        if a_op.filter_dict:
+            return None
+        b_rows = _collect_frontier(filter_by_dict_polars(nodes, b_op.filter_dict).select(
+            pl.col(node).alias(b_key)
+        ))
+        b_ids = b_rows.get_column(b_key).drop_nulls().unique()
+        if b_ids.len() == 0:
+            return empty_result()
+        right_edges = _edge_frontier(
+            edges, e2_op.edge_match, source, b_ids, source, destination,
+            b_key, mid_key, edge_key,
+        )
+        if right_edges.height == 0:
+            return empty_result()
+        left_edges = _edge_frontier(
+            edges, e1_op.edge_match, destination, right_edges.get_column(mid_key),
+            source, destination, a_key, mid_key, edge_key,
+            valid_sources=filter_by_dict_polars(nodes, a_op.filter_dict).select(node),
+            source_key=node,
+        )
     if left_edges.height == 0 or right_edges.height == 0:
         return empty_result()
 
