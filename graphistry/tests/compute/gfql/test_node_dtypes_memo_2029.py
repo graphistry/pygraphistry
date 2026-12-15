@@ -234,6 +234,67 @@ def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
     assert isinstance(actual._edges, pl.DataFrame) and actual._edges.height == 0
 
 
+def test_lazy_seeded_one_hop_admission_boundaries():
+    from graphistry.compute.ast import ASTEdge, ASTNode
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        execute_seeded_lazy_single_hop,
+    )
+    pl = pytest.importorskip("polars")
+
+    nodes = pl.DataFrame({"id": [0, 1], "kind": ["A", "B"]})
+    edges = pl.DataFrame({"src": [0], "dst": [1], "edge_type": ["T"]})
+    n0 = ASTNode(filter_dict={"id": 0})
+    e1 = ASTEdge(direction="forward")
+    n2 = ASTNode()
+    select_items = [
+        ("seed", "seed", "id"), ("edge_type", "edge", "edge_type"), ("target", "dst", "id"),
+    ]
+    assert execute_seeded_lazy_single_hop(
+        nodes.lazy(), edges.lazy(), n0, e1, n2, select_items, "src", "dst", "id",
+    ) is not None
+
+    e1.direction = "undirected"
+    n0.query = "id > 0"
+    e1.source_node_match = {"kind": "A"}
+    n0.filter_dict = {"missing": 0}
+    n2.filter_dict = {"missing": 0}
+    e1.edge_match = {"missing": "T"}
+    assert execute_seeded_lazy_single_hop(
+        nodes.lazy(), edges.lazy(), n0, e1, n2, select_items, "src", "dst", "id",
+    ) is None
+
+    e1.direction, n0.query, e1.source_node_match = "forward", None, None
+    n0.filter_dict, n2.filter_dict, e1.edge_match = {"id": 0}, None, None
+    for bad_items in (
+        [("value", "bad", "id")], [("value", "edge", "src")], [("value", "dst", "missing")],
+    ):
+        assert execute_seeded_lazy_single_hop(
+            nodes.lazy(), edges.lazy(), n0, e1, n2, bad_items, "src", "dst", "id",
+        ) is None
+
+    missing_nodes = pl.DataFrame({"other": [0, 1]})
+    assert execute_seeded_lazy_single_hop(
+        missing_nodes.lazy(), edges.lazy(), n0, e1, n2, select_items, "src", "dst", "id",
+    ) is None
+    dtype_nodes = pl.DataFrame({"id": pl.Series([0, 1], dtype=pl.Int32)})
+    dtype_edges = pl.DataFrame({"src": pl.Series([0], dtype=pl.Int64), "dst": pl.Series([1], dtype=pl.Int64)})
+    assert execute_seeded_lazy_single_hop(
+        dtype_nodes.lazy(), dtype_edges.lazy(), n0, e1, n2, select_items, "src", "dst", "id",
+    ) is None
+
+    missing = ASTNode(filter_dict={"id": 5})
+    result = execute_seeded_lazy_single_hop(
+        nodes.lazy(), edges.lazy(), missing, e1, n2, select_items, "src", "dst", "id",
+    )
+    assert result is not None and result[0].height == 0
+    nullable_nodes = pl.DataFrame({"id": [0, None], "kind": ["A", "B"]})
+    null_seed = ASTNode(filter_dict={"id": None})
+    result = execute_seeded_lazy_single_hop(
+        nullable_nodes.lazy(), edges.lazy(), null_seed, e1, n2, select_items, "src", "dst", "id",
+    )
+    assert result is not None and result[0].height == 0
+
+
 @pytest.mark.parametrize("engine", ["pandas", "cudf"])
 def test_lazy_polars_scan_honors_non_polars_requested_engine(tmp_path, engine):
     pl = pytest.importorskip("polars")
@@ -266,18 +327,19 @@ def test_lazy_polars_scan_honors_non_polars_requested_engine(tmp_path, engine):
     assert result_nodes.to_dict("records") == [{"s": 0, "d": 1}]
 
 
-def test_lazy_filter_by_ids_uses_semi_join_above_threshold():
+def test_lazy_filter_by_ids_uses_semi_join_above_threshold(monkeypatch):
     pl = pytest.importorskip("polars")
+    import graphistry.compute.gfql.lazy.engine.polars.hop_parquet as hop_parquet
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
         filter_lazy_by_ids,
     )
 
     ids = pl.Series("id", [1, 2, 3])
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 1)
     filtered = filter_lazy_by_ids(
         pl.LazyFrame({"id": [1, 2, 3, 4], "value": ["a", "b", "c", "d"]}),
         "id",
         ids,
-        semi_threshold=1,
     )
     assert filtered.collect().to_dicts() == [
         {"id": 1, "value": "a"},
@@ -609,9 +671,10 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
     assert actual.rows() == [(2,), (3,), (4,)]
 
 
-def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
+def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path, monkeypatch):
     pytest.importorskip("polars")
     import graphistry
+    import graphistry.compute.gfql.lazy.engine.polars.hop_parquet as hop_parquet
     from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
     from graphistry.compute.gfql.cypher.parser import parse_cypher
     from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
@@ -620,6 +683,7 @@ def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
 
     nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
     graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    monkeypatch.setattr(hop_parquet, "_MAX_PREDICATE_IDS", 1)
     compiled = compile_cypher_query(parse_cypher(
         "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
         "WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id"
@@ -628,7 +692,7 @@ def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
     n0, e1, n1, e2, n2, _, select = base_ops
     result = execute_seeded_lazy_two_hop(
         graph, n0, e1, n1, e2, n2, [("target_id", "dst", "id")],
-        "src", "dst", "id", semi_threshold=1,
+        "src", "dst", "id",
     )
     assert result is not None
     assert result[0].rows() == [(2,), (3,), (4,)]

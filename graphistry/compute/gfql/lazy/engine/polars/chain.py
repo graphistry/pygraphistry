@@ -672,6 +672,10 @@ def _validate_polars_post_match_calls(
             )
 
 
+def _call_needs_edges(op: ASTCall) -> bool:
+    return op.function != "rows" or op.params.get("binding_ops") is not None
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -966,9 +970,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
             )
 
     needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
-        isinstance(op, ASTCall) and (
-            op.function != "rows" or (op.params or {}).get("binding_ops") is not None
-        )
+        isinstance(op, ASTCall) and _call_needs_edges(op)
         for op in ops
     )
 
