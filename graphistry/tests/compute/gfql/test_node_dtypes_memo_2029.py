@@ -533,7 +533,7 @@ def test_lazy_seeded_two_hop_matches_eager(tmp_path, direction, spelling):
         assert seen.get("seeded_lazy_two_hop") is True
     else:
         seen = fast_path_decisions(lazy_graph, query, engine="polars")
-        assert seen.get("seeded_lazy_two_hop") is not True
+        assert seen.get("seeded_lazy_two_hop") is True
 
 
 @pytest.mark.parametrize("case", ["self-loop", "missing-intermediate", "missing-target", "duplicate-seed"])
