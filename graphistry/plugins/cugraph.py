@@ -791,10 +791,10 @@ def _get_or_build_cugraph_projection(
     route: str,
     kind: CuGraphKind,
     directed: bool,
-    builder: Callable[[], Any],
-) -> Any:
-    cache = getattr(self, '_cugraph_projection_cache', None)
-    if not isinstance(cache, dict):
+    builder: Callable[[], 'cugraph.Graph'],
+) -> 'cugraph.Graph':
+    cache = self._cugraph_projection_cache
+    if cache is None:
         cache = {}
         self._cugraph_projection_cache = cache
 
@@ -887,7 +887,7 @@ def compute_cugraph_core(
     params = dict(params)
 
     if G is None:
-        def build_projection() -> Any:
+        def build_projection() -> 'cugraph.Graph':
             if alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph':
                 return to_cugraph_arc_graph(self, directed=directed, kind=kind)
             return to_cugraph(self, kind=kind, directed=directed)

@@ -2,6 +2,7 @@ from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from cugraph import Graph
     from graphistry.compute.typing import DataFrameT
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
@@ -276,7 +277,7 @@ class PlotterBase(Plottable):
     _polars_hash_to_arrow : WeakValueDictionary = WeakValueDictionary()
     _umap_param_to_g : WeakValueDictionary = WeakValueDictionary()
     _feat_param_to_g : WeakValueDictionary = WeakValueDictionary()
-    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], Any]] = None
+    _cugraph_projection_cache: Optional[Dict[Tuple[object, ...], "Graph"]] = None
 
     def reset_caches(self):
         """Reset memoization caches"""
