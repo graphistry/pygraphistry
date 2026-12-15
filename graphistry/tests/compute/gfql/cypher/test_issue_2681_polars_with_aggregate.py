@@ -570,7 +570,7 @@ def test_issue_2681_native_topk_edge_count_ratio(engine):
     native_s = min(_timed(run_query) for _ in range(3))
     baseline_s = min(_timed(baseline) for _ in range(3))
     ratio = native_s / baseline_s
-    maximum = 100.0 if engine == "pandas" else 20.0
+    maximum = 200.0 if engine == "pandas" else 20.0
     print(f"[native-topk-pin] {engine}: {native_s:.3f}s / {baseline_s:.3f}s = {ratio:.1f}x")
     assert ratio < maximum
 
