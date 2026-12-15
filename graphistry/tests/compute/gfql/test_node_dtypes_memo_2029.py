@@ -387,6 +387,7 @@ def _shape_case(case):
     return nodes, edges, query
 
 
+@pytest.mark.route_engaged("cypher-fast")
 @pytest.mark.parametrize(
     "case",
     ["basic", "all-properties", "dst-filter", "suffix", "self-loop", "parallel", "string", "null-endpoints", "dtype-mismatch", "unseeded"],
