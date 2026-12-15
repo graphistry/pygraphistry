@@ -136,6 +136,15 @@ def test_dense_positional_result_guards_fall_back_to_none():
     assert _dense_positional_node_results(nodes, "id", results.to_dict(), "score") is None
 
 
+def test_dense_positional_results_reject_missing_or_unsorted_vertices():
+    nodes = pd.DataFrame({"id": [0, 1, 2]})
+    missing_isolates = pd.DataFrame({"id": [0, 1], "score": [0.1, 0.2]})
+    unsorted_results = pd.DataFrame({"id": [2, 0, 1], "score": [0.3, 0.1, 0.2]})
+
+    assert _dense_positional_node_results(nodes, "id", missing_isolates, "score") is None
+    assert _dense_positional_node_results(nodes, "id", unsorted_results, "score") is None
+
+
 def test_dense_positional_result_accepts_matching_cudf_frames(monkeypatch):
     from types import SimpleNamespace
 

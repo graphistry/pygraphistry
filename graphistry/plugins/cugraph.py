@@ -855,6 +855,18 @@ def _dense_positional_node_results(
     node_ids = nodes[node_column]
     if len(node_ids) == 0:
         return nodes.assign(**{result_column: []})
+    if len(results) != len(node_ids):
+        return None
+    result_ids = results[node_column]
+    if (
+        not pd.api.types.is_integer_dtype(result_ids.dtype)
+        or result_ids.isna().any()
+        or not result_ids.is_monotonic_increasing
+        or int(result_ids.iloc[0]) != 0
+        or int(result_ids.iloc[-1]) != len(node_ids) - 1
+        or int(result_ids.nunique()) != len(node_ids)
+    ):
+        return None
     result_values = results[result_column].take(node_ids)
     result_values = result_values.reset_index(drop=True)
     return assign_columns(nodes, {result_column: result_values})
