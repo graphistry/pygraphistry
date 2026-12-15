@@ -622,7 +622,7 @@ def _validate_polars_post_match_calls(
     calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
 ) -> None:
     """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
-    for index, op in enumerate(calls):
+    for op in calls:
         if not isinstance(op, ASTCall):
             continue
         if op.function == "rows" and op.params.get("binding_ops") is not None:
@@ -738,10 +738,12 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
             next_op = calls[index + 1] if index + 1 < len(calls) else None
             maintain_order = True
             if (
-                isinstance(next_op, ASTCall)
+                op.function == "group_by"
+                and isinstance(next_op, ASTCall)
                 and next_op.function == "order_by"
+                and set((op.params or {}).get("keys") or [])
                 and {str(key) for key, _ in next_op.params.get("keys", [])}
-                >= set((op.params or {}).get("keys", []))
+                >= set((op.params or {}).get("keys") or [])
             ):
                 maintain_order = False
             native = _try_native_row_op(

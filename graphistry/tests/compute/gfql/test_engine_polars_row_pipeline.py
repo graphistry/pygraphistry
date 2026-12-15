@@ -1261,3 +1261,29 @@ def test_group_by_maintain_order_boundary(maintain_order):
     assert result._nodes.sort("kind").to_dicts() == [
         {"kind": "a", "count": 2}, {"kind": "b", "count": 1},
     ]
+
+
+@pytest.mark.parametrize("order,expected_maintain_order", [
+    ("node_type", False), ("shared_count DESC", True),
+])
+def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(graph, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(graph, keys, aggregations, key_prefixes=key_prefixes, maintain_order=maintain_order)
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = (
+        "MATCH (n) WHERE n.in_p0 = true "
+        "RETURN n.node_type AS node_type, count(n) AS shared_count "
+        f"ORDER BY {order}"
+    )
+    expected = BASE.gfql(query, engine="pandas", language="cypher")._nodes
+    actual = BASE.gfql(query, engine="polars", language="cypher")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True), _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )
