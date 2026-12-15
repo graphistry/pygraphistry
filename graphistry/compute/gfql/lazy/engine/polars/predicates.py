@@ -822,6 +822,7 @@ def _filter_eager_equalities(
 
 def filter_by_dict_polars(df: "PolarsFrameT", filter_dict: "Optional[Dict[str, Any]]") -> "PolarsFrameT":
     """Return rows of polars ``df`` matching all entries in ``filter_dict`` via one filter."""
+    import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect_active
 
     small = _filter_small_equalities(df, filter_dict)
@@ -833,9 +834,8 @@ def filter_by_dict_polars(df: "PolarsFrameT", filter_dict: "Optional[Dict[str, A
     combined = filter_expr_by_dict_polars(df, filter_dict)
     if combined is None:
         return df
-    plan = df.lazy().filter(combined)
-    if active_target() == ExecutionTarget.GPU:
-        return collect_active(plan)
+    if isinstance(df, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+        return collect_active(df.lazy().filter(combined))
     return df.filter(combined)
 
 

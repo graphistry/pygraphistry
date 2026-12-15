@@ -821,6 +821,11 @@ def test_gpu_predicate_filter_dispatches_and_cpu_stays_lazy(monkeypatch):
         gpu = filter_by_dict_polars(frame, {"id": [1, 3]})
     assert len(calls) == 1
     assert gpu["id"].to_list() == [1, 3]
+    eager_gpu_calls = len(calls)
+    with target_mode(ExecutionTarget.GPU):
+        lazy_gpu = filter_by_dict_polars(frame.lazy(), {"id": [1, 3]})
+    assert isinstance(lazy_gpu, pl.LazyFrame)
+    assert len(calls) == eager_gpu_calls
 
 
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
@@ -830,7 +835,9 @@ def test_gpu_predicate_filter_real_rapids_parity():
 
     frame = pl.DataFrame({"id": [0, 1, 2, 3], "kind": ["x", "y", None, "y"]})
     with target_mode(ExecutionTarget.GPU):
-        actual = filter_by_dict_polars(frame, {"kind": "y"})
+        lazy_actual = filter_by_dict_polars(frame.lazy(), {"kind": "y"})
+        assert isinstance(lazy_actual, pl.LazyFrame)
+        actual = lazy_actual.collect(engine="gpu")
     assert actual["id"].to_list() == [1, 3]
 
 
