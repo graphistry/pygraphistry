@@ -165,8 +165,6 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     expected = {"single_hop_grouped_aggregate": False, "two_hop_count": False,
                 "seeded_typed_hop": False, "seeded_node_lookup": False,
                 "rows_bindings_skip_traversal": True}
-    if engine == "polars":
-        expected["seeded_lazy_two_hop"] = False
     assert seen == expected
 
 
@@ -242,8 +240,6 @@ def test_seeded_node_lookup_fast_path_engages(engine: str) -> None:
     seen = fast_path_decisions(g, q, engine=engine)
     expected = {"single_hop_grouped_aggregate": False, "two_hop_count": False,
                 "seeded_typed_hop": False, "seeded_node_lookup": True}
-    if engine == "polars":
-        expected["seeded_lazy_two_hop"] = False
     assert seen == expected
     out = g.gfql(q, engine=engine)._nodes
     if hasattr(out, "to_pandas"):

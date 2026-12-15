@@ -1683,19 +1683,24 @@ def _execute_compiled_query_via_physical_plan(
             and is_polars_df(base_graph._nodes)
             and is_polars_df(base_graph._edges)
         ):
-            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
-                try_execute_seeded_lazy_two_hop,
-            )
+            import polars as pl
 
-            fast_two_hop = _try_fast(
-                "seeded_lazy_two_hop",
-                lambda: try_execute_seeded_lazy_two_hop(
-                    base_graph, compiled_query, physical_plan,
-                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
-                ),
-            )
-            if fast_two_hop is not None:
-                return fast_two_hop
+            if isinstance(base_graph._nodes, pl.LazyFrame) and isinstance(
+                base_graph._edges, pl.LazyFrame
+            ):
+                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+                    try_execute_seeded_lazy_two_hop,
+                )
+
+                fast_two_hop = _try_fast(
+                    "seeded_lazy_two_hop",
+                    lambda: try_execute_seeded_lazy_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_two_hop is not None:
+                    return fast_two_hop
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
