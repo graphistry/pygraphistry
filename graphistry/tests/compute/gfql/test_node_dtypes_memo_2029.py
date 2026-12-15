@@ -387,6 +387,7 @@ def _shape_case(case):
     return nodes, edges, query
 
 
+@pytest.mark.route_engaged("cypher-fast")
 @pytest.mark.parametrize(
     "case",
     ["basic", "all-properties", "dst-filter", "suffix", "self-loop", "parallel", "string", "null-endpoints", "dtype-mismatch", "unseeded"],
@@ -478,11 +479,11 @@ def test_lazy_seeded_cypher_projection_matches_general_path_when_route_declines(
 
 def _two_hop_graph(tmp_path, *, duplicate_seed=False, self_loop=False, missing_outgoing=False):
     pl = pytest.importorskip("polars")
-    nodes = pl.DataFrame({"id": list(range(6)), "kind": ["A", "B", "C", "D", "E", "F"]})
+    nodes = pl.DataFrame({"id": list(range(7)), "kind": ["A", "B", "C", "D", "E", "F", "ISOLATED"]})
     edges = pl.DataFrame({
-        "src": [0, 1, 2, 0, 1, 3],
-        "dst": [1, 2, 3, 4, 3, 4],
-        "edge_type": ["T"] * 6,
+        "src": [0, 1, 2, 4, 5, 6, 5, 6, 4],
+        "dst": [1, 2, 3, 5, 6, 4, 4, 5, 6],
+        "edge_type": ["T"] * 9,
     })
     if self_loop:
         edges = pl.concat([edges, pl.DataFrame({"src": [1], "dst": [1], "edge_type": ["T"]})])
@@ -533,7 +534,7 @@ def test_lazy_seeded_two_hop_matches_eager(tmp_path, direction, spelling):
         assert seen.get("seeded_lazy_two_hop") is True
     else:
         seen = fast_path_decisions(lazy_graph, query, engine="polars")
-        assert seen.get("seeded_lazy_two_hop") is not True
+        assert seen.get("seeded_lazy_two_hop") is True
 
 
 @pytest.mark.parametrize("case", ["self-loop", "missing-intermediate", "missing-target", "duplicate-seed"])
@@ -565,17 +566,27 @@ def test_lazy_seeded_two_hop_edge_cases(tmp_path, case):
     assert actual.rows() == expected.rows()
 
 
-def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
+@pytest.mark.parametrize("spelling", ["edge-map", "where"])
+def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path, spelling):
     pl = pytest.importorskip("polars")
     import graphistry
+    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
     from unittest.mock import patch
 
     nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
     graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
-    query = (
-        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
-        "WHERE a.id IN [0, 1] RETURN DISTINCT c.id AS target_id"
-    )
+    if spelling == "edge-map":
+        query = (
+            "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+            "WHERE a.id IN [0, 1] "
+            "RETURN DISTINCT c.id AS target_id ORDER BY target_id LIMIT 1000"
+        )
+    else:
+        query = (
+            "MATCH (a)-[e1]->(b)-[e2]->(c) "
+            "WHERE a.id IN [0, 1] AND e1.edge_type = 'T' AND e2.edge_type = 'T' "
+            "RETURN DISTINCT c.id AS target_id ORDER BY target_id LIMIT 1000"
+        )
     calls = []
     original_collect = pl.LazyFrame.collect
 
@@ -584,11 +595,13 @@ def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
         calls.append(result.height)
         return result
 
+    seen = fast_path_decisions(graph, query, engine="polars")
+    assert seen.get("seeded_lazy_two_hop") is True
     with patch.object(pl.LazyFrame, "collect", collect_spy):
         actual = graph.gfql(query, engine="polars")._nodes
-    assert len(calls) == 5
+    assert len(calls) == 4
     assert max(calls) < min(nodes.height, edges.height)
-    assert actual.rows() == [(2,), (3,), (4,)]
+    assert actual.rows() == [(2,), (3,)]
 
 
 def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
@@ -613,4 +626,4 @@ def test_lazy_seeded_two_hop_uses_semi_join_above_threshold(tmp_path):
         "src", "dst", "id", semi_threshold=1,
     )
     assert result is not None
-    assert result[0].rows() == [(2,), (3,), (4,)]
+    assert result[0].rows() == [(2,), (3,)]
