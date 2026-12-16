@@ -147,6 +147,7 @@ from graphistry.compute.gfql.cypher.call_procedures import (
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
     compile_cypher_call,
 )
+from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
     where_pattern_property_columns as _where_pattern_property_columns,
@@ -4549,7 +4550,7 @@ def _lower_projection_chain(
         or pre_scope_binding_row_aliases
         or lowered.row_pre_filters
     ):
-        row_steps: List[ASTObject] = [rows(binding_ops=serialize_binding_ops(lowered.query))]
+        row_steps: List[ASTObject] = [binding_rows(lowered.query, query, alias_targets, params)]
     else:
         row_steps = [rows(table=plan.table, source=plan.source_alias)]
     _append_match_row_where(
@@ -4758,7 +4759,7 @@ def _build_initial_row_scope(
         row_steps: List[ASTObject] = [rows(table="nodes")]
         scope_mode: Literal["match_alias", "row_columns"] = "row_columns"
     elif binding_row_aliases or lowered.row_pre_filters:
-        row_steps = [rows(binding_ops=serialize_binding_ops(lowered.query))]
+        row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
         scope_mode = "match_alias"
     else:
         table = cast(
@@ -7309,9 +7310,8 @@ def _lower_general_row_projection(
         row_steps = [
             rows(
                 binding_ops=serialize_binding_ops(lowered.query),
-                attach_prop_aliases=_binding_prop_alias_set(
-                    query, alias_targets=alias_targets, params=params
-                ),
+                attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
+                attach_prop_columns=binding_edge_property_columns(query, alias_targets=alias_targets, params=params),
             )
         ]
     else:

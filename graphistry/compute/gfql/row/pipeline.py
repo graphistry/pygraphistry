@@ -41,6 +41,7 @@ from graphistry.compute.dataframe_utils import (
     series_values,
 )
 from graphistry.compute.gfql.call.support import AggSpec
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.is_in import integer_column_isin_options
@@ -644,8 +645,8 @@ class RowPipelineMixin:
     _nodes: Any
     _edges: Any
     _node: Any
-    _source: Any
-    _destination: Any
+    _source: Any = None
+    _destination: Any = None
     _edge: Any
 
     def bind(self) -> "Plottable":
@@ -716,6 +717,19 @@ class RowPipelineMixin:
         if base_graph is None and fallback_to_self:
             return self
         return base_graph
+
+    def _gfql_edge_endpoint_names(self) -> Tuple[str, ...]:
+        """Configured edge endpoint columns, including from the pre-rows base graph."""
+        candidates: List[Any] = [self]
+        base_graph = self._gfql_base_graph()
+        if base_graph is not None and base_graph is not self:
+            candidates.append(base_graph)
+        names: List[str] = []
+        for candidate in candidates:
+            for name in (candidate._source, candidate._destination):
+                if name is not None and str(name) not in names:
+                    names.append(str(name))
+        return tuple(names)
 
     @staticmethod
     def _gfql_native_shortest_path_cache(base_graph: Any) -> Optional[Dict[Any, Any]]:
@@ -1921,11 +1935,15 @@ class RowPipelineMixin:
                     source_table_df, source_alias = scoped
                 elif source_alias not in table_df.columns:
                     return False, None
+                excluded = tuple(alias_names)
+                if fn == "__edge_keys__":
+                    endpoint_names = self._gfql_edge_endpoint_names()
+                    excluded = tuple(dict.fromkeys((*excluded, *endpoint_names)))
                 out = entity_keys_series(
                     source_table_df,
                     alias_col=source_alias,
                     table=("nodes" if fn == "__node_keys__" else "edges"),
-                    excluded=tuple(alias_names),
+                    excluded=excluded,
                 )
                 null_mask = self._gfql_null_mask(source_table_df, source_table_df[source_alias])
                 if hasattr(out, "where"):
@@ -3044,6 +3062,9 @@ class RowPipelineMixin:
 
     def _gfql_format_entity_series(self, table_df: Any, *, alias_col: str, table: str, excluded: Sequence[str] = ()) -> Any:
         excluded_cols = tuple(dict.fromkeys((alias_col,) + tuple(str(name) for name in excluded)))
+        if table == "edges":
+            endpoint_names = self._gfql_edge_endpoint_names()
+            excluded_cols = tuple(dict.fromkeys((*excluded_cols, *endpoint_names)))
         if table == "nodes":
             return format_node_entity_text(
                 table_df,
@@ -3209,6 +3230,11 @@ class RowPipelineMixin:
             entity_id = node_id
         elif edge_id is not None and f"{alias_name}.{edge_id}" in table_df.columns:
             entity_id = edge_id
+        elif (
+            alias_name in (self._gfql_rows_edge_aliases or ())
+            and RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name)
+        ):
+            entity_id = None
         else:
             return False, None
 
@@ -3225,8 +3251,16 @@ class RowPipelineMixin:
         else:
             self._gfql_report_absent_property(f"{alias_name}.{key_value}")
             out = self._gfql_broadcast_scalar(source, None)
-        null_mask = self._gfql_null_mask(source, source[entity_id])
-        if is_series_like(out):
+        null_mask = (
+            self._gfql_null_mask(source, source[entity_id])
+            if entity_id is not None
+            else None
+        )
+        if null_mask is None:
+            for column in source.columns:
+                column_null = self._gfql_null_mask(source, source[column])
+                null_mask = column_null if null_mask is None else (null_mask & column_null)
+        if is_series_like(out) and null_mask is not None:
             out = self._gfql_mask_fill(out, null_mask, None)
         return True, out
 
@@ -4148,8 +4182,7 @@ class RowPipelineMixin:
         excluded = [
             str(x)
             for x in (
-                self._source,
-                self._destination,
+                *self._gfql_edge_endpoint_names(),
                 alias,
                 presence_col,
             )
@@ -5220,6 +5253,7 @@ class RowPipelineMixin:
         self,
         ops: Sequence["ASTObject"],
         alias_prefilters: Optional[AliasPrefilters] = None,
+        attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Tuple[DataFrameT, Dict[str, DataFrameT]]:
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
         from graphistry.compute.ast import ASTEdge, ASTNode, serialize_binding_ops
@@ -5275,6 +5309,7 @@ class RowPipelineMixin:
                 engine=engine,
                 start_nodes=start_nodes,
                 alias_prefilters=alias_prefilters,
+                attach_prop_columns=attach_prop_columns,
             )
             if indexed_state is not None:
                 return indexed_state.state, indexed_state.alias_frames
@@ -5426,6 +5461,25 @@ class RowPipelineMixin:
                     for col in edges_df_step.columns
                     if col not in {src_col, dst_col, ident_col}
                 }
+            endpoint_rename_map: Dict[str, str] = {}
+            if isinstance(edge_alias, str) and edges_df_step is not None:
+                endpoint_plan = edge_alias_endpoint_plan(
+                    list(edges_df_step.columns),
+                    alias=edge_alias,
+                    src=src_col,
+                    dst=dst_col,
+                    attach_prop_columns=attach_prop_columns,
+                )
+                endpoint_copies: Dict[str, Any] = {
+                    temp_col: edges_df_step[source_col]
+                    for temp_col, (source_col, _) in endpoint_plan.items()
+                }
+                endpoint_rename_map = {
+                    temp_col: target
+                    for temp_col, (_, target) in endpoint_plan.items()
+                }
+                if endpoint_copies:
+                    edges_df_step = edges_df_step.assign(**endpoint_copies)
             hop_column = getattr(edge_op, "label_node_hops", None)
             shortest_path_mode = is_shortest_path_hops_column(hop_column)
             if edges_df_step is None or len(edges_df_step) == 0:
@@ -5442,6 +5496,8 @@ class RowPipelineMixin:
                     dst_col,
                     dedupe=False,
                 ).rename(columns=rename_map)
+                if endpoint_rename_map:
+                    oriented = oriented.rename(columns=endpoint_rename_map)
                 if not shortest_path_mode and ident_col in oriented.columns:
                     # A self-loop's two undirected orientations are the SAME binding: drop the twin.
                     oriented = oriented.drop_duplicates(
@@ -5667,7 +5723,11 @@ class RowPipelineMixin:
     ) -> "Plottable":
         from graphistry.compute.ast import ASTEdge, ASTNode
 
-        state_df, alias_frames = self._gfql_connected_bindings_state(ops, alias_prefilters=alias_prefilters)
+        state_df, alias_frames = self._gfql_connected_bindings_state(
+            ops,
+            alias_prefilters=alias_prefilters,
+            attach_prop_columns=attach_prop_columns,
+        )
         bindings = self._gfql_connected_bindings_row_frame_from_state(
             ops, state_df, alias_frames, attach_prop_aliases, attach_prop_columns
         )
@@ -5704,8 +5764,6 @@ class RowPipelineMixin:
 
         base_graph = self._gfql_base_graph()
         edges = base_graph._edges if base_graph is not None else None
-        src_col = base_graph._source if base_graph is not None else None
-        dst_col = base_graph._destination if base_graph is not None else None
         # (column_name, source_series) — carry the source dtype so an edge property like
         # `e1.w` stays int64 at 0 rows instead of an untyped object column (which would upcast
         # a sum/avg and escape via UNION ALL). Mirrors the node path's typed empty slice. The
@@ -5718,8 +5776,6 @@ class RowPipelineMixin:
             missing.append((f"{alias}.{alias}", None))  # the alias.alias marker
             if isinstance(op, ASTEdge) and edges is not None:
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     missing.append((f"{alias}.{col}", edges[col]))
         for col, source in missing:
             if col not in bindings.columns:
@@ -5737,7 +5793,7 @@ class RowPipelineMixin:
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
     ) -> DataFrameT:
-        from graphistry.compute.ast import ASTNode
+        from graphistry.compute.ast import ASTEdge, ASTNode
         from graphistry.compute.gfql.cypher.reentry.naming import (
             REENTRY_HIDDEN_COLUMN_PREFIX,
             REENTRY_ROW_TOKEN_OUTPUT,
@@ -5759,6 +5815,19 @@ class RowPipelineMixin:
         )
         # attach_prop_aliases names the aliases whose PROPERTIES are read downstream; None = all.
         attach_set = None if attach_prop_aliases is None else set(attach_prop_aliases)
+        edge_aliases = {
+            op._name
+            for op in ops
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        }
+        node_attach_prop_columns: Optional[Dict[str, List[str]]] = None
+        if attach_prop_columns is not None:
+            filtered_attach = {
+                alias: list(cols)
+                for alias, cols in attach_prop_columns.items()
+                if alias not in edge_aliases
+            }
+            node_attach_prop_columns = filtered_attach or None
 
         bindings = state_df.copy()
         node_aliases = [
@@ -5792,9 +5861,9 @@ class RowPipelineMixin:
                     lookup_source = lookup_source.drop_duplicates(
                         subset=[node_id], keep="first"
                     )
-            if attach_prop_columns is not None:
+            if node_attach_prop_columns is not None:
                 # projection pushdown: only the property columns the next select reads
-                wanted = set(attach_prop_columns.get(alias) or ())
+                wanted = set(node_attach_prop_columns.get(alias) or ())
                 if not wanted:
                     continue
                 id_col = str(node_id)
@@ -6168,8 +6237,6 @@ class RowPipelineMixin:
         for alias, endpoint in alias_endpoints.items():
             if endpoint == "edge":
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     bindings[f"{alias}.{col}"] = edges[col]
 
         return self._gfql_row_table(bindings)

@@ -211,7 +211,7 @@ _SPECIAL_NAMES = [
     ("MATCH (a)-[r]->(b) RETURN r['d'] AS v ORDER BY v", _v(2, 3), _v(2, 3)),
     ("MATCH (a)-[r]->(b) RETURN r['type'] AS v ORDER BY v", _v("k1", "k2"), _v("k1", "k2")),
     ("MATCH (a)-[r]->(b) RETURN r['__gfql_edge_index_0__'] AS v ORDER BY v", _v(0, 1), _NIE),
-    ("MATCH (a)-[r]->(b) RETURN count(r['s']) AS v", _v(0), _NIE),
+    ("MATCH (a)-[r]->(b) RETURN count(r['s']) AS v", _v(2), _v(2)),
     (_cnt("id"), _v(2), _v(2)),
     (_cnt("type"), _v(2), _v(2)),
     (_cnt("_x"), _v(2), _v(2)),

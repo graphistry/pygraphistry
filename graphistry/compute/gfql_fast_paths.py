@@ -82,6 +82,7 @@ from graphistry.compute.gfql.cypher.call_procedures import execute_cypher_call
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_meta_entry as _entity_projection_meta_entry,
+    graph_edge_endpoint_columns,
 )
 from graphistry.compute.gfql.df_executor import (
     DFSamePathExecutor,
@@ -3614,7 +3615,11 @@ def _execute_seeded_node_lookup_fast_path(
         tagged = rows.with_columns(pl.lit(True).alias(projection.alias))
     else:
         tagged = rows.assign(**{projection.alias: True})
-    return apply_result_projection(base_graph.nodes(tagged), projection)
+    return apply_result_projection(
+        base_graph.nodes(tagged),
+        projection,
+        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
+    )
 
 
 def execute_seeded_lazy_single_hop(
@@ -3980,4 +3985,8 @@ def _execute_seeded_typed_hop_fast_path(
     else:
         tagged = p_rows.assign(**{projection.alias: True})
     result = base_graph.nodes(tagged)
-    return apply_result_projection(result, projection)
+    return apply_result_projection(
+        result,
+        projection,
+        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
+    )
