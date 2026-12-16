@@ -55,12 +55,12 @@ def test_cli_entry_point_may_print() -> None:
 
 
 # The modules exempt from T201 in pyproject.toml, with their print() counts when the rule was added.
-PRINT_BASELINE: Dict[str, int] = {
-    "graphistry/pygraphistry.py": 13,
-}
+PRINT_BASELINE: Dict[str, int] = {}
 
 
 def test_print_baseline_does_not_grow() -> None:
+    if not PRINT_BASELINE:
+        return
     proc = subprocess.run(
         [
             sys.executable, "-m", "ruff", "check", "--isolated", "--select", "T201",
