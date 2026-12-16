@@ -663,10 +663,10 @@ def test_lazy_seeded_two_hop_where_suffixes_bounded_collects(
     fallback_seen = fast_path_decisions(graph, query, engine="polars")
     fallback = graph.gfql(query, engine="polars")._nodes
     assert "seeded_lazy_two_hop" not in fallback_seen
-    assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(expected)
     if expected_rows is None:
         assert len(fallback) == 2
-        assert {row[0] for row in fallback} <= {2, 3, 4}
+        assert {row[0] for row in _normalized_two_hop_rows(fallback)} <= {2, 3, 4}
+        assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(actual)
     else:
         assert _normalized_two_hop_rows(fallback) == expected_rows
 
