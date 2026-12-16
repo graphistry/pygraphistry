@@ -777,6 +777,132 @@ def test_gpu_collect_helpers_keep_the_gpu_engine(monkeypatch):
     assert collect_all_calls == []
 
 
+def test_gpu_chain_combine_uses_central_collect_all(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    collect_all_calls = []
+
+    def collect_all_spy(lazy_frames, *args, **kwargs):
+        collect_all_calls.append(len(lazy_frames))
+        return [frame.collect(engine="cpu") for frame in lazy_frames]
+
+    monkeypatch.setattr(lazy, "collect_all", collect_all_spy)
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(pl.from_pandas(EDGES), "s", "d")
+    traversal = [n({"id": "a"}), e_forward(hops=2), n()]
+    expected = graph.gfql(traversal, engine="pandas")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(traversal, engine="polars")
+    assert collect_all_calls
+    assert actual._nodes is not None and expected._nodes is not None
+    assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
+
+
+def test_chain_alias_restore_gpu_boundaries(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql.lazy.engine.polars.chain import (
+        _step_edges_with_source_columns, _with_source_column_instead_of_marker,
+    )
+
+    calls = []
+
+    def collect_spy(lazy_frame, **kwargs):
+        calls.append(lazy_frame)
+        return lazy_frame.collect(engine="cpu")
+
+    monkeypatch.setattr(lazy, "collect", collect_spy)
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(
+        pl.from_pandas(EDGES).with_row_index("index"), "s", "d")
+    step = graphistry.edges(pl.from_pandas(EDGES).with_row_index("index"), "s", "d")
+    marked = pl.from_pandas(NODES).with_columns(pl.lit(True).alias("kind"))
+    with target_mode(ExecutionTarget.GPU):
+        step_edges = _step_edges_with_source_columns(graph, step, "index")
+        restored = _with_source_column_instead_of_marker(marked, graph, "id", "kind")
+        restored_lazy = _with_source_column_instead_of_marker(marked.lazy(), graph, "id", "kind")
+    assert len(calls) == 2
+    assert isinstance(step_edges, pl.DataFrame)
+    assert isinstance(restored, pl.DataFrame)
+    assert isinstance(restored_lazy, pl.LazyFrame)
+    assert step_edges["index"].to_list() == list(range(len(EDGES)))
+    assert restored["kind"].to_list() == NODES["kind"].tolist()
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_chain_alias_restore_rapids_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql.lazy.engine.polars.chain import (
+        _step_edges_with_source_columns, _with_source_column_instead_of_marker,
+    )
+
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(
+        pl.from_pandas(EDGES).with_row_index("index"), "s", "d")
+    step = graphistry.edges(pl.from_pandas(EDGES).with_row_index("index"), "s", "d")
+    marked = pl.from_pandas(NODES).with_columns(pl.lit(True).alias("kind"))
+    with target_mode(ExecutionTarget.GPU):
+        actual_edges = _step_edges_with_source_columns(graph, step, "index")
+        actual_nodes = _with_source_column_instead_of_marker(marked, graph, "id", "kind")
+    assert actual_edges["index"].to_list() == list(range(len(EDGES)))
+    assert actual_nodes["kind"].to_list() == NODES["kind"].tolist()
+
+
+def test_gpu_seed_carry_propagation_uses_central_collect(monkeypatch):
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    calls = []
+
+    def collect_spy(lazy_frame, **kwargs):
+        calls.append(lazy_frame)
+        return lazy_frame.collect(engine="cpu")
+
+    monkeypatch.setattr(lazy, "collect", collect_spy)
+    nodes = pl.DataFrame({"id": ["a", "b", "c"], "num": [1, 2, 3]})
+    edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a) WITH a, a.num AS property "
+        "MATCH (a)-[]->(b) "
+        "RETURN a.id AS aid, property, b.id AS bid ORDER BY aid"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes.to_dict(orient="records")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(query, engine="polars")._nodes
+    assert calls
+    assert actual.to_dicts() == expected
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_gpu_seed_carry_propagation_rapids_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    nodes = pl.DataFrame({"id": ["a", "b", "c"], "num": [1, 2, 3]})
+    edges = pl.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = (
+        "MATCH (a) WITH a, a.num AS property "
+        "MATCH (a)-[]->(b) "
+        "RETURN a.id AS aid, property, b.id AS bid ORDER BY aid"
+    )
+    expected = graph.gfql(query, engine="pandas")._nodes.to_dict(orient="records")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(query, engine="polars-gpu")._nodes
+    assert actual.to_dicts() == expected
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_gpu_chain_combine_rapids_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    graph = graphistry.nodes(pl.from_pandas(NODES), "id").edges(pl.from_pandas(EDGES), "s", "d")
+    traversal = [n({"id": "a"}), e_forward(hops=2), n()]
+    expected = graph.gfql(traversal, engine="pandas")
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.gfql(traversal, engine="polars-gpu")
+    assert actual._nodes is not None and expected._nodes is not None
+    assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
+
+
 def test_gpu_predicate_filter_dispatches_and_cpu_stays_lazy(monkeypatch):
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
