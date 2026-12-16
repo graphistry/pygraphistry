@@ -69,24 +69,25 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, Arra
         return empty, xp.zeros(1, dtype=xp.int64), xp.zeros(0, dtype=xp.int64)
     import numpy as np
     if type(keys) is np.ndarray and xp is np:
-        polars_csr = _csr_from_keys_polars(keys)
+        keys_np = cast(np.ndarray, keys)
+        polars_csr = _csr_from_keys_polars(keys_np)
         if polars_csr is not None:
             return polars_csr
-        if keys.dtype.kind in "iuf" and E > 1:
-            if bool(np.all(keys[1:] > keys[:-1])):
+        if keys_np.dtype.kind in "iuf" and E > 1:
+            if int(np.count_nonzero(keys_np[1:] > keys_np[:-1])) == E - 1:
                 # Strict ordering proves the existing sort's identity permutation.
-                return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
-            if bool(np.all(keys[1:] >= keys[:-1])):
+                return keys_np.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+            if int(np.count_nonzero(keys_np[1:] >= keys_np[:-1])) == E - 1:
                 # Non-decreasing and NaN-free keys preserve row order without sorting.
-                sorted_keys: ArrayLike = keys
+                sorted_keys: ArrayLike = keys_np
                 row_positions: ArrayLike = xp.arange(E, dtype=xp.int64)
             else:
-                order = xp.argsort(keys)
-                sorted_keys = keys[order]
+                order = xp.argsort(keys_np)
+                sorted_keys = keys_np[order]
                 row_positions = order.astype(xp.int64)
         else:
-            order = xp.argsort(keys)
-            sorted_keys = keys[order]
+            order = xp.argsort(keys_np)
+            sorted_keys = keys_np[order]
             row_positions = order.astype(xp.int64)
     else:
         order = xp.argsort(keys)
