@@ -34,6 +34,7 @@ def _graph(seed=0):
         "d": rng.integers(0, nn, ne),
         "eid": np.arange(ne),
         "w": rng.integers(0, 50, ne),
+        "etype": rng.choice(["A", "B"], ne),
     })
     return graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
 
@@ -180,6 +181,30 @@ def _carveout_graph():
 ])
 def test_conformance_hotpath_carveouts(label, query):
     _assert_invariant(_carveout_graph(), query, f"carveout {label}")
+
+
+def _converging_cypher_queries():
+    return [
+        ("two-sided-in", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("left-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] "
+                        "RETURN DISTINCT x.name AS entity"),
+        ("right-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("scalar-seeds", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id = 0 AND b.id = 2 "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("distinct-edge-filters", "MATCH (a)-[e1 {etype: 'A'}]->(x)<-[e2 {etype: 'B'}]-(b) "
+                                  "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("middle-filter", "MATCH (a)-[e1]->(x {flag: true})<-[e2]-(b) "
+                          "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("order-skip-limit", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                             "RETURN DISTINCT x.name AS entity ORDER BY entity SKIP 1 LIMIT 3"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _converging_cypher_queries())
+def test_conformance_cypher_converging_two_hop(label, query):
+    _assert_invariant(_graph(3), query, f"converging {label}")
 
 
 def _single_node_grouped_queries():
