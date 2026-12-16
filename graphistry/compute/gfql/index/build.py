@@ -62,6 +62,7 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, Arra
     """(keys array over E rows) -> (unique_keys, group_offsets[U+1], row_positions[E]).
 
     row_positions = the original row indices grouped (contiguously) by key value.
+    Fully vectorized.
     """
     E = int(keys.shape[0])
     if E == 0:
