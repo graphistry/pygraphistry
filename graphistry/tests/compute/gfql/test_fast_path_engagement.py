@@ -163,8 +163,8 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     seen = fast_path_decisions(g, Q_PLAIN, engine=engine)
     # The general pipeline's own boundary skips the traversal its bindings rows never read.
     assert seen == {"single_hop_grouped_aggregate": False, "two_hop_count": False,
-                    "seeded_typed_hop": False, "seeded_node_lookup": False,
-                    "rows_bindings_skip_traversal": True}
+                    "single_node_grouped_aggregate": False, "seeded_typed_hop": False,
+                    "seeded_node_lookup": False, "rows_bindings_skip_traversal": True}
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -238,7 +238,8 @@ def test_seeded_node_lookup_fast_path_engages(engine: str) -> None:
     q = "MATCH (a {id: 1}) RETURN a.city AS c"
     seen = fast_path_decisions(g, q, engine=engine)
     assert seen == {"single_hop_grouped_aggregate": False, "two_hop_count": False,
-                    "seeded_typed_hop": False, "seeded_node_lookup": True}
+                    "single_node_grouped_aggregate": False, "seeded_typed_hop": False,
+                    "seeded_node_lookup": True}
     out = g.gfql(q, engine=engine)._nodes
     if hasattr(out, "to_pandas"):
         out = out.to_pandas()

@@ -762,6 +762,24 @@ from .gfql_fast_paths import (
     _execute_single_hop_grouped_aggregate_fast_path,
     _execute_two_hop_count_fast_path,
 )
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped import (
+    try_execute_single_node_grouped_aggregate,
+)
+
+
+def _execute_single_node_grouped_fast_path(
+    base_graph: Plottable,
+    compiled_query: CompiledCypherQuery,
+    physical_plan: PhysicalPlan,
+    *,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    start_nodes: Optional[DataFrameT],
+) -> Optional[Plottable]:
+    return try_execute_single_node_grouped_aggregate(
+        base_graph, compiled_query, physical_plan,
+        engine=engine, policy=policy, start_nodes=start_nodes,
+    )
 
 def _filter_dicts_provably_disjoint(first: Optional[FilterDict], second: Optional[FilterDict]) -> bool:
     if not first or not second:
@@ -1668,13 +1686,24 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup"]
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup",
+            "single_node_grouped_aggregate"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
+
+        fast_single_node_grouped = _try_fast(
+            "single_node_grouped_aggregate",
+            lambda: _execute_single_node_grouped_fast_path(
+                base_graph, compiled_query, physical_plan,
+                engine=engine, policy=policy, start_nodes=start_nodes,
+            ),
+        )
+        if fast_single_node_grouped is not None:
+            return fast_single_node_grouped
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
