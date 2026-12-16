@@ -903,6 +903,70 @@ def test_gpu_chain_combine_rapids_parity():
     assert sorted(actual._nodes["id"].to_list()) == sorted(expected._nodes["id"].to_list())
 
 
+def test_gpu_predicate_filter_dispatches_and_cpu_stays_lazy(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    frame = pl.DataFrame({
+        "id": [0, 1, 2, 3], "number": [0.0, 1.5, None, 3.0],
+        "text": ["x", "", None, "xy"], "flag": [False, True, None, True],
+    })
+    calls = []
+
+    def collect_active_spy(lazy_frame, **kwargs):
+        calls.append(lazy_frame)
+        return lazy_frame.collect()
+
+    monkeypatch.setattr(lazy, "collect_active", collect_active_spy)
+    filters = [
+        None,
+        {},
+        {"id": 1},
+        {"number": 1.5, "flag": True},
+        {"text": "xy"},
+        {"id": [1, 3]},
+        {"number": between(1, 3)},
+        {"id": None},
+    ]
+    for filter_dict in filters:
+        eager = filter_by_dict_polars(frame, filter_dict)
+        lazy_result = filter_by_dict_polars(frame.lazy(), filter_dict)
+        assert isinstance(eager, pl.DataFrame)
+        assert isinstance(lazy_result, pl.LazyFrame)
+        assert eager.to_dicts() == lazy_result.collect().to_dicts()
+    assert calls == []
+    with target_mode(ExecutionTarget.GPU):
+        for filter_dict in (None, {}):
+            assert filter_by_dict_polars(frame, filter_dict) is frame
+            lazy_result = filter_by_dict_polars(frame.lazy(), filter_dict)
+            assert isinstance(lazy_result, pl.LazyFrame)
+            assert lazy_result is not frame
+    with target_mode(ExecutionTarget.GPU):
+        gpu = filter_by_dict_polars(frame, {"id": [1, 3]})
+    assert len(calls) == 1
+    assert gpu["id"].to_list() == [1, 3]
+    eager_gpu_calls = len(calls)
+    with target_mode(ExecutionTarget.GPU):
+        lazy_gpu = filter_by_dict_polars(frame.lazy(), {"id": [1, 3]})
+    assert isinstance(lazy_gpu, pl.LazyFrame)
+    assert len(calls) == eager_gpu_calls
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_gpu_predicate_filter_real_rapids_parity():
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    frame = pl.DataFrame({"id": [0, 1, 2, 3], "kind": ["x", "y", None, "y"]})
+    with target_mode(ExecutionTarget.GPU):
+        lazy_actual = filter_by_dict_polars(frame.lazy(), {"kind": "y"})
+        assert isinstance(lazy_actual, pl.LazyFrame)
+        actual = lazy_actual.collect(engine="gpu")
+    assert actual["id"].to_list() == [1, 3]
+
+
 def test_gpu_collect_all_uses_individual_collects(monkeypatch):
     import polars as pl
     from graphistry.compute.gfql import lazy
