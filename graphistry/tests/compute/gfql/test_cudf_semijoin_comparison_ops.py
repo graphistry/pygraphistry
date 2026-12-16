@@ -196,11 +196,14 @@ def test_same_path_edge_where_semijoin_is_served(monkeypatch):
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "1")
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN_AUTO", "0")
     calls = []
+    results = []
     original = where_filter.semijoin_eval_pairs
 
     def record_calls(*args, **kwargs):
         calls.append(True)
-        return original(*args, **kwargs)
+        result = original(*args, **kwargs)
+        results.append(result)
+        return result
 
     monkeypatch.setattr(where_filter, "semijoin_eval_pairs", record_calls)
     monkeypatch.setattr(multihop, "semijoin_eval_pairs", record_calls)
@@ -208,6 +211,10 @@ def test_same_path_edge_where_semijoin_is_served(monkeypatch):
         compare(col("r1", "value"), "<", col("r2", "value")),
     ], Engine.PANDAS)
     assert calls
+    assert any(
+        left_eval is not None or right_eval is not None or mid_values is not None
+        for left_eval, right_eval, mid_values in results
+    )
     assert _edge_pairs(result)
 
 
