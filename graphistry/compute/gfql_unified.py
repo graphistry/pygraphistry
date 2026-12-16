@@ -1688,8 +1688,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
-            "seeded_typed_hop", "seeded_node_lookup"]
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup",
+            "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
