@@ -333,7 +333,7 @@ def execute_seeded_lazy_two_hop(
     ):
         return None
     from1, to1 = (source, destination) if e1.direction == "forward" else (destination, source)
-    from2, to2 = from1, to1
+    from2, to2 = (source, destination) if e2.direction == "forward" else (destination, source)
     if node not in node_schema:
         return None
     if any(column not in edge_schema for column in (from1, to1, from2, to2)):
@@ -512,7 +512,9 @@ def try_execute_seeded_lazy_two_hop(
         rows_params.get("table") != "nodes"
         or rows_params.get("source") is not None
         or rows_params.get("alias_endpoints") is not None
-        or set(rows_params) - {"table", "binding_ops", "alias_prefilters"}
+        or set(rows_params) - {
+            "table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns",
+        }
     ):
         return None
     if raw_where is not None:
