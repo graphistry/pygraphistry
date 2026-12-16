@@ -80,6 +80,9 @@ _MAX_PREDICATE_IDS = 16_384  # Polars 1.29-2.0; GPU tuning: #2701, #2606
 def _filter_ids(source: "pl.LazyFrame", key: str, ids: "pl.Series", sparse: bool = False) -> "pl.LazyFrame":
     import polars as pl
 
+    if ids.len() == 0:
+        return source.limit(0)
+
     column = pl.col(key)
     if len(ids) <= _MAX_PREDICATE_IDS or column.meta.has_multiple_outputs():
         return source.filter(_frontier_predicate(key, ids) if sparse else _scan_membership(key, ids))

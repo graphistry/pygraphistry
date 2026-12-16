@@ -155,6 +155,7 @@ POLARS_TEST_FILES=(
     # only ever run in this lane
     graphistry/tests/compute/gfql/test_hop_semantics_1918.py
     graphistry/tests/compute/gfql/test_node_dtypes_memo_2029.py
+    graphistry/tests/compute/gfql/test_seeded_converging.py
     # latency contract: the polars params (fast-path served pins + ratio pins) only run here
     graphistry/tests/compute/gfql/test_gfql_latency_contract.py
     graphistry/tests/compute/gfql/test_seed_rediscovery_2023.py
