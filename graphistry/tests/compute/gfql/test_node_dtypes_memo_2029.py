@@ -678,6 +678,16 @@ def test_lazy_seeded_two_hop_short_where_gpu_bypass(tmp_path, monkeypatch):
     assert _normalized_two_hop_rows(forced_off) == _normalized_two_hop_rows(expected)
 
 
+def test_resolve_engine_comparison_is_version_stable(tmp_path):
+    pytest.importorskip("polars")
+    from graphistry.Engine import Engine, EngineAbstract, resolve_engine
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    assert resolve_engine(EngineAbstract.POLARS, graph).value == Engine.POLARS.value
+    assert resolve_engine("polars", graph).value == Engine.POLARS.value
+
+
 @pytest.mark.parametrize("case", ["self-loop", "missing-intermediate", "missing-target", "duplicate-seed"])
 def test_lazy_seeded_two_hop_edge_cases(tmp_path, case):
     pytest.importorskip("polars")
