@@ -57,11 +57,13 @@ def test_return_right_relationship_is_filtered():
     assert actual["t"].to_list() == [2]
 
 
-def test_multi_alias_return_keeps_typed_boundary():
-    query = "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t AS t, r2.t AS u"
-    for engine in ("pandas", "polars"):
-        with pytest.raises(GFQLValidationError, match="#1273"):
-            GRAPH.gfql(query, engine=engine)
+def test_multi_alias_return_preserves_path_multiplicity():
+    actual = _assert_pandas_polars_parity(
+        GRAPH,
+        "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t AS t, r2.t AS u ORDER BY t",
+    )
+    assert actual["t"].to_list() == [1, 2]
+    assert actual["u"].to_list() == [1, 2]
 
 
 def test_with_projection_is_filtered():
