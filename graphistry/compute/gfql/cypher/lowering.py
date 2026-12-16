@@ -6872,7 +6872,7 @@ def lower_match_query(
                 )
         use_row_where = bool(_binding_row_aliases_for_match(query.match, alias_targets=alias_targets)) or (
             allow_cross_relationship_row_where and any(
-                isinstance(predicate.right, PropertyRef)
+                isinstance(predicate, WherePredicate) and isinstance(predicate.left, PropertyRef) and isinstance(predicate.right, PropertyRef)
                 and all(isinstance(alias_targets.get(alias), ASTEdge) for alias in (predicate.left.alias, predicate.right.alias))
                 for predicate in query.where.predicates
             )
