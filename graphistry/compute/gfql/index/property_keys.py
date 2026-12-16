@@ -24,6 +24,13 @@ if TYPE_CHECKING:
 _NATIVE_STRING_DICTIONARY_MAX_BYTES = 8 * 1024 * 1024
 
 
+def _require_eager_polars(frame: DataFrameT) -> "pl.DataFrame":
+    eager = as_eager_polars_frame(frame)
+    if eager is None:
+        raise TypeError(f"property index keys need an eager polars DataFrame, got {type(frame).__name__}")
+    return eager
+
+
 def is_arrow_string_view_dtype(dtype: pd.ArrowDtype) -> bool:
     """Identify PyArrow string_view storage without requiring a recent PyArrow API."""
     return isinstance(dtype, pd.ArrowDtype) and str(dtype.pyarrow_dtype) == "string_view"
@@ -84,8 +91,7 @@ def bool_property_keys(frame: DataFrameT, column: str, engine: Engine) -> ArrayL
     """Extract non-null native Boolean storage without a version-dependent object bridge."""
     if engine in POLARS_ENGINES:
         import polars as pl
-        eager = as_eager_polars_frame(frame)
-        assert eager is not None
+        eager = _require_eager_polars(frame)
         values = eager.get_column(column)
         if values.dtype == pl.Boolean:
             # UInt8 materializes Polars Boolean before version-dependent object bridging.
@@ -124,8 +130,7 @@ def is_float_property(frame: DataFrameT, column: str, engine: Engine) -> bool:
 def float_property_keys(frame: DataFrameT, column: str, engine: Engine) -> ArrayLike:
     """Extract non-null, non-NaN native floating storage without an object bridge."""
     if engine in POLARS_ENGINES:
-        eager = as_eager_polars_frame(frame)
-        assert eager is not None
+        eager = _require_eager_polars(frame)
         values = eager.get_column(column).to_numpy()
     elif engine == Engine.CUDF:
         values = frame[column].values
@@ -243,8 +248,7 @@ def categorical_property_keys(
     if engine in POLARS_ENGINES:
         import polars as pl
         from graphistry.compute.gfql.polars_compat import literal_polars_column
-        eager = as_eager_polars_frame(frame)
-        assert eager is not None
+        eager = _require_eager_polars(frame)
         decoded = eager.with_columns(literal_polars_column(column).cast(pl.String))
         codes, dictionary = string_property_keys(
             cast(DataFrameT, decoded), column, engine,  # hygiene-ok: explicit-cast -- the eager Polars frame uses the shared engine-polymorphic frame vocabulary
@@ -260,12 +264,12 @@ def categorical_property_keys(
 def timestamp_property_keys(frame: DataFrameT, column: str, engine: Engine) -> Tuple[ArrayLike, DType]:
     """Native integer keys; Polars buckets cover canonical comparison casts."""
     if engine in POLARS_ENGINES:
-        eager = as_eager_polars_frame(frame)
-        assert eager is not None
+        eager = _require_eager_polars(frame)
         import polars as pl
         values = eager.get_column(column)
         timestamp_type = values.dtype
-        assert isinstance(timestamp_type, pl.Datetime)
+        if not isinstance(timestamp_type, pl.Datetime):  # pragma: no cover - is_timestamp_property admitted it
+            raise TypeError(f"timestamp index keys need a polars Datetime column, got {timestamp_type}")
         if timestamp_type.time_unit == "ns":
             # Canonical scalar casts require microsecond candidates; residuals retain exact ns equality.
             values = values.cast(pl.Datetime("us", timestamp_type.time_zone))
@@ -285,10 +289,8 @@ def timestamp_property_keys(frame: DataFrameT, column: str, engine: Engine) -> T
 
 
 def _timestamp_query_values(
-    index: NodePropIndex, members: Sequence[object], predicate: object, xp: ArrayNamespace,
+    index: NodePropIndex, dtype: DType, members: Sequence[object], predicate: object, xp: ArrayNamespace,
 ) -> Optional[ArrayLike]:
-    dtype = index.timestamp_dtype
-    assert dtype is not None
     if not all(isinstance(value, (datetime, np.datetime64, str)) for value in members):
         return None
     if index.engine in POLARS_ENGINES:
@@ -349,8 +351,7 @@ def string_property_keys(
 ) -> Tuple[ArrayLike, SeriesT]:
     """Non-null string rows -> integer codes and their sorted native dictionary."""
     if engine in POLARS_ENGINES:
-        eager = as_eager_polars_frame(frame)
-        assert eager is not None
+        eager = _require_eager_polars(frame)
         # Keep wrapper expressions literal for regex-like column names.
         values = eager.get_column(column).rename("__gfql_index_values__")
         keys = values.unique().sort()
@@ -439,9 +440,9 @@ class _NativeStringKeySequence:
         )
 
 
-def _string_query_codes(index: NodePropIndex, members: Sequence[str], xp: ArrayNamespace) -> ArrayLike:
-    keys = index.string_keys
-    assert keys is not None
+def _string_query_codes(
+    index: NodePropIndex, keys: SeriesT, members: Sequence[str], xp: ArrayNamespace,
+) -> ArrayLike:
     size = len(keys)
     if size == 0 or not members:
         return xp.zeros(0, dtype=xp.int64)
@@ -525,7 +526,7 @@ def property_query_values(index: NodePropIndex, predicate: object, xp: ArrayName
         predicate if isinstance(predicate, (list, tuple)) else [predicate]
     )
     if index.timestamp_dtype is not None:
-        return _timestamp_query_values(index, members, predicate, xp)
+        return _timestamp_query_values(index, index.timestamp_dtype, members, predicate, xp)
     if index.category_keys is not None:
         if not all(isinstance(value, (str, Integral, float, bool)) for value in members):
             return None
@@ -566,7 +567,9 @@ def property_query_values(index: NodePropIndex, predicate: object, xp: ArrayName
             return None
         if index.engine in POLARS_ENGINES and not string_literals_are_utf8(predicate):
             return None
-        return _string_query_codes(index, [value for value in members if isinstance(value, str)], xp)
+        return _string_query_codes(
+            index, index.string_keys, [value for value in members if isinstance(value, str)], xp,
+        )
     if index.keys_sorted.dtype.kind == "b":
         if not all(isinstance(value, bool) for value in members):
             return None

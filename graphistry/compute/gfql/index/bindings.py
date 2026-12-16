@@ -677,7 +677,8 @@ def _try_indexed_connected_bindings_state(
         if policy != "force":
             if int(frontier.shape[0]) >= threshold:
                 return None
-            assert gather_estimate is not None
+            if gather_estimate is None:  # pragma: no cover - computed above whenever policy != "force"
+                raise RuntimeError("indexed bindings: gather estimate missing for the cost gate")
             if gather_estimate >= gather_frac * n_edges:
                 return None
 
