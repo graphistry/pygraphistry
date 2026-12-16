@@ -6814,18 +6814,12 @@ def lower_match_query(
 
     where_projection_expressions: List[Tuple[str, SourceSpan]] = []
     if query.return_ is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.return_.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.return_.items)
     if query.order_by is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.order_by.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.order_by.items)
     requested_property_columns = (
-        None
-        if query.where is None
-        else _where_pattern_property_columns(query.where, parse_row_expr=_parse_row_expr,
-                                             alias_targets=alias_targets, params=params,
+        None if query.where is None else _where_pattern_property_columns(
+            query.where, parse_row_expr=_parse_row_expr, alias_targets=alias_targets, params=params,
                                              extra_expressions=where_projection_expressions)
     )
 
@@ -6876,6 +6870,13 @@ def lower_match_query(
                     right=right,
                     params=params,
                 )
+        use_row_where = bool(_binding_row_aliases_for_match(query.match, alias_targets=alias_targets)) or (
+            allow_cross_relationship_row_where and any(
+                isinstance(predicate.right, PropertyRef)
+                and all(isinstance(alias_targets.get(alias), ASTEdge) for alias in (predicate.left.alias, predicate.right.alias))
+                for predicate in query.where.predicates
+            )
+        )
         for predicate in query.where.predicates:
             if isinstance(predicate, WherePatternPredicate):
                 if predicate.negated:
@@ -6907,9 +6908,7 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if (_binding_row_aliases_for_match(query.match, alias_targets=alias_targets) or allow_cross_relationship_row_where
-                        and isinstance(alias_targets.get(predicate.left.alias), ASTEdge)
-                        and isinstance(alias_targets.get(predicate.right.alias), ASTEdge)):
+                if use_row_where:
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)
