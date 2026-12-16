@@ -508,8 +508,7 @@ def index_seeded_hop(
         endpoints = sorted_unique(xp, xp.concatenate([src_vals, dst_vals]))  # natural dtype, never narrowed
         needed = union1d(needed, endpoints, xp)
 
-    # Materialize node rows: node_id index searchsorted gather for selective sets,
-    # else isin/semi-join scan (avoids random-access gather regression on large reached sets, #2719).
+    # Materialize node rows: node_id gather for selective sets, else isin scan.
     node_idx = cast(Optional[NodeIdIndex], registry.get_valid(NODE_ID, g._nodes, (node_col,), engine))
     use_node_idx = node_idx is not None and (
         engine != Engine.POLARS or int(needed.shape[0]) <= _POLARS_NODE_ID_LOOKUP_MAX

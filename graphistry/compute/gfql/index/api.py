@@ -1273,9 +1273,6 @@ def _ensure_indexes(
             else:
                 idx = build_adjacency_index(g._edges, kind, dst, src, g._edge, engine, (src, dst))
             registry = registry.with_index(kind, idx)
-    # Do not ephemerally build NODE_ID here: _ensure_indexes returns a local
-    # registry that is discarded after this hop, so building NODE_ID over all
-    # N nodes per call is strictly worse than select_by_ids (#2719).
     return registry
 
 

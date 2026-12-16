@@ -25,11 +25,7 @@ _POLARS_CSR_MIN_ROWS = 100_000
 
 
 def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """Multi-threaded Polars CSR build for large integer NumPy arrays.
-
-    Avoids single-threaded NumPy arange/argsort/nonzero bottlenecks on 100M+ rows
-    (e.g. ARM64 / DGX Spark where NumPy arange+copy is ~85x slower than Polars).
-    """
+    """Polars CSR build for large integer NumPy arrays."""
     if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
         return None
     try:
@@ -66,8 +62,6 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, Arra
     """(keys array over E rows) -> (unique_keys, group_offsets[U+1], row_positions[E]).
 
     row_positions = the original row indices grouped (contiguously) by key value.
-    Fully vectorized: large integer NumPy arrays use multi-threaded Polars CSR build
-    when available; smaller sorted NumPy keys skip argsort; other inputs use argsort.
     """
     E = int(keys.shape[0])
     if E == 0:
@@ -83,7 +77,7 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, Arra
                 # Strict ordering proves the existing sort's identity permutation.
                 return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
             if bool(np.all(keys[1:] >= keys[:-1])):
-                # Non-decreasing (and NaN-free since NaN >= x is False): skip O(E log E) argsort.
+                # Non-decreasing and NaN-free keys preserve row order without sorting.
                 sorted_keys: ArrayLike = keys
                 row_positions: ArrayLike = xp.arange(E, dtype=xp.int64)
             else:
