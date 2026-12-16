@@ -365,6 +365,148 @@ def test_chain_where_alias_columns_tag_steps_beside_alias_named_edge_column(fram
         assert all(tag is True or pd.isna(tag) for tag in tags)
 
 
+# ab -> bc -> cd -> de: the matched pairs hold (yes, yes), (yes, no) and (no, yes), so = and <> both keep a match
+_PROPERTY_VALUES = {
+    "str": ["yes", "yes", "no", "yes"],
+    "int": [1, 1, 2, 1],
+    "bool": [True, True, False, True],
+}
+_PROPERTY_LITERALS = {"str": ("'yes'", "'no'"), "int": ("1", "2"), "bool": ("true", "false")}
+_EIDS = ["ab", "bc", "cd", "de"]
+
+
+def _edge_property_graph(frame_engine, prop, value_kind, *, bind_edge=True):
+    return _alias_named_graph(frame_engine, {prop: _PROPERTY_VALUES[value_kind]}, bind_edge=bind_edge)
+
+
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("value_kind", sorted(_PROPERTY_VALUES))
+@pytest.mark.parametrize("prop", ["r1", "r2", "flag"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r1]->()-[r2]->() WHERE r1.{p} = r2.{p} RETURN r1.eid AS eid", ["ab"]),
+        ("MATCH (a)-[r1]->()-[r2]->(c) WHERE r2.{p} <> r1.{p} RETURN r1.eid AS eid, c.id AS c", ["bc", "cd"]),
+    ],
+)
+def test_relationship_where_compares_edge_property_named_like_alias(
+    frame_engine, bind_edge, value_kind, prop, query, expected
+):
+    # the answer must not depend on what the property is called (#2695)
+    g = _edge_property_graph(frame_engine, prop, value_kind, bind_edge=bind_edge)
+    out = g.gfql(query.format(p=prop) + " ORDER BY eid", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
+@pytest.mark.parametrize("bind_edge,value_kind", [(True, "str"), (False, "str"), (True, "int"), (False, "bool")])
+@pytest.mark.parametrize("prop", ["r1", "r2", "flag"])
+@pytest.mark.parametrize(
+    "query,first",
+    [
+        ("MATCH ()-[r1]->()-[r2]->() RETURN r1.{p} AS x, r1.eid AS eid", 0),
+        ("MATCH ()-[r1]->()-[r2]->() RETURN r2.{p} AS x, r2.eid AS eid", 1),
+        ("MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN r1.{p} AS x, r1.eid AS eid", 0),
+        ("MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v RETURN r2.{p} AS x, r2.eid AS eid", 1),
+        ("MATCH ()-[r1]->()-[r2]->() WITH r2.{p} AS x, r2.eid AS eid RETURN x, eid", 1),
+        ("MATCH ()-[r1]->()-[r2]->() RETURN r2.{p} AS x, r2.eid AS eid UNION MATCH ()-[r2]->()-[r1]->() RETURN r1.{p} AS x, r1.eid AS eid", 1),
+        ("GRAPH g1 = GRAPH {{ MATCH ()-[e]->() }} USE g1 MATCH ()-[r1]->()-[r2]->() RETURN r2.{p} AS x, r2.eid AS eid", 1),
+    ],
+)
+def test_return_edge_property_named_like_alias(frame_engine, bind_edge, value_kind, prop, query, first):
+    g = _edge_property_graph(frame_engine, prop, value_kind, bind_edge=bind_edge)
+    out = g.gfql(query.format(p=prop), engine=_engine(frame_engine))
+    rows = sorted(zip(series_to_pylist(out._nodes["eid"]), series_to_pylist(out._nodes["x"])))
+    expected = list(zip(_EIDS, _PROPERTY_VALUES[value_kind]))[first:first + 3]
+    assert rows == expected
+    assert [type(x) for _, x in rows] == [type(x) for _, x in expected]  # an alias tag is True, and True == 1
+    assert not any("shadow_restore" in column for column in out._edges.columns)  # the kept values stay internal
+
+
+@pytest.mark.parametrize("value_kind", sorted(_PROPERTY_VALUES))
+@pytest.mark.parametrize("prop", ["r1", "r2", "flag"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r1]->()-[r2]->() WITH r2 WHERE r2.{p} = {yes} RETURN r2.eid AS eid", ["bc", "de"]),
+        ("MATCH (a)-[r1]->()-[r2]->() WHERE r1.{p} = {no} OR a.id = 'a' RETURN r1.eid AS eid", ["ab", "cd"]),
+        ("MATCH (a)-[r1]->()-[r2]->() WHERE (r2.{p} = {no} OR r2.eid = 'bc') AND r1.v = r2.v RETURN r2.eid AS eid", ["bc", "cd"]),
+        ("MATCH (a)-[r1]->()-[r2]->() WHERE r1.{p} = a.{p} RETURN r1.eid AS eid", ["ab", "cd"]),
+        ("MATCH ()-[r1]->()-[*1..2]->(c) WHERE r1.{p} = {no} RETURN r1.eid AS eid, c.id AS c", ["cd"]),
+    ],
+)
+def test_filter_on_edge_property_named_like_alias(frame_engine, value_kind, prop, query, expected):
+    values = _PROPERTY_VALUES[value_kind]
+    edges = {"s": list("abcd"), "d": list("bcde"), "v": [7] * 4, "eid": _EIDS, prop: values}
+    nodes = {"id": list("abcde"), prop: [values[0], values[2], values[2], values[0], values[0]]}
+    yes, no = _PROPERTY_LITERALS[value_kind]
+    out = _graph(frame_engine, nodes, edges).gfql(
+        query.format(p=prop, yes=yes, no=no) + " ORDER BY eid", engine=_engine(frame_engine)
+    )
+    assert series_to_pylist(out._nodes["eid"]) == expected
+
+
+@pytest.mark.parametrize("value_kind", sorted(_PROPERTY_VALUES))
+@pytest.mark.parametrize("prop", ["r1", "flag"])
+def test_optional_match_expression_on_edge_property_named_like_alias(frame_engine, value_kind, prop):
+    g = _edge_property_graph(frame_engine, prop, value_kind)
+    out = g.gfql(
+        f"MATCH (a) OPTIONAL MATCH (a)-[r1]->() RETURN a.id AS id, r1.{prop} = {_PROPERTY_LITERALS[value_kind][0]} AS hit ORDER BY id",
+        engine=_engine(frame_engine),
+    )
+    hits = [None if pd.isna(hit) else bool(hit) for hit in series_to_pylist(out._nodes["hit"])]
+    assert hits == [True, True, False, True, None]
+
+
+@pytest.mark.parametrize("value_kind", sorted(_PROPERTY_VALUES))
+@pytest.mark.parametrize("prop", ["r1", "flag"])
+def test_graph_filter_on_edge_property_named_like_alias(frame_engine, value_kind, prop):
+    if frame_engine == "polars":
+        pytest.skip("GRAPH residual predicates are declined on Polars")
+    g = _edge_property_graph(frame_engine, prop, value_kind)
+    out = g.gfql(
+        f"GRAPH {{ MATCH ()-[r1]->() WHERE r1.{prop} = {_PROPERTY_LITERALS[value_kind][1]} OR r1.eid = 'ab' }}",
+        engine=_engine(frame_engine),
+    )
+    assert sorted(series_to_pylist(out._edges["eid"])) == ["ab", "cd"]
+
+
+@pytest.mark.parametrize("bind_edge", [True, False])
+@pytest.mark.parametrize("prop", ["r1", "r2", "flag"])
+@pytest.mark.parametrize("op,step_eids", [("==", {"r1": ["ab"], "r2": ["bc"]}), ("!=", {"r1": ["bc", "cd"], "r2": ["cd", "de"]})])
+def test_chain_where_compares_edge_property_named_like_alias(frame_engine, bind_edge, prop, op, step_eids):
+    g = _edge_property_graph(frame_engine, prop, "str", bind_edge=bind_edge)
+    out = g.gfql(
+        [n(), e_forward(name="r1"), n(), e_forward(name="r2"), n()],
+        where=[compare(col("r1", prop), op, col("r2", prop))],
+        engine=_engine(frame_engine),
+    )
+    # the alias columns still hold the step tags, and nothing internal is left on the result
+    assert set(out._edges.columns) == {"s", "d", "v", "eid", "r1", "r2", prop}
+    eids = series_to_pylist(out._edges["eid"])
+    for alias, expected in step_eids.items():
+        tags = series_to_pylist(out._edges[alias])
+        assert sorted(eid for eid, tag in zip(eids, tags) if tag is True) == expected
+
+
+@pytest.mark.parametrize("value_kind", sorted(_PROPERTY_VALUES))
+@pytest.mark.parametrize("prop", ["k", "b", "flag"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH (k)-[]->(b) WHERE k.{p} = b.{p} RETURN b.id AS id", ["b"]),
+        ("MATCH (k)-[]->(b) WHERE k.{p} <> b.{p} RETURN b.id AS id, k.id AS other", ["c", "d"]),
+        ("MATCH (k)-[e]->(b) WHERE k.{p} = {no} OR e.eid = 'ab' RETURN b.id AS id", ["b", "d"]),
+    ],
+)
+def test_where_on_node_property_named_like_alias(frame_engine, value_kind, prop, query, expected):
+    # node steps are tagged the same way, and cross-alias WHERE reads both kinds
+    nodes = {"id": list("abcd"), prop: _PROPERTY_VALUES[value_kind]}
+    g = _graph(frame_engine, nodes, {"s": list("abc"), "d": list("bcd"), "eid": ["ab", "bc", "cd"]})
+    yes, no = _PROPERTY_LITERALS[value_kind]
+    out = g.gfql(query.format(p=prop, yes=yes, no=no) + " ORDER BY id", engine=_engine(frame_engine))
+    assert series_to_pylist(out._nodes["id"]) == expected
+
+
 @pytest.mark.parametrize("projection", ["r.eid AS eid", "r.s AS s", "r"])
 def test_empty_cross_alias_keeps_relationship_schema(frame_engine, projection):
     g = _graph(
