@@ -132,7 +132,7 @@
       "graphistry/compute/gfql/lazy/engine/polars/hop.py": 2,
       "graphistry/compute/gfql/lazy/engine/polars/hop_eager.py": 4,
       "graphistry/compute/gfql/lazy/engine/polars/predicates.py": 9,
-      "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py": 7,
+      "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py": 6,
       "graphistry/compute/gfql/passes/unnest_apply.py": 1,
       "graphistry/compute/gfql/row/dispatch.py": 6,
       "graphistry/compute/gfql/row/entity_text.py": 7,
