@@ -1853,7 +1853,7 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     )
     if out is None:
         out = table.with_columns(exprs) if extend else _project_preserving_height(table, exprs)
-    if _select_emits_temporal_constructor_text(out):
+    if _select_emits_temporal_constructor_text(out, items):
         # decline (NIE): projected String column holds temporal-constructor text (date({...})
         # etc.) that pandas normalizes to ISO, not yet native — don't leak the raw text.
         # Only String columns are scanned, so numeric/bool projections pay nothing.
@@ -1916,10 +1916,23 @@ def _projected_row_alias_sets(
     return kept_nodes, kept_edges
 
 
-def _select_emits_temporal_constructor_text(out: Any) -> bool:
+def _select_emits_temporal_constructor_text(
+    out: PolarsFrameT, items: Optional[Sequence[SelectItem]] = None,
+) -> bool:
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
-    columns = [name for name, dtype in out.schema.items() if dtype == pl.String]
+
+    if items is None:
+        columns = [name for name, dtype in out.schema.items() if dtype == pl.String]
+    else:
+        projected = {
+            item if isinstance(item, str) else item[0]
+            for item in items if isinstance(item, (str, list, tuple))
+        }
+        columns = [
+            name for name, dtype in out.schema.items()
+            if dtype == pl.String and name in projected
+        ]
     return _columns_have_temporal_constructor_text(out, columns)
 
 
@@ -2266,6 +2279,7 @@ def group_by_polars(
     keys: Sequence[str],
     aggregations: Sequence[AggSpec],
     key_prefixes: Optional[Sequence[str]] = None,
+    maintain_order: bool = True,
 ) -> Optional[Plottable]:
     """Native polars group-by; None if a key/agg isn't lowerable. Matches pandas dropna=False
     (null keys kept) + non-null agg semantics; output order is first-occurrence (maintain_order),
@@ -2382,7 +2396,7 @@ def group_by_polars(
             return None
     else:
         if active_target() == ExecutionTarget.GPU or has_projected_operands or not key_cols:
-            plan = (operand_plan.group_by(key_cols, maintain_order=True).agg(aggs)
+            plan = (operand_plan.group_by(key_cols, maintain_order=maintain_order).agg(aggs)
                     if key_cols else operand_plan.select(aggs))
             try:
                 out = collect(plan)
@@ -2390,7 +2404,7 @@ def group_by_polars(
                 _group_by_decline(exc)
                 return None
         else:
-            out = table.group_by(key_cols, maintain_order=True).agg(aggs)
+            out = table.group_by(key_cols, maintain_order=maintain_order).agg(aggs)
     result = _rewrap(g, out)
     node_aliases, edge_aliases = g._gfql_rows_node_aliases, g._gfql_rows_edge_aliases
     if node_aliases is not None or edge_aliases is not None:
@@ -2472,7 +2486,7 @@ def select_extend_polars(g: Plottable, items: Sequence[SelectItem]) -> Optional[
     if exprs is None:
         return None
     out = table.with_columns(exprs)
-    if _select_emits_temporal_constructor_text(out):
+    if _select_emits_temporal_constructor_text(out, items):
         return None
     result = _rewrap(g, out)
     node_aliases, edge_aliases = _projected_row_alias_sets(g, items, extend=True)
