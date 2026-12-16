@@ -4495,17 +4495,8 @@ def _lower_projection_chain(
     alias_targets = _alias_target(lowered.query)
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     binding_row_aliases.update(
-        _binding_row_aliases_for_entity_metadata(
-            query.return_,
-            alias_targets=alias_targets,
-        )
-    )
-    binding_row_aliases.update(
-        _binding_row_aliases_for_row_where(
-            lowered.row_where,
-            alias_targets=alias_targets,
-            params=params,
-        )
+        _binding_row_aliases_for_entity_metadata(query.return_, alias_targets=alias_targets),
+        _binding_row_aliases_for_row_where(lowered.row_where, alias_targets=alias_targets, params=params),
     )
     binding_row_aliases.update(
         _reentry_scope._binding_row_aliases_for_hidden_reentry_refs(
@@ -6785,6 +6776,7 @@ def lower_match_query(
     query: CypherQuery,
     *,
     params: Optional[Mapping[str, Any]] = None,
+    allow_cross_relationship_row_where: bool = True,
 ) -> LoweredCypherMatch:
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
@@ -6807,7 +6799,6 @@ def lower_match_query(
         merged_match, params=params, scope_boundaries=scope_boundaries
     )
     alias_targets = _alias_target(ops)
-    binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     where_out: List[WhereComparison] = list(duplicate_alias_where)
     dynamic_where_out, dynamic_row_where_predicates = _dynamic_property_entry_constraints(
         merged_match,
@@ -6819,18 +6810,12 @@ def lower_match_query(
 
     where_projection_expressions: List[Tuple[str, SourceSpan]] = []
     if query.return_ is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.return_.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.return_.items)
     if query.order_by is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.order_by.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.order_by.items)
     requested_property_columns = (
-        None
-        if query.where is None
-        else _where_pattern_property_columns(query.where, parse_row_expr=_parse_row_expr,
-                                             alias_targets=alias_targets, params=params,
+        None if query.where is None else _where_pattern_property_columns(
+            query.where, parse_row_expr=_parse_row_expr, alias_targets=alias_targets, params=params,
                                              extra_expressions=where_projection_expressions)
     )
 
@@ -6881,6 +6866,13 @@ def lower_match_query(
                     right=right,
                     params=params,
                 )
+        use_row_where = bool(_binding_row_aliases_for_match(query.match, alias_targets=alias_targets)) or (
+            allow_cross_relationship_row_where and any(
+                isinstance(predicate, WherePredicate) and isinstance(predicate.left, PropertyRef) and isinstance(predicate.right, PropertyRef)
+                and all(isinstance(alias_targets.get(alias), ASTEdge) for alias in (predicate.left.alias, predicate.right.alias))
+                for predicate in query.where.predicates
+            )
+        )
         for predicate in query.where.predicates:
             if isinstance(predicate, WherePatternPredicate):
                 if predicate.negated:
@@ -6912,7 +6904,7 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if binding_row_aliases:
+                if use_row_where:
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)
@@ -7138,6 +7130,13 @@ def _lower_general_row_projection(
         _binding_row_aliases_for_entity_metadata(
             query.return_,
             alias_targets=alias_targets,
+        )
+    )
+    binding_row_aliases.update(
+        _binding_row_aliases_for_row_where(
+            lowered.row_where,
+            alias_targets=alias_targets,
+            params=params,
         )
     )
     forced_binding_row_aliases = False
@@ -8054,7 +8053,7 @@ def _compile_graph_constructor(
         span=constructor.span,
         reentry_unwinds=(),
     )
-    lowered = lower_match_query(synthetic, params=params)
+    lowered = lower_match_query(synthetic, params=params, allow_cross_relationship_row_where=False)
     alias_targets = _alias_target(lowered.query)
     graph_residual_filters = _compile_graph_residual_filters(
         lowered,
