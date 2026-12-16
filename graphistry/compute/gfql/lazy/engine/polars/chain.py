@@ -710,10 +710,24 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         # (`attach_prop_aliases`, `alias_prefilters`) reach the binding_ops builder.
         prev_params = calls[0].params
         attach_prop_columns = prev_params.get("attach_prop_columns")
-        if attach_prop_columns is None and base_graph._nodes is not None:
-            attach_prop_columns = select_attach_prop_columns(
+        node_attach_prop_columns = (
+            select_attach_prop_columns(
                 middle, calls, list(base_graph._nodes.columns), base_graph._node,
             )
+            if base_graph._nodes is not None
+            else None
+        )
+        if node_attach_prop_columns is not None:
+            if attach_prop_columns is None:
+                attach_prop_columns = node_attach_prop_columns
+            else:
+                edge_aliases = {
+                    op._name
+                    for op in middle
+                    if isinstance(op, ASTEdge) and isinstance(op._name, str)
+                }
+                if not any(alias not in edge_aliases for alias in attach_prop_columns):
+                    attach_prop_columns = {**attach_prop_columns, **node_attach_prop_columns}
         calls = [rows_fn(
             binding_ops=serialize_binding_ops(middle),
             alias_prefilters=prev_params.get("alias_prefilters"),
@@ -1167,7 +1181,12 @@ def _try_indexed_middle_polars(
 
     from graphistry.compute.gfql.index.bindings import try_indexed_connected_bindings_state
 
-    return try_indexed_connected_bindings_state(g, middle, engine=_active_polars_engine()), True
+    return try_indexed_connected_bindings_state(
+        g,
+        middle,
+        engine=_active_polars_engine(),
+        attach_prop_columns=call.params.get("attach_prop_columns"),
+    ), True
 
 
 def _active_polars_engine() -> "Engine":

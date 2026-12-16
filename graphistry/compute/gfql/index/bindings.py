@@ -17,6 +17,7 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.util import generate_safe_column_name_from
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 
 from .api import (
     _record_indexed_traversal,
@@ -321,29 +322,30 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
         col for col in gathered.columns
         if col not in (src, dst, _EDGE_ORD)
     ]
+    endpoint_plan = edge_alias_endpoint_plan(
+        list(gathered.columns),
+        alias=alias,
+        src=src,
+        dst=dst,
+        attach_prop_columns=attach_prop_columns,
+    )
     if engine == Engine.POLARS:
         import polars as pl
 
         work = gathered
-        endpoint_renames: Dict[str, str] = {}
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             renames = {col: f"{alias}.{col}" for col in payload}
-            taken_cols = set(map(str, gathered.columns))
-            endpoint_exprs = []
-            for endpoint_col in dict.fromkeys((src, dst)):
-                if endpoint_col not in taken_cols:
-                    continue
-                temp_col = generate_safe_column_name_from(
-                    f"__gfql_edge_endpoint_{endpoint_col}__", list(taken_cols)
-                )
-                taken_cols.add(temp_col)
-                endpoint_exprs.append(pl.col(endpoint_col).alias(temp_col))
-                endpoint_renames[temp_col] = f"{alias}.{endpoint_col}"
+            endpoint_exprs = [
+                pl.col(source_col).alias(temp_col)
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            ]
             if endpoint_exprs:
                 work = work.with_columns(endpoint_exprs)
         else:
@@ -363,24 +365,17 @@ def _orient_edges(
 
     else:
         work = gathered
-        endpoint_renames = {}
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             # Canonical bindings restore user payload shadowed by alias markers.
             if alias not in gathered.columns:
                 work = gathered.assign(**{alias: True})
                 payload = payload + [alias]
             renames = {col: f"{alias}.{col}" for col in payload}
-            taken_cols = set(map(str, gathered.columns))
-            endpoint_copies: Dict[str, Any] = {}
-            for endpoint_col in dict.fromkeys((src, dst)):
-                if endpoint_col not in taken_cols:
-                    continue
-                temp_col = generate_safe_column_name_from(
-                    f"__gfql_edge_endpoint_{endpoint_col}__", list(taken_cols)
-                )
-                taken_cols.add(temp_col)
-                endpoint_copies[temp_col] = gathered[endpoint_col]
-                endpoint_renames[temp_col] = f"{alias}.{endpoint_col}"
+            endpoint_copies: Dict[str, Any] = {
+                temp_col: gathered[source_col]
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            }
             if endpoint_copies:
                 work = work.assign(**endpoint_copies)
         else:
@@ -477,6 +472,7 @@ def _try_indexed_connected_bindings_state(
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
     from graphistry.compute.ast import ASTEdge, ASTNode
@@ -734,6 +730,7 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            attach_prop_columns=attach_prop_columns,
         )
 
         next_op = ops[edge_index + 1]
@@ -860,6 +857,7 @@ def try_indexed_connected_bindings_state(
     engine: Engine,
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Attempt the indexed path; only explicit safe declines fall through."""
     from graphistry.compute.ast import ASTNode
@@ -881,6 +879,7 @@ def try_indexed_connected_bindings_state(
         engine=engine,
         start_nodes=start_nodes,
         alias_prefilters=alias_prefilters,
+        attach_prop_columns=attach_prop_columns,
     )
     if result is None:
         # Classifying WHY we declined re-validates index fingerprints and can even

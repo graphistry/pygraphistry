@@ -41,6 +41,7 @@ from graphistry.compute.dataframe_utils import (
     series_values,
 )
 from graphistry.compute.gfql.call.support import AggSpec
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
 from graphistry.compute.predicates.is_in import integer_column_isin_options
@@ -5252,6 +5253,7 @@ class RowPipelineMixin:
         self,
         ops: Sequence["ASTObject"],
         alias_prefilters: Optional[AliasPrefilters] = None,
+        attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Tuple[DataFrameT, Dict[str, DataFrameT]]:
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
         from graphistry.compute.ast import ASTEdge, ASTNode, serialize_binding_ops
@@ -5307,6 +5309,7 @@ class RowPipelineMixin:
                 engine=engine,
                 start_nodes=start_nodes,
                 alias_prefilters=alias_prefilters,
+                attach_prop_columns=attach_prop_columns,
             )
             if indexed_state is not None:
                 return indexed_state.state, indexed_state.alias_frames
@@ -5460,17 +5463,21 @@ class RowPipelineMixin:
                 }
             endpoint_rename_map: Dict[str, str] = {}
             if isinstance(edge_alias, str) and edges_df_step is not None:
-                taken_cols = {str(col) for col in edges_df_step.columns}
-                endpoint_copies: Dict[str, Any] = {}
-                for endpoint_col in dict.fromkeys((src_col, dst_col)):
-                    if endpoint_col not in edges_df_step.columns:
-                        continue
-                    temp_col = f"__gfql_edge_alias_endpoint_{endpoint_col}__"
-                    while temp_col in taken_cols:
-                        temp_col = f"{temp_col}_"
-                    taken_cols.add(temp_col)
-                    endpoint_copies[temp_col] = edges_df_step[endpoint_col]
-                    endpoint_rename_map[temp_col] = f"{edge_alias}.{endpoint_col}"
+                endpoint_plan = edge_alias_endpoint_plan(
+                    list(edges_df_step.columns),
+                    alias=edge_alias,
+                    src=src_col,
+                    dst=dst_col,
+                    attach_prop_columns=attach_prop_columns,
+                )
+                endpoint_copies: Dict[str, Any] = {
+                    temp_col: edges_df_step[source_col]
+                    for temp_col, (source_col, _) in endpoint_plan.items()
+                }
+                endpoint_rename_map = {
+                    temp_col: target
+                    for temp_col, (_, target) in endpoint_plan.items()
+                }
                 if endpoint_copies:
                     edges_df_step = edges_df_step.assign(**endpoint_copies)
             hop_column = getattr(edge_op, "label_node_hops", None)
@@ -5716,7 +5723,11 @@ class RowPipelineMixin:
     ) -> "Plottable":
         from graphistry.compute.ast import ASTEdge, ASTNode
 
-        state_df, alias_frames = self._gfql_connected_bindings_state(ops, alias_prefilters=alias_prefilters)
+        state_df, alias_frames = self._gfql_connected_bindings_state(
+            ops,
+            alias_prefilters=alias_prefilters,
+            attach_prop_columns=attach_prop_columns,
+        )
         bindings = self._gfql_connected_bindings_row_frame_from_state(
             ops, state_df, alias_frames, attach_prop_aliases, attach_prop_columns
         )
@@ -5782,7 +5793,7 @@ class RowPipelineMixin:
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
     ) -> DataFrameT:
-        from graphistry.compute.ast import ASTNode
+        from graphistry.compute.ast import ASTEdge, ASTNode
         from graphistry.compute.gfql.cypher.reentry.naming import (
             REENTRY_HIDDEN_COLUMN_PREFIX,
             REENTRY_ROW_TOKEN_OUTPUT,
@@ -5804,6 +5815,19 @@ class RowPipelineMixin:
         )
         # attach_prop_aliases names the aliases whose PROPERTIES are read downstream; None = all.
         attach_set = None if attach_prop_aliases is None else set(attach_prop_aliases)
+        edge_aliases = {
+            op._name
+            for op in ops
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        }
+        node_attach_prop_columns: Optional[Dict[str, List[str]]] = None
+        if attach_prop_columns is not None:
+            filtered_attach = {
+                alias: list(cols)
+                for alias, cols in attach_prop_columns.items()
+                if alias not in edge_aliases
+            }
+            node_attach_prop_columns = filtered_attach or None
 
         bindings = state_df.copy()
         node_aliases = [
@@ -5837,9 +5861,9 @@ class RowPipelineMixin:
                     lookup_source = lookup_source.drop_duplicates(
                         subset=[node_id], keep="first"
                     )
-            if attach_prop_columns is not None:
+            if node_attach_prop_columns is not None:
                 # projection pushdown: only the property columns the next select reads
-                wanted = set(attach_prop_columns.get(alias) or ())
+                wanted = set(node_attach_prop_columns.get(alias) or ())
                 if not wanted:
                     continue
                 id_col = str(node_id)

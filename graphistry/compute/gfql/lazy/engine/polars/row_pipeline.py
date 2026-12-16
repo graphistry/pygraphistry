@@ -50,6 +50,7 @@ from graphistry.compute.gfql.agg_types import (
     raise_non_numeric_aggregation,
 )
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
@@ -1438,6 +1439,19 @@ def _finish_binding_rows_polars(
             for op in ops[::2]
             if isinstance(op, (ASTNode, ASTEdge)) and isinstance(op._name, str)
         ]
+        edge_aliases = {
+            op._name
+            for op in ops
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        }
+        node_attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None
+        if attach_prop_columns is not None:
+            filtered_attach = {
+                alias: list(cols)
+                for alias, cols in attach_prop_columns.items()
+                if alias not in edge_aliases
+            }
+            node_attach_prop_columns = filtered_attach or None
         reentry_token_col = _reentry_hidden_column_name(REENTRY_ROW_TOKEN_OUTPUT)
         has_reentry_token = reentry_token_col in names(state)
         state_hidden_cols = [
@@ -1448,11 +1462,11 @@ def _finish_binding_rows_polars(
             if attach_set is not None and alias not in attach_set:
                 continue
             lookup_src = alias_frames[alias]
-            if attach_prop_columns is None:
+            if node_attach_prop_columns is None:
                 attach_cols = [node_id] + [col for col in alias_columns[alias] if col != node_id]
             else:
                 # projection pushdown: only the property columns the next select reads
-                wanted = set(attach_prop_columns.get(alias) or ())
+                wanted = set(node_attach_prop_columns.get(alias) or ())
                 attach_cols = [col for col in alias_columns[alias] if col in wanted]
                 if not attach_cols:
                     continue
@@ -3003,17 +3017,21 @@ def binding_rows_polars(
                     if col not in (src, dst, _ident_col) and not (shadowed and col == edge_alias)
                 }
                 endpoint_renames: Dict[str, str] = {}
-                taken_cols = set(_names(edges_f))
-                endpoint_exprs = []
-                for endpoint_col in dict.fromkeys((src, dst)):
-                    if endpoint_col not in taken_cols:
-                        continue
-                    temp_col = generate_safe_column_name_from(
-                        f"__gfql_edge_endpoint_{endpoint_col}__", list(taken_cols)
-                    )
-                    taken_cols.add(temp_col)
-                    endpoint_exprs.append(pl.col(endpoint_col).alias(temp_col))
-                    endpoint_renames[temp_col] = f"{edge_alias}.{endpoint_col}"
+                endpoint_plan = edge_alias_endpoint_plan(
+                    _names(edges_f),
+                    alias=edge_alias,
+                    src=src,
+                    dst=dst,
+                    attach_prop_columns=attach_prop_columns,
+                )
+                endpoint_exprs = [
+                    pl.col(source_col).alias(temp_col)
+                    for temp_col, (source_col, _) in endpoint_plan.items()
+                ]
+                endpoint_renames = {
+                    temp_col: target
+                    for temp_col, (_, target) in endpoint_plan.items()
+                }
                 if endpoint_exprs:
                     edges_f = edges_f.with_columns(endpoint_exprs)
             else:
