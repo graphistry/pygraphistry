@@ -6907,7 +6907,9 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if allow_cross_relationship_row_where:
+                if (_binding_row_aliases_for_match(query.match, alias_targets=alias_targets) or allow_cross_relationship_row_where
+                        and isinstance(alias_targets.get(predicate.left.alias), ASTEdge)
+                        and isinstance(alias_targets.get(predicate.right.alias), ASTEdge)):
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)

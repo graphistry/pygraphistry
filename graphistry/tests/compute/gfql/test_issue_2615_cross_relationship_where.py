@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+pl = pytest.importorskip("polars")
 from graphistry.compute.ast import ASTCall
 from graphistry.compute.gfql.cypher.api import cypher_to_gfql
 from graphistry.compute.exceptions import GFQLValidationError

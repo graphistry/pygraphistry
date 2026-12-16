@@ -125,6 +125,7 @@ DEFERRED = [
     "MATCH (a)-[*0..2]-(b) RETURN count(*) AS c",            # undirected, min_hops 0
     "MATCH (a)-[*2..3]-(b) RETURN count(*) AS c",            # undirected, min_hops 2
     "MATCH (a)-[*2..2]-(b) RETURN count(*) AS c",            # undirected, exactly-2
+    "MATCH (a)-[e]->(b) WHERE a.age < b.age RETURN a.id",    # cross-alias same-path WHERE
     # cartesian outside the pandas-reliable subset (#1273): pandas itself errors or
     # is fragile here, so polars declines rather than diverge.
     "MATCH (a), (b), (c), (d) RETURN a.id, b.id, c.id, d.id",  # >3 named aliases
