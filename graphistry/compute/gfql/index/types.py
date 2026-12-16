@@ -32,6 +32,7 @@ FrameLike = DataFrameT
 FastPathName = Literal[
     "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
     "seeded_typed_hop", "seeded_node_lookup",
+    "single_node_grouped_aggregate",
     "rows_bindings_skip_traversal", "point_rows_scan", "edge_where_semijoin",
 ]
 

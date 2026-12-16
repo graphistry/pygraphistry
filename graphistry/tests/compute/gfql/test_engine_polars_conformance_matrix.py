@@ -207,6 +207,22 @@ def test_conformance_cypher_converging_two_hop(label, query):
     _assert_invariant(_graph(3), query, f"converging {label}")
 
 
+def _single_node_grouped_queries():
+    return [
+        ("required-node-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n) AS total ORDER BY flag ASC"),
+        ("star-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(*) AS total ORDER BY flag ASC"),
+        ("property-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n.num) AS total ORDER BY flag ASC"),
+        ("multi-key-paging", "MATCH (n) RETURN n.flag AS flag, (n.num > 50) AS bucket, count(n) AS total "
+                             "ORDER BY flag ASC, bucket DESC SKIP 1 LIMIT 5"),
+        ("unordered", "MATCH (n) RETURN n.flag AS flag, count(n) AS total"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _single_node_grouped_queries())
+def test_conformance_single_node_grouped(label, query):
+    _assert_invariant(_graph(4), query, f"single-node-grouped {label}")
+
+
 # ---- cypher expression / aggregation lowerings (value-level: validates sqrt/sign/count_distinct) ----
 def _cypher_expression_queries():
     """(label, cypher) cases; importable so the ledger (test_conformance_ledger.py) DERIVES the

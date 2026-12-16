@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL Polars grouped projections** (#2699): when the next operation fully orders every group key, grouped counts may use parallel hash aggregation; extended projections avoid scanning unprojected passthrough string columns while preserving temporal-constructor decline boundaries. For example, `MATCH (n) WHERE n.in_p0 = true RETURN n.node_type AS node_type, count(n) AS shared_count ORDER BY node_type` runs faster on large tables.
 - **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
 - **GFQL bounded Parquet hop edge properties** (#2685): `g.hop(seeds, hops=2, limits=HopLimits())` reads edge properties with the IDs of the source nodes it expanded as well as the edge IDs. The reader can skip row groups by source when edge IDs are not clustered, for example in a scan of several files. Behavior change: a duplicate edge ID on an edge of a source node that the traversal did not expand, such as a node returned at the last hop, is no longer reported as an identity conflict.
 - **GFQL bounded Parquet hop large frontiers** (#2692): `g.hop(seeds, hops=2, limits=HopLimits(max_nodes=..., max_edges=...))` matches node and edge IDs with a semi join once a step carries more than 16,384 IDs. Smaller steps keep the pushed-down membership predicate. Results and row order are unchanged.
@@ -48,6 +49,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL two-hop bare edge-property `RETURN`** (#2673, thanks @ivanho-git): without `WHERE`, match multiplicity is preserved and self-loop reuse is rejected.
 - **GFQL two-hop relationship `WHERE` keeps binding rows** (#2678, #2680, thanks @HarshDubey23): one row per match is preserved when an edge plays both relationship roles.
 - **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges. On every engine, the write-back now keeps one row per edge when the graph has parallel edges; before, each parallel edge was repeated once per parallel edge.
 - **GFQL cuDF relationship `WHERE` with an edge column named like an alias** (#2689): `MATCH ()-[r1]->()-[r2]->() WHERE r1.v = r2.v` raised `ValueError: All columns must be the same type` on cuDF when the edge table had a string or datetime column named `r1` or `r2`. On pandas, the chain result's `r1` column mixed alias tags with that column's values. Each step frame now drops the other steps' alias-named columns before they are combined, so the alias column holds only the tag.
