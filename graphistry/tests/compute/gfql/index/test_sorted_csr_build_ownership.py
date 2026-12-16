@@ -144,3 +144,73 @@ def test_polars_non_null_build_uses_exact_regex_like_column_name(polars_engine, 
     valid, positions = _non_null_id_rows(frame, (name,), Engine(polars_engine), np)
     assert valid.get_column("id").to_list() == [0, 2, 3]
     np.testing.assert_array_equal(positions, [0, 2, 3])
+
+
+@pytest.mark.parametrize("dtype", ["int32", "int64", "uint64"])
+@pytest.mark.parametrize("values", [[0, 1, 2, 3], [0, 0, 1, 2, 2], [3, 1, 2, 1, 0], [5, 5, 5]])
+def test_polars_csr_fast_path_matches_numpy_reference(monkeypatch, values, dtype):
+    pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import build as idx_build
+
+    keys = np.asarray(values, dtype=dtype)
+    keys.flags.writeable = False
+    monkeypatch.setattr(idx_build, "_POLARS_CSR_MIN_ROWS", 1)
+    u_pl, off_pl, pos_pl = idx_build._csr_from_keys(keys, np)
+
+    monkeypatch.setattr(idx_build, "_POLARS_CSR_MIN_ROWS", 10**9)
+    u_np, off_np, pos_np = idx_build._csr_from_keys(keys, np)
+
+    np.testing.assert_array_equal(u_pl, u_np)
+    np.testing.assert_array_equal(off_pl, off_np)
+    assert u_pl.dtype == u_np.dtype
+    assert off_pl.dtype == pos_pl.dtype == np.dtype("int64")
+    for group in range(len(u_np)):
+        np.testing.assert_array_equal(
+            np.sort(pos_pl[off_pl[group]:off_pl[group + 1]]),
+            np.sort(pos_np[off_np[group]:off_np[group + 1]]),
+        )
+
+
+def test_policy_force_does_not_ephemerally_build_node_id_index(monkeypatch):
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.compute.gfql.index import api as idx_api
+
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pl.DataFrame({"src": [0, 0, 1, 2], "dst": [1, 2, 3, 3]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    gi = g.gfql_index_edges(direction="forward", engine="polars")
+    gi._gfql_index_policy = "force"
+
+    def _forbid_node_id(*args, **kwargs):
+        raise AssertionError("ephemeral build_node_id_index must not run under policy=force (#2719)")
+
+    monkeypatch.setattr(idx_api, "build_node_id_index", _forbid_node_id)
+    seeds = pl.DataFrame({"id": [0]})
+    out = gi.hop(nodes=seeds, hops=1, direction="forward", engine="polars")
+    expected = g.hop(nodes=seeds, hops=1, direction="forward", engine="polars")
+    assert sorted(out._nodes.get_column("id").to_list()) == sorted(expected._nodes.get_column("id").to_list())
+    assert len(out._edges) == len(expected._edges)
+
+
+def test_polars_node_id_lookup_cost_gate_parity(monkeypatch):
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.compute.gfql.index import traverse as idx_traverse
+
+    nodes = pl.DataFrame({"id": list(range(10)), "v": list(range(10))})
+    edges = pl.DataFrame({"src": [0, 0, 0, 1, 2], "dst": [1, 2, 3, 4, 5]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    gi = g.gfql_index_edges(direction="forward", engine="polars").create_index("node_id", engine="polars")
+    seeds = pl.DataFrame({"id": [0]})
+
+    monkeypatch.setattr(idx_traverse, "_POLARS_NODE_ID_LOOKUP_MAX", 2)
+
+    def _forbid_lookup(*args, **kwargs):
+        raise AssertionError("lookup_node_rows should be bypassed above _POLARS_NODE_ID_LOOKUP_MAX")
+
+    monkeypatch.setattr(idx_traverse, "lookup_node_rows", _forbid_lookup)
+    out = gi.hop(nodes=seeds, hops=2, direction="forward", engine="polars")
+    expected = g.hop(nodes=seeds, hops=2, direction="forward", engine="polars")
+    assert sorted(out._nodes.get_column("id").to_list()) == sorted(expected._nodes.get_column("id").to_list())
+    assert len(out._edges) == len(expected._edges)

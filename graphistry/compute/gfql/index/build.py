@@ -21,21 +21,79 @@ from .registry import (
 from .types import AdjacencyIndexKind, ArrayLike, ArrayNamespace
 
 
+_POLARS_CSR_MIN_ROWS = 100_000
+
+
+def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Multi-threaded Polars CSR build for large integer NumPy arrays.
+
+    Avoids single-threaded NumPy arange/argsort/nonzero bottlenecks on 100M+ rows
+    (e.g. ARM64 / DGX Spark where NumPy arange+copy is ~85x slower than Polars).
+    """
+    if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
+        return None
+    try:
+        import polars as pl
+    except Exception:
+        return None
+    E = int(keys.shape[0])
+    series = pl.Series("k", keys)
+    if series.is_sorted():
+        rle = series.rle()
+        lengths = rle.struct.field("len")
+        unique_keys = rle.struct.field("value").to_numpy()
+        positions = pl.int_range(0, E, dtype=pl.Int64, eager=True).to_numpy()
+        if int(unique_keys.shape[0]) == E:
+            offsets = pl.int_range(0, E + 1, dtype=pl.Int64, eager=True).to_numpy()
+            return unique_keys, offsets, positions
+        offsets = pl.concat(
+            [pl.Series([0], dtype=pl.Int64), lengths.cast(pl.Int64).cum_sum()]
+        ).to_numpy()
+        return unique_keys, offsets, positions
+    order_s = series.arg_sort()
+    sorted_s = series.gather(order_s)
+    rle = sorted_s.rle()
+    lengths = rle.struct.field("len")
+    unique_keys = rle.struct.field("value").to_numpy()
+    offsets = pl.concat(
+        [pl.Series([0], dtype=pl.Int64), lengths.cast(pl.Int64).cum_sum()]
+    ).to_numpy()
+    positions = order_s.cast(pl.Int64).to_numpy()
+    return unique_keys, offsets, positions
+
+
 def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, ArrayLike, ArrayLike]:
     """(keys array over E rows) -> (unique_keys, group_offsets[U+1], row_positions[E]).
 
     row_positions = the original row indices grouped (contiguously) by key value.
-    Fully vectorized: sorted unique NumPy keys directly form singleton buckets;
-    other inputs use argsort followed by a boundary scan.
+    Fully vectorized: large integer NumPy arrays use multi-threaded Polars CSR build
+    when available; smaller sorted NumPy keys skip argsort; other inputs use argsort.
     """
     E = int(keys.shape[0])
     if E == 0:
         empty = keys[:0]
         return empty, xp.zeros(1, dtype=xp.int64), xp.zeros(0, dtype=xp.int64)
     import numpy as np
-    if type(keys) is np.ndarray and xp is np and keys.dtype.kind in "iuf" and E > 1 and int(xp.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
-        # Strict ordering proves the existing sort's identity permutation.
-        return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+    if type(keys) is np.ndarray and xp is np:
+        polars_csr = _csr_from_keys_polars(keys)
+        if polars_csr is not None:
+            return polars_csr
+        if keys.dtype.kind in "iuf" and E > 1:
+            if bool(np.all(keys[1:] > keys[:-1])):
+                # Strict ordering proves the existing sort's identity permutation.
+                return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+            if bool(np.all(keys[1:] >= keys[:-1])):
+                # Non-decreasing (and NaN-free since NaN >= x is False): skip O(E log E) argsort.
+                sorted_keys: ArrayLike = keys
+                row_positions: ArrayLike = xp.arange(E, dtype=xp.int64)
+            else:
+                order = xp.argsort(keys)
+                sorted_keys = keys[order]
+                row_positions = order.astype(xp.int64)
+        else:
+            order = xp.argsort(keys)
+            sorted_keys = keys[order]
+            row_positions = order.astype(xp.int64)
     else:
         order = xp.argsort(keys)
         sorted_keys = keys[order]
@@ -269,7 +327,8 @@ def build_node_id_index(
     n_keys = int(unique_keys.shape[0])
     if n_keys != int(keys.shape[0]):
         return None  # duplicate node ids -> not a valid unique index; scan fallback
-    first_row_per_key = row_positions[group_offsets[:-1]]  # length U, aligned to keys
+    # All keys are unique so every bucket has size 1 (group_offsets[:-1] == arange(n_keys)).
+    first_row_per_key = row_positions
     if original_rows is not None:
         first_row_per_key = original_rows[first_row_per_key]
     return NodeIdIndex(
