@@ -675,7 +675,9 @@ def test_lazy_seeded_two_hop_short_where_gpu_bypass(tmp_path, monkeypatch):
 
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     forced_off = graph.gfql(query, engine="polars-gpu")._nodes
-    assert _normalized_two_hop_rows(forced_off) == _normalized_two_hop_rows(expected)
+    assert _normalized_two_hop_rows(forced_off) == _normalized_two_hop_rows(
+        expected
+    )
 
 
 def test_resolve_engine_comparison_is_version_stable(tmp_path):
