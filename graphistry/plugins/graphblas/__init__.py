@@ -117,6 +117,11 @@ def compute_graphblas(
 
     ``directed=None`` selects a default for the selected algorithm. Triangle
     counts and k-truss reject ``directed=True``.
+
+    PageRank tolerance is backend-dependent. Graphistry's portable
+    ``pagerank`` stops on the absolute global-L1 residual ``tol``. The
+    ``personalized_pagerank`` delegate uses ``graphblas-algorithms``, which
+    stops when its global-L1 residual is below ``N * tol``.
     """
     if alg not in compute_algs:
         raise ValueError(f"Unsupported GraphBLAS algorithm {alg!r}.")

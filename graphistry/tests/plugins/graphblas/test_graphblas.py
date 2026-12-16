@@ -348,6 +348,17 @@ def test_graphblas_signature_documents_automatic_direction_default():
     assert inspect.signature(compute_graphblas).parameters["directed"].default is None
 
 
+def test_graphblas_pagerank_documents_backend_tolerance_contracts():
+    import inspect
+    from graphistry.plugins.graphblas import compute_graphblas
+
+
+    doc = inspect.getdoc(compute_graphblas)
+    assert doc is not None
+    assert "absolute global-L1 residual ``tol``" in doc
+    assert "below ``N * tol``" in doc
+
+
 def test_graphblas_pagerank_matches_igraph():
     pytest.importorskip("graphblas")
     pytest.importorskip("igraph")
