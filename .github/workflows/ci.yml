@@ -2105,8 +2105,19 @@ jobs:
     timeout-minutes: 45
 
     strategy:
+      fail-fast: false
       matrix:
         python-version: [3.9, '3.10', 3.11, 3.12, '3.13', '3.14']
+        lane: [current]
+        include:
+          - python-version: '3.12'
+            lane: floor
+            display: '3.12 floor GFQL'
+          - python-version: '3.12'
+            lane: ceiling
+            display: '3.12 ceiling full'
+
+    name: test-polars (${{ matrix.display || format('py{0}', matrix.python-version) }})
 
     steps:
 
@@ -2135,21 +2146,42 @@ jobs:
         uv pip install --require-hashes -r requirements/test-polars-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
+        if [[ "${{ matrix.lane }}" == floor ]]; then
+          python -m pip uninstall -y polars polars-runtime-32
+          python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-floor-py3.12.lock
+          python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
+        elif [[ "${{ matrix.lane }}" == ceiling ]]; then
+          python -m pip uninstall -y polars polars-runtime-32
+          python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-ceiling-py3.12.lock
+          python -c 'import polars; assert polars.__version__ == "2.2.0", polars.__version__; print("Polars", polars.__version__)'
+        else
+          python -c 'import polars; print("Polars", polars.__version__)'
+        fi
+
+    - name: Full GFQL Polars floor lane
+      if: ${{ matrix.lane == 'floor' }}
+      env:
+        TEST_POLARS: '1'
+        POLARS_MAX_THREADS: '10'
+      run: |
+        source pygraphistry/bin/activate
+        python -m pytest -q -n 2 graphistry/tests/compute/gfql
+
     - name: Polars tests
-      if: ${{ matrix.python-version != '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version != '3.12' }}
       run: |
         source pygraphistry/bin/activate
         ./bin/test-polars.sh
 
     - name: Polars tests with coverage
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       run: |
         source pygraphistry/bin/activate
         mkdir -p build/polars-coverage
         COVERAGE_FILE=build/polars-coverage/coverage.polars-py3.12 POLARS_COV=1 ./bin/test-polars.sh
 
     - name: Polars GFQL coverage audit (per-file floors)
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       run: |
         source pygraphistry/bin/activate
         python bin/ci/coverage_audit.py \
@@ -2162,92 +2194,15 @@ jobs:
         cat build/polars-coverage-audit/gfql-polars-coverage-audit.md | tee -a "$GITHUB_STEP_SUMMARY"
 
     - name: Upload polars coverage
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       uses: actions/upload-artifact@v4
       with:
         name: polars-coverage-py3.12
         path: build/polars-coverage/
         retention-days: 14
 
-  test-polars-floor:
-    needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-
-    steps:
-    - name: Checkout repo
-      uses: actions/checkout@v4
-      with:
-        lfs: true
-        persist-credentials: false
-
-    - name: Set up Python 3.12
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-
-    - name: Download lockfiles
-      uses: actions/download-artifact@v4
-      with:
-        name: lockfiles
-        path: requirements
-
-    - name: Install Polars test dependencies
-      run: |
-        python -m venv pygraphistry
-        source pygraphistry/bin/activate
-        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
-        uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
-        uv pip install -e . --no-deps
-        python -m pip uninstall -y polars polars-runtime-32
-        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-floor-py3.12.lock
-        python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
-
-    - name: Full GFQL Polars floor lane
-      env:
-        TEST_POLARS: '1'
-        POLARS_MAX_THREADS: '10'
-      run: |
-        source pygraphistry/bin/activate
-        python -m pytest -q -n 2 graphistry/tests/compute/gfql
-
-  test-polars-ceiling:
-    needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-
-    steps:
-    - name: Checkout repo
-      uses: actions/checkout@v4
-      with:
-        lfs: true
-        persist-credentials: false
-
-    - name: Set up Python 3.12
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-
-    - name: Download lockfiles
-      uses: actions/download-artifact@v4
-      with:
-        name: lockfiles
-        path: requirements
-
-    - name: Install Polars test dependencies
-      run: |
-        python -m venv pygraphistry
-        source pygraphistry/bin/activate
-        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
-        uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
-        uv pip install -e . --no-deps
-        python -m pip uninstall -y polars polars-runtime-32
-        python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-ceiling-py3.12.lock
-        python -c 'import polars; assert polars.__version__ == "2.2.0", polars.__version__; print("Polars", polars.__version__)'
-
     - name: Full Polars ceiling lane
+      if: ${{ matrix.lane == 'ceiling' }}
       env:
         TEST_POLARS: '1'
         POLARS_MAX_THREADS: '10'
@@ -2777,8 +2732,6 @@ jobs:
       - gfql-route-manifest
       - gfql-routes-off
       - test-polars
-      - test-polars-floor
-      - test-polars-ceiling
       - test-core-umap
       - test-full-ai
       - test-dgl-cpu
