@@ -904,12 +904,27 @@ def _handle_boundary_calls(
                 rows_call = suffix[0]
                 if not isinstance(rows_call, ASTCall):  # pragma: no cover - the rewrite gate requires rows()
                     raise TypeError(f'rows rewrite expects an ASTCall suffix, got {type(rows_call)}')
+                from graphistry.compute.ast import ASTEdge
                 prev_params = rows_call.params
                 attach_prop_columns = prev_params.get("attach_prop_columns")
-                if attach_prop_columns is None and suffix_base_graph._nodes is not None:
-                    attach_prop_columns = select_attach_prop_columns(
+                node_attach_prop_columns = (
+                    select_attach_prop_columns(
                         middle, suffix, list(suffix_base_graph._nodes.columns), suffix_base_graph._node,
                     )
+                    if suffix_base_graph._nodes is not None
+                    else None
+                )
+                if node_attach_prop_columns is not None:
+                    if attach_prop_columns is None:
+                        attach_prop_columns = node_attach_prop_columns
+                    else:
+                        edge_aliases = {
+                            op._name
+                            for op in middle
+                            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+                        }
+                        if not any(alias not in edge_aliases for alias in attach_prop_columns):
+                            attach_prop_columns = {**attach_prop_columns, **node_attach_prop_columns}
                 suffix = [rows_fn(
                     binding_ops=serialize_binding_ops(middle),
                     alias_prefilters=prev_params.get("alias_prefilters"),

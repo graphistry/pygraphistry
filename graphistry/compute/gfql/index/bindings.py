@@ -15,7 +15,9 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union, c
 from graphistry.Engine import Engine, df_concat
 from graphistry.Plottable import Plottable
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
+from graphistry.compute.util import generate_safe_column_name_from
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 
 from .api import (
     _record_indexed_traversal,
@@ -320,17 +322,32 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
         col for col in gathered.columns
         if col not in (src, dst, _EDGE_ORD)
     ]
+    endpoint_plan = edge_alias_endpoint_plan(
+        list(gathered.columns),
+        alias=alias,
+        src=src,
+        dst=dst,
+        attach_prop_columns=attach_prop_columns,
+    )
     if engine == Engine.POLARS:
         import polars as pl
 
         work = gathered
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             renames = {col: f"{alias}.{col}" for col in payload}
+            endpoint_exprs = [
+                pl.col(source_col).alias(temp_col)
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            ]
+            if endpoint_exprs:
+                work = work.with_columns(endpoint_exprs)
         else:
             work = work.select([src, dst, _EDGE_ORD])
             renames = {}
@@ -339,6 +356,8 @@ def _orient_edges(
             out = work.rename({from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(renames)
+            if endpoint_renames:
+                out = out.rename(endpoint_renames)
             return cast(
                 DataFrameT,
                 out.with_columns(pl.lit(orient).alias(_ORIENT_ORD)),
@@ -346,12 +365,19 @@ def _orient_edges(
 
     else:
         work = gathered
+        endpoint_renames = {temp: target for temp, (_, target) in endpoint_plan.items()}
         if isinstance(alias, str):
             # Canonical bindings restore user payload shadowed by alias markers.
             if alias not in gathered.columns:
                 work = gathered.assign(**{alias: True})
                 payload = payload + [alias]
             renames = {col: f"{alias}.{col}" for col in payload}
+            endpoint_copies: Dict[str, Any] = {
+                temp_col: gathered[source_col]
+                for temp_col, (source_col, _) in endpoint_plan.items()
+            }
+            if endpoint_copies:
+                work = work.assign(**endpoint_copies)
         else:
             renames = {}
 
@@ -359,6 +385,8 @@ def _orient_edges(
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
             if renames:
                 out = out.rename(columns=renames)
+            if endpoint_renames:
+                out = out.rename(columns=endpoint_renames)
             return cast(DataFrameT, out.assign(**{_ORIENT_ORD: orient}))
 
     if direction == "undirected":
@@ -444,6 +472,7 @@ def _try_indexed_connected_bindings_state(
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
     from graphistry.compute.ast import ASTEdge, ASTNode
@@ -701,6 +730,7 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            attach_prop_columns=attach_prop_columns,
         )
 
         next_op = ops[edge_index + 1]
@@ -827,6 +857,7 @@ def try_indexed_connected_bindings_state(
     engine: Engine,
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Attempt the indexed path; only explicit safe declines fall through."""
     from graphistry.compute.ast import ASTNode
@@ -848,6 +879,7 @@ def try_indexed_connected_bindings_state(
         engine=engine,
         start_nodes=start_nodes,
         alias_prefilters=alias_prefilters,
+        attach_prop_columns=attach_prop_columns,
     )
     if result is None:
         # Classifying WHY we declined re-validates index fingerprints and can even

@@ -3,6 +3,7 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import os
 import re
 import threading
 import pandas as pd
@@ -70,6 +71,7 @@ from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedu
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
+    graph_edge_endpoint_columns,
     is_polars_projection_ids,
     entity_projection_meta_entry as _entity_projection_meta_entry,
 )
@@ -762,6 +764,24 @@ from .gfql_fast_paths import (
     _execute_single_hop_grouped_aggregate_fast_path,
     _execute_two_hop_count_fast_path,
 )
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped import (
+    try_execute_single_node_grouped_aggregate,
+)
+
+
+def _execute_single_node_grouped_fast_path(
+    base_graph: Plottable,
+    compiled_query: CompiledCypherQuery,
+    physical_plan: PhysicalPlan,
+    *,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    start_nodes: Optional[DataFrameT],
+) -> Optional[Plottable]:
+    return try_execute_single_node_grouped_aggregate(
+        base_graph, compiled_query, physical_plan,
+        engine=engine, policy=policy, start_nodes=start_nodes,
+    )
 
 def _filter_dicts_provably_disjoint(first: Optional[FilterDict], second: Optional[FilterDict]) -> bool:
     if not first or not second:
@@ -1668,13 +1688,51 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup"]
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
+            "seeded_typed_hop", "seeded_node_lookup",
+            "single_node_grouped_aggregate"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
+
+        if (
+            policy is None
+            and start_nodes is None
+            and base_graph._nodes is not None
+            and base_graph._edges is not None
+            and len(compiled_query.chain.chain) >= 8
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
+                try_execute_seeded_converging_two_hop,
+            )
+
+            if is_polars_df(base_graph._nodes) and is_polars_df(base_graph._edges):
+                fast_converging = _try_fast(
+                    "seeded_lazy_converging",
+                    lambda: try_execute_seeded_converging_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_converging is not None:
+                    return fast_converging
+        fast_single_node_grouped = _try_fast(
+            "single_node_grouped_aggregate",
+            lambda: _execute_single_node_grouped_fast_path(
+                base_graph, compiled_query, physical_plan,
+                engine=engine, policy=policy, start_nodes=start_nodes,
+            ),
+        )
+        if fast_single_node_grouped is not None:
+            return fast_single_node_grouped
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
@@ -1842,6 +1900,7 @@ def _execute_compiled_query_chain_non_union(
             compiled_query.result_projection,
             structured=not row_guard_needs_single_column_entity_text,
             source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
     if compiled_query.optional_projection_row_guard is not None:
         expected_rows = 1
@@ -1879,6 +1938,7 @@ def _execute_compiled_query_chain_non_union(
             ),
             compiled_query.optional_null_fill.alignment_projection,
             structured=False,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
         result = _apply_optional_null_fill(
             result,
@@ -2097,6 +2157,7 @@ def _execute_compiled_query_with_reentry_impl(
                             compiled_query.optional_projection_row_guard is None
                         ),
                         source_node_id=base_graph._node,
+                        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
                     )
                 if compiled_query.empty_result_row is not None:
                     combined_result = _apply_empty_result_row(

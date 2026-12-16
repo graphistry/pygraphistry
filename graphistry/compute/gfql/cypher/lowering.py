@@ -147,6 +147,7 @@ from graphistry.compute.gfql.cypher.call_procedures import (
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
     compile_cypher_call,
 )
+from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
     where_pattern_property_columns as _where_pattern_property_columns,
@@ -2558,7 +2559,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     the per-alias node table collapses row multiplicity (bag semantics).
 
     Scope: every projected/ordered expression must be either alias-free or a
-    bare ``node_alias.prop`` ref -- whole-row refs, edge-alias refs, and
+    bare ``alias.prop`` ref -- whole-row refs and
     function-wrapped alias refs (``keys(r)``, entity markers) keep the
     conservative source-table path; variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
@@ -2591,7 +2592,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
         if bare is None or bare.group(1) not in alias_targets:
             return False
-        if not isinstance(alias_targets[bare.group(1)], ASTNode):
+        if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
             return False
         referenced_aliases.add(bare.group(1))
         saw_node_prop_ref = True
@@ -4495,17 +4496,8 @@ def _lower_projection_chain(
     alias_targets = _alias_target(lowered.query)
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     binding_row_aliases.update(
-        _binding_row_aliases_for_entity_metadata(
-            query.return_,
-            alias_targets=alias_targets,
-        )
-    )
-    binding_row_aliases.update(
-        _binding_row_aliases_for_row_where(
-            lowered.row_where,
-            alias_targets=alias_targets,
-            params=params,
-        )
+        _binding_row_aliases_for_entity_metadata(query.return_, alias_targets=alias_targets),
+        _binding_row_aliases_for_row_where(lowered.row_where, alias_targets=alias_targets, params=params),
     )
     binding_row_aliases.update(
         _reentry_scope._binding_row_aliases_for_hidden_reentry_refs(
@@ -4558,7 +4550,7 @@ def _lower_projection_chain(
         or pre_scope_binding_row_aliases
         or lowered.row_pre_filters
     ):
-        row_steps: List[ASTObject] = [rows(binding_ops=serialize_binding_ops(lowered.query))]
+        row_steps: List[ASTObject] = [binding_rows(lowered.query, query, alias_targets, params)]
     else:
         row_steps = [rows(table=plan.table, source=plan.source_alias)]
     _append_match_row_where(
@@ -4767,7 +4759,7 @@ def _build_initial_row_scope(
         row_steps: List[ASTObject] = [rows(table="nodes")]
         scope_mode: Literal["match_alias", "row_columns"] = "row_columns"
     elif binding_row_aliases or lowered.row_pre_filters:
-        row_steps = [rows(binding_ops=serialize_binding_ops(lowered.query))]
+        row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
         scope_mode = "match_alias"
     else:
         table = cast(
@@ -6785,6 +6777,7 @@ def lower_match_query(
     query: CypherQuery,
     *,
     params: Optional[Mapping[str, Any]] = None,
+    allow_cross_relationship_row_where: bool = True,
 ) -> LoweredCypherMatch:
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
@@ -6807,7 +6800,6 @@ def lower_match_query(
         merged_match, params=params, scope_boundaries=scope_boundaries
     )
     alias_targets = _alias_target(ops)
-    binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     where_out: List[WhereComparison] = list(duplicate_alias_where)
     dynamic_where_out, dynamic_row_where_predicates = _dynamic_property_entry_constraints(
         merged_match,
@@ -6819,18 +6811,12 @@ def lower_match_query(
 
     where_projection_expressions: List[Tuple[str, SourceSpan]] = []
     if query.return_ is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.return_.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.return_.items)
     if query.order_by is not None:
-        where_projection_expressions.extend(
-            (item.expression.text, item.expression.span) for item in query.order_by.items
-        )
+        where_projection_expressions.extend((item.expression.text, item.expression.span) for item in query.order_by.items)
     requested_property_columns = (
-        None
-        if query.where is None
-        else _where_pattern_property_columns(query.where, parse_row_expr=_parse_row_expr,
-                                             alias_targets=alias_targets, params=params,
+        None if query.where is None else _where_pattern_property_columns(
+            query.where, parse_row_expr=_parse_row_expr, alias_targets=alias_targets, params=params,
                                              extra_expressions=where_projection_expressions)
     )
 
@@ -6881,6 +6867,13 @@ def lower_match_query(
                     right=right,
                     params=params,
                 )
+        use_row_where = bool(_binding_row_aliases_for_match(query.match, alias_targets=alias_targets)) or (
+            allow_cross_relationship_row_where and any(
+                isinstance(predicate, WherePredicate) and isinstance(predicate.left, PropertyRef) and isinstance(predicate.right, PropertyRef)
+                and all(isinstance(alias_targets.get(alias), ASTEdge) for alias in (predicate.left.alias, predicate.right.alias))
+                for predicate in query.where.predicates
+            )
+        )
         for predicate in query.where.predicates:
             if isinstance(predicate, WherePatternPredicate):
                 if predicate.negated:
@@ -6912,7 +6905,7 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if binding_row_aliases:
+                if use_row_where:
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)
@@ -7140,6 +7133,13 @@ def _lower_general_row_projection(
             alias_targets=alias_targets,
         )
     )
+    binding_row_aliases.update(
+        _binding_row_aliases_for_row_where(
+            lowered.row_where,
+            alias_targets=alias_targets,
+            params=params,
+        )
+    )
     forced_binding_row_aliases = False
     requires_bindings = _requires_aggregate_bindings(
         aggregate_specs=aggregate_specs,
@@ -7310,9 +7310,8 @@ def _lower_general_row_projection(
         row_steps = [
             rows(
                 binding_ops=serialize_binding_ops(lowered.query),
-                attach_prop_aliases=_binding_prop_alias_set(
-                    query, alias_targets=alias_targets, params=params
-                ),
+                attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
+                attach_prop_columns=binding_edge_property_columns(query, alias_targets=alias_targets, params=params),
             )
         ]
     else:
@@ -8054,7 +8053,7 @@ def _compile_graph_constructor(
         span=constructor.span,
         reentry_unwinds=(),
     )
-    lowered = lower_match_query(synthetic, params=params)
+    lowered = lower_match_query(synthetic, params=params, allow_cross_relationship_row_where=False)
     alias_targets = _alias_target(lowered.query)
     graph_residual_filters = _compile_graph_residual_filters(
         lowered,
@@ -9830,7 +9829,13 @@ def compile_cypher_query(
                 return _attach_graph_context(_lower_general())
             if _multi_alias_exc2 is not None:
                 if not _projection._can_lower_multi_alias_projection_bindings(plan, alias_targets=alias_targets):
-                    if binding_row_aliases:
+                    if binding_row_aliases or _forces_relationship_multiplicity_projection_bindings(
+                        query,
+                        alias_targets=alias_targets,
+                        relationship_count=_match_relationship_count(merged_match),
+                        items=query.return_.items,
+                        order_by=query.order_by,
+                    ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2
             seed_alias = _single_node_seed_alias(query.matches[0]) if len(query.matches) == 2 else None
