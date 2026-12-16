@@ -2591,11 +2591,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
         if bare is None or bare.group(1) not in alias_targets:
             return False
-        if isinstance(alias_targets[bare.group(1)], ASTEdge) and (
-            relationship_count < 2
-            or query.where is not None
-            or any(clause.where is not None for clause in query.matches)
-        ):
+        if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
             return False
         referenced_aliases.add(bare.group(1))
         saw_node_prop_ref = True
@@ -9833,7 +9829,13 @@ def compile_cypher_query(
                 return _attach_graph_context(_lower_general())
             if _multi_alias_exc2 is not None:
                 if not _projection._can_lower_multi_alias_projection_bindings(plan, alias_targets=alias_targets):
-                    if binding_row_aliases:
+                    if binding_row_aliases or _forces_relationship_multiplicity_projection_bindings(
+                        query,
+                        alias_targets=alias_targets,
+                        relationship_count=_match_relationship_count(merged_match),
+                        items=query.return_.items,
+                        order_by=query.order_by,
+                    ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2
             seed_alias = _single_node_seed_alias(query.matches[0]) if len(query.matches) == 2 else None

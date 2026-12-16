@@ -156,6 +156,7 @@ POLARS_TEST_FILES=(
     # only ever run in this lane
     graphistry/tests/compute/gfql/test_hop_semantics_1918.py
     graphistry/tests/compute/gfql/test_node_dtypes_memo_2029.py
+    graphistry/tests/compute/gfql/test_seeded_converging.py
     # latency contract: the polars params (fast-path served pins + ratio pins) only run here
     graphistry/tests/compute/gfql/test_gfql_latency_contract.py
     graphistry/tests/compute/gfql/test_seed_rediscovery_2023.py
@@ -329,6 +330,7 @@ POLARS_TEST_FILES=(
     # Result-order repeatability modules include Polars CPU/GPU cases.
     graphistry/tests/compute/gfql/test_result_order_repeatability.py
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
+    graphistry/tests/compute/gfql/test_single_node_grouped.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

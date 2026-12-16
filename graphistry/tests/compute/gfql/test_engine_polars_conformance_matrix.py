@@ -34,6 +34,7 @@ def _graph(seed=0):
         "d": rng.integers(0, nn, ne),
         "eid": np.arange(ne),
         "w": rng.integers(0, 50, ne),
+        "etype": rng.choice(["A", "B"], ne),
     })
     return graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
 
@@ -180,6 +181,46 @@ def _carveout_graph():
 ])
 def test_conformance_hotpath_carveouts(label, query):
     _assert_invariant(_carveout_graph(), query, f"carveout {label}")
+
+
+def _converging_cypher_queries():
+    return [
+        ("two-sided-in", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("left-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] "
+                        "RETURN DISTINCT x.name AS entity"),
+        ("right-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("scalar-seeds", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id = 0 AND b.id = 2 "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("distinct-edge-filters", "MATCH (a)-[e1 {etype: 'A'}]->(x)<-[e2 {etype: 'B'}]-(b) "
+                                  "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("middle-filter", "MATCH (a)-[e1]->(x {flag: true})<-[e2]-(b) "
+                          "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("order-skip-limit", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                             "RETURN DISTINCT x.name AS entity ORDER BY entity SKIP 1 LIMIT 3"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _converging_cypher_queries())
+def test_conformance_cypher_converging_two_hop(label, query):
+    _assert_invariant(_graph(3), query, f"converging {label}")
+
+
+def _single_node_grouped_queries():
+    return [
+        ("required-node-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n) AS total ORDER BY flag ASC"),
+        ("star-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(*) AS total ORDER BY flag ASC"),
+        ("property-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n.num) AS total ORDER BY flag ASC"),
+        ("multi-key-paging", "MATCH (n) RETURN n.flag AS flag, (n.num > 50) AS bucket, count(n) AS total "
+                             "ORDER BY flag ASC, bucket DESC SKIP 1 LIMIT 5"),
+        ("unordered", "MATCH (n) RETURN n.flag AS flag, count(n) AS total"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _single_node_grouped_queries())
+def test_conformance_single_node_grouped(label, query):
+    _assert_invariant(_graph(4), query, f"single-node-grouped {label}")
 
 
 # ---- cypher expression / aggregation lowerings (value-level: validates sqrt/sign/count_distinct) ----
