@@ -560,6 +560,7 @@ def _two_hop_graph(tmp_path, *, duplicate_seed=False, self_loop=False, missing_o
 
 @pytest.mark.parametrize("direction", ["forward", "reverse"])
 @pytest.mark.parametrize("spelling", ["edge-map", "where"])
+@pytest.mark.route_engaged("cypher-fast")
 def test_lazy_seeded_two_hop_matches_eager(tmp_path, direction, spelling):
     pytest.importorskip("polars")
     import graphistry
@@ -626,6 +627,7 @@ def test_lazy_seeded_two_hop_edge_cases(tmp_path, case):
     assert actual.rows() == expected.rows()
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_lazy_seeded_two_hop_collects_only_small_frontiers(tmp_path):
     pl = pytest.importorskip("polars")
     import graphistry
@@ -814,7 +816,7 @@ def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant, layou
     assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(actual)
 
 
-@pytest.mark.route_engaged("polars-seeded")
+@pytest.mark.route_engaged("polars-seeded", "cypher-fast")
 def test_multi_file_lazy_two_hop_bounded_collects_and_semi_join(tmp_path, monkeypatch):
     pl = pytest.importorskip("polars")
     from unittest.mock import patch
