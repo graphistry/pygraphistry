@@ -606,15 +606,16 @@ def _polars_gpu_probe_error() -> str | None:
     return None
 
 
-_POLARS_GPU_PROBE_ERROR = _polars_gpu_probe_error()
+@pytest.fixture
+def polars_gpu_available():
+    error = _polars_gpu_probe_error()
+    if error is not None:
+        pytest.skip(f"polars-gpu unavailable: {error}")
 
 
-@pytest.mark.skipif(
-    _POLARS_GPU_PROBE_ERROR is not None,
-    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
-)
 def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
     tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], monkeypatch: pytest.MonkeyPatch,
+    polars_gpu_available: None,
 ) -> None:
     from polars.testing import assert_frame_equal
 
@@ -653,12 +654,9 @@ def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
 
 
 @pytest.mark.parametrize("frontier_size", [16_384, 16_385])
-@pytest.mark.skipif(
-    _POLARS_GPU_PROBE_ERROR is not None,
-    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
-)
 def test_polars_gpu_membership_cutoff_matches_cpu(
     tmp_path: Path, frontier_size: int,
+    polars_gpu_available: None,
 ) -> None:
     from polars.testing import assert_frame_equal
 
