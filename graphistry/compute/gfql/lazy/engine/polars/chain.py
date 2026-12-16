@@ -672,6 +672,10 @@ def _validate_polars_post_match_calls(
             )
 
 
+def _call_needs_edges(op: ASTCall) -> bool:
+    return op.function != "rows" or op.params.get("binding_ops") is not None
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -727,7 +731,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     )
     from .row_pipeline import PropertyOfValueError
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
-    for op in calls:
+    for index, op in enumerate(calls):
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
                 f"polars engine does not yet natively support cypher row op "
@@ -735,7 +739,21 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            native = _try_native_row_op(g_cur, op, edge_alias_markers=edge_alias_markers)
+            next_op = calls[index + 1] if index + 1 < len(calls) else None
+            maintain_order = True
+            if (
+                op.function == "group_by"
+                and isinstance(next_op, ASTCall)
+                and next_op.function == "order_by"
+                and set((op.params or {}).get("keys") or [])
+                and {str(key) for key, _ in next_op.params.get("keys", [])}
+                >= set((op.params or {}).get("keys") or [])
+            ):
+                maintain_order = False
+            native = _try_native_row_op(
+                g_cur, op, edge_alias_markers=edge_alias_markers,
+                group_maintain_order=maintain_order,
+            )
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -808,7 +826,8 @@ class _GroupByParams(TypedDict, total=False):
     key_prefixes: Optional[List[str]]
 
 def _try_native_row_op(
-    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None
+    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
+    group_maintain_order: bool = True,
 ) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
@@ -898,6 +917,7 @@ def _try_native_row_op(
             gb.get("keys", []),
             gb.get("aggregations", []),
             key_prefixes=gb.get("key_prefixes"),
+            maintain_order=group_maintain_order,
         )
     if fn == "unwind":
         return unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value"))
@@ -918,7 +938,9 @@ def _try_native_row_op(
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-    from graphistry.compute.gfql.lazy import collect_cpu
+    from graphistry.compute.gfql.lazy import (
+        CpuCollectSite, ExecutionTarget, PolarsCollectEngine, active_target, collect, collect_cpu,
+    )
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -932,10 +954,10 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
     edge_aliases = {
         op._name for op in ops if isinstance(op, ASTEdge) and isinstance(op._name, str)
     }
-    for op in ops:
-        if not isinstance(op, ASTCall) or op.function != "rows":
+    for row_op in ops:
+        if not isinstance(row_op, ASTCall) or row_op.function != "rows":
             continue
-        binding_ops = op.params.get("binding_ops")
+        binding_ops = row_op.params.get("binding_ops")
         if not isinstance(binding_ops, list):
             continue
         for binding_op in binding_ops:
@@ -963,10 +985,24 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
                 ops[binding_rows_index + 1:], edge_aliases, endpoint_columns
             )
 
+    needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
+        isinstance(op, ASTCall) and _call_needs_edges(op)
+        for op in ops
+    )
+
+    collect_engine: Optional[PolarsCollectEngine] = None if active_target() == ExecutionTarget.GPU else "streaming"
+
     if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(collect_cpu(self._nodes), self._node)
-    if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(collect_cpu(self._edges), self._source, self._destination)
+        self = self.nodes(
+            collect(self._nodes, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._node,
+        )
+    if needs_edges and self._edges is not None and is_lazy(self._edges):
+        self = self.edges(
+            collect(self._edges, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._source,
+            self._destination,
+        )
 
     # Reject duplicate alias names (node/edge aliases scoped separately; mirrors the pandas
     # combine_steps E201 guard). A reused name like [n(name='a'), e(), n(name='a')] would

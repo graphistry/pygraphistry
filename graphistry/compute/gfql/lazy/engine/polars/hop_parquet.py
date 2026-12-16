@@ -94,8 +94,8 @@ def _frontier_predicate(key: str, ids: "pl.Series") -> "pl.Expr":
     return reduce(or_, (column == pl.lit(value, dtype=ids.dtype) for value in ids))
 
 
-# Membership predicates slow scans superlinearly past this many IDs.
-_MAX_PREDICATE_IDS = 16_384
+# Membership predicates slow scans superlinearly past this CPU-tuned cutoff.
+_MAX_PREDICATE_IDS = 16_384  # Polars 1.29-2.0; GPU tuning: #2701, #2606
 
 
 def _filter_ids(source: "pl.LazyFrame", key: str, ids: "pl.Series", sparse: bool = False) -> "pl.LazyFrame":
