@@ -2084,7 +2084,8 @@ jobs:
     - name: Routes-off replay (${{ matrix.mode }})
       run: |
         source pygraphistry/bin/activate
-        GFQL_ROUTE_SELECT_MANIFEST=build/route-engagement/manifest.json ROUTES_XDIST=2 MODES=${{ matrix.mode }} ./bin/test-routes-off.sh
+        if [[ "${{ matrix.mode }}" == "edge-where-semijoin" ]]; then ROUTES_XDIST=0; else ROUTES_XDIST=2; fi
+        GFQL_ROUTE_SELECT_MANIFEST=build/route-engagement/manifest.json ROUTES_XDIST="$ROUTES_XDIST" MODES=${{ matrix.mode }} ./bin/test-routes-off.sh
         echo "## routes-off: ${{ matrix.mode }}" >> "$GITHUB_STEP_SUMMARY"
         sed 's/^/- /' build/routes-off/${{ matrix.mode }}.divergences >> "$GITHUB_STEP_SUMMARY"
 
