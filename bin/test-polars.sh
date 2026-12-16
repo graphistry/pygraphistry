@@ -61,6 +61,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
     graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
@@ -217,6 +218,7 @@ POLARS_TEST_FILES=(
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
     graphistry/tests/compute/gfql/cypher/test_issue_2681_polars_with_aggregate.py
+    graphistry/tests/compute/gfql/cypher/test_endpoint_property_alias_2687.py
     graphistry/tests/compute/gfql/cypher/test_single_alias_where_2019.py
     graphistry/tests/compute/gfql/cypher/test_in_null_three_valued_2123.py
     graphistry/tests/compute/gfql/cypher/test_projected_literal_named_like_column_2346.py

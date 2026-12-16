@@ -27,7 +27,7 @@ from .gfql.policy import (
     QueryType,
     expand_policy
 )
-from graphistry.compute.gfql.identifiers import cypher_pipeline, TRAIL_ARM_EDGE_ALIAS_PREFIX
+from graphistry.compute.gfql.identifiers import cypher_pipeline, shadow_restore_column, TRAIL_ARM_EDGE_ALIAS_PREFIX
 from graphistry.compute.gfql.same_path_types import (
     EDGE_IDENTITY_COLUMN,
     NODE_IDENTITY_COLUMN,
@@ -71,6 +71,7 @@ from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedu
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
+    graph_edge_endpoint_columns,
     is_polars_projection_ids,
     entity_projection_meta_entry as _entity_projection_meta_entry,
 )
@@ -734,7 +735,7 @@ def _apply_connected_optional_match(
         joined = _synthesize_bare_alias_from_prefixed_column(joined, arm.opt_only_aliases)
 
     # Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
-    joined_plottable = base_graph.bind()
+    joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
     joined_plottable._nodes = joined
     joined_plottable._edges = df_ctor()
     binding_ops = [*plan.base_chain.chain]
@@ -749,7 +750,7 @@ def _apply_connected_optional_match(
         if isinstance(op, ASTEdge) and isinstance(op._name, str)
     }
 
-    return _chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context)
+    return clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
 
 
 
@@ -1082,6 +1083,8 @@ def _apply_connected_match_join(
 
 
 def _graph_residual_eval_frame(df: DataFrameT, alias: str) -> DataFrameT:
+    if alias in df.columns:  # the marker goes over a user column of that name: keep its values
+        df = df.assign(**{shadow_restore_column(alias): df[alias]})
     return cast(DataFrameT, df.assign(**{alias: True}))
 
 
@@ -1271,13 +1274,14 @@ def _execute_query_with_graph_context(
         target_graph = base_graph
     # Strip graph context from the compiled query and execute normally
     plain_query = replace(compiled, graph_bindings=(), use_ref=None)
-    return _execute_compiled_query(
-        target_graph,
-        compiled_query=plain_query,
-        engine=engine,
-        policy=policy,
-        context=context,
-    )
+    with cypher_pipeline():
+        return _execute_compiled_query(
+            target_graph,
+            compiled_query=plain_query,
+            engine=engine,
+            policy=policy,
+            context=context,
+        )
 
 
 def _polars_union_dtype_is_numeric(dtype: Any) -> bool:  # hygiene-ok: explicit-any -- polars DataType, imported lazily
@@ -1914,6 +1918,7 @@ def _execute_compiled_query_chain_non_union(
             compiled_query.result_projection,
             structured=not row_guard_needs_single_column_entity_text,
             source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
     if compiled_query.optional_projection_row_guard is not None:
         expected_rows = 1
@@ -1951,6 +1956,7 @@ def _execute_compiled_query_chain_non_union(
             ),
             compiled_query.optional_null_fill.alignment_projection,
             structured=False,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
         result = _apply_optional_null_fill(
             result,
@@ -2169,6 +2175,7 @@ def _execute_compiled_query_with_reentry_impl(
                             compiled_query.optional_projection_row_guard is None
                         ),
                         source_node_id=base_graph._node,
+                        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
                     )
                 if compiled_query.empty_result_row is not None:
                     combined_result = _apply_empty_result_row(
@@ -3121,7 +3128,7 @@ def _gfql_with_strictness(
         try:
             if compiled_query is not None and not isinstance(query, Chain):
                 logger.debug('GFQL executing compiled string program')
-                return _execute_compiled_query(
+                return _execute_compiled_query_with_reentry(
                     self,
                     compiled_query=compiled_query,
                     engine=engine,
@@ -3250,7 +3257,7 @@ def _chain_dispatch(
                 if binding.kind == "edge"
             }
             matched = _materialize_split_alias_columns(executor.run(), executor)
-            matched = attach_row_exec_context(matched, rows_base_graph=_split_match_rows_base(inputs.graph, matched))
+            matched = attach_row_exec_context(matched, rows_base_graph=_split_match_rows_base(g, matched))
             return clear_row_exec_context(chain_impl(matched, row_suffix, engine, policy=policy, context=context))
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
         inputs = build_same_path_inputs(

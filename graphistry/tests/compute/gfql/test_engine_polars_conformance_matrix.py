@@ -1500,3 +1500,45 @@ def test_cudf_tostring_float_matches_pandas():
     g = graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
     q = [n(), rows(), call("select", {"items": [("id", "id"), ("sf", "toString(f)")]})]
     assert _run(g, q, "cudf") == _run(g, q, "pandas"), "cudf toString(float) must match pandas (#1663)"
+
+
+# ---- #2615: cross-relationship WHERE must survive single-alias projections ----
+def _cross_relationship_graph():
+    nd = pd.DataFrame({"id": ["A", "B", "C", "D"]})
+    ed = pd.DataFrame({
+        "s": ["A", "A", "B", "B", "C"],
+        "d": ["B", "B", "C", "D", "D"],
+        "t": [1, 2, 2, 1, 1],
+    })
+    return graphistry.nodes(nd, "id").edges(ed, "s", "d")
+
+
+@pytest.mark.parametrize("label,query", [
+    ("project-left",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t AS t"),
+    ("project-right",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t < r2.t RETURN r2.t AS t ORDER BY t"),
+    ("count-distinct",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN count(DISTINCT r1.t) AS c"),
+    ("count-star",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN count(*) AS c"),
+    ("with-and-return",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t WITH r1.t AS value RETURN value AS t"),
+    ("three-hop-chain",
+     "MATCH ()-[r1]->(n)-[r2]->(m)-[r3]->() WHERE r1.t = r2.t AND r2.t = r3.t "
+     "RETURN r1.t AS t"),
+    ("reverse",
+     "MATCH ()<-[r1]-(n)<-[r2]-() WHERE r1.t = r2.t RETURN r1.t AS t ORDER BY t"),
+    ("undirected",
+     "MATCH ()-[r1]-(n)-[r2]-() WHERE r1.t = r2.t RETURN r1.t AS t ORDER BY t"),
+])
+def test_conformance_cross_relationship_where(label, query):
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    g = _cross_relationship_graph()
+    _assert_invariant(g, query, f"cross-relationship {label}")
+    if "polars" in _NONPANDAS_ENGINES:
+        expected = _run(g, query, "pandas")
+        assert _run(g, query, "polars") == expected
+        with routes_off(["cypher-fast"]):
+            assert _run(g, query, "polars") == expected
