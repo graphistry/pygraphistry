@@ -329,20 +329,54 @@ def test_edge_write_call_on_polars_categorical_keys_matches_string_keys():
     assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
 
 
-@pytest.mark.parametrize("unsupported", ["enum", "date", "lazy"])
-def test_edge_write_call_on_polars_raises_for_unsupported_edge_frames(unsupported):
-    # these edge frames are not supported yet: the call must raise, never write wrong values
+@pytest.mark.parametrize("key_kind", ["enum", "date"])
+def test_edge_write_call_on_polars_enum_and_date_keys_match_pandas(key_kind):
     pytest.importorskip("networkx")
     pl = pytest.importorskip("polars")
-    nodes, edges = _key_shape_frames("datetime" if unsupported == "date" else "str")
-    nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
-    if unsupported == "enum":
-        letters = pl.Enum(list("abcd"))
-        nodes, edges = nodes.cast({"id": letters}), edges.cast({"src": letters, "dst": letters})
-    elif unsupported == "date":
-        nodes, edges = nodes.cast({"id": pl.Date}), edges.cast({"src": pl.Date, "dst": pl.Date})
-    else:
-        nodes, edges = nodes.lazy(), edges.lazy()
+    nodes_pdf, edges_pdf = _key_shape_frames("datetime" if key_kind == "date" else "str")
+    expected = graphistry.nodes(nodes_pdf, "id").edges(edges_pdf, "src", "dst").gfql(
+        _EDGE_SCORE_CALL, engine="pandas"
+    )
+    nodes, edges = pl.from_pandas(nodes_pdf), pl.from_pandas(edges_pdf)
+    expected_dtype = pl.Enum(list("abcd")) if key_kind == "enum" else pl.Date
+    nodes = nodes.cast({"id": expected_dtype})
+    edges = edges.cast({"src": expected_dtype, "dst": expected_dtype})
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    assert is_polars_df(result._edges)
+    assert result._edges.schema["src"] == expected_dtype
+    assert result._edges.schema["dst"] == expected_dtype
+    assert result._edges["w"].to_list() == [0, 1, 2, 3]
+    assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
+
+
+def test_edge_write_call_on_polars_empty_enum_edges_preserves_dtype():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    nodes = pl.DataFrame({"id": pl.Series("id", ["a", "b"], dtype=letters)})
+    edges = pl.DataFrame(
+        {
+            "src": pl.Series("src", [], dtype=letters),
+            "dst": pl.Series("dst", [], dtype=letters),
+            "w": pl.Series("w", [], dtype=pl.Int64),
+        }
+    )
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    assert is_polars_df(result._edges)
+    assert result._edges.height == 0
+    assert result._edges.schema["src"] == letters
+    assert result._edges.schema["dst"] == letters
+
+
+def test_edge_write_call_on_polars_raises_for_lazy_edge_frames():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    nodes, edges = _key_shape_frames("str")
+    nodes, edges = pl.from_pandas(nodes).lazy(), pl.from_pandas(edges).lazy()
 
     with pytest.raises((pl.exceptions.PolarsError, TypeError)):
         graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-from typing import Any, NoReturn, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, NoReturn, Sequence, Tuple, Union, cast
 
 import pandas as pd
 
-from graphistry.Engine import drop_columns, is_polars_df, ordered_left_join
+from graphistry.Engine import Engine, df_to_engine, drop_columns, is_polars_df, ordered_left_join
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.typing import DataFrameT
+
+if TYPE_CHECKING:
+    import polars as pl
+    from graphistry.compute.typing import PolarsDType, PolarsFrame
 
 
 def raise_missing_backend_dependency(
@@ -51,15 +55,43 @@ def as_pandas_frame(df: Any, columns: Tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame(subset)
 
 
+def _cast_polars_join_key(col: str, source_dtype: "PolarsDType", target_dtype: "PolarsDType") -> "pl.Expr":
+    import polars as pl
+
+    expr = pl.col(col)
+    if source_dtype == pl.Categorical and isinstance(target_dtype, pl.Enum):
+        expr = expr.cast(pl.String)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    return expr.cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+
+
+def _align_polars_join_keys(left: "PolarsFrame", right: DataFrameT, *, keys: Sequence[str]) -> DataFrameT:
+    import polars as pl
+
+    if not isinstance(left, pl.DataFrame):
+        return right
+    right_pl = right if is_polars_df(right) else df_to_engine(right, Engine.POLARS)
+    if not isinstance(right_pl, pl.DataFrame):
+        return right_pl
+    left_schema = left.schema
+    right_schema = right_pl.schema
+    casts = [
+        _cast_polars_join_key(col, right_schema[col], left_schema[col])
+        for col in keys
+        if col in left_schema and col in right_schema and right_schema[col] != left_schema[col]
+    ]
+    return right_pl.with_columns(casts) if casts else right_pl
+
+
 def _left_join_property_rows(merge_base: DataFrameT, projected_rows: DataFrameT, *, on: Union[str, Sequence[str]]) -> DataFrameT:
     """Left-join CALL result rows onto the base table, keeping base row order.
 
     Polars frames have no ``.merge``, so they take the Polars join; pandas and cuDF
     keep the shared merge that preserves integer payloads.
     """
+    keys = [on] if isinstance(on, str) else list(on)
     if is_polars_df(merge_base):
-        return ordered_left_join(merge_base, projected_rows, on=on)
-    keys = on if isinstance(on, str) else list(on)
+        projected_rows = _align_polars_join_keys(merge_base, projected_rows, keys=keys)
+        return ordered_left_join(merge_base, projected_rows, on=keys)
     return gfql_merge_preserve_integer_payloads(merge_base, projected_rows, on=keys, how="left")
 
 
