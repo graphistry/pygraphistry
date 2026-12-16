@@ -1273,6 +1273,10 @@ def _ensure_indexes(
             else:
                 idx = build_adjacency_index(g._edges, kind, dst, src, g._edge, engine, (src, dst))
             registry = registry.with_index(kind, idx)
+    if registry.get_valid(NODE_ID, g._nodes, (node_col,), engine) is None:
+        node_idx = build_node_id_index(g._nodes, node_col, engine)
+        if node_idx is not None:  # None => non-unique ids; skip (scan materialization)
+            registry = registry.with_index(NODE_ID, node_idx)
     return registry
 
 

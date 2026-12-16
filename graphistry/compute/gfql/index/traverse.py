@@ -33,7 +33,6 @@ from .types import (
 
 _EAGER_MASK_SWITCH_DIVISOR = 8
 _EAGER_MASK_SWITCH_FLOOR = 1024
-_POLARS_NODE_ID_LOOKUP_MAX = 65_536
 
 
 def _candidate_edge_mask_enabled() -> bool:
@@ -508,12 +507,9 @@ def index_seeded_hop(
         endpoints = sorted_unique(xp, xp.concatenate([src_vals, dst_vals]))  # natural dtype, never narrowed
         needed = union1d(needed, endpoints, xp)
 
-    # Materialize node rows: node_id gather for selective sets, else isin scan.
+    # Materialize node rows: node_id index searchsorted gather when available, else isin scan.
     node_idx = cast(Optional[NodeIdIndex], registry.get_valid(NODE_ID, g._nodes, (node_col,), engine))
-    use_node_idx = node_idx is not None and (
-        engine != Engine.POLARS or int(needed.shape[0]) <= _POLARS_NODE_ID_LOOKUP_MAX
-    )
-    if use_node_idx and node_idx is not None:
+    if node_idx is not None:
         node_rows = lookup_node_rows(node_idx, needed, xp)
         # lookup returns rows in id-hit order; sort ascending so out_nodes keep
         # the original .nodes table order (the index must never reorder .nodes).

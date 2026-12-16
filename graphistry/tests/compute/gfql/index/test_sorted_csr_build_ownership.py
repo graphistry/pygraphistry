@@ -171,46 +171,17 @@ def test_polars_csr_fast_path_matches_numpy_reference(monkeypatch, values, dtype
         )
 
 
-def test_policy_force_does_not_ephemerally_build_node_id_index(monkeypatch):
-    pl = pytest.importorskip("polars")
-    import graphistry
-    from graphistry.compute.gfql.index import api as idx_api
+@pytest.mark.parametrize("size", [99_999, 100_000, 100_001])
+def test_sorted_unique_numpy_skips_polars_dispatch(monkeypatch, size):
+    from graphistry.compute.gfql.index import build
 
-    nodes = pl.DataFrame({"id": [0, 1, 2, 3]})
-    edges = pl.DataFrame({"src": [0, 0, 1, 2], "dst": [1, 2, 3, 3]})
-    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
-    gi = g.gfql_index_edges(direction="forward", engine="polars")
-    gi._gfql_index_policy = "force"
+    def unexpected_dispatch(keys):
+        pytest.fail("Strictly ordered NumPy keys need no grouping")
 
-    def _forbid_node_id(*args, **kwargs):
-        raise AssertionError("ephemeral build_node_id_index must not run under policy=force (#2719)")
-
-    monkeypatch.setattr(idx_api, "build_node_id_index", _forbid_node_id)
-    seeds = pl.DataFrame({"id": [0]})
-    out = gi.hop(nodes=seeds, hops=1, direction="forward", engine="polars")
-    expected = g.hop(nodes=seeds, hops=1, direction="forward", engine="polars")
-    assert sorted(out._nodes.get_column("id").to_list()) == sorted(expected._nodes.get_column("id").to_list())
-    assert len(out._edges) == len(expected._edges)
-
-
-def test_polars_node_id_lookup_cost_gate_parity(monkeypatch):
-    pl = pytest.importorskip("polars")
-    import graphistry
-    from graphistry.compute.gfql.index import traverse as idx_traverse
-
-    nodes = pl.DataFrame({"id": list(range(10)), "v": list(range(10))})
-    edges = pl.DataFrame({"src": [0, 0, 0, 1, 2], "dst": [1, 2, 3, 4, 5]})
-    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
-    gi = g.gfql_index_edges(direction="forward", engine="polars").create_index("node_id", engine="polars")
-    seeds = pl.DataFrame({"id": [0]})
-
-    monkeypatch.setattr(idx_traverse, "_POLARS_NODE_ID_LOOKUP_MAX", 2)
-
-    def _forbid_lookup(*args, **kwargs):
-        raise AssertionError("lookup_node_rows should be bypassed above _POLARS_NODE_ID_LOOKUP_MAX")
-
-    monkeypatch.setattr(idx_traverse, "lookup_node_rows", _forbid_lookup)
-    out = gi.hop(nodes=seeds, hops=2, direction="forward", engine="polars")
-    expected = g.hop(nodes=seeds, hops=2, direction="forward", engine="polars")
-    assert sorted(out._nodes.get_column("id").to_list()) == sorted(expected._nodes.get_column("id").to_list())
-    assert len(out._edges) == len(expected._edges)
+    monkeypatch.setattr(build, "_csr_from_keys_polars", unexpected_dispatch)
+    keys = np.arange(size, dtype=np.int64)
+    unique, offsets, positions = build._csr_from_keys(keys, np)
+    np.testing.assert_array_equal(unique, keys)
+    np.testing.assert_array_equal(positions, keys)
+    np.testing.assert_array_equal(offsets, np.arange(size + 1))
+    assert not np.shares_memory(unique, keys)

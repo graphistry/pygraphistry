@@ -30,7 +30,7 @@ def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.nda
         return None
     try:
         import polars as pl
-    except Exception:
+    except ImportError:
         return None
     E = int(keys.shape[0])
     series = pl.Series("k", keys)
@@ -69,13 +69,14 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, Arra
         return empty, xp.zeros(1, dtype=xp.int64), xp.zeros(0, dtype=xp.int64)
     import numpy as np
     if isinstance(keys, np.ndarray) and type(keys) is np.ndarray and xp is np:
-        polars_csr = _csr_from_keys_polars(keys)
-        if polars_csr is not None:
-            return polars_csr
         if keys.dtype.kind in "iuf" and E > 1:
             if int(np.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
                 # Strict ordering proves the existing sort's identity permutation.
                 return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+        polars_csr = _csr_from_keys_polars(keys)
+        if polars_csr is not None:
+            return polars_csr
+        if keys.dtype.kind in "iuf" and E > 1:
             if int(np.count_nonzero(keys[1:] >= keys[:-1])) == E - 1:
                 # Non-decreasing and NaN-free keys preserve row order without sorting.
                 sorted_keys: ArrayLike = keys
