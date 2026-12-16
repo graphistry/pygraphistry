@@ -460,7 +460,7 @@ def test_multihop_relationship_alias_reads_only_path_valid_edge() -> None:
         (
             "MATCH (a:P)-[w:K]->(b:P)-[:K]->(c:P) "
             "WHERE b.id='n2' RETURN w.w AS x",
-            [7],
+            [7, 7],
         ),
         (
             "MATCH (a:P)-[w:K]->(b:P)-[:K]->(c:P) "
@@ -485,7 +485,7 @@ def test_multihop_relationship_alias_reads_only_path_valid_edge() -> None:
         (
             "MATCH (a:P)-[w:K]-(b:P)-[:K]-(c:P) "
             "WHERE a.id='n1' RETURN w.w AS x",
-            [7],
+            [7, 7],
         ),
     ],
     ids=[

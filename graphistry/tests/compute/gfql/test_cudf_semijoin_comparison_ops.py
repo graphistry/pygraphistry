@@ -95,13 +95,14 @@ def _matches(left: Value, right: Value, op: str, dtype: str) -> bool:
 
 
 def _expected(left_values: List[Value], right_values: List[Value], op: str, dtype: str) -> List[Tuple[str, Value]]:
+    # one row per matching (r1, r2) path, not one per r1 edge (#2697)
     return sorted(
-        {
+        [
             (f"l{left_idx}", str(left) if dtype == "string" and left is not None else left)
             for left_idx, left in enumerate(left_values)
             for right in right_values
             if _matches(left, right, op, dtype)
-        }
+        ]
     )
 
 
