@@ -15,7 +15,7 @@ pytest_args=()
 if [ -n "${GFQL_ROUTE_SELECT_MANIFEST:-}" ]; then
   pytest_args=(-p graphistry.tests.compute.gfql.routes.engagement_manifest)
 fi
-if [ "${ROUTES_XDIST:-auto}" != "0" ]; then
+if [ -n "${ROUTES_XDIST:-}" ]; then
   pytest_args+=(-n "$ROUTES_XDIST")
 fi
 for mode in $MODES; do
