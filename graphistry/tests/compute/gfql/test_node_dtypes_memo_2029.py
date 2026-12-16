@@ -161,7 +161,7 @@ def test_node_only_lazy_chain_does_not_collect_unused_edges(tmp_path, engine):
 def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
     tmp_path, engine, edge_type, direction,
 ):
-    pl = pytest.importorskip("polars")
+    pytest.importorskip("polars")
     from polars.testing import assert_frame_equal
     from unittest.mock import patch
 
@@ -596,6 +596,86 @@ def test_lazy_seeded_two_hop_matches_eager(tmp_path, direction, spelling):
     else:
         seen = fast_path_decisions(lazy_graph, query, engine="polars")
         assert seen.get("seeded_lazy_two_hop") is True
+
+
+@pytest.mark.parametrize("suffix", ["", " ORDER BY target_id", " LIMIT 100", " ORDER BY target_id LIMIT 2"])
+@pytest.mark.route_engaged("cypher-fast")
+def test_lazy_seeded_two_hop_where_suffixes_bounded_collects(
+    tmp_path, monkeypatch, suffix,
+):
+    pl = pytest.importorskip("polars")
+    import graphistry
+    import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy as seeded_lazy
+    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
+    from unittest.mock import patch
+
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    query = (
+        "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN [0, 1] "
+        "AND e1.edge_type = 'T' AND e2.edge_type = 'T' "
+        "RETURN DISTINCT c.id AS target_id" + suffix
+    )
+    expected = graphistry.nodes(nodes.to_pandas(), "id").edges(
+        edges.to_pandas(), "src", "dst"
+    ).gfql(query, engine="pandas")._nodes
+    seen = fast_path_decisions(graph, query, engine="polars")
+    assert seen.get("seeded_lazy_two_hop") is True
+
+    calls = []
+    original_helper_collect = seeded_lazy._collect
+
+    def helper_collect_spy(frame, *args, **kwargs):
+        result = original_helper_collect(frame, *args, **kwargs)
+        calls.append(result.height)
+        return result
+
+    with patch.object(seeded_lazy, "_collect", helper_collect_spy):
+        actual = graph.gfql(query, engine="polars")._nodes
+    assert len(calls) == 5
+    assert max(calls) < min(nodes.height, edges.height)
+    assert _normalized_two_hop_rows(actual) == _normalized_two_hop_rows(expected)
+
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    fallback_seen = fast_path_decisions(graph, query, engine="polars")
+    fallback = graph.gfql(query, engine="polars")._nodes
+    assert "seeded_lazy_two_hop" not in fallback_seen
+    assert _normalized_two_hop_rows(fallback) == _normalized_two_hop_rows(expected)
+
+
+def test_lazy_seeded_two_hop_short_where_gpu_bypass(tmp_path, monkeypatch):
+    pytest.importorskip("polars")
+    import graphistry
+    from types import SimpleNamespace
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        try_execute_seeded_lazy_two_hop,
+    )
+
+    pytest.importorskip("cudf_polars")
+    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
+    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
+    query = (
+        "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN [0, 1] "
+        "AND e1.edge_type = 'T' AND e2.edge_type = 'T' "
+        "RETURN DISTINCT c.id AS target_id"
+    )
+    compiled = compile_cypher_query(parse_cypher(query))
+    assert len(compiled.chain.chain) == 4
+    assert try_execute_seeded_lazy_two_hop(
+        graph, compiled, SimpleNamespace(route="row_pipeline"), engine="polars-gpu",
+        policy=None, context=SimpleNamespace(), start_nodes=None,
+    ) is None
+    expected = graphistry.nodes(nodes.to_pandas(), "id").edges(
+        edges.to_pandas(), "src", "dst"
+    ).gfql(query, engine="pandas")._nodes
+    default_gpu = graph.gfql(query, engine="polars-gpu")._nodes
+    assert _normalized_two_hop_rows(default_gpu) == _normalized_two_hop_rows(expected)
+
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    forced_off = graph.gfql(query, engine="polars-gpu")._nodes
+    assert _normalized_two_hop_rows(forced_off) == _normalized_two_hop_rows(expected)
 
 
 @pytest.mark.parametrize("case", ["self-loop", "missing-intermediate", "missing-target", "duplicate-seed"])

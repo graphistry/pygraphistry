@@ -1703,7 +1703,7 @@ def _execute_compiled_query_via_physical_plan(
             and start_nodes is None
             and base_graph._nodes is not None
             and base_graph._edges is not None
-            and len(compiled_query.chain.chain) >= 6
+            and len(compiled_query.chain.chain) >= 4
             and "cypher-fast" not in {
                 route.strip()
                 for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
