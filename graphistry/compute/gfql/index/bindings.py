@@ -359,7 +359,6 @@ def _orient_edges(
                 f"{alias}.{src}": work[src],
                 f"{alias}.{dst}": work[dst],
             })
-            payload = payload + [f"{alias}.{src}", f"{alias}.{dst}"]
             renames = {col: f"{alias}.{col}" for col in payload}
         else:
             renames = {}
