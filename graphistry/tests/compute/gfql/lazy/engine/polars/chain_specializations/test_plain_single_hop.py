@@ -193,6 +193,7 @@ def test_gpu_target_one_hop_uses_bounded_lazy_collect_path(monkeypatch):
     monkeypatch.setattr(lazy, "active_target", lambda: ExecutionTarget.GPU)
     monkeypatch.setattr(lazy, "collect_all", collect_all)
     monkeypatch.setattr(lazy, "collect", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     actual = pchain.chain_polars(graph, ops)
     reference = _graph("pandas").gfql(ops, engine="pandas", index_policy="off")
 

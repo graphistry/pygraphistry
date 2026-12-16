@@ -463,6 +463,16 @@ def collect(
     return lf.collect()
 
 
+def collect_active(
+    lf: "pl.LazyFrame",
+    *,
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+) -> "pl.DataFrame":
+    """Collect with the active execution target's engine."""
+    return collect(lf, site=site, engine=engine)
+
+
 def collect_cpu(
     lf: "pl.LazyFrame",
     *,
