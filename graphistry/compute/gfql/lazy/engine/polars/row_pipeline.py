@@ -3081,10 +3081,13 @@ def binding_rows_polars(
             if isinstance(edge_alias, str):
                 restore = shadow_restore_column(edge_alias)
                 shadowed = restore in _names(edges_f)
-                edges_f = edges_f.with_columns(
-                    pl.col(src).alias(f"{edge_alias}.{src}"),
-                    pl.col(dst).alias(f"{edge_alias}.{dst}"),
-                )
+                endpoint_exprs = [
+                    pl.col(col).alias(f"{edge_alias}.{col}")
+                    for col in dict.fromkeys((src, dst))
+                    if f"{edge_alias}.{col}" not in _names(edges_f)
+                ]
+                if endpoint_exprs:
+                    edges_f = edges_f.with_columns(endpoint_exprs)
                 payload_renames = {
                     col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
                     for col in _names(edges_f)

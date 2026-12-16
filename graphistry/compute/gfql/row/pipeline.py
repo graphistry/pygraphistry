@@ -5422,14 +5422,18 @@ class RowPipelineMixin:
                     raise RuntimeError('unshadowing an alias column must keep the frame')
                 edges_df_step = unshadowed
                 if edges_df_step is not None:
-                    for endpoint_col in (src_col, dst_col):
+                    endpoint_assigns = {}
+                    for endpoint_col in dict.fromkeys((src_col, dst_col)):
                         endpoint_binding_col = f"{edge_alias}.{endpoint_col}"
                         if endpoint_binding_col not in edges_df_step.columns:
-                            edges_df_step[endpoint_binding_col] = edges_df_step[endpoint_col]
+                            endpoint_assigns[endpoint_binding_col] = edges_df_step[endpoint_col]
+                    if endpoint_assigns:
+                        edges_df_step = edges_df_step.assign(**endpoint_assigns)
                 rename_map = {
                     col: f"{edge_alias}.{col}"
                     for col in edges_df_step.columns
-                    if col != ident_col and not col.startswith(f"{edge_alias}.")
+                    if col not in {src_col, dst_col, ident_col}
+                    and not col.startswith(f"{edge_alias}.")
                 }
             hop_column = getattr(edge_op, "label_node_hops", None)
             shortest_path_mode = is_shortest_path_hops_column(hop_column)

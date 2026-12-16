@@ -330,10 +330,13 @@ def _orient_edges(
 
         work = gathered
         if isinstance(alias, str):
-            work = work.with_columns(
-                pl.col(src).alias(f"{alias}.{src}"),
-                pl.col(dst).alias(f"{alias}.{dst}"),
-            )
+            endpoint_exprs = [
+                pl.col(col).alias(f"{alias}.{col}")
+                for col in dict.fromkeys((src, dst))
+                if f"{alias}.{col}" not in gathered.columns
+            ]
+            if endpoint_exprs:
+                work = work.with_columns(endpoint_exprs)
             renames = {col: f"{alias}.{col}" for col in payload}
         else:
             work = work.select([src, dst, _EDGE_ORD])
@@ -355,10 +358,13 @@ def _orient_edges(
             if alias not in gathered.columns:
                 work = gathered.assign(**{alias: True})
                 payload = payload + [alias]
-            work = work.assign(**{
-                f"{alias}.{src}": work[src],
-                f"{alias}.{dst}": work[dst],
-            })
+            endpoint_assigns = {
+                f"{alias}.{col}": work[col]
+                for col in dict.fromkeys((src, dst))
+                if f"{alias}.{col}" not in work.columns
+            }
+            if endpoint_assigns:
+                work = work.assign(**endpoint_assigns)
             renames = {col: f"{alias}.{col}" for col in payload}
         else:
             renames = {}
