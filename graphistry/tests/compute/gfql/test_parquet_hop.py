@@ -672,7 +672,7 @@ def test_polars_gpu_membership_cutoff_matches_cpu(
     nodes.write_parquet(node_path)
     edges.write_parquet(edge_path)
     graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
-        pl.scan_parquet(edge_path), "src", "dst"
+        pl.scan_parquet(edge_path), "src", "dst", edge="eid"
     )
     seeds = nodes.head(frontier_size)
     limits = HopLimits(max_nodes=frontier_size + 1, max_edges=frontier_size + 1, enable_gpu=True)
