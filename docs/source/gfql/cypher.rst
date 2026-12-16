@@ -599,6 +599,13 @@ Expression Families
 - Dynamic graph property lookup such as ``n['name']`` and ``n[$idx]``.
 - List predicates such as ``all(...)``, ``any(...)``, ``none(...)``, and
   ``single(...)``.
+- Relationship-alias access to configured endpoint columns: when an edge dataframe
+  binds endpoints such as ``src`` and ``dst``, ``e.src`` / ``e.dst`` and
+  ``e['src']`` / ``e['dst']`` resolve to the matched edge's original endpoint
+  values in projections, predicates, and grouping keys on pandas, cuDF, Polars,
+  and Polars-GPU. Endpoint columns remain structural and are not listed by
+  ``properties(e)`` or ``keys(e)``. If the graph binds endpoints to ``s`` and
+  ``d``, an ordinary edge column named ``src`` keeps resolving as payload data.
 - Temporal constructors and operations over ``date``, ``time``, ``datetime``,
   ``localtime``, ``localdatetime``, and ``duration`` in the current vectorized
   subset.
