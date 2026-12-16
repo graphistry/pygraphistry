@@ -161,7 +161,7 @@ def test_node_only_lazy_chain_does_not_collect_unused_edges(tmp_path, engine):
 def test_lazy_seeded_cypher_projection_collect_bound_and_matches_eager(
     tmp_path, engine, edge_type, direction,
 ):
-    pytest.importorskip("polars")
+    pl = pytest.importorskip("polars")
     from polars.testing import assert_frame_equal
     from unittest.mock import patch
 
@@ -603,7 +603,7 @@ def test_lazy_seeded_two_hop_matches_eager(tmp_path, direction, spelling):
 def test_lazy_seeded_two_hop_where_suffixes_bounded_collects(
     tmp_path, monkeypatch, suffix,
 ):
-    pl = pytest.importorskip("polars")
+    pytest.importorskip("polars")
     import graphistry
     import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy as seeded_lazy
     from graphistry.tests.compute.gfql.engagement import fast_path_decisions
