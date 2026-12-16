@@ -80,6 +80,7 @@ POLARS_TEST_FILES=(
     # native polars aggregate guard and the raw-polars-exception wrap are exercised
     graphistry/tests/compute/gfql/test_aggregate_type_contract.py
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
+    graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
