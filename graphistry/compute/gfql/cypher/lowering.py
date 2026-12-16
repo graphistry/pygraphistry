@@ -6789,6 +6789,7 @@ def lower_match_query(
     query: CypherQuery,
     *,
     params: Optional[Mapping[str, Any]] = None,
+    allow_cross_relationship_row_where: bool = True,
 ) -> LoweredCypherMatch:
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
@@ -6811,7 +6812,6 @@ def lower_match_query(
         merged_match, params=params, scope_boundaries=scope_boundaries
     )
     alias_targets = _alias_target(ops)
-    binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     where_out: List[WhereComparison] = list(duplicate_alias_where)
     dynamic_where_out, dynamic_row_where_predicates = _dynamic_property_entry_constraints(
         merged_match,
@@ -6916,7 +6916,7 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if binding_row_aliases:
+                if allow_cross_relationship_row_where:
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)
@@ -7142,6 +7142,13 @@ def _lower_general_row_projection(
         _binding_row_aliases_for_entity_metadata(
             query.return_,
             alias_targets=alias_targets,
+        )
+    )
+    binding_row_aliases.update(
+        _binding_row_aliases_for_row_where(
+            lowered.row_where,
+            alias_targets=alias_targets,
+            params=params,
         )
     )
     forced_binding_row_aliases = False
@@ -8058,7 +8065,9 @@ def _compile_graph_constructor(
         span=constructor.span,
         reentry_unwinds=(),
     )
-    lowered = lower_match_query(synthetic, params=params)
+    lowered = lower_match_query(
+        synthetic, params=params, allow_cross_relationship_row_where=False,
+    )
     alias_targets = _alias_target(lowered.query)
     graph_residual_filters = _compile_graph_residual_filters(
         lowered,
