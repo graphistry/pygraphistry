@@ -3,6 +3,7 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import os
 import re
 import threading
 import pandas as pd
@@ -1687,6 +1688,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1699,14 +1701,20 @@ def _execute_compiled_query_via_physical_plan(
         if (
             policy is None
             and start_nodes is None
-            and is_polars_df(base_graph._nodes)
-            and is_polars_df(base_graph._edges)
+            and base_graph._nodes is not None
+            and base_graph._edges is not None
+            and len(compiled_query.chain.chain) >= 8
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
         ):
-            import polars as pl
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
+                try_execute_seeded_converging_two_hop,
+            )
 
-            if isinstance(base_graph._nodes, pl.LazyFrame) and isinstance(
-                base_graph._edges, pl.LazyFrame
-            ):
+            if is_polars_df(base_graph._nodes) and is_polars_df(base_graph._edges):
                 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
                     try_execute_seeded_lazy_two_hop,
                 )
@@ -1720,6 +1728,16 @@ def _execute_compiled_query_via_physical_plan(
                 )
                 if fast_two_hop is not None:
                     return fast_two_hop
+
+                fast_converging = _try_fast(
+                    "seeded_lazy_converging",
+                    lambda: try_execute_seeded_converging_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_converging is not None:
+                    return fast_converging
         fast_single_node_grouped = _try_fast(
             "single_node_grouped_aggregate",
             lambda: _execute_single_node_grouped_fast_path(
