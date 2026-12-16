@@ -599,8 +599,10 @@ def _polars_gpu_probe_error() -> str | None:
         pl.DataFrame({"value": [1]}).lazy().select(pl.col("value")).collect(
             engine=pl.GPUEngine(raise_on_fail=True),
         )
-    except Exception as error:
+    except ImportError as error:
         return f"{type(error).__name__}: {error}"
+    except Exception as error:
+        raise RuntimeError(f"unexpected polars-gpu probe failure: {type(error).__name__}: {error}") from error
     return None
 
 
@@ -648,6 +650,41 @@ def test_polars_gpu_parquet_hop_engages_and_matches_cpu(
     assert any("SELECTION:" in plan and "is_between" in plan for plan in gpu_parquet_scans)
     assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
     assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
+@pytest.mark.parametrize("frontier_size", [16_384, 16_385])
+@pytest.mark.skipif(
+    _POLARS_GPU_PROBE_ERROR is not None,
+    reason=f"polars-gpu probe failed: {_POLARS_GPU_PROBE_ERROR}",
+)
+def test_polars_gpu_membership_cutoff_matches_cpu(
+    tmp_path: Path, frontier_size: int,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes = pl.DataFrame({"id": pl.int_range(0, frontier_size + 1, dtype=pl.Int64, eager=True)})
+    edges = pl.DataFrame({
+        "src": pl.int_range(0, frontier_size, dtype=pl.Int64, eager=True),
+        "dst": pl.int_range(1, frontier_size + 1, dtype=pl.Int64, eager=True),
+        "eid": pl.int_range(0, frontier_size, dtype=pl.Int64, eager=True),
+    })
+    node_path, edge_path = tmp_path / "cutoff-nodes.parquet", tmp_path / "cutoff-edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "dst"
+    )
+    seeds = nodes.head(frontier_size)
+    limits = HopLimits(max_nodes=frontier_size + 1, max_edges=frontier_size + 1, enable_gpu=True)
+    cpu = graph.hop(seeds, hops=1, engine="polars", limits=limits)
+    gpu = graph.hop(seeds, hops=1, engine="polars-gpu", limits=limits)
+    assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
+    assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
+def test_hop_limits_reject_invalid_gpu_opt_in() -> None:
+    with pytest.raises(TypeError, match="enable_gpu must be a bool"):
+        HopLimits(enable_gpu="yes")
 
 
 @pytest.mark.parametrize("dtype,values", [
