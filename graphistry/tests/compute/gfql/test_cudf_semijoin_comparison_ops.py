@@ -185,8 +185,10 @@ def _two_hop_chain():
 
 def _edge_pairs(result):
     return sorted(
-        (row["src"], row["dst"])
-        for row in result._edges.to_dict(orient="records")
+        zip(
+            series_to_pylist(result._edges["src"]),
+            series_to_pylist(result._edges["dst"]),
+        )
     )
 
 
@@ -223,9 +225,16 @@ def test_same_path_edge_where_enabled_disabled_parity(engine, monkeypatch):
     graph = _graph(engine, [1, 4], [2, 3], "integer")
     chain = _two_hop_chain()
     where = [compare(col("r1", "value"), "<", col("r2", "value"))]
-    concrete_engine = Engine.PANDAS if engine == "pandas" else Engine.CUDF
+    concrete_engines = {
+        "pandas": Engine.PANDAS,
+        "cudf": Engine.CUDF,
+    }
+    concrete_engine = concrete_engines[engine]
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "0")
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN_AUTO", "0")
     disabled = execute_same_path_chain(graph, chain, where, concrete_engine)
+    expected = [("a0", "m"), ("m", "z0"), ("m", "z1")]
+    assert _edge_pairs(disabled) == expected
     monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "1")
     enabled = execute_same_path_chain(graph, chain, where, concrete_engine)
-    assert _edge_pairs(enabled) == _edge_pairs(disabled)
+    assert _edge_pairs(enabled) == expected
