@@ -19,9 +19,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 
 - **Experimental polars-gpu bounded Parquet hop** (#2606): `g.hop(seeds, engine="polars-gpu", limits=HopLimits(enable_gpu=True))` opts into GPU collection for bounded local Parquet scans. Unsupported GPU plan nodes raise instead of falling back to CPU.
+- **GFQL staged converging two-hop traversals** (#2700): CPU Polars seeded converging patterns collect bounded edge frontiers and exact relationship-uniqueness statistics instead of materializing all binding rows. For example, `MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) WHERE a.id IN [0] AND b.id IN [2] RETURN DISTINCT x.id AS entity_id` is served.
 - **GFQL staged lazy seeded one-hop traversals** (#1884, #2686): CPU Polars lazy Parquet seeded property projections push seed IDs into scans and collect bounded frontiers. For example, `MATCH (a)-[e {edge_type: 'T'}]->(b) WHERE a.id IN [0, 1] RETURN a.id AS src, b.id AS dst` avoids full node/edge-table collection.
 - **GFQL Polars Cypher edge-count aggregates** (#2681 partial, #2687): Polars and Polars-GPU now natively run grouped `WITH`/`RETURN` counts by bound node ID or relationship payload, including ordering, limits, and chained `WITH`, instead of raising `NotImplementedError`. For example, `MATCH (a)-[e]->(b) WITH a.id AS src, count(e) AS deg RETURN src, deg ORDER BY deg DESC LIMIT 10` is served. Ungrouped relationship counts and aggregates keyed on a configured endpoint column, including `e['src']`, decline before traversal with guidance.
 - **NetworKit algorithm specifications** (#2611): declare the exposed algorithms with their parameter and graph constraints, and validate calls against those specifications.
+- **GraphBLAS PageRank tolerance contract documentation** (#2708): distinguish Graphistry's absolute global-L1 `pagerank` stop from `personalized_pagerank`'s `graphblas-algorithms` `N * tol` stop.
 - **Shared GraphBLAS and NetworKit algorithm specifications** (#2612): derive plugin registries and validation from shared specifications. GraphBLAS `mutual_weight` now raises `ValueError` when `params.u` or `params.v` is missing.
 - NetworKit plugin: add `gedwalk` to return a node membership column for the approximate maximum GED-Walk group on connected unweighted graphs.
 - NetworKit plugin: add seeded `approximate_pagerank` scores using public Graphistry node IDs.
@@ -30,6 +32,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **Logging: last T201 batch** (#2534): `graphistry/pygraphistry.py` routes its SSO instructions, countdown and success messages through the module logger at info level and its token-expired and engine-ignored messages at warning level instead of `print()`; the T201 per-file-ignore and `PRINT_BASELINE` ratchet are now empty.
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
 - **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
 - **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.
@@ -49,6 +52,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL two-hop edge-only `RETURN` with `WHERE`** (#2697): `MATCH (p)-[r1]->(m)-[r2]->(q) WHERE r1.v = r2.v RETURN r1.eid AS k` (and `r2.eid`, `r1.eid, r2.eid`, edge or node predicates) returns one row per match, as a mixed node+edge `RETURN` does. Before, fan-out matches collapsed to one row per edge and a self-loop could play both `r1` and `r2`; `RETURN r1.eid, r2.eid` raised an unsupported-query error.
 - **GFQL two-hop bare edge-property `RETURN`** (#2673, thanks @ivanho-git): without `WHERE`, match multiplicity is preserved and self-loop reuse is rejected.
 - **GFQL two-hop relationship `WHERE` keeps binding rows** (#2678, #2680, thanks @HarshDubey23): one row per match is preserved when an edge plays both relationship roles.
 - **GFQL Polars edge-property CALLs** (#2625): `graphistry.nx.edge_betweenness_centrality.write` now runs on Polars graphs with string, integer, float, categorical and datetime edge keys. Before, the call raised an error when it wrote the computed property back to the edges. On every engine, the write-back now keeps one row per edge when the graph has parallel edges; before, each parallel edge was repeated once per parallel edge.
