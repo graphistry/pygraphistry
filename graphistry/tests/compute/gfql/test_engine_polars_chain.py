@@ -9,7 +9,6 @@ import graphistry
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry import gt, lt, ge, le, eq, ne, between, is_in, contains, startswith, endswith, match, fullmatch
 from graphistry.compute.ast import n, e, e_forward, e_reverse, e_undirected
-from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 
 pl = pytest.importorskip("polars")
 
@@ -1360,3 +1359,95 @@ class TestVarlenAliasHopGate:
         gp = g_pd.chain(ch, engine="pandas")
         gl = g_pl.chain(ch, engine="polars")
         assert set(gp._nodes["id"].tolist()) == set(gl._nodes["id"].to_list())
+
+
+def _random_multigraph(seed, id_dtype):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    count = 30
+    if id_dtype == "int64":
+        node_ids = list(range(count)) + [None]
+        dangling = 999
+    else:
+        node_ids = [f"n{index}" for index in range(count)] + [None]
+        dangling = "missing"
+    sources = [int(value) for value in rng.integers(0, count, 76)] + [0, 0, 1, None]
+    destinations = [int(value) for value in rng.integers(0, count, 76)] + [0, 0, 0, 1]
+    sources[79] = dangling
+    if id_dtype == "int64":
+        edge_sources, edge_destinations = sources, destinations
+    else:
+        edge_sources = [None if value is None else f"n{value}" for value in sources]
+        edge_destinations = [f"n{value}" for value in destinations]
+    nodes = pl.DataFrame({
+        "id": pl.Series(node_ids, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "kind": [f"kind-{index % 3}" for index in range(len(node_ids))],
+    })
+    edges = pl.DataFrame({
+        "src": pl.Series(edge_sources, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "dst": pl.Series(edge_destinations, dtype=pl.Int64 if id_dtype == "int64" else pl.String),
+        "kind": ["T" if index % 2 == 0 else "U" for index in range(80)],
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _hop_signature(result):
+    result_nodes = result._nodes.to_dicts() if isinstance(result._nodes, pl.DataFrame) else result._nodes.to_dict("records")
+    result_edges = result._edges.to_dicts() if isinstance(result._edges, pl.DataFrame) else result._edges.to_dict("records")
+    node_values = sorted(
+        (None if value is None or isinstance(value, float) and value != value else value)
+        for value in (row["id"] for row in result_nodes)
+    )
+    edge_values = sorted((row["src"], row["dst"]) for row in result_edges)
+    return node_values, edge_values
+
+
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+@pytest.mark.parametrize("mode", [
+    ("hops2", {"hops": 2, "to_fixed_point": False}),
+    ("hops4", {"hops": 4, "to_fixed_point": False}),
+    ("closure", {"hops": None, "to_fixed_point": True}),
+])
+@pytest.mark.parametrize("filtered", [False, True])
+@pytest.mark.parametrize("id_dtype", ["int64", "string"])
+@pytest.mark.parametrize("seed", [0, 1])
+def test_multi_hop_randomized_cpu_parity(seed, id_dtype, filtered, mode, direction):
+    graph = _random_multigraph(seed, id_dtype)
+    nodes = pl.DataFrame({"id": [0 if id_dtype == "int64" else "n0"]})
+    kwargs = mode[1]
+    if filtered:
+        kwargs.update({
+            "edge_match": {"kind": "T"},
+            "source_node_match": {"kind": "kind-0"},
+        })
+    expected = graph.hop(nodes=nodes, direction=direction, engine="pandas", **kwargs)
+    actual = graph.hop(nodes=nodes, direction=direction, engine="polars", **kwargs)
+    assert _hop_signature(actual) == _hop_signature(expected)
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+@pytest.mark.parametrize("mode", [
+    ("hops2", {"hops": 2, "to_fixed_point": False}),
+    ("hops4", {"hops": 4, "to_fixed_point": False}),
+    ("closure", {"hops": None, "to_fixed_point": True}),
+])
+@pytest.mark.parametrize("filtered", [False, True])
+@pytest.mark.parametrize("id_dtype", ["int64", "string"])
+@pytest.mark.parametrize("seed", [0, 1])
+def test_multi_hop_randomized_rapids_parity(seed, id_dtype, filtered, mode, direction):
+    from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
+
+    graph = _random_multigraph(seed, id_dtype)
+    nodes = pl.DataFrame({"id": [0 if id_dtype == "int64" else "n0"]})
+    kwargs = mode[1]
+    if filtered:
+        kwargs.update({
+            "edge_match": {"kind": "T"},
+            "source_node_match": {"kind": "kind-0"},
+        })
+    expected = graph.hop(nodes=nodes, direction=direction, engine="pandas", **kwargs)
+    with target_mode(ExecutionTarget.GPU):
+        actual = graph.hop(nodes=nodes, direction=direction, engine="polars-gpu", **kwargs)
+    assert _hop_signature(actual) == _hop_signature(expected)
