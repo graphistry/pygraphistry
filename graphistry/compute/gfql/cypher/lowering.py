@@ -4499,17 +4499,8 @@ def _lower_projection_chain(
     alias_targets = _alias_target(lowered.query)
     binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
     binding_row_aliases.update(
-        _binding_row_aliases_for_entity_metadata(
-            query.return_,
-            alias_targets=alias_targets,
-        )
-    )
-    binding_row_aliases.update(
-        _binding_row_aliases_for_row_where(
-            lowered.row_where,
-            alias_targets=alias_targets,
-            params=params,
-        )
+        _binding_row_aliases_for_entity_metadata(query.return_, alias_targets=alias_targets),
+        _binding_row_aliases_for_row_where(lowered.row_where, alias_targets=alias_targets, params=params),
     )
     binding_row_aliases.update(
         _reentry_scope._binding_row_aliases_for_hidden_reentry_refs(
@@ -8065,9 +8056,7 @@ def _compile_graph_constructor(
         span=constructor.span,
         reentry_unwinds=(),
     )
-    lowered = lower_match_query(
-        synthetic, params=params, allow_cross_relationship_row_where=False,
-    )
+    lowered = lower_match_query(synthetic, params=params, allow_cross_relationship_row_where=False)
     alias_targets = _alias_target(lowered.query)
     graph_residual_filters = _compile_graph_residual_filters(
         lowered,
