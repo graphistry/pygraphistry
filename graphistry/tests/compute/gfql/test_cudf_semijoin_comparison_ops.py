@@ -6,7 +6,11 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.Engine import series_to_pylist
+from graphistry.Engine import Engine, series_to_pylist
+from graphistry.compute.ast import e_forward, n
+from graphistry.compute.gfql.df_executor import execute_same_path_chain
+from graphistry.compute.gfql.same_path import multihop, where_filter
+from graphistry.compute.gfql.same_path_types import col, compare
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE, skip_unless_cudf
 
 Value = Union[int, float, str, None]
@@ -109,11 +113,10 @@ def _expected(left_values: List[Value], right_values: List[Value], op: str, dtyp
 def _rows(graph, engine: str, query: str) -> List[Tuple[str, Value]]:
     result = graph.gfql(query, engine=engine)
     outputs = [column for column in ("left_eid", "left_value") if column in result._nodes.columns]
-    nodes = result._nodes
-    records = nodes.to_dicts() if hasattr(nodes, "to_dicts") else nodes.to_dict(orient="records")
+    columns = [series_to_pylist(result._nodes[column]) for column in outputs]
     return sorted(
-        tuple(None if pd.isna(record[column]) else record[column] for column in outputs)
-        for record in records
+        tuple(None if pd.isna(values[index]) else values[index] for values in columns)
+        for index in range(len(result._nodes))
     )
 
 
@@ -173,4 +176,49 @@ def test_polars_cross_entity_where_preserves_path_multiplicity(engine, op, semij
         "RETURN r1.eid AS left_eid"
     )
 
-    assert _rows(graph, "polars", query) == _rows(graph, "pandas", query)
+    assert _rows(graph, engine, query) == _rows(graph, "pandas", query)
+
+
+def _two_hop_chain():
+    return [n(name="a"), e_forward(name="r1"), n(name="m"), e_forward(name="r2"), n(name="b")]
+
+
+def _edge_pairs(result):
+    return sorted(
+        (row["src"], row["dst"])
+        for row in result._edges.to_dict(orient="records")
+    )
+
+
+@pytest.mark.route_engaged("edge-where-semijoin")
+def test_same_path_edge_where_semijoin_is_served(monkeypatch):
+    graph = _graph("pandas", [1, 4], [2, 3], "integer")
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "1")
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN_AUTO", "0")
+    calls = []
+    original = where_filter.semijoin_eval_pairs
+
+    def record_calls(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(where_filter, "semijoin_eval_pairs", record_calls)
+    monkeypatch.setattr(multihop, "semijoin_eval_pairs", record_calls)
+    result = execute_same_path_chain(graph, _two_hop_chain(), [
+        compare(col("r1", "value"), "<", col("r2", "value")),
+    ], Engine.PANDAS)
+    assert calls
+    assert _edge_pairs(result)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_same_path_edge_where_enabled_disabled_parity(engine, monkeypatch):
+    graph = _graph(engine, [1, 4], [2, 3], "integer")
+    chain = _two_hop_chain()
+    where = [compare(col("r1", "value"), "<", col("r2", "value"))]
+    concrete_engine = Engine.PANDAS if engine == "pandas" else Engine.CUDF
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "0")
+    disabled = execute_same_path_chain(graph, chain, where, concrete_engine)
+    monkeypatch.setenv("GRAPHISTRY_EDGE_WHERE_SEMIJOIN", "1")
+    enabled = execute_same_path_chain(graph, chain, where, concrete_engine)
+    assert _edge_pairs(enabled) == _edge_pairs(disabled)
