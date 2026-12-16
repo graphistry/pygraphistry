@@ -1687,8 +1687,6 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_typed_hop", "seeded_node_lookup"]
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 

@@ -740,22 +740,29 @@ def _normalized_two_hop_rows(frame):
     )
 
 
-@pytest.mark.parametrize("variant", [0, 1, 2, 3])
+@pytest.mark.parametrize("layout", ["multi", "single"])
+@pytest.mark.parametrize("variant", [0, 1, 2, 3, 4, 5, 6, 7])
 @pytest.mark.parametrize("id_dtype", ["int64", "string"])
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant):
+def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant, layout):
     pl = pytest.importorskip("polars")
     nodes, edges = _random_two_hop_multigraph(seed, id_dtype)
     node_path = tmp_path / f"nodes-{seed}.parquet"
     node_path.mkdir(exist_ok=True)
     edge_dir = tmp_path / f"edges-{seed}"
     edge_dir.mkdir()
-    nodes.write_parquet(node_path / "part.parquet")
-    edges.head(40).write_parquet(edge_dir / "part-0.parquet")
-    edges.tail(40).write_parquet(edge_dir / "part-1.parquet")
-    graph = graphistry.nodes(pl.scan_parquet(node_path / "*.parquet"), "id").edges(
-        pl.scan_parquet(edge_dir / "*.parquet"), "src", "dst"
-    )
+    if layout == "multi":
+        nodes.write_parquet(node_path / "part.parquet")
+        edges.head(40).write_parquet(edge_dir / "part-0.parquet")
+        edges.tail(40).write_parquet(edge_dir / "part-1.parquet")
+        node_source = pl.scan_parquet(node_path / "*.parquet")
+        edge_source = pl.scan_parquet(edge_dir / "*.parquet")
+    else:
+        nodes.write_parquet(node_path / "single.parquet")
+        edges.write_parquet(edge_dir / "single.parquet")
+        node_source = pl.scan_parquet(node_path / "single.parquet")
+        edge_source = pl.scan_parquet(edge_dir / "single.parquet")
+    graph = graphistry.nodes(node_source, "id").edges(edge_source, "src", "dst")
     if id_dtype == "int64":
         membership, scalar = "[0, 1, 2]", 0
     else:
@@ -770,9 +777,25 @@ def test_randomized_lazy_two_hop_parity(tmp_path, seed, id_dtype, variant):
         query = (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(b {{kind: 'kind-1'}})-"
                  f"[e2 {{edge_type: 'T'}}]->(c) WHERE a.id IN {membership} "
                  "RETURN DISTINCT c.id AS target ORDER BY target")
-    else:
+    elif variant == 3:
         query = (f"MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN {membership} "
                  "RETURN DISTINCT c.id AS target ORDER BY target LIMIT 7")
+    elif variant == 4:
+        query = (f"MATCH (a {{kind: 'kind-0'}})-[e1 {{edge_type: 'T'}}]->(b)-"
+                 f"[e2 {{edge_type: 'U'}}]->(c) WHERE a.id IN {membership} "
+                 "AND e1.edge_type = 'T' AND e2.edge_type = 'U' "
+                 "RETURN DISTINCT c.id AS target ORDER BY target SKIP 1 LIMIT 8")
+    elif variant == 5:
+        query = (f"MATCH (a)-[e1 {{edge_type: 'T'}}]->(b)-[e2 {{edge_type: 'U'}}]->(c) "
+                 f"WHERE a.id IN {membership} AND e1.edge_type = 'U' "
+                 "RETURN DISTINCT c.id AS target ORDER BY target")
+    elif variant == 6:
+        query = (f"MATCH (c)<-[e2 {{edge_type: 'U'}}]-(b)<-[e1 {{edge_type: 'T'}}]-(a) "
+                 f"WHERE a.id IN {membership} RETURN DISTINCT c.kind AS target ORDER BY target")
+    else:
+        query = (f"MATCH (a)-[e1]-(b)-[e2]-(c) WHERE a.id IN {membership} "
+                 "AND e1.edge_type = 'T' AND e2.edge_type = 'U' "
+                 "RETURN DISTINCT c.kind AS target ORDER BY target")
     pandas_graph = graphistry.nodes(nodes.to_pandas(), "id").edges(edges.to_pandas(), "src", "dst")
     from graphistry.tests.compute.gfql.polars_test_utils import run_status
 
