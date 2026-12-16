@@ -636,18 +636,11 @@ def _validate_polars_post_match_calls(
             )
         if op.function != "with_":
             continue
-        from .row_pipeline import polars_endpoint_property, preflight_polars_with_items
+        from .row_pipeline import preflight_polars_with_items
         items = op.params.get("items")
         if not isinstance(items, list):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"
-            )
-        endpoint = polars_endpoint_property(items, edge_aliases, endpoint_columns)
-        if endpoint is not None:
-            raise NotImplementedError(
-                f"polars engine does not support relationship property access to configured "
-                f"endpoint column {endpoint!r}; use the bound node ID (for example, "
-                f"a.id) for endpoint grouping"
             )
         has_ungrouped_relationship_count = (
             any(

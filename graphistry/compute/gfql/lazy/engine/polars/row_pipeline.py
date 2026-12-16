@@ -3081,10 +3081,16 @@ def binding_rows_polars(
             if isinstance(edge_alias, str):
                 restore = shadow_restore_column(edge_alias)
                 shadowed = restore in _names(edges_f)
+                edges_f = edges_f.with_columns(
+                    pl.col(src).alias(f"{edge_alias}.{src}"),
+                    pl.col(dst).alias(f"{edge_alias}.{dst}"),
+                )
                 payload_renames = {
                     col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
                     for col in _names(edges_f)
-                    if col not in (src, dst, _ident_col) and not (shadowed and col == edge_alias)
+                    if col not in (
+                        src, dst, _ident_col, f"{edge_alias}.{src}", f"{edge_alias}.{dst}",
+                    ) and not (shadowed and col == edge_alias)
                 }
             else:
                 # Unaliased edge payload is unaddressable downstream; carrying it
@@ -3107,7 +3113,6 @@ def binding_rows_polars(
                 oriented = edges_f.rename({join_col: WALK_FROM_COL, result_col: WALK_TO_COL})
             if payload_renames:
                 oriented = oriented.rename(payload_renames)
-
             next_op = ops[edge_idx + 1]
             if not isinstance(next_op, ASTNode):
                 return None

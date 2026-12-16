@@ -5421,10 +5421,15 @@ class RowPipelineMixin:
                 if unshadowed is None:  # pragma: no cover - a frame in returns a frame
                     raise RuntimeError('unshadowing an alias column must keep the frame')
                 edges_df_step = unshadowed
+                if edges_df_step is not None:
+                    for endpoint_col in (src_col, dst_col):
+                        endpoint_binding_col = f"{edge_alias}.{endpoint_col}"
+                        if endpoint_binding_col not in edges_df_step.columns:
+                            edges_df_step[endpoint_binding_col] = edges_df_step[endpoint_col]
                 rename_map = {
                     col: f"{edge_alias}.{col}"
                     for col in edges_df_step.columns
-                    if col not in {src_col, dst_col, ident_col}
+                    if col != ident_col and not col.startswith(f"{edge_alias}.")
                 }
             hop_column = getattr(edge_op, "label_node_hops", None)
             shortest_path_mode = is_shortest_path_hops_column(hop_column)
@@ -5704,8 +5709,6 @@ class RowPipelineMixin:
 
         base_graph = self._gfql_base_graph()
         edges = base_graph._edges if base_graph is not None else None
-        src_col = base_graph._source if base_graph is not None else None
-        dst_col = base_graph._destination if base_graph is not None else None
         # (column_name, source_series) — carry the source dtype so an edge property like
         # `e1.w` stays int64 at 0 rows instead of an untyped object column (which would upcast
         # a sum/avg and escape via UNION ALL). Mirrors the node path's typed empty slice. The
@@ -5718,8 +5721,6 @@ class RowPipelineMixin:
             missing.append((f"{alias}.{alias}", None))  # the alias.alias marker
             if isinstance(op, ASTEdge) and edges is not None:
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     missing.append((f"{alias}.{col}", edges[col]))
         for col, source in missing:
             if col not in bindings.columns:
@@ -6168,8 +6169,6 @@ class RowPipelineMixin:
         for alias, endpoint in alias_endpoints.items():
             if endpoint == "edge":
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     bindings[f"{alias}.{col}"] = edges[col]
 
         return self._gfql_row_table(bindings)
