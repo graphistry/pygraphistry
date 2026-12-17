@@ -680,6 +680,119 @@ def test_polars_gpu_membership_cutoff_matches_cpu(
     assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
 
 
+def test_polars_gpu_parquet_high_ids_and_dangling_matches_cpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, polars_gpu_available: None,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    high = 2**64 - 1
+    nodes = pl.DataFrame({"id": pl.Series([0, high], dtype=pl.UInt64)})
+    edges = pl.DataFrame({
+        "eid": pl.Series([0, 1, 999_999], dtype=pl.UInt64),
+        "src": pl.Series([0, 0, 0], dtype=pl.UInt64),
+        "dst": pl.Series([high, high, 999_999], dtype=pl.UInt64),
+        "property": ["first", "second", "dangling"],
+    })
+    graph = _scan_graph(tmp_path, nodes, edges)
+    starts = nodes.head(1)
+    limits = HopLimits(enable_gpu=True)
+    original_collect = pl.LazyFrame.collect
+    cpu_parquet_scans: list[str] = []
+    gpu_parquet_scans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        engine = kwargs.get("engine")
+        plan = frame.explain()
+        if "Parquet SCAN" in plan:
+            (gpu_parquet_scans if isinstance(engine, pl.GPUEngine) else cpu_parquet_scans).append(plan)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    cpu = graph.hop(starts, hops=1, engine="polars", limits=limits)
+    gpu = graph.hop(starts, hops=1, engine="polars-gpu", limits=limits)
+    assert cpu._nodes.height == gpu._nodes.height == 2
+    assert cpu._edges.height == gpu._edges.height == 2
+    assert 999_999 not in cpu._edges["eid"].to_list()
+    assert 999_999 not in gpu._edges["eid"].to_list()
+    assert gpu_parquet_scans
+    assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
+    assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
+def test_polars_gpu_duplicate_identity_declines_without_cpu_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, polars_gpu_available: None,
+) -> None:
+    high = 2**64 - 1
+    nodes = pl.DataFrame({"id": pl.Series([0, high], dtype=pl.UInt64)})
+    edges = pl.DataFrame({
+        "eid": pl.Series([0, 0, 999_999], dtype=pl.UInt64),
+        "src": pl.Series([0, 0, 0], dtype=pl.UInt64),
+        "dst": pl.Series([high, high, high], dtype=pl.UInt64),
+        "property": ["first", "duplicate", "dangling"],
+    })
+    graph = _scan_graph(tmp_path, nodes, edges)
+    starts = nodes.head(1)
+    limits = HopLimits(enable_gpu=True)
+    original_collect = pl.LazyFrame.collect
+    cpu_parquet_scans: list[str] = []
+    gpu_parquet_scans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        engine = kwargs.get("engine")
+        plan = frame.explain()
+        if isinstance(engine, pl.GPUEngine):
+            gpu_parquet_scans.append(plan)
+        else:
+            cpu_parquet_scans.append(plan)
+        return original_collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    with pytest.raises(ValueError, match="identities") as cpu:
+        graph.hop(starts, hops=1, engine="polars", limits=limits)
+    with pytest.raises(ValueError, match="identities") as gpu:
+        graph.hop(starts, hops=1, engine="polars-gpu", limits=limits)
+    assert str(cpu.value) == str(gpu.value)
+    assert gpu_parquet_scans and cpu_parquet_scans
+
+
+def test_polars_gpu_multifile_hop_matches_cpu(
+    tmp_path: Path, frames: tuple["pl.DataFrame", "pl.DataFrame"], polars_gpu_available: None,
+) -> None:
+    from polars.testing import assert_frame_equal
+
+    nodes, edges = frames
+    node_path = tmp_path / "nodes.parquet"
+    edge_dir = tmp_path / "edges"
+    edge_dir.mkdir()
+    edge_paths = [edge_dir / "a.parquet", edge_dir / "b.parquet"]
+    nodes.write_parquet(node_path)
+    edges.head(8).write_parquet(edge_paths[0])
+    edges.tail(8).write_parquet(edge_paths[1])
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_paths), "src", "dst", "eid",
+    )
+    starts = nodes.filter(pl.col("id").is_in([0, 4]))
+    limits = HopLimits(max_nodes=32, max_edges=32, enable_gpu=True)
+    cpu = graph.hop(starts, hops=2, engine="polars", limits=limits)
+    original_collect = pl.LazyFrame.collect
+    gpu_parquet_scans: list[str] = []
+
+    def collect(frame: "pl.LazyFrame", *args: object, **kwargs: object) -> "pl.DataFrame":
+        engine = kwargs.get("engine")
+        plan = frame.explain()
+        if isinstance(engine, pl.GPUEngine) and "Parquet SCAN" in plan:
+            gpu_parquet_scans.append(plan)
+        return original_collect(frame, *args, **kwargs)
+
+    with patch.object(pl.LazyFrame, "collect", collect):
+        gpu = graph.hop(starts, hops=2, engine="polars-gpu", limits=limits)
+    assert cpu._nodes.height > 0 and cpu._edges.height > 0
+    assert gpu._nodes.height > 0 and gpu._edges.height > 0
+    assert gpu_parquet_scans
+    assert_frame_equal(gpu._nodes.sort("id"), cpu._nodes.sort("id"))
+    assert_frame_equal(gpu._edges.sort("eid"), cpu._edges.sort("eid"))
+
+
 def test_hop_limits_reject_invalid_gpu_opt_in() -> None:
     with pytest.raises(TypeError, match="enable_gpu must be a bool"):
         HopLimits(enable_gpu="yes")
