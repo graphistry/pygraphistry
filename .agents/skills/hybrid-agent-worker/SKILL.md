@@ -13,6 +13,7 @@ Own implementation, your plan.md, verification, and evidence. Follow [plan](../p
 - Recover current plans, authority, unread messages, and actual execution state. Keep the plan’s next-action pointer accurate.
 - Incorporate planner guidance or explain an evidence-backed alternative. Update your plan and continue within authority; notification need not become a permission wait.
 - Execute successive authorized steps, including routine debugging and tests, without new assignments or ACKs. Ask when a consequential decision is needed; continue unaffected work.
+- After a handoff, blocked step, or CI submission, [choose the next runnable step](../hybrid-agent-planner/references/coordination.md#before-waiting) before polling. Start it immediately, even if the planner checks in less often. Enter the wait loop only when no independent authorized work remains.
 - Inspect real APIs, response shapes, entrypoints, CI discovery, and side effects before building adapters or harnesses. Establish target/version prerequisites early.
 
 ## Verify and report

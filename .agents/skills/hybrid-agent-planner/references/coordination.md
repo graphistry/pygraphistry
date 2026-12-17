@@ -10,6 +10,16 @@ Keep plans compact (roughly 6 KB per role); archive history and link detailed ex
 
 The worker proceeds through its plan autonomously. A step might take 1–3 minutes and 1–10 model/tool interactions; these are examples, not quotas. Planner guidance supplies refutable reasons for plan changes. Questions, notable evidence, or required gates trigger deeper planner involvement; ordinary steps do not.
 
+## Before waiting
+
+The planner's check interval governs review timing only. At each handoff or blocker, the worker checks the existing plan for the highest-priority safe step it can start now.
+
+1. Record the pending dependency and any live job handle against the affected step. Preserve the submitted revision for review.
+2. Start independent authorized work without waiting for a reply. For example, while GPU capacity is busy, run an available CPU control. While CI runs, prepare an independent fixture in a separate worktree. Respect other contributors' ownership, resource limits, and approval gates.
+3. If all remaining work is gated, report what each item needs, who or what can unblock it, and the event that resumes it. Recheck live dependencies on the agreed cadence. Resume when the dependency clears without requesting another assignment.
+
+A heartbeat or scheduled snapshot alone cannot establish progress or wake a stopped worker. Distinguish new results, a running job, and a blocked queue when reporting status. Use the agreed mailboxes and carry the next action and outstanding dependencies through handoff.
+
 ## Messages and heartbeats
 
 Use one writer per append-only mailbox, monotonic IDs, actual UTC timestamps, and reply_to links. Read complete unread entries using a cursor; ignore incomplete trailing entries. Link status/work messages to plan.md and stable step IDs; ACKs inherit those links. Record UTC step transitions and message IDs in the plan or linked journal. Capture interaction counts only when actually available.

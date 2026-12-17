@@ -13,6 +13,7 @@ Own priorities, decisions, review, and acceptance. The worker owns implementatio
 - Recover the outcome, acceptance, authority, current plans, and unread messages. Check actual source/execution state when it affects a decision.
 - Suggest changes to the worker’s plan: affected steps, desired outcome, evidence/reasoning, and what would refute the recommendation. Leave routine sequencing and implementation to the worker.
 - Let the worker proceed across authorized steps. With planner involvement roughly 10–20× more expensive in tokens, intervene for questions, notable developments, consequential decisions, or required reviews. Step counts and heartbeat cadence are not review triggers.
+- Give the worker ordered outcomes, dependencies, and decision boundaries. [Before waiting](references/coordination.md#before-waiting), check whether a pending decision blocks only one item. Leave independent work authorized between reviews. Treat polling messages as mailbox checks only.
 - Resolve prerequisites early: actual target/version, API contracts, test discovery, and execution side effects before prescribing substantial work.
 
 ## ACK or intervene
