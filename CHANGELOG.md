@@ -33,8 +33,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
-- The planning skill now records confirmed scheduled check-ins and the work a delegated agent can continue between them.
-
 - **Logging: last T201 batch** (#2534): `graphistry/pygraphistry.py` routes its SSO instructions, countdown and success messages through the module logger at info level and its token-expired and engine-ignored messages at warning level instead of `print()`; the T201 per-file-ignore and `PRINT_BASELINE` ratchet are now empty.
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
 - **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
@@ -44,6 +42,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Lockfile generator fixes** (#2543): `bin/generate-lockfiles.sh` runs in strict mode, validates `COOLDOWN_DAYS`/`EXCLUDE_NEWER`, restores the previous lockfile if a run fails, and the `test-umap` profile no longer passes a flag the script rejected. Refreshing the committed lockfiles stays a maintainer task for now.
 - **CI: changed-line coverage counts the Graphviz lane** (#2499, #2594, thanks @Leeyuno0419): the py3.12 `test-graphviz` cell runs under coverage and uploads `graphviz-coverage-py3.12`, and `changed-line-coverage` adds that data to `coverage combine` when the lane ran, so lines in `graphistry/plugins/graphviz.py` that only the pygraphviz tests execute no longer count as uncovered. `bin/test-graphviz.sh` now passes its arguments to pytest, as its header says.
 - **CI: changed-line coverage counts the full AI lane** (#2599): the py3.12 `test-full-ai` cell runs under coverage and uploads `ai-coverage-py3.12`, and `changed-line-coverage` adds it when the lane succeeds. The gate now waits for `test-full-ai` when it runs, so PRs such as #2599 are measured on the lines the AI tests exercise.
+- The planning skill asks agents to verify scheduled check-ins and record what a worker can do between them.
 
 ### Deprecated
 
