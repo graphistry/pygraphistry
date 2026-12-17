@@ -55,13 +55,46 @@ def as_pandas_frame(df: Any, columns: Tuple[str, ...]) -> pd.DataFrame:
     return pd.DataFrame(subset)
 
 
-def _cast_polars_join_key(col: str, source_dtype: "PolarsDType", target_dtype: "PolarsDType") -> "pl.Expr":
+def _incompatible_join_key(col: str, source_dtype: "PolarsDType", target_dtype: "PolarsDType") -> NoReturn:
     import polars as pl
 
-    expr = pl.col(col)
-    if source_dtype == pl.Categorical and isinstance(target_dtype, pl.Enum):
-        expr = expr.cast(pl.String)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
-    return expr.cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    raise pl.exceptions.SchemaError(
+        f"Cannot align Polars join key {col!r}: {source_dtype} cannot be converted to {target_dtype} "
+        "without loss; incompatible endpoint key types are rejected instead of cast."
+    )
+
+
+def _cast_polars_join_key(
+    col: str,
+    source_dtype: "PolarsDType",
+    target_dtype: "PolarsDType",
+    series: "pl.Series",
+) -> "pl.Expr":
+    """Cast a right-hand join key to the left dtype, only where the conversion is lossless.
+
+    The conversions needed for procedure rows that round-tripped through pandas are
+    ``Categorical -> Enum`` (same string values) and ``Datetime -> Date`` when every
+    timestamp is midnight (and its mirror, widening ``Date -> Datetime``). Anything
+    else is rejected before the join rather than silently truncated into a match.
+    """
+    import polars as pl
+
+    if source_dtype == pl.Null:
+        # An empty right frame's key columns carry no values to lose.
+        return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    if isinstance(target_dtype, pl.Enum) and source_dtype == pl.Categorical:
+        values = set(series.cast(pl.String).drop_nulls().unique().to_list())
+        if not values <= set(target_dtype.categories.to_list()):
+            _incompatible_join_key(col, source_dtype, target_dtype)
+        return pl.col(col).cast(pl.String).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    if isinstance(target_dtype, pl.Date) and isinstance(source_dtype, pl.Datetime):
+        values = series.drop_nulls()
+        if len(values) and not bool((values.cast(pl.Date).cast(source_dtype) == values).all()):
+            _incompatible_join_key(col, source_dtype, target_dtype)
+        return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    if isinstance(target_dtype, pl.Datetime) and source_dtype == pl.Date:
+        return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+    _incompatible_join_key(col, source_dtype, target_dtype)
 
 
 def _align_polars_join_keys(left: "PolarsFrame", right: DataFrameT, *, keys: Sequence[str]) -> DataFrameT:
@@ -75,7 +108,7 @@ def _align_polars_join_keys(left: "PolarsFrame", right: DataFrameT, *, keys: Seq
     left_schema = left.schema
     right_schema = right_pl.schema
     casts = [
-        _cast_polars_join_key(col, right_schema[col], left_schema[col])
+        _cast_polars_join_key(col, right_schema[col], left_schema[col], right_pl[col])
         for col in keys
         if col in left_schema and col in right_schema and right_schema[col] != left_schema[col]
     ]

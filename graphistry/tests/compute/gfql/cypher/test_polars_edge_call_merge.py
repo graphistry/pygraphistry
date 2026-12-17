@@ -1,6 +1,7 @@
 """NetworkX write calls merge computed properties back into the graph on every engine."""
 
 from typing import Dict, List
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -380,6 +381,36 @@ def test_edge_write_call_on_polars_raises_for_lazy_edge_frames():
 
     with pytest.raises((pl.exceptions.PolarsError, TypeError)):
         graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Collision: both fractional sources truncate to node 1.
+        pd.DataFrame({"source": [1.1, 1.9], "destination": [2, 2], "score": [0.25, 0.75]}),
+        # Single false match: 1.5 truncates onto edge 1 -> 2.
+        pd.DataFrame({"source": [1.5], "destination": [2], "score": [0.5]}),
+        # Destination-side mismatch.
+        pd.DataFrame({"source": [1], "destination": [2.5], "score": [0.5]}),
+    ],
+)
+def test_merge_edge_property_rows_rejects_incompatible_endpoint_keys(rows):
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_edge_write_call_on_polars_rejects_fractional_procedure_keys():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    rows = pd.DataFrame({"source": [1.1, 1.9], "destination": [2, 2], "score": [0.25, 0.75]})
+    with patch(
+        "graphistry.compute.gfql.cypher.procedures.networkx.networkx_edge_rows",
+        return_value=rows,
+    ), pytest.raises(pl.exceptions.SchemaError):
+        graph.gfql(_EDGE_SCORE_CALL, engine="polars")
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf"])
