@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Union, Any, Dict, List, Literal, Optional, Sequence, Set, TypedDict, cast
+from typing import TYPE_CHECKING, Union, Any, Dict, List, Literal, Optional, Sequence, Set, Tuple, TypedDict, cast
 
 import pandas as pd
 
@@ -229,7 +229,10 @@ def render_entity_text(
     # _format_*_entities anchors length/null on a bare alias column; render every
     # row, then null absent rows below.
     frame = cast(DataFrameT, frame.assign(**{alias: True}))
-    projection = ResultProjectionPlan(alias=alias, table=table, columns=(), exclude_columns=())
+    projection = _with_edge_endpoint_exclusions(
+        result,
+        ResultProjectionPlan(alias=alias, table=table, columns=(), exclude_columns=()),
+    )
     rendered = _format_node_entities(frame, projection) if table == "nodes" else _format_edge_entities(frame, projection)
     if present is not None:
         # Null absent rows. ``other=None`` fills NaN/None (valid pandas/cuDF);
@@ -325,9 +328,45 @@ def _projection_alias_rows(
     )
 
 
+def graph_edge_endpoint_columns(graph: Plottable) -> Tuple[str, ...]:
+    """Configured edge endpoint columns from a graph or its pre-rows base graph."""
+    endpoint_names: List[str] = []
+    for candidate in (graph, graph._gfql_rows_base_graph):
+        if candidate is None:
+            continue
+        for name in (candidate._source, candidate._destination):
+            if name is not None and str(name) not in endpoint_names:
+                endpoint_names.append(str(name))
+    return tuple(endpoint_names)
+
+
+def _with_edge_endpoint_exclusions(
+    result: Plottable,
+    projection: ResultProjectionPlan,
+    extra_columns: Sequence[str] = (),
+) -> ResultProjectionPlan:
+    """Keep configured endpoint columns out of rendered relationship property sets."""
+    if projection.table != "edges":
+        return projection
+    endpoint_names = list(graph_edge_endpoint_columns(result))
+    for name in extra_columns:
+        if str(name) not in endpoint_names:
+            endpoint_names.append(str(name))
+    if not endpoint_names:
+        return projection
+    endpoint_columns = tuple(endpoint_names)
+    return replace(
+        projection,
+        exclude_columns=tuple(
+            dict.fromkeys((*projection.exclude_columns, *endpoint_columns))
+        ),
+    )
+
+
 def apply_result_projection(
     result: Plottable, projection: ResultProjectionPlan, *, structured: bool = True,
     source_node_id: Optional[str] = None,
+    edge_endpoint_columns: Sequence[str] = (),
 ) -> Plottable:
     """Project Cypher RETURN columns onto ``result._nodes``.
 
@@ -342,6 +381,7 @@ def apply_result_projection(
     pandas bridge (no-silent-fallback policy).
     """
     rows_df = result._nodes
+    projection = _with_edge_endpoint_exclusions(result, projection, edge_endpoint_columns)
     if is_polars_df(rows_df):
         from graphistry.compute.gfql.lazy.engine.polars.projection import apply_result_projection_polars
         out = apply_result_projection_polars(
