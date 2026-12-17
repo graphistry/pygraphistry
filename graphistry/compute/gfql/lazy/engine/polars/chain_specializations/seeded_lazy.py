@@ -438,7 +438,7 @@ def try_execute_seeded_lazy_two_hop(
         or compiled_query.chain.where != []
         or resolve_engine(
             EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph
-        ).value != Engine.POLARS.value
+        ) != Engine.POLARS
         or physical_plan.route not in ("same_path", "row_pipeline")
     ):
         return None

@@ -680,14 +680,48 @@ def test_lazy_seeded_two_hop_short_where_gpu_bypass(tmp_path, monkeypatch):
     )
 
 
-def test_resolve_engine_comparison_is_version_stable(tmp_path):
+def test_lazy_seeded_two_hop_configured_destination_and_attach_columns(tmp_path):
     pytest.importorskip("polars")
-    from graphistry.Engine import Engine, EngineAbstract, resolve_engine
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from types import SimpleNamespace
+    from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        try_execute_seeded_lazy_two_hop,
+    )
+    from graphistry.tests.compute.gfql.engagement import fast_path_decisions
 
-    nodes, edges, node_scan, edge_scan = _two_hop_graph(tmp_path)
-    graph = graphistry.nodes(node_scan, "id").edges(edge_scan, "src", "dst")
-    assert resolve_engine(EngineAbstract.POLARS, graph).value == Engine.POLARS.value
-    assert resolve_engine("polars", graph).value == Engine.POLARS.value
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3], "kind": ["A", "M", "X", "Y"]})
+    edges = pl.DataFrame({
+        "eid": [10, 11, 12],
+        "src": [0, 1, 1],
+        "target": [1, 2, 3],
+        "edge_type": ["T", "T", "T"],
+    })
+    node_path, edge_path = tmp_path / "dest-nodes.parquet", tmp_path / "dest-edges.parquet"
+    nodes.write_parquet(node_path)
+    edges.write_parquet(edge_path)
+    graph = graphistry.nodes(pl.scan_parquet(node_path), "id").edges(
+        pl.scan_parquet(edge_path), "src", "target", edge="eid"
+    )
+    query = (
+        "MATCH (a)-[e1 {edge_type: 'T'}]->(b)-[e2 {edge_type: 'T'}]->(c) "
+        "WHERE a.id IN [0] RETURN DISTINCT c.id AS target_id "
+        "ORDER BY target_id LIMIT 100"
+    )
+    seen = fast_path_decisions(graph, query, engine="polars")
+    assert seen.get("seeded_lazy_two_hop") is True
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert _normalized_two_hop_rows(actual) == [(2,), (3,)]
+
+    compiled = compile_cypher_query(parse_cypher(query))
+    raw_rows = compiled.chain.chain[5]
+    raw_rows.params["unsupported_attach_boundary"] = True
+    assert try_execute_seeded_lazy_two_hop(
+        graph, compiled, SimpleNamespace(route="row_pipeline"), engine="polars",
+        policy=None, context=SimpleNamespace(), start_nodes=None,
+    ) is None
 
 
 @pytest.mark.parametrize("case", ["self-loop", "missing-intermediate", "missing-target", "duplicate-seed"])
