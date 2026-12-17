@@ -1,5 +1,6 @@
+import builtins
 import logging
-from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING
+from typing import Any, Dict, Union, cast, List, Tuple, Sequence, Optional, TYPE_CHECKING, Literal
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, align_shared_column_dtypes, df_concat, df_cons, df_to_engine, resolve_engine, safe_map_series, safe_row_concat, s_na
 from graphistry.compute.dataframe_utils import dbg_df
 
@@ -14,6 +15,7 @@ from .util import generate_safe_column_name
 from .chain_specializations.hotpaths import _try_chain_fast_path
 from .chain_specializations.point_rows import _try_point_rows
 from .engine_coercion import ensure_local_engine_match
+from .endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.compute.validate.validate_schema import validate_chain_schema, validate_graph_shape
 from graphistry.compute.gfql.strictness import StrictInput
 from graphistry.compute.gfql.same_path_types import (
@@ -40,7 +42,21 @@ def _filter_edges_by_endpoint(
     if nodes_df is None or not node_id or not edge_col or edge_col not in edges_df.columns:
         return edges_df
     # isin() is set-membership, so the dropped .unique() is redundant (byte-identical).
-    return edges_df[edges_df[edge_col].isin(nodes_df[node_id])]
+    engine = resolve_engine(EngineAbstract.AUTO, edges_df)
+    return edges_df[endpoint_isin(edges_df[edge_col], nodes_df[node_id], engine)]
+
+
+def _stable_node_rows_for_merge(
+    frame: DataFrameT, node_id: str, kind: Literal['nodes', 'edges'], engine: Engine
+) -> DataFrameT:
+    """Keep the first duplicate node row before cuDF property merges."""
+    if (
+        kind == 'nodes'
+        and engine == Engine.CUDF
+        and not frame[node_id].is_unique
+    ):
+        return frame.drop_duplicates(subset=[node_id], keep='first')
+    return frame
 
 
 from .chain_lean_combine import (
@@ -214,7 +230,7 @@ class Chain(ASTSerializable):
 
 def combine_steps(
     g: Plottable,
-    kind: str,
+    kind: Literal['nodes', 'edges'],
     steps: List[Tuple[ASTObject, Plottable]],
     engine: Engine,
     label_steps: Optional[List[Tuple[ASTObject, Plottable]]] = None
@@ -230,6 +246,7 @@ def combine_steps(
         raise ValueError(f'Cannot combine steps with empty id for kind {kind}')
 
     logger.debug('combine_steps ops pre: %s', [op for (op, _) in steps])
+    membership_domain_cache: Dict[int, SeriesT] = {}
     if kind == 'edges':
         node_id = g._node
         src_col = g._source
@@ -248,7 +265,8 @@ def combine_steps(
                 prev_src = label_steps[idx - 1][1]._nodes if label_steps and idx > 0 else g_step._nodes
                 prev_wf = (safe_merge(full_nodes, prev_src[[node_id]], on=node_id, how='inner', engine=engine)
                            if full_nodes is not None and node_id and prev_src is not None else prev_src)
-                new_steps.append((op, op.execute(g=g.edges(g_step._edges), prev_node_wavefront=prev_wf, target_wave_front=None, engine=engine)))
+                step_edges = _step_with_source_edge_columns(g, g_step, op)._edges
+                new_steps.append((op, op.execute(g=g.edges(step_edges), prev_node_wavefront=prev_wf, target_wave_front=None, engine=engine)))
             steps = new_steps
         else:
             logger.debug('EDGES << filter by valid endpoints (optimized)')
@@ -265,8 +283,15 @@ def combine_steps(
 
                 if direction == 'undirected' and prev_nodes is not None and next_nodes is not None and node_id:
                     # isin() dedups internally -> the .unique() pass is redundant
-                    prev_ids = prev_nodes[node_id]
-                    next_ids = next_nodes[node_id]
+                    prev_key, next_key = builtins.id(prev_nodes), builtins.id(next_nodes)
+                    if prev_key not in membership_domain_cache:
+                        membership_domain_cache[prev_key] = endpoint_membership_domain(
+                            prev_nodes[node_id], engine)
+                    if next_key not in membership_domain_cache:
+                        membership_domain_cache[next_key] = endpoint_membership_domain(
+                            next_nodes[node_id], engine)
+                    prev_ids = membership_domain_cache[prev_key]
+                    next_ids = membership_domain_cache[next_key]
                     fwd_mask = edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(next_ids)
                     rev_mask = edges_df[dst_col].isin(prev_ids) & edges_df[src_col].isin(next_ids)
                     edges_df = edges_df[fwd_mask | rev_mask]
@@ -322,12 +347,10 @@ def combine_steps(
             kind == 'nodes'
             and idx > 0
             and isinstance(op, ASTNode)
-            and isinstance(label_steps[idx - 1][0], ASTEdge)
+            and isinstance(edge_op := label_steps[idx - 1][0], ASTEdge)
         ):
             prev_nodes = label_steps[idx - 2][1]._nodes
             prev_edges = label_steps[idx - 1][1]._edges
-            edge_op = label_steps[idx - 1][0]
-            assert isinstance(edge_op, ASTEdge)
             prev_carry_cols = (
                 [c for c in prev_nodes.columns if c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX)]
                 if prev_nodes is not None else []
@@ -423,7 +446,7 @@ def combine_steps(
                 if resolve_engine(EngineAbstract.AUTO, seed_ids) != resolve_engine(EngineAbstract.AUTO, out_df):
                     seed_ids = df_to_engine(seed_ids, resolve_engine(EngineAbstract.AUTO, out_df))
                 try:
-                    seed_mask = out_df[id].isin(seed_ids[id])
+                    seed_mask = endpoint_isin(out_df[id], seed_ids[id], engine)
                 except Exception:
                     seed_mask = None
                 if seed_mask is not None:
@@ -459,6 +482,7 @@ def combine_steps(
         if op._name is not None and isinstance(op, op_type):
             logger.debug('tagging kind [%s] name %s', op_type, op._name)
             step_df = (g_step._nodes if kind == "nodes" else g_step._edges)[[id, op._name]]
+            step_df = _stable_node_rows_for_merge(step_df, id, kind, engine)
             out_df = safe_merge(out_df, step_df, on=id, how='left', engine=engine)
             x_name, y_name = f'{op._name}_x', f'{op._name}_y'
             if x_name in out_df.columns and y_name in out_df.columns:
@@ -492,7 +516,8 @@ def combine_steps(
                         allowed_ids = None
 
                     if allowed_ids is not None and id in out_df.columns:
-                        out_df[op._name] = out_df[op._name] & out_df[id].isin(allowed_ids)
+                        out_df[op._name] = out_df[op._name] & endpoint_isin(
+                            out_df[id], allowed_ids, engine)
 
     if kind == 'nodes':
         hop_cols = [c for c in out_df.columns if 'hop' in c.lower()]
@@ -522,6 +547,7 @@ def combine_steps(
     # out_df. Pre-shrink g_df to the ids actually present (unmatched rows are
     # dropped by how='left' regardless) so the join runs small-vs-small.
     g_df_join = _lean_prefilter_right(out_df, g_df, id, engine) if id in out_df.columns else g_df
+    g_df_join = _stable_node_rows_for_merge(g_df_join, id, kind, engine)
     out_df = safe_merge(out_df, g_df_join, on=id, how='left', engine=engine)
 
     if logger.isEnabledFor(logging.DEBUG):
@@ -540,7 +566,7 @@ def combine_steps(
                 out_df = safe_merge(out_df, seeds_with_labels, on=id, how='outer', engine=engine)
             else:
                 if id in out_df.columns:
-                    mask = out_df[id].isin(seed_ids[id])
+                    mask = endpoint_isin(out_df[id], seed_ids[id], engine)
                     for col in label_cols:
                         if col in out_df.columns:
                             out_df[col] = out_df[col].where(~mask, s_na(engine))
@@ -857,7 +883,6 @@ def _handle_boundary_calls(
     handoff = _plan_indexed_middle(
         self, prefix, middle, suffix, engine, policy, start_nodes,
     )
-    served = handoff is not None and handoff.state is not None
 
     def finish(g_temp: Plottable, suffix: List[ASTObject]) -> Plottable:
         if suffix:
@@ -878,13 +903,29 @@ def _handle_boundary_calls(
                 # threw them away, so merely naming the middle silently attached every alias's
                 # properties. The excluded params above cannot be present here.
                 rows_call = suffix[0]
-                assert isinstance(rows_call, ASTCall)  # narrowed by the rewrite gate
+                if not isinstance(rows_call, ASTCall):  # pragma: no cover - the rewrite gate requires rows()
+                    raise TypeError(f'rows rewrite expects an ASTCall suffix, got {type(rows_call)}')
+                from graphistry.compute.ast import ASTEdge
                 prev_params = rows_call.params
                 attach_prop_columns = prev_params.get("attach_prop_columns")
-                if attach_prop_columns is None and suffix_base_graph._nodes is not None:
-                    attach_prop_columns = select_attach_prop_columns(
+                node_attach_prop_columns = (
+                    select_attach_prop_columns(
                         middle, suffix, list(suffix_base_graph._nodes.columns), suffix_base_graph._node,
                     )
+                    if suffix_base_graph._nodes is not None
+                    else None
+                )
+                if node_attach_prop_columns is not None:
+                    if attach_prop_columns is None:
+                        attach_prop_columns = node_attach_prop_columns
+                    else:
+                        edge_aliases = {
+                            op._name
+                            for op in middle
+                            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+                        }
+                        if not any(alias not in edge_aliases for alias in attach_prop_columns):
+                            attach_prop_columns = {**attach_prop_columns, **node_attach_prop_columns}
                 suffix = [rows_fn(
                     binding_ops=serialize_binding_ops(middle),
                     alias_prefilters=prev_params.get("alias_prefilters"),
@@ -909,10 +950,8 @@ def _handle_boundary_calls(
             clear_handoff(result)
         return result
 
-    if served:
-        assert handoff is not None  # narrowed by `served`
+    if handoff is not None and handoff.state is not None:
         g_temp = attach_handoff(self, handoff)
-        assert handoff.state is not None
         if handoff.state.edge_template is not None:
             g_temp = g_temp.edges(handoff.state.edge_template)
         return finish(g_temp, suffix)
@@ -1381,7 +1420,12 @@ def _chain_impl(
             if added_edge_index:
                 final_edges_df = g_out._edges.drop(columns=[g._edge])
                 called = g_out
-                g_out = self.nodes(g_out._nodes).edges(final_edges_df, edge=original_edge)
+                # Rebuild from the caller to remove the temporary edge binding,
+                # while carrying schema effects produced by the call.
+                result_schema = g_out._gfql_schema
+                g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
+                    final_edges_df, edge=original_edge
+                )
                 # A call such as create_index attaches an index registry to ITS result; rebuilding
                 # from `self` would lose it. Migrate it onto the de-indexed edge frame (same rows).
                 from graphistry.compute.gfql.index import get_registry, set_registry
@@ -1445,7 +1489,6 @@ def _chain_impl(
                         how='inner',
                         engine=engine_concrete
                     )
-                assert prev_loop_step._nodes is not None
 
                 use_fast_backward = (
                     isinstance(op, ASTEdge)
@@ -1458,22 +1501,28 @@ def _chain_impl(
                 )
 
                 if use_fast_backward:
-                    assert isinstance(op, ASTEdge)  # type narrowing for mypy
+                    if not isinstance(op, ASTEdge):  # pragma: no cover - use_fast_backward checks it
+                        raise TypeError(f'fast backward pass expects an ASTEdge, got {type(op)}')
                     edges_df = g_step._edges
                     node_id, src_col, dst_col = g._node, g._source, g._destination
-                    assert node_id is not None and src_col is not None and dst_col is not None
+                    if node_id is None or src_col is None or dst_col is None:  # pragma: no cover - checked above
+                        raise RuntimeError('fast backward pass requires node, source and destination bindings')
                     is_undirected = op.direction == 'undirected'
                     prev_ids = prev_wavefront_nodes[node_id] if prev_wavefront_nodes is not None else None
                     target_ids = target_wave_front_nodes[node_id] if target_wave_front_nodes is not None else None
 
                     if is_undirected:
                         if prev_ids is not None and target_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             mask = ((edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(target_ids))
                                     | (edges_df[src_col].isin(target_ids) & edges_df[dst_col].isin(prev_ids)))
                             edges_df = edges_df[mask]
                         elif prev_ids is not None:
+                            prev_ids = endpoint_membership_domain(prev_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
                         elif target_ids is not None:
+                            target_ids = endpoint_membership_domain(target_ids, engine)
                             edges_df = edges_df[edges_df[src_col].isin(target_ids) | edges_df[dst_col].isin(target_ids)]
                     else:
                         next_col, prev_col = (src_col, dst_col) if op.direction == 'reverse' else (dst_col, src_col)
@@ -1555,7 +1604,8 @@ def _chain_impl(
                     sort=False,
                 ).drop_duplicates(subset=[g_out._node])
                 endpoints = align_shared_column_dtypes(g_out._nodes, endpoints)
-                missing = endpoints[~endpoints[g_out._node].isin(g_out._nodes[g_out._node])]
+                missing = endpoints[~endpoint_isin(
+                    endpoints[g_out._node], g_out._nodes[g_out._node], engine)]
                 nodes_out = g_out._nodes
                 if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)

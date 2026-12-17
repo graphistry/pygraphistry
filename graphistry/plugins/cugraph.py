@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
 
 import numpy as np
 import pandas as pd
@@ -7,12 +7,18 @@ import warnings
 from graphistry.constants import NODE
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
-from graphistry.Engine import EngineAbstract
+from graphistry.Engine import EngineAbstract, is_dask_cudf_df
 from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
 from graphistry.plugins_types.cugraph_types import CuGraphKind
 from graphistry.util import setup_logger
+
+if TYPE_CHECKING:
+    import cugraph
+
 logger = setup_logger(__name__)
+
+_TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
 #import logging
 #logger.setLevel(logging.DEBUG)
@@ -22,6 +28,71 @@ logger = setup_logger(__name__)
 SRC_CUGRAPH = 'source'
 DST_CUGRAPH = 'target'
 NODE_CUGRAPH = NODE
+
+
+def _allocate_singleton_component_labels(
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    count: int,
+    dtype: Union[np.dtype, Type[np.generic]],
+) -> Tuple[np.dtype, Union[range, List[int]], bool]:
+    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    label_dtype = np.dtype(dtype)
+    if count < 0:
+        raise ValueError('count must be non-negative')
+    existing_labels = [int(label) for label in component_labels if label is not None]
+    first_label = max(existing_labels) + 1 if existing_labels else 0
+    labels = range(first_label, first_label + count)
+    if count == 0:
+        return label_dtype, labels, False
+
+    label_info = np.iinfo(label_dtype)
+    last_label = first_label + count - 1
+    if last_label <= label_info.max:
+        return label_dtype, labels, False
+
+    if label_dtype.kind == 'u' and last_label <= np.iinfo(np.uint64).max:
+        return np.dtype('uint64'), labels, True
+    if last_label <= np.iinfo(np.int64).max:
+        return np.dtype('int64'), labels, True
+
+    used_labels = set(existing_labels)
+    singleton_labels: List[int] = []
+    next_label = 0
+    while len(singleton_labels) < count:
+        if next_label not in used_labels:
+            singleton_labels.append(next_label)
+        next_label += 1
+        if next_label > label_info.max:
+            raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+    return label_dtype, singleton_labels, True
+
+
+def _append_missing_component_nodes(
+    out: DataFrameT,
+    nodes: DataFrameT,
+    node_col: Optional[str],
+    component_col: str,
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    series_factory: Callable[..., SeriesT],
+    concat_factory: Callable[..., DataFrameT],
+) -> DataFrameT:
+    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    if node_col is None:
+        raise ValueError('node column must be provided')
+    missing_nodes = nodes.loc[
+        ~nodes[node_col].isin(out[node_col]), [node_col]
+    ].drop_duplicates(subset=[node_col])
+    if not len(missing_nodes):
+        return out
+
+    label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+        component_labels, len(missing_nodes), out[component_col].dtype
+    )
+    if cast_existing:
+        out[component_col] = out[component_col].astype(label_dtype)
+    missing_nodes = missing_nodes.reset_index(drop=True)
+    missing_nodes[component_col] = series_factory(singleton_labels, dtype=label_dtype)
+    return concat_factory([out, missing_nodes], ignore_index=True)
 
 
 def df_to_gdf(df: Any):
@@ -344,12 +415,11 @@ def from_cugraph(self,
 
     if g._edges is not None and g._source is not None and g._destination is not None and merge_if_existing:
 
-        if isinstance(g._edges, cudf.DataFrame):
-            g_indexed_df = g._edges
-        elif isinstance(g._edges, pd.DataFrame):
+        g_indexed_df = g._edges
+        if isinstance(g._edges, pd.DataFrame):
             g_indexed_df = cudf.from_pandas(g._edges)
 
-        else:
+        elif not isinstance(g._edges, cudf.DataFrame):
             was_dask = False
             try:
                 import dask_cudf
@@ -440,6 +510,210 @@ def to_cugraph(self: Plottable,
         nodes_gdf = self._nodes if isinstance(self._nodes, cudf.DataFrame) else cudf.from_pandas(self._nodes)
         G.add_nodes_from(nodes_gdf[self._node])
 
+    return G
+
+
+def to_cugraph_simple_graph(
+    self: Plottable,
+    directed: bool = True,
+    kind: CuGraphKind = 'Graph',
+    multiplicity: str = 'weight',
+    self_loops: str = 'preserve',
+    check_inputs: bool = True,
+    include_nodes: bool = True,
+) -> 'cugraph.Graph':
+    """Build a simple graph with edge multiplicities; keep Dask edge ingestion distributed."""
+    import cudf
+    import cugraph
+
+    if kind != 'Graph':
+        raise ValueError('Simple graph conversion requires kind="Graph"')
+    if check_inputs and multiplicity not in ('weight', 'drop'):
+        raise ValueError('multiplicity must be "weight" or "drop"')
+    if check_inputs and self_loops not in ('preserve', 'single', 'drop'):
+        raise ValueError('self_loops must be "preserve", "single", or "drop"')
+
+    source, destination = self._source, self._destination
+    edge_columns = self._edges[[source, destination]]
+    is_dask = is_dask_cudf_df(edge_columns)
+    edges = edge_columns if is_dask else df_to_gdf(edge_columns)
+    if not directed:
+        low, high = '__graphistry_simple_low__', '__graphistry_simple_high__'
+        while low in edges.columns or high in edges.columns:
+            low += '_'
+            high += '_'
+        edges = edges.assign(**{
+            low: edges[source].where(edges[source] <= edges[destination], edges[destination]),
+            high: edges[destination].where(edges[source] <= edges[destination], edges[source]),
+        })[[low, high]].rename(columns={low: source, high: destination})
+    if self_loops == 'drop':
+        edges = edges[edges[source] != edges[destination]]
+
+    if multiplicity == 'weight':
+        weight = '__graphistry_simple_multiplicity__'
+        while weight in edges.columns:
+            weight += '_'
+        pairs = edges.groupby([source, destination]).size().rename(weight).reset_index()
+    else:
+        pairs = edges.drop_duplicates(subset=[source, destination])
+        weight = None
+    if weight is not None and self_loops == 'single':
+        pairs = pairs.assign(**{
+            weight: pairs[weight].where(pairs[source] != pairs[destination], 1),
+        })
+
+    G = cugraph.Graph(directed=directed)
+    add_edgelist = G.from_dask_cudf_edgelist if is_dask else G.from_cudf_edgelist
+    if is_dask and include_nodes and self._node is not None and self._nodes is not None:
+        # Dask Graphs represent isolates as zero-weight loops; add_nodes_from is unavailable.
+        if weight is None:
+            raise ValueError(
+                "distributed cuGraph isolated nodes require multiplicity='weight'"
+            )
+        import dask.dataframe as dd
+        import dask_cudf
+
+        nodes = self._nodes[[self._node]]
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        elif isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+        endpoints = dd.concat(
+            [edges[source], edges[destination]], interleave_partitions=True
+        ).drop_duplicates().compute()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            pairs = dd.concat(
+                [pairs, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
+                interleave_partitions=True,
+            )
+    elif not is_dask and include_nodes and self._node is not None and self._nodes is not None and weight is not None:
+        nodes = self._nodes
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        if isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+        endpoints = cudf.concat(
+            [pairs[source], pairs[destination]], ignore_index=True
+        ).drop_duplicates()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            pairs = cudf.concat([pairs, isolated_edges], ignore_index=True)
+    add_edgelist(
+        pairs,
+        source=source,
+        destination=destination,
+        store_transposed=True,
+        **({'edge_attr': weight} if weight is not None else {}),
+    )
+    if not is_dask and include_nodes and self._node is not None and self._nodes is not None:
+        if weight is None:
+            nodes = self._nodes
+            if is_dask_cudf_df(nodes):
+                nodes = nodes.compute()
+            if isinstance(nodes, pd.DataFrame):
+                nodes = cudf.from_pandas(nodes)
+            G.add_nodes_from(nodes[self._node])
+    return G
+
+
+def to_cugraph_arc_graph(
+    self: Plottable,
+    directed: bool = True,
+    kind: CuGraphKind = 'Graph',
+) -> 'cugraph.Graph':
+    """Build transposed weighted arcs with duplicate counts folded."""
+    import cudf
+    import cugraph
+
+    source, destination = self._source, self._destination
+    if source is None or destination is None:
+        raise ValueError('Arc graph construction requires source and destination columns')
+    weight = self._edge_weight
+    # Weighted PageRank must build the transpose itself to preserve bound weights.
+    store_transposed = weight is None
+    edge_columns = [source, destination] + ([weight] if weight is not None else [])
+    edge_rows = self._edges[edge_columns]
+    is_dask = is_dask_cudf_df(edge_rows)
+    edges = edge_rows if is_dask else df_to_gdf(edge_rows)
+    if weight is None:
+        weight = '__graphistry_arc_weight__'
+        while weight in edges.columns:
+            weight += '_'
+        edges = edges.assign(**{weight: 1})
+    if not directed:
+        # Mirror each undirected edge into both directed arcs, including loops.
+        reverse = edges.assign(**{
+            source: edges[destination],
+            destination: edges[source],
+        })
+        if is_dask:
+            import dask.dataframe as dd
+
+            edges = dd.concat([edges, reverse], interleave_partitions=True)
+        else:
+            edges = cudf.concat([edges, reverse], ignore_index=True)
+    edges = edges.groupby([source, destination])[weight].sum().reset_index()
+
+    if self._node is not None and self._nodes is not None:
+        nodes = self._nodes[[self._node]]
+        if is_dask_cudf_df(nodes):
+            nodes = nodes.compute()
+        elif isinstance(nodes, pd.DataFrame):
+            nodes = cudf.from_pandas(nodes)
+
+        if is_dask:
+            import dask.dataframe as dd
+            import dask_cudf
+
+            endpoints = dd.concat(
+                [edges[source], edges[destination]], interleave_partitions=True
+            ).drop_duplicates().compute()
+        else:
+            endpoints = cudf.concat(
+                [edges[source], edges[destination]], ignore_index=True
+            ).drop_duplicates()
+        isolated = nodes[~nodes[self._node].isin(endpoints)]
+        if len(isolated):
+            isolated_edges = cudf.DataFrame({
+                source: isolated[self._node],
+                destination: isolated[self._node],
+                weight: 0,
+            })
+            if is_dask:
+                import dask.dataframe as dd
+                import dask_cudf
+
+                edges = dd.concat(
+                    [edges, dask_cudf.from_cudf(isolated_edges, npartitions=1)],
+                    interleave_partitions=True,
+                )
+            else:
+                edges = cudf.concat([edges, isolated_edges], ignore_index=True)
+
+    if kind not in ('Graph', 'MultiGraph'):
+        raise ValueError('Arc graph construction requires kind="Graph" or "MultiGraph"')
+    G = cugraph.Graph(directed=True)
+    if is_dask:
+        G.from_dask_cudf_edgelist(
+            edges, source=source, destination=destination,
+            edge_attr=weight, store_transposed=store_transposed,
+        )
+    else:
+        G.from_cudf_edgelist(
+            edges, source=source, destination=destination,
+            edge_attr=weight, store_transposed=store_transposed,
+        )
     return G
 
 
@@ -566,14 +840,38 @@ def compute_cugraph_core(
         params = {**params, 'use_weight': params.get('use_weight', True)}
         params.pop('weights', None)
 
+    params = dict(params)
+
     if G is None:
-        G = to_cugraph(self, kind=kind, directed=directed)
+        if (
+            alg in _TRANSPOSED_ARC_ALGS
+            and kind != 'BiPartiteGraph'
+        ):
+            G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
+        else:
+            G = to_cugraph(self, kind=kind, directed=directed)
 
     if alg in node_compute_algs_to_attr:
-        out = getattr(cugraph, alg)(G, **params)
+        if G.is_multi_gpu():
+            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)  # hygiene-ok: dynamic-attr -- Dask algorithms are selected by registry name
+            if distributed is None:
+                raise NotImplementedError(
+                    f"distributed cuGraph does not support {alg} through this plugin"
+                )
+            out = distributed(G, **params)
+        else:
+            out = getattr(cugraph, alg)(G, **params)
         if isinstance(out, tuple):
             out = out[0]
-        g = self.materialize_nodes(engine=EngineAbstract.CUDF)
+        if G.is_multi_gpu():
+            out = out.compute()
+        if G.is_multi_gpu() and self._nodes is None:
+            import cudf
+
+            node_id = self._node or 'id'
+            g = self.nodes(cudf.DataFrame({node_id: out['vertex']}), node_id)
+        else:
+            g = self.materialize_nodes(engine=EngineAbstract.CUDF)
         if g._node != 'vertex':
             out = out.rename(columns={'vertex': g._node})
         expected_cols = node_compute_algs_to_attr[alg]
@@ -582,6 +880,14 @@ def compute_cugraph_core(
         if out_col is None:
             out_col = alg
         out = out.rename(columns={expected_cols[0]: out_col})            
+        if alg in ('connected_components', 'strongly_connected_components'):
+            import cudf
+            component_col = out_col
+            component_labels = out[component_col].to_pandas().dropna().tolist()
+            out = _append_missing_component_nodes(
+                out, g._nodes, g._node, component_col, component_labels,
+                cudf.Series, cudf.concat,
+            )
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
             .merge(out, how='left', on=g._node)

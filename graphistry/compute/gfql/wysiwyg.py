@@ -256,7 +256,13 @@ def render_datetime_cudf(  # pragma: no cover - cuDF-only; the changed-line-cove
     if len(s) == 0:
         return cudf.Series([], dtype="object")
 
-    localized = s.dt.tz_localize("UTC") if s.dt.tz is None else s.dt.tz_convert("UTC")
+    from pandas import DatetimeTZDtype
+
+    localized = (
+        s.dt.tz_convert("UTC")
+        if isinstance(s.dtype, DatetimeTZDtype)
+        else s.dt.tz_localize("UTC")
+    )
     present = localized.notna()
 
     hour_24 = localized.dt.hour

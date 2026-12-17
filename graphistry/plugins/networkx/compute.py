@@ -36,7 +36,7 @@ def _networkx_module() -> Any:
         import networkx as nx
     except ImportError as exc:
         raise ImportError(
-            "compute_networkx() requires the optional 'networkx' dependency; install pygraphistry[networkx]."
+            "compute_networkx() requires the optional 'networkx' dependency; install graphistry[networkx]."
         ) from exc
     error = networkx_version_error(getattr(nx, "__version__", None))
     if error is not None:

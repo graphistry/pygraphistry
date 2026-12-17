@@ -55,14 +55,21 @@ def _non_null_id_rows(
 ) -> Tuple[DataFrameT, Optional[ArrayLike]]:
     """Remove unlinked null ids before conversion; retain original row positions."""
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
-        import polars as pl
-
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
-        valid = frame.select(pl.all_horizontal(
-            pl.col(column).is_not_null() & pl.col(column).is_not_nan() if exclude_nan
-            else pl.col(column).is_not_null() for column in columns
-        )).to_series()
+        masks = []
+        for index, column in enumerate(columns):
+            # Polars 1.29 reinterprets regex-like labels in Series null checks.
+            series = frame.get_column(column).alias(f"__gfql_non_null_{index}")
+            mask = series.is_not_null()
+            if exclude_nan:
+                mask = mask & series.is_not_nan()
+            masks.append(mask)
+        if not masks:
+            return frame, None
+        valid = masks[0]
+        for mask in masks[1:]:
+            valid = valid & mask
         if bool(valid.all()):
             return frame, None
         positions = xp.nonzero(valid.to_numpy())[0]
@@ -313,7 +320,16 @@ def build_property_index(
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp, exclude_nan=True)
         keys = float_property_keys(valid_nodes, column, engine)
     elif is_string_property(nodes, column, engine):
-        valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
+        key_source = nodes
+        if engine == Engine.PANDAS:
+            import pandas as pd
+            from .property_keys import is_arrow_string_view_dtype
+            if is_arrow_string_view_dtype(nodes[column].dtype):
+                # PyArrow lacks `take`/`filter` kernels for string_view; materialize only this key column.
+                key_source = nodes.copy()
+                values = nodes[column].array.__arrow_array__().to_pylist()
+                key_source[column] = pd.Series(values, index=nodes.index, dtype=object)
+        valid_nodes, original_rows = _non_null_id_rows(key_source, (column,), engine, xp)
         keys, dictionary = string_property_keys(valid_nodes, column, engine)
     elif is_bool_property(nodes, column, engine):
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
@@ -675,9 +691,17 @@ def build_category_index(
     if not (dtype == pl.Boolean or dtype.is_integer() or dtype in (pl.String, pl.Categorical)):
         return None
     _, backend = array_namespace(engine)
+    # Sketch physical categorical codes below 1.35.2; exact uniques still decide the cap.
+    sketch_series = series
+    if dtype == pl.Categorical:
+        from graphistry.compute.gfql.polars_compat import categorical_approx_n_unique_supported_here
+
+        if not categorical_approx_n_unique_supported_here():
+            # Cast the Series directly; to_physical() can interpret regex-like names via an expression.
+            sketch_series = series.cast(pl.UInt32)
     # Everything near the cap is still decided by the exact pass below.
     try:
-        if int(series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
+        if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
             return None
     except (AttributeError, TypeError, ValueError):
         pass
@@ -766,6 +790,7 @@ def build_temporal_text_fact(
     if engine != Engine.POLARS:
         return None
     import polars as pl
+    import polars.selectors as cs
 
     from graphistry.compute.gfql.temporal.constructors import TEMPORAL_CALL_EXPR_RE
 
@@ -779,7 +804,10 @@ def build_temporal_text_fact(
     if columns:
         try:
             row = frame.select(
-                [pl.col(column).str.contains(pattern).any().alias(column) for column in columns]
+                [
+                    cs.by_name(column, require_all=True).str.contains(pattern).any().alias(column)
+                    for column in columns
+                ]
             ).row(0)
         except Exception:
             return None

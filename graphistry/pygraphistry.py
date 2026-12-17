@@ -1,7 +1,7 @@
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast, overload
 from typing_extensions import Literal
 from graphistry.privacy import Mode, ModeAction
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import explain_connection_error, log_requests_error
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.plugins_types.gexf_types import GexfEdgeViz, GexfNodeViz, GexfParseEngine
 from graphistry.client_session import (
@@ -283,20 +283,20 @@ class GraphistryClient(AuthManagerProtocol):
             from IPython.core.display import HTML
             from IPython.display import display
             display(HTML(f'<a href="{auth_url}" target="_blank">Login SSO</a>'))
-            print("Please click the above URL to open browser to login")
-            print(f"If you cannot see the URL, please open browser, browse to this URL: {auth_url}")
-            print("Please close browser tab after SSO login to back to notebook")
+            logger.info("Please click the above URL to open browser to login")
+            logger.info("If you cannot see the URL, please open browser, browse to this URL: %s", auth_url)
+            logger.info("Please close browser tab after SSO login to back to notebook")
             # return HTML(make_iframe(auth_url, 20, extra_html=extra_html, override_html_style=override_html_style))
         elif sso_opt_into_type == 'browser':
-            print("Please minimize browser after your SSO login and go back to pygraphistry")
+            logger.info("Please minimize browser after your SSO login and go back to pygraphistry")
 
             import webbrowser
             input("Press Enter to open browser ...")
             # open browser to auth_url
             webbrowser.open(auth_url)
         else:
-            print(f"Please open a browser, browse to this URL, and sign in: {auth_url}")
-            print("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
+            logger.info("Please open a browser, browse to this URL, and sign in: %s", auth_url)
+            logger.info("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
 
         if sso_timeout is not None:
             time.sleep(1)
@@ -309,7 +309,7 @@ class GraphistryClient(AuthManagerProtocol):
                     if not token:
                         if elapsed_time % 10 == 1:
                             count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                            print(count_down)
+                            logger.info("%s", count_down)
                             from IPython.core.display import HTML
                             from IPython.display import display
                             display(HTML(f'<strong>{count_down}</strong>'))
@@ -329,11 +329,11 @@ class GraphistryClient(AuthManagerProtocol):
                 self.session.org_name = org_name
                 # finish, set back to None
                 self.session.sso_state = None
-                print("Successfully logged in")
+                logger.info("Successfully logged in")
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
-                print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
+                logger.info("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
                 return None
         else:
             # print("Start getting token ...")
@@ -348,7 +348,7 @@ class GraphistryClient(AuthManagerProtocol):
             #     print("Keep trying to get token ...")
             #     time.sleep(5)
 
-            print("Please run graphistry.sso_get_token() to complete the authentication")
+            logger.info("Please run graphistry.sso_get_token() to complete the authentication")
             return None
 
     def sso_get_token(self) -> Optional[str]:
@@ -423,7 +423,7 @@ class GraphistryClient(AuthManagerProtocol):
                 logger.debug("JWT refresh via creds")
                 logger.debug("2. @PyGraphistry refresh :relogin")
                 if isinstance(e, TokenExpireException):
-                    print("Token is expired, you need to relogin")                    
+                    logger.warning("Token is expired, you need to relogin")                    
                 return self.relogin()
 
             if not fail_silent:
@@ -780,7 +780,7 @@ class GraphistryClient(AuthManagerProtocol):
             self.session._is_authenticated = True
             self._maybe_switch_org(org_name)
         elif not (org_name is None) or is_sso_login:
-            print(MSG_REGISTER_ENTER_SSO_LOGIN)
+            logger.info("%s", MSG_REGISTER_ENTER_SSO_LOGIN)
             self.sso_login(org_name, idp_name, sso_timeout=sso_timeout, sso_opt_into_type=sso_opt_into_type)
         
         return self
@@ -1123,7 +1123,7 @@ class GraphistryClient(AuthManagerProtocol):
         """
 
         if not (engine is None):
-            print("WARNING: Engine currently ignored, please contact if critical")
+            logger.warning("Engine currently ignored, please contact if critical")
 
         return cast(Plotter, self._plotter().nodexl(xls_or_url, source, engine, verbose))
 
@@ -1999,11 +1999,12 @@ class GraphistryClient(AuthManagerProtocol):
             raise ValueError("Missing API token: pass api_token or call graphistry.register()/login() first")
 
         endpoint = f"{self.protocol()}://{self.server()}/api/v2/upload/datasets/{dataset_id}"
-        response = requests.get(
-            endpoint,
-            headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
-            verify=self.certificate_validation(),
-        )
+        with explain_connection_error(endpoint):
+            response = requests.get(
+                endpoint,
+                headers=inject_trace_headers({'Authorization': f'Bearer {api_token}'}),
+                verify=self.certificate_validation(),
+            )
         log_requests_error(response)
         if not (200 <= response.status_code < 300):
             raise ValueError(
@@ -2701,12 +2702,14 @@ class GraphistryClient(AuthManagerProtocol):
 
     def switch_org(self, value: str):
         # print(self._switch_org_url(value))
-        response = requests.post(
-            self._switch_org_url(value),
-            data={'slug': value},
-            headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
-            verify=self.session.certificate_validation,
-        )
+        url = self._switch_org_url(value)
+        with explain_connection_error(url):
+            response = requests.post(
+                url,
+                data={'slug': value},
+                headers=inject_trace_headers({'Authorization': f'Bearer {self.api_token()}'}),
+                verify=self.session.certificate_validation,
+            )
         log_requests_error(response)
         result = self._handle_api_response(response)
 

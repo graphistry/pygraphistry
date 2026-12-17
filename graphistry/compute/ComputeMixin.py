@@ -3,6 +3,7 @@ import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 from graphistry.utils.json import JSONVal
@@ -253,7 +254,7 @@ class ComputeMixin(Plottable):
             raise ValueError(
                 "Missing source/destination bindings; set via .bind() or .edges()"
             )
-        node_id = g._node if g._node is not None else "id"
+        node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
         if _safe_len(g._edges) == 0:
             if engine_concrete in POLARS_ENGINES:
                 empty_nodes_df = g._edges.select(g._source).rename({g._source: node_id})

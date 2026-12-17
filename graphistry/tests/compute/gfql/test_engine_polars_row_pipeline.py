@@ -3,12 +3,15 @@ boundary-call dispatch (chain_polars splits traversal from trailing call() ops),
 ops (rows/limit/skip/distinct/drop_cols), host-bridged projection. Supported queries return an
 identical polars-typed table; not-yet-ported ops raise NotImplementedError, never silently
 diverge. See plans/gfql-polars-engine."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.lazy.engine.polars import row_pipeline as native_row_pipeline
 from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError, GFQLValidationError
 
 pl = pytest.importorskip("polars")
@@ -126,11 +129,11 @@ LABEL_AGGREGATE_QUERIES = [
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     return request.param
 
@@ -721,6 +724,30 @@ def test_polars_count_distinct_entity_grouped_values():
     assert dict(zip(b["n.kind"], b["c"])) == {"a": 3, "b": 2, "c": 1}
 
 
+def test_polars_count_distinct_mixed_numeric_expression_skips_nulls():
+    """Grouped distinct counts handle nulls after a mixed integer/float expression."""
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _agg_expr
+
+    frame = pl.DataFrame({
+        "group": ["a", "a", "a", "a", "b", "b", "b"],
+        "use_int": [True, False, False, True, True, False, False],
+        "integer_value": pl.Series([1, 0, 0, 1, 2, 0, 0], dtype=pl.Int64),
+        "float_value": pl.Series([0.0, 1.5, 1.0, 0.0, 0.0, 2.0, None], dtype=pl.Float64),
+    }).with_columns(
+        pl.when(pl.col("use_int")).then(pl.col("integer_value"))
+        .otherwise(pl.col("float_value")).alias("mixed_value")
+    )
+    expression = _agg_expr(
+        "count_distinct", "mixed_value", frame.columns, "distinct_count", frame.schema
+    )
+    assert expression is not None
+    result = frame.lazy().group_by("group").agg(expression).sort("group").collect()
+    assert result.to_dicts() == [
+        {"group": "a", "distinct_count": 2},
+        {"group": "b", "distinct_count": 1},
+    ]
+
+
 @pytest.mark.parametrize("seed", list(range(60)))
 def test_polars_identity_aggregation_fuzz_matches_pandas(seed):
     """Bounded differential fuzz (#1709): random small graphs x whole-entity identity
@@ -1198,3 +1225,106 @@ def test_uniform_coalesce_preserves_nonprimitive_dtypes(dtype, values, size, mon
     assert result is not None
     assert_frame_equal(result._nodes, expected)
     assert result._nodes["value"].to_list() == values[:size]
+
+
+def test_extended_projection_skips_unprojected_constructor_text():
+    stored = "date({year: 1910, month: 5, day: 6})"
+    table = pl.DataFrame({"id": [1], "node_type": [stored], "other": ["x"]})
+    graph = graphistry.nodes(table)
+    extended = native_row_pipeline.select_extend_polars(graph, [("new", "'value'")])
+    assert extended is not None
+    assert extended._nodes["node_type"].item() == stored
+    assert native_row_pipeline._project_polars(
+        graph, [("new", "'value'")], extend=True
+    ) is not None
+    assert native_row_pipeline.select_polars(
+        graph, [("node_type", "node_type")]
+    ) is None
+
+
+def test_temporal_constructor_projection_still_declines():
+    result = native_row_pipeline._project_polars(
+        graphistry.nodes(pl.DataFrame({"id": [1]})),
+        [("value", "date({year: 2020})")],
+        extend=False,
+    )
+    assert result is None
+
+
+@pytest.mark.parametrize("maintain_order", [False, True])
+def test_group_by_maintain_order_boundary(maintain_order):
+    result = native_row_pipeline.group_by_polars(
+        graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "kind": ["b", "a", "a"]})),
+        ["kind"],
+        [("count", "count", "id")],
+        maintain_order=maintain_order,
+    )
+    assert result is not None
+    assert result._nodes.sort("kind").to_dicts() == [
+        {"kind": "a", "count": 2}, {"kind": "b", "count": 1},
+    ]
+
+
+@pytest.mark.parametrize("order,expected_maintain_order", [
+    ("node_type", False), ("shared_count DESC", True),
+])
+def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(graph, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(graph, keys, aggregations, key_prefixes=key_prefixes, maintain_order=maintain_order)
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = (
+        "MATCH (n) WHERE n.in_p0 = true "
+        "RETURN n.node_type AS node_type, count(n) AS shared_count "
+        f"ORDER BY {order}"
+    )
+    expected = BASE.gfql(query, engine="pandas", language="cypher")._nodes
+    actual = BASE.gfql(query, engine="polars", language="cypher")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True), _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+@pytest.mark.parametrize("projection,order,expected_maintain_order", [
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "node_type", True),
+    ("n.node_type AS node_type, n.in_p0 AS in_p0, count(n) AS shared_count",
+     "in_p0, node_type", False),
+    ("n.node_type AS node_type, count(n) AS shared_count",
+     "shared_count DESC, node_type ASC", False),
+])
+def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
+    projection, order, expected_maintain_order, monkeypatch,
+):
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2, 3],
+        "node_type": ["a", "b", "b", "a"],
+        "in_p0": [True, True, False, False],
+    })
+    graph = graphistry.nodes(nodes, "id")
+    calls = []
+    original = native_row_pipeline.group_by_polars
+
+    def spy(frame, keys, aggregations, key_prefixes=None, maintain_order=True):
+        calls.append(maintain_order)
+        return original(
+            frame, keys, aggregations, key_prefixes=key_prefixes,
+            maintain_order=maintain_order,
+        )
+
+    monkeypatch.setattr(native_row_pipeline, "group_by_polars", spy)
+    query = f"MATCH (n) RETURN {projection} ORDER BY {order}"
+    expected = graph.gfql(query, engine="pandas")._nodes
+    actual = graph.gfql(query, engine="polars")._nodes
+    assert calls == [expected_maintain_order]
+    pd.testing.assert_frame_equal(
+        _to_pandas(expected).reset_index(drop=True),
+        _to_pandas(actual).reset_index(drop=True),
+        check_dtype=False,
+    )

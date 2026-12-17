@@ -153,7 +153,7 @@ def test_no_endpoint_ids_are_unbacked_when_the_node_table_covers_them(engine):
     g = (graphistry
          .nodes(_frame(pd.DataFrame({"id": [0, 1, 2], "v": [1, 2, 3]}), engine), "id")
          .edges(_frame(pd.DataFrame({"s": [0, 1], "d": [1, 2]}), engine), "s", "d"))
-    assert len(_endpoint_ids_without_node_rows(g, df_concat(eng))) == 0
+    assert len(_endpoint_ids_without_node_rows(g, df_concat(eng), eng)) == 0
 
 
 @pytest.mark.parametrize("engine", PANDAS_IDIOM_ENGINES)
@@ -163,7 +163,7 @@ def test_an_unbacked_endpoint_id_is_reported(engine):
     g = (graphistry
          .nodes(_frame(pd.DataFrame({"id": [0], "v": [1]}), engine), "id")
          .edges(_frame(pd.DataFrame({"s": [0], "d": [9]}), engine), "s", "d"))
-    missing = to_pandas_any(_endpoint_ids_without_node_rows(g, df_concat(eng)))
+    missing = to_pandas_any(_endpoint_ids_without_node_rows(g, df_concat(eng), eng))
     assert missing["id"].tolist() == [9]
 
 

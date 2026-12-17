@@ -3,6 +3,7 @@
 The pushdown is invisible in results: every case is checked against the same
 query with the pushdown disabled, on every engine, including declines.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -21,7 +22,7 @@ def _engines():
         out.append("polars")
     except ImportError:
         pass
-    if os.environ.get("TEST_CUDF"):
+    if CUDF_LANE:
         out.append("cudf")
     return out
 

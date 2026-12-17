@@ -1,4 +1,5 @@
 """Remote compilation must preserve semantics or decline before upload/HTTP."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from unittest.mock import patch
@@ -80,7 +81,7 @@ def test_compiled_graph_refs_keep_declared_case(query):
 def test_local_let_executes_chain_predicate(serialized, engine, nested):
     g = _graph()
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF coverage requires TEST_CUDF=1")
         cudf = pytest.importorskip("cudf")
         g = g.nodes(cudf.from_pandas(g._nodes)).edges(cudf.from_pandas(g._edges))

@@ -7,6 +7,7 @@ a brute-force path enumeration on seeded random multigraphs with parallel edges,
 self-loops and null properties, using Cypher null rules (sum/avg/min/max/count(expr)
 and collect skip nulls).
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import math
 import os
 import random
@@ -90,7 +91,7 @@ CASES: List[Tuple[str, Callable[[pd.DataFrame, pd.DataFrame], List[tuple]], bool
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(*) AS c",
      lambda n, e: _grouped(_paths(n, e), A_ID, [len]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(r) AS c",
-     lambda n, e: _grouped(_paths(n, e), A_ID, [len]), True),
+     lambda n, e: _grouped(_paths(n, e), A_ID, [len]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(r.w) AS c",
      lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len(_vals(v, "r", "w"))]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, sum(r.w) AS s, min(r.w) AS lo, max(r.w) AS hi, avg(r.w) AS m",
@@ -106,7 +107,7 @@ CASES: List[Tuple[str, Callable[[pd.DataFrame, pd.DataFrame], List[tuple]], bool
      lambda n, e: _grouped(_paths(n, e), A_ID, [
          lambda v: len({p["b"]["id"] for p in v}), lambda v: sorted(set(_vals(v, "b", "kind")))]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, count(DISTINCT r) AS c",
-     lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len({p["r"]["eid"] for p in v})]), True),
+     lambda n, e: _grouped(_paths(n, e), A_ID, [lambda v: len({p["r"]["eid"] for p in v})]), False),
     ("MATCH (a)-[r]->(b) RETURN a.id AS k, b.id AS k2, count(*) AS c, sum(r.w) AS s",
      lambda n, e: _grouped(_paths(n, e), lambda p: (p["a"]["id"], p["b"]["id"]),
                            [len, lambda v: _sum(_vals(v, "r", "w"))]), False),
@@ -177,7 +178,7 @@ def test_whole_row_group_counts_paths_on_pandas() -> None:
 
 @pytest.mark.parametrize("engine", [
     "pandas",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="TEST_CUDF GPU test lane")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="TEST_CUDF GPU test lane")),
 ])
 def test_relationship_row_aggregate_combined_aliases_matches_path_oracle(engine: str) -> None:
     nodes = pd.DataFrame({"id": ["a", "b", "c"]})

@@ -1,3 +1,4 @@
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 import pandas as pd
 from graphistry.compute.predicates.is_in import is_in
@@ -874,7 +875,7 @@ def test_hop_simple_cudf_pd():
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_hop_simple_cudf():
@@ -901,7 +902,7 @@ def test_hop_kv_cudf_pd():
     assert len(g_edges._edges) == 1
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_hop_kv_cudf():
@@ -928,7 +929,7 @@ def test_hop_pred_cudf_pd():
     assert len(g_edges._edges) == 1
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_hop_pred_cudf():
@@ -1199,7 +1200,7 @@ def test_hop_labels_min_hops_relabels_reverse_nodes_after_shorter_branch_pruned(
 
 
 @pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1",
 )
 def test_hop_labels_min_hops_relabels_nodes_after_shorter_branch_pruned_cudf():

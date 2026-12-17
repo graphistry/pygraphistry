@@ -1124,6 +1124,31 @@ def test_parse_accepts_where_position_exists_subqueries(query: str) -> None:
 @pytest.mark.parametrize(
     "query",
     [
+        "RETURN EXISTS { (n)--() }",
+        "MATCH (n) WITH NOT EXISTS { (n)--() } AS has_edge RETURN has_edge",
+        "RETURN /* comment */ EXISTS { (n)--() }",
+        "GRAPH { MATCH (n) WHERE EXISTS { (n)--() } }",
+    ],
+)
+def test_parse_rejects_exists_in_projection_and_graph_pipeline(query: str) -> None:
+    with pytest.raises(GFQLValidationError, match="Pattern existence expressions"):
+        _parse_query(query)
+
+
+def test_exists_projection_prescan_handles_long_repeated_clauses_and_comments() -> None:
+    from time import perf_counter
+
+    from graphistry.compute.gfql.cypher.parser import _check_unsupported_syntax_patterns
+
+    query = "RETURN value /* comment */ " * 5000
+    start = perf_counter()
+    _check_unsupported_syntax_patterns(query)
+    assert perf_counter() - start < 2.0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
         # NOT-pattern: parse succeeds (#1031 slice 2 plumbing); the inner
         # ``WherePatternPredicate`` is lifted with ``negated=True`` and
         # surfaces the lowering-stage gate when compiled.

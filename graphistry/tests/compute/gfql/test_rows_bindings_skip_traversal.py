@@ -1,8 +1,12 @@
 """A boundary rows() call that rebuilds bindings from the base graph skips the unread middle traversal."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from collections import Counter
+import hashlib
 import inspect
 import os
 
+import numpy as np
 import pytest
 
 import graphistry
@@ -10,6 +14,8 @@ from graphistry import e_forward, e_reverse, e_undirected, n
 from graphistry.Engine import Engine, df_cons
 from graphistry.compute.ast import rows, select
 from graphistry.compute.gfql.index.api import index_trace, with_index_policy
+from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL, WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 from graphistry.compute.predicates.numeric import gt
 from graphistry.tests.compute.gfql.index.test_float_property_index import assert_same_frame
 from graphistry.tests.compute.gfql.routes.switch import ROUTES, _none, _targets, routes_off
@@ -28,9 +34,9 @@ def _point_rows_off():
 @pytest.fixture(params=[
     "pandas",
     "polars",
-    pytest.param("cudf", marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1")),
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
     pytest.param("polars-gpu", marks=pytest.mark.skipif(
-        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu")),
+        not POLARS_GPU_LANE, reason="requires actual polars-gpu")),
 ])
 def engine(request):
     if request.param != "pandas":
@@ -278,16 +284,10 @@ def _variable_length_cases():
                 marks = []
                 if engine == "cudf":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"))
+                        not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))
                 if engine == "polars-gpu":
                     marks.append(pytest.mark.skipif(
-                        os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"))
-                # polars-gpu shares the same unordered variable-length semi-join step.
-                if engine in ("polars", "polars-gpu") and "[*1..3]" in query:
-                    marks.append(pytest.mark.nondeterministic_order(
-                        issue=2465,
-                        reason="Polars semi-join does not guarantee variable-length result order",
-                    ))
+                        not POLARS_GPU_LANE, reason="requires actual polars-gpu"))
                 query_id = "zero-to-two" if "[*0..2]" in query else "one-to-three"
                 case_id = f"{route_context}-{engine}-{query_id}"
                 yield pytest.param(engine, route_context, query, marks=marks, id=case_id)
@@ -311,7 +311,7 @@ def _assert_same_frame_multiset_and_schema(actual, expected, engine):
     list(_variable_length_cases()),
     indirect=["engine", "route_context"],
 )
-def test_variable_length_keeps_its_traversal_schema(engine, route_context, query, request):
+def test_variable_length_keeps_its_traversal_schema(engine, route_context, query):
     if route_context == "general-path":
         disabled_routes = [route for route in ROUTES if route != ROUTE]
         assert all(getattr(module, name) is _none for module, name in _targets(disabled_routes))
@@ -325,13 +325,65 @@ def test_variable_length_keeps_its_traversal_schema(engine, route_context, query
     _assert_same_frame_multiset_and_schema(actual._edges, expected._edges, engine)
     assert _frame_rows(actual._edges, engine) == _frame_rows(expected._edges, engine)
 
-    if request.node.get_closest_marker("nondeterministic_order") is not None:
-        request.node.add_marker(pytest.mark.xfail(
-            strict=False,
-            raises=AssertionError,
-            reason="Known order-only Polars variation in the variable-length semi-join; #2465",
-        ))
     assert_same_frame(actual._nodes, expected._nodes, engine)
+
+
+def test_variable_length_row_order_follows_the_traversal_on_a_wide_node_table(engine):
+    """#2465: Polars unpinned joins emit the bigger side's order when the walk is small and the node table is wide."""
+    cons = df_cons(Engine(engine))
+    wide = 5000
+    g = graphistry.nodes(cons({"id": list(range(1, wide + 1))}), "id").edges(
+        cons({"s": [1, 1, 2000, 2000, 3000, 3000], "d": [3000, 2000, 500, 4, 10, 2]}), "s", "d")
+    query = "MATCH (p)-[*1..3]->(q) WHERE p.id = 1 RETURN p.id AS p, q.id AS q"
+    for _ in range(3):
+        out = _run(g, query, engine)._nodes
+        # hop 1 in edge order, then each frontier node's out-edges in frontier order (the pandas order)
+        assert _frame_rows(out, engine) == [(1, q) for q in (3000, 2000, 10, 2, 500, 4)]
+
+
+def test_variable_length_ordering_branch_sorts_by_frontier_then_edge_row():
+    """Exercise the shared ordering branch with pandas; cuDF integration is covered above."""
+    cons = df_cons(Engine.PANDAS)
+    state = cons({WALK_CURRENT_COL: [0, 1], "p": [10, 20]})
+    step_pairs = cons({WALK_FROM_COL: [0, 0, 1, 1], WALK_TO_COL: [2, 1, 4, 3]})
+
+    actual, _ = RowPipelineMixin()._gfql_multihop_binding_rows(
+        state,
+        step_pairs,
+        min_hops=1,
+        max_hops=1,
+        to_fixed_point=False,
+        order_varlen_cudf=True,
+        edge_order_stride=4,
+        ident_col="edge_identity",
+    )
+
+    assert actual[["p", WALK_CURRENT_COL]].values.tolist() == [
+        [10, 2],
+        [10, 1],
+        [20, 4],
+        [20, 3],
+    ]
+
+
+@pytest.mark.parametrize("engine", [pytest.param(
+    "cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))])
+def test_cudf_variable_length_order_digest_is_stable_on_a_filtered_larger_graph(engine):
+    cons = df_cons(Engine(engine))
+    rng = np.random.default_rng(2564)
+    node_count, edge_count = 10_000, 30_000
+    g = graphistry.nodes(cons({"id": np.arange(node_count, dtype=np.int64),
+                               "k": rng.integers(0, 5, node_count, dtype=np.int8)}), "id").edges(
+        cons({"s": np.arange(edge_count, dtype=np.int64) % node_count,
+              "d": rng.integers(0, node_count, edge_count, dtype=np.int64)}),
+        "s", "d",
+    )
+    query = "MATCH (p)-[*1..3]->(q) WHERE p.k = 1 AND p.id < 200 RETURN p.id AS p, q.id AS q"
+    digests = []
+    for _ in range(5):
+        rows = _run(g, query, engine)._nodes.to_pandas()
+        digests.append(hashlib.sha256(rows.to_json(orient="split").encode("utf-8")).hexdigest())
+    assert len(set(digests)) == 1
 
 
 @pytest.mark.route_engaged(ROUTE)
@@ -464,9 +516,44 @@ def _cells(frame):
     return repr(rows)
 
 
+_LIBRARY_DIRS = tuple(
+    os.path.normcase(os.path.dirname(module.__file__)) + os.sep for module in (np, __import__("pandas"))
+)
+
+
+def _is_library_deprecation(w):
+    """A DeprecationWarning raised inside NumPy or pandas: how often it fires depends on their versions and internal calls, not on the traversal."""
+    return issubclass(w.category, DeprecationWarning) and os.path.normcase(os.path.abspath(w.filename)).startswith(_LIBRARY_DIRS)
+
+
 def _warnings(caught):
-    """Every warning a caller's filter would see, every category, duplicates included."""
-    return sorted((w.category.__name__, str(w.message)) for w in caught)
+    """Every warning a caller's filter would see, every category, duplicates included, minus NumPy/pandas internal deprecations."""
+    return sorted((w.category.__name__, str(w.message)) for w in caught if not _is_library_deprecation(w))
+
+
+def test_warning_comparison_drops_only_numpy_and_pandas_internal_deprecations():
+    import warnings
+
+    import pandas as pd
+
+    def caught(category, module_file, message):
+        return warnings.WarningMessage(category(message), category, module_file, 1)
+
+    numpy_file = os.path.join(os.path.dirname(np.__file__), "_core", "fromnumeric.py")
+    pandas_file = os.path.join(os.path.dirname(pd.__file__), "core", "internals", "concat.py")
+    assert _warnings([
+        caught(DeprecationWarning, pandas_file, "generic timedelta unit"),
+        caught(DeprecationWarning, numpy_file, "numpy internal"),
+        caught(FutureWarning, pandas_file, "pandas future"),
+        caught(UserWarning, numpy_file, "numpy user"),
+        caught(DeprecationWarning, __file__, "chain() is deprecated"),
+        caught(DeprecationWarning, graphistry.__file__, "graphistry deprecation"),
+    ]) == [
+        ("DeprecationWarning", "chain() is deprecated"),
+        ("DeprecationWarning", "graphistry deprecation"),
+        ("FutureWarning", "pandas future"),
+        ("UserWarning", "numpy user"),
+    ]
 
 
 def _signature(frame):

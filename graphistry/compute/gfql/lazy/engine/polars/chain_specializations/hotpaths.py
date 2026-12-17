@@ -1,5 +1,5 @@
-"""The polars chain specializations: the plain single-hop branches (resident-index consult and
-the skip-combine pass), the seeded lane and the seeded typed RETURN-destination reduction. Each
+"""The polars chain specializations: the generalized single-hop responder, seeded lane, and
+seeded typed RETURN-destination reduction. Each
 lane sits next to its admission predicate (``admission.py``); ``chain.py`` only dispatches."""
 # ruff: noqa: E501
 
@@ -18,7 +18,7 @@ from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.gfql.lazy.engine.polars.dtypes import endpoint_ids
 from graphistry.compute.gfql.lazy.engine.polars.hop_eager import ensure_nodes_polars
-from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
+from graphistry.compute.gfql.lazy.engine.polars.membership import id_set, is_in_ids
 from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 from .admission import polars_seeded_lane_admits
 
@@ -28,6 +28,14 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.lazy.engine.polars.dtypes import PolarsFrame
 
 
+def _admitted_single_hop(ops: Sequence[ASTObject]) -> Tuple[ASTNode, ASTEdge, ASTNode]:
+    """The node, edge, node ops of a chain whose admission predicate accepted this shape."""
+    n0, e1, n2 = ops
+    if not (isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)):  # pragma: no cover - admission checked the shape
+        raise TypeError(f"single-hop lane expects node, edge, node ops, got {[type(op).__name__ for op in ops]}")
+    return n0, e1, n2
+
+
 def _single_node_polars(g: Plottable, ops: Sequence[ASTObject], start_nodes: Optional[DataFrameT] = None) -> Optional[Plottable]:
     """Select node rows, intersect start nodes, and attach the node alias marker."""
     import polars as pl
@@ -35,10 +43,12 @@ def _single_node_polars(g: Plottable, ops: Sequence[ASTObject], start_nodes: Opt
     from graphistry.compute.chain_specializations.hotpaths import _single_node_rows_via_index_or_filter
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_seed_dtype, _bound_edge_endpoints, _exec
     op0 = ops[0]
-    assert isinstance(op0, ASTNode)
+    if not isinstance(op0, ASTNode):  # pragma: no cover - the dispatcher sends single-node chains only
+        raise TypeError(f"single-node lane expects an ASTNode, got {type(op0).__name__}")
     g0 = ensure_nodes_polars(g)
     nc = g0._node
-    assert nc is not None
+    if nc is None:
+        raise ValueError("Must set node id binding, not just nodes; set via .bind() or .nodes()")
     edge_src, edge_dst = _bound_edge_endpoints(g)
     if start_nodes is not None:
         seed = _align_seed_dtype(df_to_engine(start_nodes, Engine.POLARS), nc, g0._nodes)
@@ -55,8 +65,7 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.index import get_index_policy, get_registry, maybe_index_hop
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
+    n0, e1, n2 = _admitted_single_hop(ops)
     policy = get_index_policy(g)
     if get_registry(g).is_empty() and policy not in ("auto", "force"):
         return None
@@ -70,49 +79,86 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
-def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Plottable:
-    """Serve the plain single hop as one endpoint-filter pass, skipping forward/backward/combine."""
+def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
+    """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
+    from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode)  # the predicate admitted this shape
-    node_table_bound = g._nodes is not None
+    from graphistry.compute.gfql.index import get_index_policy, get_registry
+    n0, e1, n2 = _admitted_single_hop(ops)
+    if active_target() == ExecutionTarget.GPU:
+        # Decline so the general lazy chain path collects on the requested GPU target.
+        return None
+    policy = get_index_policy(g)
+    if policy == "force" or (policy != "off" and not get_registry(g).is_empty()):
+        return None
     gf = ensure_nodes_polars(g)
     ncol, scol, dcol = gf._node, gf._source, gf._destination
-    assert ncol is not None and scol is not None and dcol is not None
+    if ncol is None or scol is None or dcol is None:
+        raise ValueError("Must set node id, source and destination bindings; set via .bind(), .nodes() or .edges()")
+    nodes_df, edges_df = gf._nodes, gf._edges
+    if nodes_df is None or edges_df is None:
+        return None
+    if not isinstance(nodes_df, pl.DataFrame) or not isinstance(edges_df, pl.DataFrame):
+        return None
+    if n0._name is not None and n0._name == n2._name:
+        return None
+    if e1._name is not None and e1._name in edges_df.columns:
+        # The canonical combine restores shadowed payload columns after tagging aliases.
+        return None
+    if e1._name is not None and e1._name in (scol, dcol, gf._edge):
+        return None
+
     gf, restore = _align_edge_endpoints(gf, ncol, scol, dcol)
     edges = drop_null_endpoint_edges(gf._edges, scol, dcol)
-    n_from, n_to = (n0, n2) if e1.direction != "reverse" else (n2, n0)
-    all_ids = gf._nodes.select(pl.col(ncol))
+    if e1.edge_match:
+        edges = filter_by_dict_polars(edges, e1.edge_match)
 
-    def _filter_ids(node_op: ASTNode) -> "Optional[PolarsFrame]":
-        if not node_op.filter_dict:
-            return None
-        return filter_by_dict_polars(gf._nodes, node_op.filter_dict).select(pl.col(ncol))
+    n_from, n_to = n0, n2
 
-    filter_sides = ((scol, _filter_ids(n_from)), (dcol, _filter_ids(n_to)))
-    for endpoint_col, filter_ids in filter_sides:
-        if filter_ids is not None:
-            edges = edges.join(filter_ids, left_on=endpoint_col, right_on=ncol, how="semi")
-    # A filtered side drew its ids FROM the node table; a synthesized one is vacuously closed.
-    sides_not_closed_by_a_filter = (
-        [col for col, filter_ids in filter_sides if filter_ids is None]
-        if node_table_bound else [])
-    endpoints = endpoint_ids(edges, scol, dcol, ncol)
-    if sides_not_closed_by_a_filter:
-        from graphistry.compute.gfql.lazy import collect_all
-        unresolvable, nodes = collect_all([
-            endpoints.lazy().join(all_ids.lazy(), on=ncol, how="anti").select(pl.len()),
-            gf._nodes.lazy().join(endpoints.lazy(), on=ncol, how="semi"),
-        ])
-        if unresolvable.item() > 0:
-            for endpoint_col in sides_not_closed_by_a_filter:
-                edges = edges.join(all_ids, left_on=endpoint_col, right_on=ncol, how="semi")
-            nodes = gf._nodes.join(
-                endpoint_ids(edges, scol, dcol, ncol), on=ncol, how="semi")
+    def _matching_frame(node_op: ASTNode) -> DataFrameT:
+        frame = gf._nodes
+        if node_op.filter_dict:
+            frame = filter_by_dict_polars(frame, node_op.filter_dict)
+        return frame
+
+    from_frame, to_frame = _matching_frame(n_from), _matching_frame(n_to)
+    from_alias_ids = from_frame.get_column(ncol).drop_nulls().unique()
+    if e1.source_node_match:
+        from_frame = filter_by_dict_polars(from_frame, e1.source_node_match)
+    if e1.destination_node_match:
+        to_frame = filter_by_dict_polars(to_frame, e1.destination_node_match)
+    from_ids = from_frame.get_column(ncol).drop_nulls().unique()
+    to_ids = to_frame.get_column(ncol).drop_nulls().unique()
+    if e1.direction == "undirected":
+        src_from = is_in_ids(pl.col(scol), from_ids)
+        dst_to = is_in_ids(pl.col(dcol), to_ids)
+        src_to = is_in_ids(pl.col(scol), to_ids)
+        dst_from = is_in_ids(pl.col(dcol), from_ids)
+        forward_match = src_from & dst_to
+        reverse_match = dst_from & src_to
+        edges = edges.filter(forward_match | reverse_match)
+        from_role_ids = from_alias_ids
+        to_role_ids = pl.concat([
+            edges.filter(forward_match).get_column(dcol),
+            edges.filter(reverse_match).get_column(scol),
+        ]).drop_nulls().unique()
     else:
-        nodes = gf._nodes.join(endpoints, on=ncol, how="semi")
-    nodes = nodes.unique(subset=[ncol], maintain_order=True)  # one row per node id, as the full chain and pandas collapse duplicate node rows
+        from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
+        forward_match = is_in_ids(pl.col(from_col), from_ids) & is_in_ids(pl.col(to_col), to_ids)
+        edges = edges.filter(forward_match)
+        from_role_ids = edges.get_column(from_col).drop_nulls().unique()
+        to_role_ids = edges.get_column(to_col).drop_nulls().unique()
+
+    endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+    nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints)).unique(
+        subset=[ncol], maintain_order=True)
+    for alias, role_ids in ((n0._name, from_role_ids), (n2._name, to_role_ids)):
+        if alias is not None:
+            if alias != ncol:
+                nodes = nodes.with_columns(is_in_ids(pl.col(ncol), role_ids).alias(alias))
+    if e1._name is not None:
+        edges = edges.with_columns(pl.lit(True).alias(e1._name))
     return gf.nodes(nodes, ncol).edges(_restore_edge_dtypes(edges, scol, dcol, restore), scol, dcol)
 
 
@@ -180,7 +226,8 @@ def _seeded_typed_return_dst_polars(
         dst_ids = edges.get_column(to_col).drop_nulls().unique()
         # _execute_seeded_typed_hop_fast_path can pass endpoint IDs with another node dtype.
         dstn = nodes_df.filter(is_in_ids(pl.col(node), dst_ids, nodes_df.schema[node]))
-    assert edges is not None and dstn is not None  # both branches above assign
+    if edges is None or dstn is None:  # pragma: no cover - both branches above assign
+        raise RuntimeError("seeded hop must produce edge and destination rows")
     if direction == "forward":
         from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
         label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(e1, dstn.columns)
@@ -208,8 +255,9 @@ def _try_seeded_chain_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     from graphistry.compute.gfql.index.api import _record_indexed_traversal
     if not polars_seeded_lane_admits(ops):
         return None
-    n0, e1, n2 = ops
-    assert isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n2, ASTNode) and n0.filter_dict  # the predicate admitted this shape
+    n0, e1, n2 = _admitted_single_hop(ops)
+    if not n0.filter_dict:  # pragma: no cover - the seeded lane admits filtered seeds only
+        raise ValueError("seeded lane requires a filtered seed node")
     nodes, edges = g._nodes, g._edges
     node, src, dst = g._node, g._source, g._destination
     if (not isinstance(nodes, pl.DataFrame) or not isinstance(edges, pl.DataFrame)

@@ -24,6 +24,8 @@ bool_col=[T,F,T,T,F,F], int_col=[1..6]; edges 0->1,1->2,2->3,3->4.
 ``WITH a.grp AS k, b.col AS v``: k=x pairs b in {1,2,3}, k=y pairs b in {4}.
   sum(int): x=2+3+4=9, y=5;  sum(bool): x=F+T+T=2, y=F=0.
 """
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -46,12 +48,12 @@ ENGINES = [
     pytest.param(
         "polars-gpu",
         marks=pytest.mark.skipif(
-            os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+            not POLARS_GPU_LANE, reason="requires actual polars-gpu"
         ),
     ),
     pytest.param(
         "cudf",
-        marks=pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cudf tests need TEST_CUDF=1"),
+        marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"),
     ),
 ]
 

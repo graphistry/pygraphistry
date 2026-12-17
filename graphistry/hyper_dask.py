@@ -872,9 +872,9 @@ def hypergraph(
         logger.debug('==== edges: %s', edges.compute() if engine_resolved in [Engine.DASK, Engine.DASK_CUDF] else edges)
 
     if verbose:
-        print('# links', len(edges))
-        print('# events', len(events))
-        print('# attrib entities', len(entities))
+        logger.debug('# links %s', len(edges))
+        logger.debug('# events %s', len(events))
+        logger.debug('# attrib entities %s', len(entities))
     return Hypergraph(
         g,
         defs, entities, event_entities, edges,

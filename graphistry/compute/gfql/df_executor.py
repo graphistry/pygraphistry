@@ -9,6 +9,7 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.gfql.ref.enumerator import OracleCaps, OracleResult, enumerate_chain
+from graphistry.compute.gfql.identifiers import shadow_restore_column
 from graphistry.compute.gfql.same_path_types import (
     INEQ_WHERE_OPS,
     NODE_IDENTITY_COLUMN,
@@ -67,6 +68,8 @@ class DFSamePathExecutor:
         self.meta = ChainMeta.from_chain(inputs.chain, inputs.alias_bindings)
         self.forward_steps: List[Plottable] = []
         self.alias_frames: Dict[str, DataFrameT] = {}
+        # alias -> reserved column marking the rows of that edge step, independent of user columns
+        self.step_markers: Dict[str, str] = {}
         self._node_column = inputs.graph._node
         self._edge_column = inputs.graph._edge
         self._source_column = inputs.graph._source
@@ -400,11 +403,19 @@ def build_same_path_inputs(g: Plottable, chain: Sequence[ASTObject], where: Sequ
     _validate_where_aliases(bindings, where)
     schema_trace = trace_chain_schema(g, list(chain))
     _validate_where_columns(bindings, where, schema_trace, chain)
+    g, where = _carry_alias_named_columns(g, bindings, where)
     return SamePathExecutorInputs(graph=g, chain=tuple(chain), where=tuple(where), engine=engine, alias_bindings=bindings, column_requirements=_collect_required_columns(where), include_paths=include_paths)
 
 
 def execute_same_path_chain(g: Plottable, chain: Sequence[ASTObject], where: Sequence[WhereComparison], engine: Engine, include_paths: bool = False) -> Plottable:
-    return DFSamePathExecutor(build_same_path_inputs(g, chain, where, engine, include_paths)).run()
+    inputs = build_same_path_inputs(g, chain, where, engine, include_paths)
+    result = DFSamePathExecutor(inputs).run()
+    carried = [shadow_restore_column(alias) for alias in inputs.alias_bindings]
+    if result._nodes is not None and any(col in result._nodes.columns for col in carried):
+        result = result.nodes(result._nodes.drop(columns=carried, errors="ignore"))
+    if result._edges is not None and any(col in result._edges.columns for col in carried):
+        result = result.edges(result._edges.drop(columns=carried, errors="ignore"))
+    return result
 
 
 def _collect_alias_bindings(chain: Sequence[ASTObject]) -> Dict[str, AliasBinding]:
@@ -455,6 +466,31 @@ def _resolve_internal_node_identity_where(
         WhereComparison(_resolve(clause.left), clause.op, _resolve(clause.right))
         for clause in where
     )
+
+
+def _carry_alias_named_columns(
+    g: Plottable,
+    bindings: Dict[str, AliasBinding],
+    where: Sequence[WhereComparison],
+) -> Tuple[Plottable, Sequence[WhereComparison]]:
+    """A step tags its rows with ``<alias> = True``, over any user column of that name: keep those
+    values under the restore name and compare them there."""
+    nodes, edges = g._nodes, g._edges
+    named: Dict[AliasKind, List[str]] = {
+        "node": [b.alias for b in bindings.values() if b.kind == "node" and nodes is not None and b.alias in nodes.columns],
+        "edge": [b.alias for b in bindings.values() if b.kind == "edge" and edges is not None and b.alias in edges.columns],
+    }
+    if named["node"] and nodes is not None:
+        g = g.nodes(nodes.assign(**{shadow_restore_column(name): nodes[name] for name in named["node"]}))
+    if named["edge"] and edges is not None:
+        g = g.edges(edges.assign(**{shadow_restore_column(name): edges[name] for name in named["edge"]}))
+
+    def _resolve(ref: StepColumnRef) -> StepColumnRef:
+        if ref.column in named[bindings[ref.alias].kind]:
+            return StepColumnRef(ref.alias, shadow_restore_column(ref.column))
+        return ref
+
+    return g, tuple(WhereComparison(_resolve(clause.left), clause.op, _resolve(clause.right)) for clause in where)
 
 
 def _collect_required_columns(where: Sequence[WhereComparison]) -> Dict[str, Sequence[str]]:

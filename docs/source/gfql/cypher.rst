@@ -475,6 +475,20 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId``
   - ``CALL graphistry.cugraph.louvain()``
   - ``CALL graphistry.cugraph.edge_betweenness_centrality()``
+  - ``CALL graphistry.scipy.pagerank()``
+  - ``CALL graphistry.networkit.pagerank()`` / ``.write()``
+  - ``CALL graphistry.networkit.betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.louvain()`` / ``.write()``
+  - ``CALL graphistry.networkit.triangles()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_closeness()`` / ``.write()``
+  - ``CALL graphistry.networkit.approx_betweenness()`` / ``.write()``
+  - ``CALL graphistry.networkit.reverse_bfs()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_lower_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.reachable_nodes_upper_bound()`` / ``.write()``
+  - ``CALL graphistry.networkit.independent_set()`` / ``.write()``
+  - ``CALL graphistry.networkit.k_path_centrality()`` / ``.write()``
+  - ``CALL graphistry.networkit.spectral_partitioner()`` / ``.write()``
 
 - Direct execution of standalone graph-preserving ``CALL graphistry.*.write()``
   procedures, including:
@@ -487,6 +501,11 @@ Procedure And Multi-Branch Forms
   - ``CALL graphistry.nx.edge_betweenness_centrality.write()``
   - ``CALL graphistry.nx.k_core.write()``
   - ``CALL graphistry.nx.pagerank.write()``
+  - ``CALL graphistry.scipy.pagerank.write()``
+  - ``CALL graphistry.networkit.pagerank.write()``
+  - ``CALL graphistry.networkit.betweenness.write()``
+  - ``CALL graphistry.networkit.louvain.write()``
+  - ``CALL graphistry.networkit.triangles.write()``
 
 - Bare procedures without ``.write()`` stay row-returning even when you omit
   ``YIELD ... RETURN ...``. For example, ``CALL graphistry.degree()`` projects
@@ -494,6 +513,10 @@ Procedure And Multi-Branch Forms
   ``_edges`` frame (for example, ``assert result._edges.empty``); use
   ``.write()`` when you want enrich-then-``MATCH`` graph workflows with
   traversable edges (for example, ``assert not result._edges.empty``).
+
+- GraphBLAS procedures follow the same ``graphistry.graphblas.<alg>`` naming
+  convention; see :ref:`graphblas` for the available
+  algorithms and result shapes. Append ``.write()`` for graph-shaped outputs.
 
 - For ``graphistry.igraph.<alg>()`` and node-oriented ``graphistry.cugraph.<alg>()``,
   row mode uses ``nodeId`` plus the algorithm output columns (for example,
@@ -532,6 +555,8 @@ Procedure And Multi-Branch Forms
   keys mirror ``compute_igraph()`` / ``compute_cugraph()`` options such as
   ``out_col``, ``directed``, ``kind``, ``use_vids``, and ``params``; any extra
   keys are forwarded into the nested algorithm ``params`` dictionary.
+  ``graphistry.scipy.pagerank`` accepts ``out_col`` and ``directed`` directly;
+  PageRank options such as ``damping`` go under ``params``.
 
 Component-labeling examples:
 
@@ -574,6 +599,13 @@ Expression Families
 - Dynamic graph property lookup such as ``n['name']`` and ``n[$idx]``.
 - List predicates such as ``all(...)``, ``any(...)``, ``none(...)``, and
   ``single(...)``.
+- Relationship-alias access to configured endpoint columns: when an edge dataframe
+  binds endpoints such as ``src`` and ``dst``, ``e.src`` / ``e.dst`` and
+  ``e['src']`` / ``e['dst']`` resolve to the matched edge's original endpoint
+  values in projections, predicates, and grouping keys on pandas, cuDF, Polars,
+  and Polars-GPU. Endpoint columns remain structural and are not listed by
+  ``properties(e)`` or ``keys(e)``. If the graph binds endpoints to ``s`` and
+  ``d``, an ordinary edge column named ``src`` keeps resolving as payload data.
 - Temporal constructors and operations over ``date``, ``time``, ``datetime``,
   ``localtime``, ``localdatetime``, and ``duration`` in the current vectorized
   subset.

@@ -78,6 +78,7 @@ jobs:
       docs_test_only: ${{ steps.filter.outputs.docs_test_only }}
       benchmarks_only: ${{ steps.filter.outputs.benchmarks_only }}
       gfql_only: ${{ steps.filter.outputs.gfql_only }}
+      cpu_graph_plugins: ${{ steps.filter.outputs.cpu_graph_plugins }}
       narrow_python_only: ${{ steps.filter.outputs.narrow_python_only }}
       docs_only_latest: ${{ steps.docs_only_latest.outputs.docs_only_latest }}
     steps:
@@ -96,7 +97,7 @@ jobs:
         HEAD_SHA: ${{ github.sha }}
       run: |
         set -euo pipefail
-        keys=(infra python spark gfql cypher_frontend_ci benchmarks ai docs core plugins networkx docs_test schema_lane pandas_compat graphviz_lane neo4j_lane build_package dgl_lane networkx_test_only docs_test_only benchmarks_only gfql_only graphviz_only neo4j_only build_package_only narrow_python_only)
+        keys=(infra python spark gfql cypher_frontend_ci benchmarks ai docs core plugins networkx docs_test schema_lane pandas_compat graphviz_lane neo4j_lane build_package dgl_lane networkx_test_only docs_test_only benchmarks_only gfql_only graphviz_only neo4j_only build_package_only cpu_graph_plugins narrow_python_only)
 
         emit_all() {
           # $1 = "true" or "false" — emit the same value for every key
@@ -229,6 +230,7 @@ jobs:
         emit infra \
           '^\.github/workflows/ci\.yml$' \
           '^\.readthedocs\.yml$' \
+          '^requirements/uv\.lock$' \
           '^docker/' \
           '^bin/' \
           '^requirements/rtd-py3\.12\.lock$' \
@@ -350,6 +352,19 @@ jobs:
           '^graphistry/plugins_types/' \
           '^graphistry/tests/plugins/'
 
+        emit cpu_graph_plugins \
+          '^graphistry/plugins/(scipy|graphblas|networkit|dispatch)(\.py|/.*)?$' \
+          '^graphistry/tests/plugins/(test_(scipy|graphblas|networkit|dispatch)\.py|(scipy|graphblas|networkit|dispatch)/.*)$' \
+          '^graphistry/plugins/_cpu_graph_substrate\.py$' \
+          '^graphistry/tests/plugins/test_cpu_graph_substrate\.py$' \
+          '^graphistry/plugins/igraph\.py$' \
+          '^graphistry/tests/plugins/test_igraph[^/]*\.py$' \
+          '^graphistry/tests/compute/test_igraph[^/]*\.py$' \
+          '^graphistry/tests/layout/test_igraph[^/]*\.py$' \
+          '^graphistry/Engine\.py$' \
+          '^graphistry/graph_bridge\.py$' \
+          '^requirements/test-cpu-graph-plugins-py3\.12\.(in|lock)$'
+
         emit networkx \
           '^graphistry/plugins/networkx/' \
           '^graphistry/compute/gfql/cypher/lowering\.py$' \
@@ -366,6 +381,11 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
+          '^graphistry/plugins/' \
+          '^graphistry/compute/gfql/cypher/procedures/' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -420,6 +440,9 @@ jobs:
           '^docs/ci\.sh$' \
           '^docs/docker/' \
           '^docs/test_doc_examples\.py$' \
+          '^docs/test_cpu_backend_examples\.py$' \
+          '^docs/source/api/plugins/compute/.*\.rst$' \
+          '^docs/source/gfql/builtin_calls\.rst$' \
           '^requirements/rtd-py3\.12\.lock$' \
           '^\.readthedocs\.yml$'
 
@@ -574,10 +597,10 @@ jobs:
       uses: actions/cache@v4
       with:
         path: requirements/*.lock
-        key: lockfiles-cd${{ inputs.cooldown_days || '6' }}-${{ hashFiles('setup.py', 'pyproject.toml', 'requirements/*.txt', 'requirements/*.in', 'bin/generate-lockfiles.sh') }}
+        key: lockfiles-cd${{ inputs.cooldown_days || '6' }}-${{ hashFiles('requirements/uv.lock', 'setup.py', 'pyproject.toml', 'requirements/*.txt', 'requirements/*.in', 'bin/generate-lockfiles.sh') }}
     - name: Install uv
       if: steps.lockfile-cache.outputs.cache-hit != 'true'
-      run: pip install "uv==0.11.3"  # pinned version; bump periodically
+      run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock  # pinned version; bump periodically
     - name: Generate lockfiles
       if: steps.lockfile-cache.outputs.cache-hit != 'true'
       env:
@@ -610,7 +633,7 @@ jobs:
       with:
         python-version: "3.12"
     - name: Install uv
-      run: pip install "uv==0.11.3"  # keep in sync with RTD install and generate-lockfiles
+      run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock  # keep in sync with RTD install and generate-lockfiles
     - name: Verify committed RTD lockfile
       run: |
         set -euo pipefail
@@ -642,7 +665,7 @@ jobs:
       with:
         python-version: "3.12"
     - name: Install uv
-      run: pip install "uv==0.11.3"  # keep in sync with generate-lockfiles
+      run: python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock  # keep in sync with generate-lockfiles
     - name: Verify committed Spark lockfile
       run: |
         set -euo pipefail
@@ -687,7 +710,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/tck-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -765,7 +788,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -810,6 +833,17 @@ jobs:
         lfs: true
         persist-credentials: false
 
+    - name: Fetch PR base for ratchet guards
+      if: ${{ github.event_name == 'pull_request' && github.base_ref != '' }}
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        if git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+          echo "GUARD_DIFF_BASE=$BASE_SHA" >> "$GITHUB_ENV"
+        else
+          echo "::warning::Could not fetch PR base commit ${BASE_SHA}; source diff guards will skip this run."
+        fi
+
     - name: Download lockfiles
       uses: actions/download-artifact@v4
       with:
@@ -825,7 +859,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -870,7 +904,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -907,7 +941,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -958,7 +992,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -998,6 +1032,22 @@ jobs:
     - name: Audit cuDF test gates and the CI coverage they lack
       run: |
         python bin/ci/ci_gpu_gate_audit.py
+
+  rapids-api-boundary-guard:
+    # This repo-wide policy guard must run even when path filters skip Python tests.
+    name: rapids-api-boundary-guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Check the RAPIDS API boundary
+      run: |
+        python bin/ci/ci_rapids_api_guard.py
+        python bin/ci/ci_gfql_merge_guard.py
 
   cypher-frontend-surface-guard:
     name: cypher-frontend-surface-guard
@@ -1057,7 +1107,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/${{ matrix.lock-profile }}-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
         python - <<'PY'
@@ -1114,7 +1164,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1182,7 +1232,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1197,6 +1247,229 @@ jobs:
         source pygraphistry/bin/activate
         ./bin/test-minimal.sh -n auto
 
+
+  # Keep each CPU graph backend's plugin tests in one optional-dependency job.
+  test-cpu-graph-plugins:
+    needs: [changes, generate-lockfiles]
+    if: ${{ needs.changes.outputs.cpu_graph_plugins == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    outputs:
+      coverage_available: ${{ steps.select-tests.outputs.coverage_available }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        lfs: true
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Select changed CPU graph plugin suites
+      id: select-tests
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+        mkdir -p build/cpu-graph-plugin-coverage
+        : > build/cpu-graph-plugin-coverage/selected-tests.txt
+        changed_files=()
+        if [[ -n "$BASE_SHA" ]]; then
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" > build/cpu-graph-plugin-coverage/changed-files.txt
+          mapfile -t changed_files < build/cpu-graph-plugin-coverage/changed-files.txt
+        else
+          printf '%s\n' "" > build/cpu-graph-plugin-coverage/changed-files.txt
+        fi
+        contains_changed() {
+          local target="$1"
+          if [[ -z "$BASE_SHA" ]]; then return 1; fi
+          printf '%s\n' "${changed_files[@]}" | grep -Fxq "$target"
+        }
+        backend_tests=0
+        selected=()
+        for backend in scipy graphblas networkit dispatch; do
+          source="graphistry/plugins/${backend}.py"
+          package="graphistry/plugins/${backend}/__init__.py"
+          test="graphistry/tests/plugins/test_${backend}.py"
+          nested_tests=(graphistry/tests/plugins/$backend/*.py)
+          backend_source_changed=false
+          if printf '%s\n' "${changed_files[@]}" | grep -Eq "^graphistry/plugins/${backend}(/|\.py$)"; then backend_source_changed=true; fi
+          if [[ "$backend_source_changed" == true ]] && [[ ! -f "$test" && ! -f "${nested_tests[0]}" ]]; then
+            echo "Changed backend source $source or $package has no paired test suite" >&2
+            exit 1
+          fi
+          if [[ "$backend_source_changed" == true ]] || contains_changed "$test"; then
+            if [[ -f "$test" ]]; then selected+=("$test"); backend_tests=$((backend_tests + 1)); fi
+            for nested_test in "${nested_tests[@]}"; do
+              [[ -f "$nested_test" ]] || continue
+              selected+=("$nested_test")
+              backend_tests=$((backend_tests + 1))
+            done
+          else
+            for nested_test in "${nested_tests[@]}"; do
+              if contains_changed "$nested_test"; then
+                selected+=("$nested_test")
+                backend_tests=$((backend_tests + 1))
+              fi
+            done
+          fi
+        done
+        graphblas_suite_changed=false
+        if printf '%s\n' "${changed_files[@]}" | grep -Eq '^graphistry/plugins/graphblas(/|\.py$)|^graphistry/tests/plugins/(test_graphblas\.py|graphblas/)'; then
+          graphblas_suite_changed=true
+        fi
+        if [[ "$graphblas_suite_changed" == true ]]; then
+          [[ -f graphistry/tests/plugins/test_graphblas.py ]] && selected+=(graphistry/tests/plugins/test_graphblas.py)
+          for nested_test in graphistry/tests/plugins/graphblas/*.py; do
+            [[ -f "$nested_test" ]] && selected+=("$nested_test")
+          done
+        fi
+        for path in graphistry/tests/plugins/test_igraph*.py graphistry/tests/compute/test_igraph*.py graphistry/tests/layout/test_igraph*.py; do
+          [[ -f "$path" ]] || continue
+          if contains_changed "$path" || contains_changed graphistry/plugins/igraph.py; then
+            selected+=("$path")
+          fi
+        done
+        shared_changed=false
+        for path in graphistry/plugins/_cpu_graph_substrate.py graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/Engine.py graphistry/graph_bridge.py; do
+          if contains_changed "$path"; then shared_changed=true; fi
+        done
+        if [[ "$shared_changed" == true ]]; then
+          for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
+            [[ -f "$path" ]] && selected+=("$path")
+          done
+          for backend in scipy graphblas networkit dispatch; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
+          done
+        fi
+        lock_changed=false
+        if contains_changed requirements/test-cpu-graph-plugins-py3.12.in || contains_changed requirements/test-cpu-graph-plugins-py3.12.lock; then
+          lock_changed=true
+        fi
+        if [[ "$lock_changed" == true ]]; then
+          for backend in scipy graphblas networkit dispatch; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
+          done
+        fi
+        if [[ -z "$BASE_SHA" ]]; then
+          for backend in scipy graphblas networkit dispatch; do
+            test="graphistry/tests/plugins/test_${backend}.py"
+            [[ -f "$test" ]] && selected+=("$test")
+            for nested_test in graphistry/tests/plugins/$backend/*.py; do
+              [[ -f "$nested_test" ]] && selected+=("$nested_test")
+            done
+          done
+          for path in graphistry/tests/plugins/test_cpu_graph_substrate.py graphistry/tests/plugins/test_igraph*.py; do
+            [[ -f "$path" ]] && selected+=("$path")
+          done
+        fi
+        mapfile -t selected < <(printf '%s\n' "${selected[@]}" | awk 'NF && !seen[$0]++')
+        for path in "${selected[@]}"; do printf '%s\n' "$path" >> build/cpu-graph-plugin-coverage/selected-tests.txt; done
+        backend_tests=0
+        for path in "${selected[@]}"; do
+          case "$path" in graphistry/tests/plugins/test_scipy.py|graphistry/tests/plugins/test_graphblas.py|graphistry/tests/plugins/test_networkit.py|graphistry/tests/plugins/test_dispatch.py|graphistry/tests/plugins/scipy/*.py|graphistry/tests/plugins/graphblas/*.py|graphistry/tests/plugins/networkit/*.py|graphistry/tests/plugins/dispatch/*.py) backend_tests=$((backend_tests + 1));; esac
+        done
+        if [[ "$backend_tests" -eq 0 ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_EVENT_NAME" == schedule ]]; then
+            echo "No optional CPU backend tests exist on this head; skipping lane"
+            echo "coverage_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ${#selected[@]} -eq 0 ]]; then
+            echo "No changed CPU graph plugin test suites selected"
+            echo "coverage_available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
+        echo "Selected test files: ${selected[*]}"
+        echo "coverage_available=true" >> "$GITHUB_OUTPUT"
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install --require-hashes -r requirements/test-cpu-graph-plugins-py3.12.lock
+
+    - name: Run CPU graph plugin tests with raw coverage
+      if: ${{ steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        source pygraphistry/bin/activate
+        mapfile -t tests < build/cpu-graph-plugin-coverage/selected-tests.txt
+        printf 'Selected test files: %s\n' "${tests[*]}"
+        COVERAGE_FILE=build/cpu-graph-plugin-coverage/.coverage \
+          python -B -m pytest -q -rs \
+            --junitxml=build/cpu-graph-plugin-coverage/junit.xml \
+            --cov=graphistry/plugins \
+            --cov-report= \
+            "${tests[@]}"
+
+    - name: Require collected and executed tests in every file
+      if: ${{ always() && steps.select-tests.outputs.coverage_available == 'true' }}
+      run: |
+        python - <<'PY'
+        import sys
+        from pathlib import Path
+        import xml.etree.ElementTree as ET
+
+        report = ET.parse("build/cpu-graph-plugin-coverage/junit.xml")
+        targets = tuple(Path(path).name for path in Path(
+            "build/cpu-graph-plugin-coverage/selected-tests.txt"
+        ).read_text(encoding="utf-8").splitlines() if path)
+        if not targets:
+            raise SystemExit("No CPU graph plugin test file was selected")
+        cases = list(report.getroot().iter("testcase"))
+        failed = False
+        for target in targets:
+            module = target.removesuffix(".py")
+            selected = [
+                case for case in cases
+                if case.get("file", "").endswith(target)
+                or case.get("classname", "").endswith(module)
+                or f".{module}." in case.get("classname", "")
+            ]
+            skipped = sum(case.find("skipped") is not None for case in selected)
+            print(f"{target}: collected={len(selected)} skipped={skipped}")
+            if not selected or skipped == len(selected):
+                failed = True
+        sys.exit(1 if failed else 0)
+        PY
+
+    - name: Upload optional raw CPU plugin coverage
+      if: ${{ always() && steps.select-tests.outputs.coverage_available == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: cpu-graph-plugin-coverage-py3.12
+        path: build/cpu-graph-plugin-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   # GFQL-heavy tests split out of the minimal gate to reduce critical path.
   # Runs in parallel with downstream jobs instead of blocking them.
@@ -1235,7 +1508,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1317,8 +1590,8 @@ jobs:
     # PR hygiene only: combine coverage collected by existing CPU test jobs and
     # gate executable package lines touched by this PR. Historical uncovered
     # lines outside the diff are intentionally ignored.
-    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles]
-    if: ${{ github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
+    needs: [changes, test-core-python, test-gfql-core, test-polars, generate-lockfiles, test-cpu-graph-plugins, test-graphviz, test-full-ai]
+    if: ${{ always() && github.event_name == 'pull_request' && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.schema_lane == 'true' || needs.changes.outputs.pandas_compat == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true') && !(needs.changes.outputs.docs_only_latest == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -1345,7 +1618,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-py3.12.lock
 
     - name: Download core coverage data
@@ -1366,6 +1639,28 @@ jobs:
         name: polars-coverage-py3.12
         path: build/changed-line-coverage/artifacts/polars
 
+    - name: Download optional CPU plugin coverage
+      if: ${{ needs.test-cpu-graph-plugins.result == 'success' && needs.test-cpu-graph-plugins.outputs.coverage_available == 'true' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: cpu-graph-plugin-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/cpu-plugins
+        merge-multiple: true
+
+    - name: Download optional Graphviz coverage
+      if: ${{ needs.test-graphviz.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/graphviz
+
+    - name: Download optional full AI coverage
+      if: ${{ needs.test-full-ai.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/changed-line-coverage/artifacts/ai
+
     - name: Changed-line coverage gate
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1373,11 +1668,22 @@ jobs:
       run: |
         source pygraphistry/bin/activate
         mkdir -p build/changed-line-coverage
-        python -m coverage combine \
+        coverage_inputs=( \
           --data-file=build/changed-line-coverage/combined.coverage \
           build/changed-line-coverage/artifacts/core/coverage.core-py3.14 \
           build/changed-line-coverage/artifacts/gfql/coverage.gfql-py3.12 \
-          build/changed-line-coverage/artifacts/polars/coverage.polars-py3.12
+          build/changed-line-coverage/artifacts/polars/coverage.polars-py3.12 \
+        )
+        if [[ -f build/changed-line-coverage/artifacts/cpu-plugins/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/cpu-plugins/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/graphviz/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/graphviz/.coverage)
+        fi
+        if [[ -f build/changed-line-coverage/artifacts/ai/.coverage ]]; then
+          coverage_inputs+=(build/changed-line-coverage/artifacts/ai/.coverage)
+        fi
+        python -m coverage combine "${coverage_inputs[@]}"
         python bin/ci/changed_line_coverage.py \
           --data-file build/changed-line-coverage/combined.coverage \
           --base-ref "$BASE_SHA" \
@@ -1437,7 +1743,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-compat-${{ matrix.label }}-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1495,7 +1801,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-compat-gfql-${{ matrix.label }}-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1506,6 +1812,8 @@ jobs:
           graphistry/tests/compute/gfql/cypher/test_lowering.py \
           graphistry/tests/compute/gfql/cypher/test_parser.py \
           graphistry/tests/compute/gfql/test_row_pipeline_ops.py \
+          graphistry/tests/compute/gfql/test_join_apply_left_int_precision.py \
+          graphistry/tests/compute/gfql/test_in_int64_precision_2664.py \
           graphistry/tests/compute/gfql/test_schema_changers.py \
           graphistry/tests/compute/gfql/test_let_schema_changers.py \
           graphistry/tests/compute/gfql/test_rollout.py \
@@ -1529,7 +1837,7 @@ jobs:
 
   test-core-python:
     needs: [changes, test-minimal-python, generate-lockfiles]
-    if: ${{ ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
+    if: ${{ always() && needs.changes.result == 'success' && needs.generate-lockfiles.result == 'success' && (needs.test-minimal-python.result == 'success' || needs.test-minimal-python.result == 'skipped') && ((needs.changes.outputs.python == 'true' && needs.changes.outputs.narrow_python_only != 'true') || needs.changes.outputs.gfql == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.infra == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !(needs.changes.outputs.docs_only_latest == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -1561,7 +1869,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-core-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
@@ -1628,7 +1936,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
 
         # Retry uv install up to 3 times with exponential backoff
         for attempt in 1 2 3; do
@@ -1653,7 +1961,23 @@ jobs:
     - name: Graphviz tests
       run: |
         source pygraphistry/bin/activate
-        ./bin/test-graphviz.sh
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          # One cell reports coverage, so changed-line-coverage sees plugin lines only this lane runs (#2499)
+          mkdir -p build/graphviz-coverage
+          COVERAGE_FILE=build/graphviz-coverage/.coverage ./bin/test-graphviz.sh --cov=graphistry/plugins --cov-report=
+        else
+          ./bin/test-graphviz.sh
+        fi
+
+    - name: Upload Graphviz coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: graphviz-coverage-py3.12
+        path: build/graphviz-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   gfql-route-manifest:
     # One normal Polars-enabled pass records which tests actually call each route.
@@ -1685,7 +2009,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -1722,7 +2046,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, all-off]
+        mode: [polars-point-rows, point-rows, native-fast, polars-single-node, polars-seeded, polars-plain, index-hop, indexed-kernel, polars-bindings-select, cypher-fast, cross-alias-or, binding-limit, bindings-skip-traversal, edge-where-semijoin, all-off]
 
     steps:
 
@@ -1753,7 +2077,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-polars-py3.12.lock
         uv pip install -e . --no-deps
 
@@ -1781,8 +2105,19 @@ jobs:
     timeout-minutes: 45
 
     strategy:
+      fail-fast: false
       matrix:
         python-version: [3.9, '3.10', 3.11, 3.12, '3.13', '3.14']
+        lane: [current]
+        include:
+          - python-version: '3.12'
+            lane: floor
+            display: '3.12 floor GFQL'
+          - python-version: '3.12'
+            lane: ceiling
+            display: '3.12 ceiling full'
+
+    name: test-polars (${{ matrix.display || format('py{0}', matrix.python-version) }})
 
     steps:
 
@@ -1807,25 +2142,46 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/test-polars-py${{ matrix.python-version }}.lock
         uv pip install -e . --no-deps
 
+        if [[ "${{ matrix.lane }}" == floor ]]; then
+          python -m pip uninstall -y polars polars-runtime-32
+          python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-floor-py3.12.lock
+          python -c 'import polars; assert polars.__version__ == "1.29.0", polars.__version__; print("Polars", polars.__version__)'
+        elif [[ "${{ matrix.lane }}" == ceiling ]]; then
+          python -m pip uninstall -y polars polars-runtime-32
+          python -m pip install --disable-pip-version-check --no-cache-dir --no-deps --require-hashes -r requirements/polars-ceiling-py3.12.lock
+          python -c 'import polars; assert polars.__version__ == "2.2.0", polars.__version__; print("Polars", polars.__version__)'
+        else
+          python -c 'import polars; print("Polars", polars.__version__)'
+        fi
+
+    - name: Full GFQL Polars floor lane
+      if: ${{ matrix.lane == 'floor' }}
+      env:
+        TEST_POLARS: '1'
+        POLARS_MAX_THREADS: '10'
+      run: |
+        source pygraphistry/bin/activate
+        python -m pytest -q -n 2 graphistry/tests/compute/gfql
+
     - name: Polars tests
-      if: ${{ matrix.python-version != '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version != '3.12' }}
       run: |
         source pygraphistry/bin/activate
         ./bin/test-polars.sh
 
     - name: Polars tests with coverage
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       run: |
         source pygraphistry/bin/activate
         mkdir -p build/polars-coverage
         COVERAGE_FILE=build/polars-coverage/coverage.polars-py3.12 POLARS_COV=1 ./bin/test-polars.sh
 
     - name: Polars GFQL coverage audit (per-file floors)
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       run: |
         source pygraphistry/bin/activate
         python bin/ci/coverage_audit.py \
@@ -1838,12 +2194,21 @@ jobs:
         cat build/polars-coverage-audit/gfql-polars-coverage-audit.md | tee -a "$GITHUB_STEP_SUMMARY"
 
     - name: Upload polars coverage
-      if: ${{ matrix.python-version == '3.12' }}
+      if: ${{ matrix.lane == 'current' && matrix.python-version == '3.12' }}
       uses: actions/upload-artifact@v4
       with:
         name: polars-coverage-py3.12
         path: build/polars-coverage/
         retention-days: 14
+
+    - name: Full Polars ceiling lane
+      if: ${{ matrix.lane == 'ceiling' }}
+      env:
+        TEST_POLARS: '1'
+        POLARS_MAX_THREADS: '10'
+      run: |
+        source pygraphistry/bin/activate
+        ./bin/test-polars.sh
 
   test-core-umap:
     needs: [changes, test-minimal-python, test-gfql-core, generate-lockfiles]
@@ -1885,7 +2250,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install -r requirements/test-umap-py${{ matrix.python-version }}.lock
         # Keep pip for torch +cpu from the PyTorch CPU wheel index: uv cannot resolve this local-version pin.
         python -m pip install --no-deps torch==2.8.0+cpu -f https://download.pytorch.org/whl/cpu
@@ -1964,7 +2329,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install -r requirements/test-ai-py${{ matrix.python-version }}.lock
         # Keep pip for torch +cpu from the PyTorch CPU wheel index: uv cannot resolve this local-version pin.
         python -m pip install --no-deps torch==2.8.0+cpu -f https://download.pytorch.org/whl/cpu
@@ -2053,12 +2418,29 @@ jobs:
     - name: Full AI tests (rich featurize)
       run: |
         source pygraphistry/bin/activate
-        python -B -m pytest -vv -n auto \
+        if [[ "${{ matrix.python-version }}" == "3.12" ]]; then
+          mkdir -p build/ai-coverage
+          export COVERAGE_FILE=build/ai-coverage/.coverage
+          cov_args=(--cov=graphistry --cov-report=)
+        else
+          cov_args=()
+        fi
+        python -B -m pytest -vv -n auto "${cov_args[@]}" \
           --durations=50 \
           graphistry/tests/test_compute_cluster.py \
           graphistry/tests/test_feature_utils.py \
           graphistry/tests/test_text_utils.py \
           graphistry/tests/test_umap_utils.py
+
+    - name: Upload full AI coverage
+      if: ${{ always() && matrix.python-version == '3.12' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ai-coverage-py3.12
+        path: build/ai-coverage/.coverage
+        include-hidden-files: true
+        if-no-files-found: ignore
+        retention-days: 14
 
   test-dgl-cpu:
     needs: [changes, test-minimal-python]
@@ -2084,7 +2466,7 @@ jobs:
       run: |
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         cat <<'EOF' > /tmp/dgl-constraints.txt
         torch==2.0.1
         torchdata==0.6.1
@@ -2142,7 +2524,7 @@ jobs:
         java -version
         python -m venv pygraphistry
         source pygraphistry/bin/activate
-        python -m pip install --upgrade pip "uv==0.11.3"
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         uv pip install --require-hashes -r requirements/spark-py3.14.lock
         # Spark smoke tests do not require the full test extra toolchain.
         # Install base graphistry deps, but skip heavy contributor-only [test] extras.
@@ -2201,7 +2583,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        python -m pip install --upgrade pip uv
+        python -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --no-deps -r requirements/uv.lock
         UV_SYSTEM_PYTHON=1 uv pip install --require-hashes -r requirements/build-py3.14.lock
         UV_SYSTEM_PYTHON=1 uv pip install -e . --no-deps
 
@@ -2255,6 +2637,46 @@ jobs:
       run: |
         cd docs && ./ci.sh
 
+  test-cpu-backend-doc-examples:
+    needs: [changes, generate-lockfiles]
+    if: ${{ needs.changes.outputs.docs_test == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Download lockfiles
+      uses: actions/download-artifact@v4
+      with:
+        name: lockfiles
+        path: requirements
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install test tools and project
+      run: |
+        python -m venv pygraphistry
+        source pygraphistry/bin/activate
+        python -m pip install --upgrade pip uv
+        uv pip install --require-hashes -r requirements/test-py3.12.lock
+        uv pip install -e . --no-deps
+
+    - name: Install CPU graph backends
+      run: |
+        source pygraphistry/bin/activate
+        uv pip install --require-hashes -r requirements/test-cpu-graph-plugins-py3.12.lock
+
+    - name: Execute CPU backend documentation examples
+      run: |
+        source pygraphistry/bin/activate
+        python -B docs/test_cpu_backend_examples.py --pages igraph scipy graphblas networkit guide
+
   
   test-readme:
     needs: [changes]
@@ -2296,6 +2718,7 @@ jobs:
       - cypher-frontend-differential-parity
       - gpu-gate-audit
       - cypher-frontend-surface-guard
+      - rapids-api-boundary-guard
       - test-networkx-scipy-policy
       - test-minimal-python
       - cypher-frontend-ci-gates
@@ -2315,8 +2738,10 @@ jobs:
       - test-spark
       - test-neo4j
       - test-build
+      - test-cpu-graph-plugins
       - docs-latex-unicode-guard
       - test-docs
+      - test-cpu-backend-doc-examples
       - test-readme
     runs-on: ubuntu-24.04
     timeout-minutes: 2

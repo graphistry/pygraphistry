@@ -52,6 +52,12 @@ dev_extras = {
 
 base_extras_light = {
     'igraph': ['igraph'],
+    'scipy': ['scipy>=1.5,<2'],
+    'graphblas': [
+      'python-graphblas>=2022.12',
+      'graphblas-algorithms>=2023.10.0,<2024; python_version >= "3.9"',
+    ],
+    'networkit': ['networkit>=11.0'],
     'networkx': ['networkx>=2.5,<4'],
     'gremlin': ['gremlinpython'],
     'bolt': ['neo4j', 'neotime'],
@@ -135,7 +141,6 @@ setup(
         'Intended Audience :: Information Technology',
         'Intended Audience :: Science/Research',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',

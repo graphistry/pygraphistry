@@ -34,6 +34,7 @@ def _graph(seed=0):
         "d": rng.integers(0, nn, ne),
         "eid": np.arange(ne),
         "w": rng.integers(0, 50, ne),
+        "etype": rng.choice(["A", "B", "T", "U"], ne),
     })
     return graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
 
@@ -180,6 +181,66 @@ def _carveout_graph():
 ])
 def test_conformance_hotpath_carveouts(label, query):
     _assert_invariant(_carveout_graph(), query, f"carveout {label}")
+
+
+def _seeded_two_hop_queries():
+    return [
+        ("inline-scalar", "MATCH (a {id: 0})-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'U'}]->(c) "
+                          "RETURN DISTINCT c.name AS target"),
+        ("inline-membership", "MATCH (a)-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'T'}]->(c) "
+                              "WHERE a.id IN [0, 1] RETURN DISTINCT c.name AS target"),
+        ("where-membership", "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN [0, 1] "
+                             "AND e1.etype = 'T' AND e2.etype = 'U' RETURN DISTINCT c.name AS target"),
+        ("where-scalar", "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id = 0 "
+                         "AND e1.etype = 'U' AND e2.etype = 'T' RETURN DISTINCT c.name AS target"),
+        ("ordered-limit", "MATCH (a)-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'T'}]->(c) "
+                          "WHERE a.id IN [0, 1] RETURN DISTINCT c.name AS target ORDER BY target LIMIT 10"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _seeded_two_hop_queries())
+def test_conformance_seeded_lazy_two_hop(label, query):
+    _assert_invariant(_graph(3), query, f"seeded-two-hop {label}")
+
+
+def _converging_cypher_queries():
+    return [
+        ("two-sided-in", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("left-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] "
+                        "RETURN DISTINCT x.name AS entity"),
+        ("right-seeded", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE b.id IN [0, 2] "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("scalar-seeds", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id = 0 AND b.id = 2 "
+                         "RETURN DISTINCT x.name AS entity"),
+        ("distinct-edge-filters", "MATCH (a)-[e1 {etype: 'A'}]->(x)<-[e2 {etype: 'B'}]-(b) "
+                                  "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("middle-filter", "MATCH (a)-[e1]->(x {flag: true})<-[e2]-(b) "
+                          "WHERE a.id IN [0, 1] AND b.id IN [0, 2] RETURN DISTINCT x.name AS entity"),
+        ("order-skip-limit", "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0, 1] AND b.id IN [0, 2] "
+                             "RETURN DISTINCT x.name AS entity ORDER BY entity SKIP 1 LIMIT 3"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _converging_cypher_queries())
+def test_conformance_cypher_converging_two_hop(label, query):
+    _assert_invariant(_graph(3), query, f"converging {label}")
+
+
+def _single_node_grouped_queries():
+    return [
+        ("required-node-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n) AS total ORDER BY flag ASC"),
+        ("star-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(*) AS total ORDER BY flag ASC"),
+        ("property-count", "MATCH (n {flag: true}) RETURN n.flag AS flag, count(n.num) AS total ORDER BY flag ASC"),
+        ("multi-key-paging", "MATCH (n) RETURN n.flag AS flag, (n.num > 50) AS bucket, count(n) AS total "
+                             "ORDER BY flag ASC, bucket DESC SKIP 1 LIMIT 5"),
+        ("unordered", "MATCH (n) RETURN n.flag AS flag, count(n) AS total"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _single_node_grouped_queries())
+def test_conformance_single_node_grouped(label, query):
+    _assert_invariant(_graph(4), query, f"single-node-grouped {label}")
 
 
 # ---- cypher expression / aggregation lowerings (value-level: validates sqrt/sign/count_distinct) ----
@@ -531,24 +592,35 @@ def test_search_any_cudf_regex_guards():
                            columns=["f"]).to_pandas().tolist() == [False, False]
     assert search_any_mask(dff, "7.2500", columns=["f"]).to_pandas().tolist() == [False, True]
     assert search_any_mask(dff, "x", columns=["s"]).to_pandas().tolist() == [True, False]
-    # RAPIDS 26.02 now renders temporal columns like pandas; older cuDF keeps the honest decline.
-    stamps = ["2024-01-02", "2024-01-03"]
+    # Temporal search now matches pandas on supported cuDF releases, including nulls.
+    stamps = ["2024-01-02", None, "2024-01-03"]
     dft = cudf.DataFrame({"t": cudf.to_datetime(stamps)})
-    if int(cudf.__version__.split(".", 1)[0]) >= 26:
-        pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
-        for term, expected_values in (
-            ("2024", [True, True]),
-            # Date searches use the inspector's rendered timestamp, not ISO input syntax.
-            ("Jan 3 2024", [False, True]),
-            ("2025", [False, False]),
-        ):
-            expected = search_any_mask(pandas_df, term, columns=["t"])
-            got = search_any_mask(dft, term, columns=["t"])
-            assert expected.tolist() == expected_values
-            assert got.to_pandas().tolist() == expected_values
-    else:
-        with pytest.raises(NotImplementedError):
-            search_any_mask(dft, "2024", columns=["t"])
+    pandas_df = pd.DataFrame({"t": pd.to_datetime(stamps)})
+    for term, expected_values in (
+        ("2024", [True, False, True]),
+        # Date searches use the inspector's rendered timestamp, not ISO input syntax.
+        ("Jan 3 2024", [False, False, True]),
+        ("2025", [False, False, False]),
+    ):
+        expected = search_any_mask(pandas_df, term, columns=["t"])
+        got = search_any_mask(dft, term, columns=["t"])
+        assert expected.tolist() == expected_values
+        assert got.to_pandas().tolist() == expected_values
+
+    # A timezone-aware non-UTC column still renders in the inspector's UTC zone.
+    aware_stamps = pd.to_datetime(
+        ["2024-01-02 00:30:00+00:00", None, "2024-01-03 23:30:00+00:00"]
+    ).tz_convert("America/Los_Angeles")
+    aware_pandas = pd.DataFrame({"t": aware_stamps})
+    aware_cudf = cudf.from_pandas(aware_pandas)
+    for term, expected_values in (
+        ("Jan 2 2024", [True, False, False]),
+        ("Jan 3 2024", [False, False, True]),
+    ):
+        expected = search_any_mask(aware_pandas, term, columns=["t"])
+        got = search_any_mask(aware_cudf, term, columns=["t"])
+        assert expected.tolist() == expected_values
+        assert got.to_pandas().tolist() == expected_values
 
 
 def test_search_any_null_and_float_stringify():
@@ -747,8 +819,8 @@ def test_prune_isolated_graph_shape_all_engines():
 
 def test_exists_native_and_boundary_pins_polars():
     """Wave-1 T1/T2/T4 pins: (a) EXISTS stays NATIVE on polars — parity-or-NIE alone
-    would let a silent NIE regression pass; (b) multi-alias correlation DECLINES on
-    polars (pair bindings inexpressible in the key-set route) while pandas answers;
+    would let a silent NIE regression pass; (b) multi-alias correlation is NATIVE on
+    polars too (pair bindings joined on the key tuples) and agrees with pandas;
     (c) self-alias EXISTS { (n)--(n) } never non-NIE crashes (chain's duplicate-alias
     guard is caught into a decline)."""
     g = _graph(4)
@@ -759,7 +831,7 @@ def test_exists_native_and_boundary_pins_polars():
         assert _run(g, q, "polars")[0] == "ok", f"EXISTS must stay NATIVE on polars: {q}"
     q_multi = "MATCH (a)-->(b) WHERE EXISTS { (a)-->(b) } RETURN a.id AS id"
     assert _run(g, q_multi, "pandas")[0] == "ok"
-    assert _run(g, q_multi, "polars")[0] == "nie",         "multi-alias correlation must decline on polars (not crash or diverge)"
+    assert _run(g, q_multi, "polars")[0] == "ok", "multi-alias correlation must stay NATIVE on polars"
     _assert_invariant(g, q_multi, "exists-multi-alias")
     _assert_invariant(g, "MATCH (n) WHERE EXISTS { (n)--(n) } RETURN n.id AS id", "exists-self-alias")
 
@@ -1204,6 +1276,34 @@ def test_temporal_boundary_predicates_native_parity(factory):
         assert _run(g, q, "polars")[0] == "ok", f"{factory} must lower NATIVELY on polars, got NIE"
 
 
+def test_month_end_day_expression_matches_days_in_month_across_temporal_dtypes():
+    """The pre-1.33 lowering must match the newer accessor for every supported shape."""
+    from datetime import date, datetime, timezone
+
+    import polars as pl
+    from polars.testing import assert_frame_equal
+    from graphistry.compute.gfql.polars_compat import temporal_days_in_month_supported
+
+    if not temporal_days_in_month_supported(pl.__version__):
+        pytest.skip("days_in_month() comparison path is available from Polars 1.33")
+
+    dates = [
+        date(1900, 2, 28), date(2000, 2, 29), date(2024, 2, 29),
+        date(2021, 2, 28), date(2024, 4, 30), date(2024, 4, 12), None,
+    ]
+    frames = [pl.DataFrame({"ts": pl.Series("ts", dates, dtype=pl.Date)})]
+    naive = [datetime.combine(value, datetime.min.time()) if value is not None else None for value in dates]
+    aware = [value.replace(tzinfo=timezone.utc) if value is not None else None for value in naive]
+    for unit in ("ms", "us", "ns"):
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", naive, dtype=pl.Datetime(unit))}))
+        frames.append(pl.DataFrame({"ts": pl.Series("ts", aware, dtype=pl.Datetime(unit, "UTC"))}))
+
+    for frame in frames:
+        old = pl.col("ts").dt.month_end().dt.day().alias("last_day")
+        new = pl.col("ts").dt.days_in_month().alias("last_day")
+        assert_frame_equal(frame.select(old), frame.select(new))
+
+
 def _tzaware_graph():
     """tz-aware (UTC) Datetime — the shape polars must DECLINE (spans year/quarter/month start, mid-year, year/month end)."""
     nd = pd.DataFrame({
@@ -1400,3 +1500,45 @@ def test_cudf_tostring_float_matches_pandas():
     g = graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
     q = [n(), rows(), call("select", {"items": [("id", "id"), ("sf", "toString(f)")]})]
     assert _run(g, q, "cudf") == _run(g, q, "pandas"), "cudf toString(float) must match pandas (#1663)"
+
+
+# ---- #2615: cross-relationship WHERE must survive single-alias projections ----
+def _cross_relationship_graph():
+    nd = pd.DataFrame({"id": ["A", "B", "C", "D"]})
+    ed = pd.DataFrame({
+        "s": ["A", "A", "B", "B", "C"],
+        "d": ["B", "B", "C", "D", "D"],
+        "t": [1, 2, 2, 1, 1],
+    })
+    return graphistry.nodes(nd, "id").edges(ed, "s", "d")
+
+
+@pytest.mark.parametrize("label,query", [
+    ("project-left",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN r1.t AS t"),
+    ("project-right",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t < r2.t RETURN r2.t AS t ORDER BY t"),
+    ("count-distinct",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN count(DISTINCT r1.t) AS c"),
+    ("count-star",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t RETURN count(*) AS c"),
+    ("with-and-return",
+     "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.t = r2.t WITH r1.t AS value RETURN value AS t"),
+    ("three-hop-chain",
+     "MATCH ()-[r1]->(n)-[r2]->(m)-[r3]->() WHERE r1.t = r2.t AND r2.t = r3.t "
+     "RETURN r1.t AS t"),
+    ("reverse",
+     "MATCH ()<-[r1]-(n)<-[r2]-() WHERE r1.t = r2.t RETURN r1.t AS t ORDER BY t"),
+    ("undirected",
+     "MATCH ()-[r1]-(n)-[r2]-() WHERE r1.t = r2.t RETURN r1.t AS t ORDER BY t"),
+])
+def test_conformance_cross_relationship_where(label, query):
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    g = _cross_relationship_graph()
+    _assert_invariant(g, query, f"cross-relationship {label}")
+    if "polars" in _NONPANDAS_ENGINES:
+        expected = _run(g, query, "pandas")
+        assert _run(g, query, "polars") == expected
+        with routes_off(["cypher-fast"]):
+            assert _run(g, query, "polars") == expected

@@ -1,4 +1,6 @@
 """Regression coverage for edge alias metadata in connected OPTIONAL MATCH (#2445)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import math
 import os
@@ -16,9 +18,9 @@ _ENGINES = ["pandas", "cudf", "polars", "polars-gpu"]
 
 
 def _guard_gpu_engine(engine):
-    if engine == "cudf" and os.environ.get("TEST_CUDF") != "1":
+    if engine == "cudf" and not CUDF_LANE:
         pytest.skip("cudf tests need TEST_CUDF=1")
-    if engine == "polars-gpu" and os.environ.get("TEST_POLARS_GPU") != "1":
+    if engine == "polars-gpu" and not POLARS_GPU_LANE:
         pytest.skip("requires actual polars-gpu")
 
 

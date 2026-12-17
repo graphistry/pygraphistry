@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING, cast
 
 from graphistry.Engine import Engine, EngineAbstract, df_concat, resolve_engine
 from graphistry.Plottable import Plottable
+from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, Direction
 from graphistry.compute.chain_fast_paths import (
     _ids_to_key_array, _index_edge_rows, _index_node_rows, _record_native_seed_lane,
@@ -127,7 +128,10 @@ def _seeded_typed_hop_pandas_cudf(
     to_vals = edges[to_col]
     keep = edges[src].isin(cand[node].dropna()) & edges[dst].isin(cand[node].dropna()) & to_vals.isin(n2_ok.dropna())
     edges = edges[keep]
-    cand = cand[cand[node].isin(edges[src]) | cand[node].isin(edges[dst])]
+    engine = resolve_engine(EngineAbstract.AUTO, edges)
+    src_ids = endpoint_membership_domain(edges[src], engine)
+    dst_ids = endpoint_membership_domain(edges[dst], engine)
+    cand = cand[cand[node].isin(src_ids) | cand[node].isin(dst_ids)]
     return g.nodes(cand).edges(edges)
 
 
@@ -325,7 +329,8 @@ def _try_chain_fast_path(
         from graphistry.compute.gfql.index.property_lookup import property_candidate_frame
         edges = property_candidate_frame(g, "edges", g._edges, e1.edge_match, engine_concrete)
         if n0.filter_dict:
-            from_ids = filter_by_dict(g._nodes, n0.filter_dict, engine_abs)[node]
+            from_ids = endpoint_membership_domain(
+                filter_by_dict(g._nodes, n0.filter_dict, engine_abs)[node], engine_concrete)
             edges = edges[edges[from_col].isin(from_ids)]
         if e1.edge_match:
             edges = filter_by_dict(edges, e1.edge_match, engine_abs)
@@ -333,26 +338,27 @@ def _try_chain_fast_path(
             to_present = edges[to_col].dropna().unique()
             to_nodes = filter_by_dict(
                 g._nodes[g._nodes[node].isin(to_present)], n2.filter_dict, engine_abs)
-            edges = edges[edges[to_col].isin(to_nodes[node])]
+            edges = edges[endpoint_isin(edges[to_col], to_nodes[node], engine_concrete)]
         ep = concat([
             edges[[src]].rename(columns={src: node}),
             edges[[dst]].rename(columns={dst: node}),
         ]).drop_duplicates()
-        cand = g._nodes[g._nodes[node].isin(ep[node])].drop_duplicates(subset=[node])
+        cand = g._nodes[endpoint_isin(
+            g._nodes[node], ep[node], engine_concrete)].drop_duplicates(subset=[node])
         valid = cand[node].dropna()
         edges = edges[edges[src].isin(valid) & edges[dst].isin(valid)]
         final = concat([
             edges[[src]].rename(columns={src: node}),
             edges[[dst]].rename(columns={dst: node}),
         ]).drop_duplicates()
-        nodes = cand[cand[node].isin(final[node])]
+        nodes = cand[endpoint_isin(cand[node], final[node], engine_concrete)]
         return _tag_fast_path_aliases(
             g.nodes(nodes).edges(edges), alias_n0, alias_e1, alias_n2, src, dst, node, direction)
     endpoints = concat([
         edges[[src]].rename(columns={src: node}),
         edges[[dst]].rename(columns={dst: node}),
     ]).drop_duplicates()
-    nodes = g._nodes[g._nodes[node].isin(endpoints[node])]
+    nodes = g._nodes[endpoint_isin(g._nodes[node], endpoints[node], engine_concrete)]
     nodes = nodes.drop_duplicates(subset=[node])  # the full path's merge collapses duplicate node-id rows
     return _tag_fast_path_aliases(
         g.nodes(nodes).edges(edges), alias_n0, alias_e1, alias_n2, src, dst, node, direction)

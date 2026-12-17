@@ -825,7 +825,7 @@ class TestFusedTwoStarLane:
                   "RETURN c.city AS city, c.country AS country, count(p) AS n "
                   "ORDER BY n DESC, city ASC LIMIT 1")
 
-    def _q7_shape_graph(self):
+    def _q7_shape_graph(self, *, include_null_city=False):
         pl2 = pytest.importorskip("polars")
         ndf = pl2.DataFrame({
             "node_id": [1, 2, 3, 4, 5, 6, 7],
@@ -836,16 +836,36 @@ class TestFusedTwoStarLane:
             "country": [None, None, None, None, None, "United Kingdom", "France"],
         })
         edf = pl2.DataFrame({
-            # Fine dining: p1 holds TWO edges (left count 2), p2 and p3 one each --
-            # p3 is OUTSIDE the age domain, so its group EXISTS in the unrestricted
-            # left counts and must be dropped by the final inner join, not by a
-            # pre-restriction. Tennis: p2 (in-domain) once, p3 (out-of-domain)
-            # TWICE -- the boundary-probe discriminator below.
+            # Fine dining: p1 holds TWO duplicate edges (left count 2), p2 and p3
+            # one each. Tennis: p2 (in-domain) once, p3 (out-of-domain) TWICE.
+            # Person 2 also lives at a City with null properties.
             "src": [1, 1, 2, 3, 2, 3, 3, 1, 2, 3],
             "dst": [4, 4, 4, 4, 5, 5, 5, 6, 6, 7],
             "rel": ["HAS_INTEREST"] * 7 + ["LIVES_IN"] * 3,
         })
+        if include_null_city:
+            null_city = pl2.DataFrame({
+                "node_id": [8], "node_type": ["City"],
+                "age": pl2.Series("age", [None], dtype=pl2.Int64),
+                "interest": pl2.Series("interest", [None], dtype=pl2.String),
+                "city": pl2.Series("city", [None], dtype=pl2.String),
+                "country": pl2.Series("country", [None], dtype=pl2.String),
+            })
+            ndf = pl2.concat([ndf, null_city], how="vertical")
+            edf = pl2.concat([edf, pl2.DataFrame({"src": [2], "dst": [8], "rel": ["LIVES_IN"]})])
         return graphistry.nodes(ndf, "node_id").edges(edf, "src", "dst")
+
+    Q5_CSE_SHAPE = ("MATCH (p {node_type:'Person'})-[{rel:'HAS_INTEREST'}]->(i {node_type:'Interest'}), "
+                    "(p)-[{rel:'LIVES_IN'}]->(c {node_type:'City'}) "
+                    "WHERE toLower(i.interest) = 'fine dining' AND c.city = 'London' "
+                    "AND c.country = 'United Kingdom' RETURN count(p) AS numPersons")
+    Q6_CSE_SHAPE = ("MATCH (p {node_type:'Person'})-[{rel:'HAS_INTEREST'}]->(i {node_type:'Interest'}), "
+                    "(p)-[{rel:'LIVES_IN'}]->(c {node_type:'City'}) "
+                    "WHERE toLower(i.interest) = 'tennis' AND c.city IS NULL "
+                    "RETURN c.city AS city, c.country AS country, count(p) AS numPersons "
+                    "ORDER BY numPersons DESC, city ASC LIMIT 5")
+
+
 
     @requires_polars
     def test_minimal_join_q7_shape_serves_and_matches_both_twins(self, monkeypatch):
@@ -1083,7 +1103,7 @@ class TestMinimalJoinBothSides:
         nodes, served, joins, eager_gbs, _collects = _run_with_fused_plan_spies(g, self.Q_UNGROUPED)
         assert served == [True], "fused lane did not serve"
         assert self._semis(joins) == [("dst", "node_id"), ("src", "node_id"), ("dst", "node_id")], (
-            f"expected the second-leaf semi to be EMITTED without group properties: {joins}")
+            f"expected the second-leaf semi without group properties: {joins}")
         assert self._lookup_inners(joins) == [], (
             f"no group properties, yet a lookup join appeared: {joins}")
         assert eager_gbs == []
@@ -1663,3 +1683,120 @@ class TestSingleAliasLoweringMemo:
         assert f2.filter(e)["node_id"].to_list() == [3]
         assert rp.lower_single_alias_predicate("(a.score >= 1.0)", "a", schema) is e
         assert f1.filter(e)["node_id"].to_list() == [2], "expr mutated by use"
+
+
+class TestFusedTwoStarPlanShape:
+    @pytest.mark.parametrize("query", [
+        pytest.param(TestFusedTwoStarLane.Q_Q7_SHAPE, id="q7-grouped"),
+        pytest.param(TestMinimalJoinBothSides.Q_UNGROUPED, id="ungrouped-count"),
+    ])
+    @requires_polars
+    def test_fused_two_star_plan_uses_branch_local_scans_without_cache(self, query, monkeypatch):
+        """Small Polars frames still exercise the fused two-star plan path."""
+        pl2 = pytest.importorskip("polars")
+        person_n, city_n, interest_n = 64, 8, 2
+        interest_base, city_base = person_n, person_n + interest_n
+
+        def nodes(kind, start, count):
+            ix = pl2.int_range(0, count, eager=True)
+            if kind == "Person":
+                age = pl2.when(ix < person_n // 2).then(pl2.lit(25.0)).otherwise(pl2.lit(55.0))
+            else:
+                age = pl2.lit(None, dtype=pl2.Float64)
+            if kind == "Interest":
+                interest = pl2.when(ix == 0).then(pl2.lit("Fine Dining")).otherwise(pl2.lit("tennis"))
+            else:
+                interest = pl2.lit(None, dtype=pl2.String)
+            if kind == "City":
+                city = pl2.concat_str([pl2.lit("city-"), ix.cast(pl2.String)])
+                country = pl2.when(ix < 5).then(pl2.lit("United Kingdom")).otherwise(pl2.lit("France"))
+            else:
+                city = pl2.lit(None, dtype=pl2.String)
+                country = pl2.lit(None, dtype=pl2.String)
+            return pl2.select(
+                (ix + start).alias("node_id"),
+                pl2.lit(kind).alias("node_type"),
+                age.alias("age"),
+                interest.alias("interest"),
+                city.alias("city"),
+                country.alias("country"),
+            )
+
+        node_frame = pl2.concat([
+            nodes("Person", 0, person_n),
+            nodes("Interest", interest_base, interest_n),
+            nodes("City", city_base, city_n),
+        ]).rechunk()
+        ix = pl2.int_range(0, person_n * 2, eager=True)
+        has_interest = pl2.select(
+            (ix % person_n).alias("src"),
+            (interest_base + (ix % interest_n)).alias("dst"),
+            pl2.lit("HAS_INTEREST").alias("rel"),
+        )
+        ix = pl2.int_range(0, person_n, eager=True)
+        lives_in = pl2.select(
+            ix.alias("src"),
+            (city_base + (ix % city_n)).alias("dst"),
+            pl2.lit("LIVES_IN").alias("rel"),
+        )
+        edge_frame = pl2.concat([has_interest, lives_in]).rechunk()
+        graph = graphistry.nodes(node_frame, "node_id").edges(edge_frame, "src", "dst")
+
+        plans = []
+        original_collect = pl2.LazyFrame.collect
+
+        def capture_collect(lazy_frame, *args, **kwargs):
+            plans.append(lazy_frame.explain(optimized=True))
+            return original_collect(lazy_frame, *args, **kwargs)
+
+        calls = []
+        original_fused = fp._connected_join_two_star_fused_polars
+
+        def capture_fused(*args, **kwargs):
+            out = original_fused(*args, **kwargs)
+            calls.append(out is not None)
+            return out
+
+        monkeypatch.setattr(pl2.LazyFrame, "collect", capture_collect)
+        monkeypatch.setattr(fp, "_connected_join_two_star_fused_polars", capture_fused)
+        graph.gfql(query, engine="polars")
+        assert calls and calls[-1], "fused two-star lane did not engage"
+        assert plans, "fused collect plan was not captured"
+        if query == TestFusedTwoStarLane.Q_Q7_SHAPE:
+            assert any("SORT BY" in plan for plan in plans), "q7 grouped collect plan was not captured"
+        assert all("CACHE[" not in plan for plan in plans), plans
+
+class TestFusedTwoStarCSEParity:
+    @requires_polars
+    @pytest.mark.parametrize("query", [
+        TestFusedTwoStarLane.Q5_CSE_SHAPE,
+        TestFusedTwoStarLane.Q6_CSE_SHAPE,
+        TestFusedTwoStarLane.Q_Q7_SHAPE,
+        TestMinimalJoinBothSides.Q_UNGROUPED,
+    ])
+    def test_unshared_scan_candidate_matches_eager_for_q5_q6_q7_shapes(self, query, monkeypatch):
+        g = TestFusedTwoStarLane()._q7_shape_graph(
+            include_null_city=query == TestFusedTwoStarLane.Q6_CSE_SHAPE)
+        calls = TestFusedTwoStarLane()._spy_fused(monkeypatch)
+        fused = TestFusedTwoStarLane()._rows(g.gfql(query, engine="polars"))
+        assert calls and calls[-1], "fused two-star lane did not engage"
+        monkeypatch.setattr(fp, "_residual_polars_expr", lambda *a, **k: None)
+        eager = TestFusedTwoStarLane()._rows(g.gfql(query, engine="polars"))
+        assert fused == eager
+        if query == TestFusedTwoStarLane.Q5_CSE_SHAPE:
+            assert fused == [{"numPersons": 3}]  # duplicate HAS_INTEREST edges retain multiplicity
+        if query == TestMinimalJoinBothSides.Q_UNGROUPED:
+            assert fused == [{"n": 3}]
+        if query == TestFusedTwoStarLane.Q6_CSE_SHAPE:
+            assert any(pd.isna(row["city"]) or pd.isna(row["country"]) for row in fused)
+
+    @requires_polars
+    def test_unshared_scan_candidate_empty_branch_matches_eager(self, monkeypatch):
+        g = TestFusedTwoStarLane()._q7_shape_graph()
+        query = TestFusedTwoStarLane.Q_Q7_SHAPE.replace("c.country = 'United Kingdom'", "c.country = 'NoSuchCountry'")
+        calls = TestFusedTwoStarLane()._spy_fused(monkeypatch)
+        fused = TestFusedTwoStarLane()._rows(g.gfql(query, engine="polars"))
+        assert calls and calls[-1], "fused two-star lane did not engage"
+        assert fused == []
+        monkeypatch.setattr(fp, "_residual_polars_expr", lambda *a, **k: None)
+        assert fused == TestFusedTwoStarLane()._rows(g.gfql(query, engine="polars"))

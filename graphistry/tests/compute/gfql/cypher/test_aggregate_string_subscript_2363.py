@@ -1,4 +1,6 @@
 """An aggregate over a string subscript (count(a['name'])) answers exactly like the dotted spelling (#2363)."""
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -6,17 +8,18 @@ import pytest
 
 import graphistry
 from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLUnsupportedError
+from graphistry.tests.compute.gfql.cypher._null_assertions import assert_null_aware_equal
 
 
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
 def engine(request):
     if request.param == "cudf":
         pytest.importorskip("cudf")
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
     elif request.param == "polars-gpu":
         pytest.importorskip("cudf_polars")
-        if os.environ.get("TEST_POLARS_GPU") != "1":
+        if not POLARS_GPU_LANE:
             pytest.skip("requires actual polars-gpu")
     elif request.param == "polars":
         pytest.importorskip("polars")
@@ -45,6 +48,8 @@ def _run(engine, query):
     if hasattr(out, "to_pandas"):
         out = out.to_pandas()
     return [{key: (list(value) if hasattr(value, "tolist") and not isinstance(value, (int, float, str)) else value) for key, value in row.items()} for row in out.to_dict("records")]
+
+
 
 
 def _rows(engine, query):
@@ -127,7 +132,7 @@ def test_a_subscript_of_a_non_entity_value_keeps_its_outcome(engine, query, kind
         with pytest.raises(GFQLCallExecutionError):
             _run(engine, query)
     else:
-        assert _run(engine, query) == expected
+        assert_null_aware_equal(_run(engine, query), expected)
 
 
 # Where develop's pandas and cuDF disagree about an aggregate over a non-entity value, each keeps its own answer.
@@ -206,7 +211,7 @@ _SPECIAL_NAMES = [
     ("MATCH (a)-[r]->(b) RETURN r['d'] AS v ORDER BY v", _v(2, 3), _v(2, 3)),
     ("MATCH (a)-[r]->(b) RETURN r['type'] AS v ORDER BY v", _v("k1", "k2"), _v("k1", "k2")),
     ("MATCH (a)-[r]->(b) RETURN r['__gfql_edge_index_0__'] AS v ORDER BY v", _v(0, 1), _NIE),
-    ("MATCH (a)-[r]->(b) RETURN count(r['s']) AS v", _v(0), _NIE),
+    ("MATCH (a)-[r]->(b) RETURN count(r['s']) AS v", _v(2), _v(2)),
     (_cnt("id"), _v(2), _v(2)),
     (_cnt("type"), _v(2), _v(2)),
     (_cnt("_x"), _v(2), _v(2)),
