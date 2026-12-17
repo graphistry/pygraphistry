@@ -34,7 +34,7 @@ def _graph(seed=0):
         "d": rng.integers(0, nn, ne),
         "eid": np.arange(ne),
         "w": rng.integers(0, 50, ne),
-        "etype": rng.choice(["A", "B"], ne),
+        "etype": rng.choice(["A", "B", "T", "U"], ne),
     })
     return graphistry.nodes(nd, "id").edges(ed, "s", "d").bind(edge="eid")
 
@@ -181,6 +181,26 @@ def _carveout_graph():
 ])
 def test_conformance_hotpath_carveouts(label, query):
     _assert_invariant(_carveout_graph(), query, f"carveout {label}")
+
+
+def _seeded_two_hop_queries():
+    return [
+        ("inline-scalar", "MATCH (a {id: 0})-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'U'}]->(c) "
+                          "RETURN DISTINCT c.name AS target"),
+        ("inline-membership", "MATCH (a)-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'T'}]->(c) "
+                              "WHERE a.id IN [0, 1] RETURN DISTINCT c.name AS target"),
+        ("where-membership", "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN [0, 1] "
+                             "AND e1.etype = 'T' AND e2.etype = 'U' RETURN DISTINCT c.name AS target"),
+        ("where-scalar", "MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id = 0 "
+                         "AND e1.etype = 'U' AND e2.etype = 'T' RETURN DISTINCT c.name AS target"),
+        ("ordered-limit", "MATCH (a)-[e1 {etype: 'T'}]->(b)-[e2 {etype: 'T'}]->(c) "
+                          "WHERE a.id IN [0, 1] RETURN DISTINCT c.name AS target ORDER BY target LIMIT 10"),
+    ]
+
+
+@pytest.mark.parametrize("label,query", _seeded_two_hop_queries())
+def test_conformance_seeded_lazy_two_hop(label, query):
+    _assert_invariant(_graph(3), query, f"seeded-two-hop {label}")
 
 
 def _converging_cypher_queries():

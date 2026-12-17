@@ -21,6 +21,7 @@ python -m pytest --version
 # `graphistry/tests/compute/gfql/test_polars_lane_completeness.py` parses this array and
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
+    graphistry/tests/test_dot_export.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -80,6 +81,8 @@ POLARS_TEST_FILES=(
     # native polars aggregate guard and the raw-polars-exception wrap are exercised
     graphistry/tests/compute/gfql/test_aggregate_type_contract.py
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
+    graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
+    graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND

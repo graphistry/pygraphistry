@@ -1691,7 +1691,8 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
+            "seeded_lazy_converging",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1706,7 +1707,7 @@ def _execute_compiled_query_via_physical_plan(
             and start_nodes is None
             and base_graph._nodes is not None
             and base_graph._edges is not None
-            and len(compiled_query.chain.chain) >= 8
+            and len(compiled_query.chain.chain) >= 4
             and "cypher-fast" not in {
                 route.strip()
                 for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
@@ -1718,6 +1719,20 @@ def _execute_compiled_query_via_physical_plan(
             )
 
             if is_polars_df(base_graph._nodes) and is_polars_df(base_graph._edges):
+                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+                    try_execute_seeded_lazy_two_hop,
+                )
+
+                fast_two_hop = _try_fast(
+                    "seeded_lazy_two_hop",
+                    lambda: try_execute_seeded_lazy_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_two_hop is not None:
+                    return fast_two_hop
+
                 fast_converging = _try_fast(
                     "seeded_lazy_converging",
                     lambda: try_execute_seeded_converging_two_hop(

@@ -307,6 +307,9 @@ class GfqlIndexRegistry:
         index = self.typed_adjacencies.get((column, value, kind))
         if index is None or index.engine != engine or index.source_ref is not edges:
             return None
+        expected = (src, dst) if kind == EDGE_OUT_ADJ else (dst, src)
+        if (index.key_col, index.other_col) != expected:
+            return None
         cols = tuple(sorted({src, dst, column}))
         if index.fingerprint != frame_fingerprint(edges, cols, engine):
             return None
@@ -614,8 +617,9 @@ class GfqlIndexRegistry:
         typed = dict(self.typed_adjacencies)
         for (column, value, kind), index in self.typed_adjacencies.items():
             key = (column, value, kind)
+            src, dst = (index.key_col, index.other_col) if kind == EDGE_OUT_ADJ else (index.other_col, index.key_col)
             if self.get_typed_adjacency_valid(
-                column, value, kind, old_edges, index.key_col, index.other_col, index.engine,
+                column, value, kind, old_edges, src, dst, index.engine,
             ) is not index:
                 continue
             cols = tuple(index.fingerprint[1])

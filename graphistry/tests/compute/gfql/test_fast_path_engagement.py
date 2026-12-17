@@ -152,6 +152,7 @@ def test_grouped_aggregate_fast_path_declines_output_name_colliding_with_edge_en
 
 
 @pytest.mark.route_engaged("bindings-skip-traversal")
+@pytest.mark.route_engaged("cypher-fast")
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     """The negative side: EVERY path consulted, all decline, answer still correct.
@@ -166,6 +167,11 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
                 "seeded_typed_hop": False, "seeded_node_lookup": False,
                     "single_node_grouped_aggregate": False,
                     "rows_bindings_skip_traversal": True}
+    if engine == "polars":
+        expected.update({
+            "seeded_lazy_two_hop": False,
+            "seeded_lazy_converging": False,
+        })
     assert seen == expected
 
 

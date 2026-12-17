@@ -7,7 +7,7 @@ import pytest
 import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.ast import e_forward, e_undirected, n, rows
-from graphistry.compute.gfql.index import get_registry
+from graphistry.compute.gfql.index import get_registry, with_index_policy
 from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
 from graphistry.compute.gfql.index.traverse import _indices_for_direction
 
@@ -20,7 +20,9 @@ def _graph(engine: str):
         "dst": [2, 2, 3, 4, 5, 4, 1, 1],
         "type": ["K", "K", "X", "T", "X", "T", "K", "T"],
     })
-    if engine == "polars":
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    if engine in ("polars", "polars-gpu"):
         pl = pytest.importorskip("polars")
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
     elif engine == "cudf":
@@ -336,3 +338,33 @@ def test_gfql_index_all_invalidates_stale_typed_adjacencies_after_endpoint_edit(
         assert scan._nodes["id"].tolist() == expected_ids
         assert forced._nodes["id"].tolist() == expected_ids
 
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+@pytest.mark.parametrize("direction, expected", [("forward", [4]), ("reverse", [2])])
+def test_typed_adjacency_swapped_endpoints(engine: str, direction: str, expected: list[int]) -> None:
+    graph = _graph(engine)
+    indexed = graph.gfql_index_edges("both", engine, type_column="type", type_values=["K"])
+    swapped = indexed.bind(source="dst", destination="src")
+    seed = graph._nodes.head(1)
+    rebuilt = swapped.gfql_index_edges("both", engine, type_column="type", type_values=["K"])
+    for candidate in (swapped, rebuilt):
+        for policy in ("off", "force"):
+            reached = with_index_policy(candidate, policy).hop(
+                nodes=seed, hops=1, direction=direction, edge_match={"type": "K"},
+                return_as_wave_front=True, engine=engine,
+            )
+            assert _pandas(reached._nodes)["id"].tolist() == expected
+    assert not swapped.show_indexes(engine=engine)["valid"].any()
+    assert rebuilt.show_indexes(engine=engine)["valid"].all()
+    assert indexed.show_indexes(engine=engine)["valid"].all()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_typed_adjacency_migrates_both_directions(engine: str) -> None:
+    indexed = _graph(engine).gfql_index_edges("both", engine, type_column="type", type_values=["K"])
+    edges = indexed._edges
+    derived = edges.clone() if engine in ("polars", "polars-gpu") else edges.copy()
+    registry = get_registry(indexed).rebind_edges(derived, edges)
+    for kind in (EDGE_OUT_ADJ, EDGE_IN_ADJ):
+        assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "src", "dst", Engine(engine)) is not None
+        assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "dst", "src", Engine(engine)) is None
