@@ -680,6 +680,7 @@ def test_lazy_seeded_two_hop_short_where_gpu_bypass(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_lazy_seeded_two_hop_configured_destination_and_attach_columns(tmp_path):
     pytest.importorskip("polars")
     pl = pytest.importorskip("polars")
