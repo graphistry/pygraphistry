@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple, Union
 
-from graphistry.compute.ast import ASTEdge, ASTNode
+from graphistry.Plottable import Plottable
+from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids as filter_lazy_by_ids
 from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherQuery
+    from graphistry.compute.gfql.ir.compilation import PhysicalPlan
+    from graphistry.compute.execution_context import ExecutionContext
+    from graphistry.compute.gfql.policy import PolicyDict
+    from graphistry.compute.typing import DataFrameT
+    from graphistry.Engine import EngineAbstract
 
 
+_TwoHopScalar = Union[str, int, float, bool]
+_TwoHopMatches = Tuple[Dict[str, _TwoHopScalar], Dict[str, _TwoHopScalar]]
 def _empty_output(
     select_items: Sequence[Tuple[str, str, str]],
     node_schema: "pl.Schema",
@@ -32,6 +41,115 @@ def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
 
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
+
+
+def _two_hop_edge_matches(
+    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
+) -> Optional[_TwoHopMatches]:
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, ExprNode, Identifier, Literal, PropertyAccessExpr, parse_expr,
+    )
+
+    aliases = (first_alias, second_alias)
+    if first_alias == second_alias:
+        return None
+
+    def merge(
+        matches: Dict[str, Dict[str, _TwoHopScalar]], alias: str, prop: str, value: _TwoHopScalar,
+    ) -> bool:
+        if alias not in aliases or prop in matches[alias]:
+            return False
+        matches[alias][prop] = value
+        return True
+
+    def equalities(node: ExprNode) -> Optional[Dict[str, Dict[str, _TwoHopScalar]]]:
+        matches: Dict[str, Dict[str, _TwoHopScalar]] = {first_alias: {}, second_alias: {}}
+
+        def visit(current: ExprNode) -> bool:
+            if isinstance(current, BinaryOp) and current.op == "and":
+                return visit(current.left) and visit(current.right)
+            if not (
+                isinstance(current, BinaryOp)
+                and current.op == "="
+                and isinstance(current.left, PropertyAccessExpr)
+                and isinstance(current.left.value, Identifier)
+                and isinstance(current.right, Literal)
+            ):
+                return False
+            return merge(
+                matches, current.left.value.name, current.left.property, current.right.value
+            )
+
+        return matches if visit(node) else None
+
+    params = raw_rows.params or {}
+    binding_ops = params.get("binding_ops")
+    raw_prefilters = params.get("alias_prefilters")
+    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+        return None
+    prefilter_specs = raw_prefilters or {}
+    if not isinstance(prefilter_specs, dict) or (
+        prefilter_specs and set(prefilter_specs) != set(aliases)
+    ):
+        return None
+    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {
+        first_alias: {}, second_alias: {},
+    }
+    for alias, specs in prefilter_specs.items():
+        if not isinstance(specs, list) or len(specs) != 1:
+            return None
+        spec = specs[0]
+        if not isinstance(spec, dict) or spec.get("kind") != "expr" or not isinstance(spec.get("text"), str):
+            return None
+        parsed = equalities(parse_expr(spec["text"]))
+        if parsed is None:
+            return None
+        prefilter_matches[alias] = parsed[alias]
+    if where_expr is None:
+        return prefilter_matches[first_alias], prefilter_matches[second_alias]
+    where_matches = equalities(parse_expr(where_expr))
+    if where_matches != prefilter_matches:
+        return None
+    return prefilter_matches[first_alias], prefilter_matches[second_alias]
+
+
+def _two_hop_pattern_ops(
+    raw_rows: ASTCall,
+) -> Optional[Tuple[ASTNode, ASTEdge, ASTNode, ASTEdge, ASTNode]]:
+    binding_ops = (raw_rows.params or {}).get("binding_ops")
+    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+        return None
+    seed, first, middle, second, target = binding_ops
+    if not all(isinstance(item, dict) for item in (seed, first, middle, second, target)):
+        return None
+    if not (
+        seed.get("type") == "Node"
+        and first.get("type") == "Edge"
+        and middle.get("type") == "Node"
+        and second.get("type") == "Edge"
+        and target.get("type") == "Node"
+        and first.get("hops") == 1
+        and second.get("hops") == 1
+        and first.get("to_fixed_point") is False
+        and second.get("to_fixed_point") is False
+    ):
+        return None
+    direction = first.get("direction")
+    if direction not in ("forward", "reverse") or second.get("direction") != direction:
+        return None
+    for item in (seed, middle, target):
+        if item.get("query") is not None:
+            return None
+    for item in (first, second):
+        if item.get("source_node_match") or item.get("destination_node_match") or item.get("edge_query"):
+            return None
+    return (
+        ASTNode.from_json(seed, validate=False),
+        ASTEdge.from_json(first, validate=False),
+        ASTNode.from_json(middle, validate=False),
+        ASTEdge.from_json(second, validate=False),
+        ASTNode.from_json(target, validate=False),
+    )
 
 
 def execute_seeded_lazy_single_hop(
@@ -162,3 +280,286 @@ def execute_seeded_lazy_single_hop(
     output_frame = combined.select(output_columns)
     _record_native_lazy_projection()
     return output_frame, empty_edges
+
+
+def execute_seeded_lazy_two_hop(
+    graph: Plottable,
+    n0: ASTNode, e1: ASTEdge, n1: ASTNode, e2: ASTEdge, n2: ASTNode,
+    select_items: Sequence[Tuple[str, str, str]], source: str, destination: str, node: str,
+    e1_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+    e2_match: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
+    """Serve a distinct seeded two-hop node projection with staged frontier pushdown."""
+    import polars as pl
+    from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    nodes, edges = graph._nodes, graph._edges
+    if not isinstance(nodes, pl.LazyFrame) or not isinstance(edges, pl.LazyFrame):
+        return None
+    if n0.query is not None or n1.query is not None or n2.query is not None:
+        return None
+    if e1.source_node_match or e1.destination_node_match or e1.edge_query is not None:
+        return None
+    if e2.source_node_match or e2.destination_node_match or e2.edge_query is not None:
+        return None
+    if e1.direction not in ("forward", "reverse") or e1.direction != e2.direction:
+        return None
+    node_schema = nodes.collect_schema()
+    edge_schema = edges.collect_schema()
+    def merged_edge_match(
+        base: Optional[Dict[str, _TwoHopScalar]], extra: Optional[Dict[str, _TwoHopScalar]],
+    ) -> Optional[Dict[str, _TwoHopScalar]]:
+        combined = dict(base or {})
+        for prop, value in (extra or {}).items():
+            if prop in combined and combined[prop] != value:
+                return None
+            combined[prop] = value
+        return combined
+
+    e1_match_values = merged_edge_match(e1.edge_match, e1_match)
+    e2_match_values = merged_edge_match(e2.edge_match, e2_match)
+    if e1_match_values is None or e2_match_values is None:
+        return None
+    for alias in (n0._name, n1._name, n2._name):
+        if alias is not None and alias in node_schema.names():
+            return None
+    for alias in (e1._name, e2._name):
+        if alias is not None and alias in edge_schema.names():
+            return None
+    if (
+        (e1._name is not None and e1._name == e2._name)
+        or (n0._name is not None and n0._name == n2._name)
+    ):
+        return None
+    from1, to1 = (source, destination) if e1.direction == "forward" else (destination, source)
+    from2, to2 = (source, destination) if e2.direction == "forward" else (destination, source)
+    if node not in node_schema:
+        return None
+    if any(column not in edge_schema for column in (from1, to1, from2, to2)):
+        return None
+    if any(node_schema[node] != edge_schema[column] for column in (from1, to1, from2, to2)):
+        return None
+    for filter_dict, schema in ((n0.filter_dict, node_schema), (n1.filter_dict, node_schema), (n2.filter_dict, node_schema)):
+        if any(column not in schema for column in (filter_dict or {})):
+            return None
+    for edge in (e1, e2):
+        if any(column not in edge_schema for column in (edge.edge_match or {})):
+            return None
+    if any(column not in edge_schema for column in (e1_match_values or {})):
+        return None
+    if any(column not in edge_schema for column in (e2_match_values or {})):
+        return None
+    for _, side, prop in select_items:
+        if side != "dst" or prop not in node_schema:
+            return None
+
+    from_key = "__gfql_seeded_lazy_two_hop_from__"
+    to_key = "__gfql_seeded_lazy_two_hop_to__"
+    while from_key in node_schema.names() or from_key in edge_schema.names():
+        from_key += "_"
+    while to_key in node_schema.names() or to_key in edge_schema.names():
+        to_key += "_"
+    empty_edges = _empty_edges_with_alias_marker(
+        pl.DataFrame(schema=dict(edge_schema)), e1._name, True
+    )
+
+    seed_rows = _collect(filter_by_dict_polars(nodes, n0.filter_dict).select(
+        pl.col(node).alias(from_key)
+    ))
+    seed_ids = seed_rows.get_column(from_key).drop_nulls().unique()
+    if seed_ids.len() == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+
+    hop1_plan = filter_lazy_by_ids(
+        filter_by_dict_polars(edges, e1_match_values).filter(
+            pl.col(from1).is_not_null() & pl.col(to1).is_not_null()
+        ),
+        from1,
+        seed_ids,
+    ).select(pl.col(from1).alias(from_key), pl.col(to1).alias(to_key))
+    hop1_edges = _collect(hop1_plan)
+    if hop1_edges.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    if hop1_edges.filter(pl.col(from_key) == pl.col(to_key)).height:
+        return None
+
+    mid_ids = hop1_edges.get_column(to_key).drop_nulls().unique()
+    mid_rows = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(nodes, n1.filter_dict), node, mid_ids,
+    ).select(pl.col(node).alias(to_key)))
+    if mid_rows.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    mid_ids = mid_rows.get_column(to_key).drop_nulls().unique()
+
+    target_rows = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(edges, e2_match_values).filter(
+            pl.col(from2).is_not_null() & pl.col(to2).is_not_null()
+        ),
+        from2,
+        mid_ids,
+    ).select(pl.col(to2)).unique())
+    target_ids = target_rows.get_column(to2).drop_nulls().unique()
+    if target_ids.len() == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+
+    target_sources = list(dict.fromkeys(
+        [node] + [prop for _, _, prop in select_items if prop != node]
+    ))
+    target_nodes = _collect(filter_lazy_by_ids(
+        filter_by_dict_polars(nodes, n2.filter_dict), node, target_ids,
+    ).select([pl.col(column) for column in target_sources]))
+    if target_nodes.height == 0:
+        return _empty_output(select_items, node_schema, edge_schema), empty_edges
+    output_columns = []
+    for output, _, prop in select_items:
+        output_columns.append(pl.col(node if prop == node else prop).alias(output))
+    return target_nodes.select(output_columns), empty_edges
+
+
+def try_execute_seeded_lazy_two_hop(
+    base_graph: Plottable,
+    compiled_query: "CompiledCypherQuery",
+    physical_plan: "PhysicalPlan",
+    *,
+    engine: Union["EngineAbstract", str],
+    policy: Optional["PolicyDict"],
+    context: "ExecutionContext",
+    start_nodes: Optional["DataFrameT"],
+) -> Optional[Plottable]:
+    from graphistry.Engine import Engine, EngineAbstract, resolve_engine
+    import polars as pl
+
+    if (
+        policy is not None
+        or start_nodes is not None
+        or compiled_query.empty_result_row is not None
+        or compiled_query.result_projection is not None
+        or compiled_query.chain.where != []
+        or resolve_engine(
+            EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph
+        ) != Engine.POLARS
+        or physical_plan.route not in ("same_path", "row_pipeline")
+    ):
+        return None
+    extras = compiled_query.execution_extras
+    if extras is not None and (
+        extras.connected_match_join is not None or extras.connected_optional_match is not None
+    ):
+        return None
+    nodes, edges = base_graph._nodes, base_graph._edges
+    node_column, source_column, destination_column = (
+        base_graph._node, base_graph._source, base_graph._destination
+    )
+    if (
+        not isinstance(nodes, pl.LazyFrame)
+        or not isinstance(edges, pl.LazyFrame)
+        or node_column is None
+        or source_column is None
+        or destination_column is None
+    ):
+        return None
+
+    ops = list(compiled_query.chain.chain)
+    suffix_ops: list = []
+    raw_rows: Optional[ASTCall] = None
+    raw_where: Optional[ASTCall] = None
+    raw_select: Optional[ASTCall] = None
+    where_expr: Optional[str] = None
+    if (
+        len(ops) >= 4
+        and isinstance(ops[0], ASTCall) and ops[0].function == "rows"
+        and isinstance(ops[1], ASTCall) and ops[1].function == "where_rows"
+        and isinstance(ops[2], ASTCall) and ops[2].function == "select"
+        and isinstance(ops[3], ASTCall) and ops[3].function == "distinct"
+        and all(isinstance(op, ASTCall) and op.function in ("order_by", "skip", "limit") for op in ops[4:])
+    ):
+        raw_rows, raw_where, raw_select = ops[0], ops[1], ops[2]
+        suffix_ops = ops[3:]
+    elif (
+        len(ops) >= 8
+        and isinstance(ops[5], ASTCall) and ops[5].function == "rows"
+        and isinstance(ops[6], ASTCall) and ops[6].function == "select"
+        and isinstance(ops[7], ASTCall) and ops[7].function == "distinct"
+    ):
+        raw_rows, raw_select = ops[5], ops[6]
+        suffix_ops = ops[7:]
+    if raw_rows is None or raw_select is None or not suffix_ops:
+        return None
+    if any(
+        not isinstance(op, ASTCall) or op.function not in ("distinct", "order_by", "skip", "limit")
+        for op in suffix_ops
+    ) or suffix_ops[0].function != "distinct":
+        return None
+
+    pattern_ops = _two_hop_pattern_ops(raw_rows)
+    if pattern_ops is None:
+        return None
+    seed_op, first_edge, middle_op, second_edge, target_op = pattern_ops
+    first_alias, second_alias = first_edge._name, second_edge._name
+    if not isinstance(first_alias, str) or not isinstance(second_alias, str):
+        return None
+    if not first_edge.is_simple_single_hop() or not second_edge.is_simple_single_hop():
+        return None
+    if not (
+        seed_op.filter_dict
+        and any(not str(key).startswith("label__") for key in seed_op.filter_dict)
+    ):
+        return None
+
+    rows_params = raw_rows.params or {}
+    if (
+        rows_params.get("table") != "nodes"
+        or rows_params.get("source") is not None
+        or rows_params.get("alias_endpoints") is not None
+        or set(rows_params) - {
+            "table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns",
+        }
+    ):
+        return None
+    if raw_where is not None:
+        where_params = raw_where.params or {}
+        if set(where_params) != {"expr"} or not isinstance(where_params.get("expr"), str):
+            return None
+        where_expr = where_params["expr"]
+
+    raw_items = (raw_select.params or {}).get("items")
+    select_items: list = []
+    if isinstance(raw_items, (list, tuple)) and target_op._name is not None:
+        prefix = target_op._name + "."
+        for item in raw_items:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                select_items = []
+                break
+            output, reference = map(str, item)
+            if not reference.startswith(prefix):
+                select_items = []
+                break
+            select_items.append((output, "dst", reference[len(prefix):]))
+    if not select_items:
+        return None
+
+    edge_matches = _two_hop_edge_matches(
+        raw_rows, where_expr, first_alias, second_alias
+    )
+    if edge_matches is None:
+        return None
+
+    two_hop_result = execute_seeded_lazy_two_hop(
+        base_graph,
+        seed_op, first_edge, middle_op, second_edge, target_op,
+        select_items,
+        source_column, destination_column, node_column,
+        e1_match=edge_matches[0], e2_match=edge_matches[1],
+    )
+    if two_hop_result is None:
+        return None
+    from graphistry.compute.chain import chain as chain_impl
+
+    two_hop_graph = base_graph.bind()
+    two_hop_graph._nodes, two_hop_graph._edges = two_hop_result
+    if suffix_ops:
+        return chain_impl(
+            two_hop_graph, suffix_ops, engine=engine, policy=policy, context=context
+        )
+    return two_hop_graph
