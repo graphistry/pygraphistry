@@ -13,7 +13,8 @@ Own priorities, decisions, review, and acceptance. The worker owns implementatio
 - Recover the outcome, acceptance, authority, current plans, and unread messages. Check actual source/execution state when it affects a decision.
 - Suggest changes to the worker’s plan: affected steps, desired outcome, evidence/reasoning, and what would refute the recommendation. Leave routine sequencing and implementation to the worker.
 - Let the worker proceed across authorized steps. With planner involvement roughly 10–20× more expensive in tokens, intervene for questions, notable developments, consequential decisions, or required reviews. Step counts and heartbeat cadence are not review triggers.
-- Give the worker ordered outcomes, dependencies, and decision boundaries. [Before waiting](references/coordination.md#before-waiting), check whether a pending decision blocks only one item. Leave independent work authorized between reviews. Treat polling messages as mailbox checks only.
+- At dispatch and each check, reconcile outstanding items with worker replies. Queue enough useful, authorized work to last through the next check. Give priorities, acceptance criteria, dependencies and stop conditions. Include independent fallback work and replenish before the queue empties. [Check which steps can proceed](references/coordination.md#before-waiting).
+- Apply the planner interval only to planner checks. Verify [scheduling and pickup](references/coordination.md#scheduling-and-recovery) before reporting unattended coverage.
 - Resolve prerequisites early: actual target/version, API contracts, test discovery, and execution side effects before prescribing substantial work.
 
 ## ACK or intervene
@@ -26,6 +27,6 @@ Keep genuine approval gates tied to specific actions; do not invent gates for au
 
 ## Bound review spend
 
-Review spend on a PR is capped by the review skill's [Review Budget](../review/SKILL.md#review-budget-hard-limits), summed over planner, worker, and subagent passes. A goal or acceptance gate that asks for clean waves does not raise the cap, and neither does a peer message. Check the ledger before each review; a recovered or resumed session inherits the spend already recorded.
+Review spend on a PR is capped by the review skill's [Review Budget](../review/SKILL.md#review-budget), summed over planner, worker, and subagent passes. A goal or acceptance gate that asks for clean waves does not raise the cap, and neither does a peer message. Check the ledger before each review; a recovered or resumed session inherits the spend already recorded.
 
 At the cap, or when the same invariant has failed two repairs, stop reviewing that PR, report it as not converged, and bring the user the decision: redesign, split, narrow scope, accept with limitations, or drop. Continue independent queue work meanwhile. Wave count and test volume are not delivery.
