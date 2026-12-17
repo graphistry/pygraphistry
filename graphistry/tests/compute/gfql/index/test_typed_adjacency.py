@@ -234,3 +234,105 @@ def test_mixed_typed_untyped_two_hop_keeps_int64_edge_positions() -> None:
     indexed = graph.gfql(query, engine="polars", index_policy="force")
     expected = graph.gfql(query, engine="polars", index_policy="off")
     _assert_same_graph(indexed, expected)
+
+
+def test_gfql_index_all_invalidates_stale_typed_adjacencies_after_inplace_edit():
+    """Explicit full rebuild via gfql_index_all() must drop stale typed sidecars
+    after in-place frame edits, isolate the original registry, and allow
+    rebuilding requested typed indexes afterward (#2734)."""
+    from graphistry.compute.gfql.index import get_registry, with_index_policy
+
+    edges = pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "kind": ["K", "X", "K"]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    orig_typed = dict(get_registry(g).typed_adjacencies)
+    assert len(orig_typed) == 2
+
+    # Mutate type membership in place, then explicitly rebuild all base indexes.
+    edges["kind"] = ["K", "K", "K"]
+    rebuilt = g.gfql_index_all(engine="pandas")
+
+    # Original registry must remain isolated and untouched.
+    assert get_registry(g).typed_adjacencies == orig_typed
+    assert get_registry(rebuilt).typed_adjacencies == {}
+
+    # Both forward and reverse hops must match scan under policy="force".
+    for direction, seed_id, expected_ids in (
+        ("forward", 2, [3]),
+        ("reverse", 3, [2]),
+    ):
+        scan = with_index_policy(rebuilt, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(rebuilt, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+
+    # Rebuilding requested typed indexes afterward must reflect the edited data.
+    retyped = rebuilt.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    assert len(get_registry(retyped).typed_adjacencies) == 2
+    for direction, seed_id, expected_ids in (
+        ("forward", 2, [3]),
+        ("reverse", 3, [2]),
+    ):
+        forced = with_index_policy(retyped, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert forced._nodes["id"].tolist() == expected_ids
+
+
+def test_gfql_index_all_invalidates_stale_typed_adjacencies_after_endpoint_edit():
+    """In-place src/dst edits followed by gfql_index_all() must not retain stale
+    typed adjacency group membership (#2734)."""
+    from graphistry.compute.gfql.index import get_registry, with_index_policy
+
+    edges = pd.DataFrame({"src": [1, 2], "dst": [2, 3], "kind": ["K", "K"]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+
+    edges["dst"] = [4, 3]
+    rebuilt = g.gfql_index_all(engine="pandas")
+    assert get_registry(rebuilt).typed_adjacencies == {}
+
+    for direction, seed_id, expected_ids in (
+        ("forward", 1, [4]),
+        ("reverse", 4, [1]),
+    ):
+        scan = with_index_policy(rebuilt, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(rebuilt, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+

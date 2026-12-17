@@ -295,6 +295,11 @@ class GfqlIndexRegistry:
         typed[(column, value, index.kind)] = index
         return replace(self, typed_adjacencies=typed)
 
+    def without_typed_adjacencies(self) -> "GfqlIndexRegistry":
+        if not self.typed_adjacencies:
+            return self
+        return replace(self, typed_adjacencies={})
+
     def get_typed_adjacency_valid(
         self, column: str, value: PartitionValue, kind: AdjacencyIndexKind,
         edges: DataFrameT, src: str, dst: str, engine: Engine,

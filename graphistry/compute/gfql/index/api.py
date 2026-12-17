@@ -1107,6 +1107,9 @@ def gfql_index_all(g: Plottable,
     frames invalidates it (identity+fingerprint); in-place CONTENT edits of the
     same bound frame are undefined behavior -- rebuild after mutating (#1881).
     """
+    registry = get_registry(g)
+    if registry.typed_adjacencies:
+        g = _attach(g, registry.without_typed_adjacencies())
     g = gfql_index_edges(g, "both", engine=engine)
     try:
         g = create_index(g, NODE_ID, engine=engine)
