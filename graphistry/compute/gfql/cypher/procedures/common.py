@@ -83,13 +83,15 @@ def _cast_polars_join_key(
         # An empty right frame's key columns carry no values to lose.
         return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
     if isinstance(target_dtype, pl.Enum) and source_dtype == pl.Categorical:
-        values = set(series.cast(pl.String).drop_nulls().unique().to_list())
-        if not values <= set(target_dtype.categories.to_list()):
+        enum_values = set(series.cast(pl.String).drop_nulls().unique().to_list())
+        if not enum_values <= set(target_dtype.categories.to_list()):
             _incompatible_join_key(col, source_dtype, target_dtype)
         return pl.col(col).cast(pl.String).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
     if isinstance(target_dtype, pl.Date) and isinstance(source_dtype, pl.Datetime):
-        values = series.drop_nulls()
-        if len(values) and not bool((values.cast(pl.Date).cast(source_dtype) == values).all()):
+        datetime_values = series.drop_nulls()
+        if len(datetime_values) and not bool(
+            (datetime_values.cast(pl.Date).cast(source_dtype) == datetime_values).all()
+        ):
             _incompatible_join_key(col, source_dtype, target_dtype)
         return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
     if isinstance(target_dtype, pl.Datetime) and source_dtype == pl.Date:

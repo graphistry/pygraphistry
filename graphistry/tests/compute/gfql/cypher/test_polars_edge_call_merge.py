@@ -1,5 +1,6 @@
 """NetworkX write calls merge computed properties back into the graph on every engine."""
 
+import datetime
 from typing import Dict, List
 from unittest.mock import patch
 
@@ -431,3 +432,77 @@ def test_edge_write_call_keeps_one_row_per_parallel_edge_on_engine(engine):
     rows = sorted(_records(result._edges, engine), key=lambda row: row["w"])
     assert [row["w"] for row in rows] == [0, 1, 2, 3]
     assert rows[0]["score"] == rows[1]["score"]
+
+
+def _date_edges(left_dtype):
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame(
+        {
+            "src": pl.Series("src", [datetime.date(2026, 1, 1)], dtype=left_dtype),
+            "dst": pl.Series("dst", [datetime.date(2026, 1, 2)], dtype=left_dtype),
+        }
+    )
+    return graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "src", "dst")
+
+
+@pytest.mark.parametrize(
+    ("timestamps", "aligns"),
+    [
+        ((datetime.datetime(2026, 1, 1), datetime.datetime(2026, 1, 2)), True),
+        ((datetime.datetime(2026, 1, 1, 12), datetime.datetime(2026, 1, 2)), False),
+    ],
+)
+def test_merge_edge_property_rows_aligns_only_midnight_datetime_to_date(timestamps, aligns):
+    pl = pytest.importorskip("polars")
+    graph = _date_edges(pl.Date)
+    rows = pd.DataFrame(
+        {"source": [timestamps[0]], "destination": [timestamps[1]], "score": [0.5]}
+    )
+
+    if aligns:
+        result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+        assert result._edges["score"].to_list() == [0.5]
+    else:
+        with pytest.raises(pl.exceptions.SchemaError):
+            merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_merge_edge_property_rows_aligns_categorical_to_enum():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(
+        pl.DataFrame({"src": pl.Series(["a"], dtype=letters), "dst": pl.Series(["b"], dtype=letters)}),
+        "src",
+        "dst",
+    )
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(["a"]),
+            "destination": pd.Categorical(["b"]),
+            "score": [0.5],
+        }
+    )
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges["score"].to_list() == [0.5]
+
+
+def test_merge_edge_property_rows_rejects_categorical_outside_enum():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(
+        pl.DataFrame({"src": pl.Series(["a"], dtype=letters), "dst": pl.Series(["b"], dtype=letters)}),
+        "src",
+        "dst",
+    )
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(["z"]),
+            "destination": pd.Categorical(["b"]),
+            "score": [0.5],
+        }
+    )
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
