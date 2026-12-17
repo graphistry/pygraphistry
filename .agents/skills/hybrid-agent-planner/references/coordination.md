@@ -22,9 +22,9 @@ At startup and each task boundary, read new instructions and match replies to in
 
 Use the cadence the user specifies for each role. A planner timer does not guarantee a worker wake. Before promising recurring checks, verify the enabled schedule, target session, interval and next run. Reuse a matching schedule. If only live waits are available, explain that coverage ends when the session stops.
 
-Confirm pickup from a worker update naming the task, a new plan step or a matching job. A mailbox write or successful timer alone proves only dispatch. Distinguish queued, running and blocked work.
+Confirm pickup from a worker update naming the task, a new plan step or a matching job. A mailbox write or successful timer alone leaves pickup unconfirmed. Distinguish queued, running and blocked work.
 
-Before a long wait, record the host, handle or receipt path and next action. On recovery, check the host, existing owner, live jobs and receipts before retrying. If interrupted, use an authorized wake mechanism once and verify pickup. Otherwise give one resume instruction with the session and plan or mailbox cursor. Avoid duplicate workers and schedules.
+Before a long wait, record the host, handle or receipt path and next action. On recovery, check the host, existing owner, live jobs and receipts before retrying. For a confirmed interruption, use an authorized wake mechanism once and verify pickup. If delivery is pending, reconcile it before any retry. If no wake mechanism is available, give one resume instruction with the session and plan or mailbox cursor. Avoid duplicate workers and schedules.
 
 ## Messages and heartbeats
 

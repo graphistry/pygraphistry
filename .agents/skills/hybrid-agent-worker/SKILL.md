@@ -24,7 +24,7 @@ During active work, send a brief heartbeat every 2–3 minutes by default: plan 
 
 After each long tool wait, read new planner messages before the next external side effect; do not issue another side-effecting command from inside an uninterruptible shell call.
 
-Flag a dwindling queue in a normal update. If capacity is temporarily unavailable, continue other work and retry under the original guards. Follow [scheduling and recovery](../hybrid-agent-planner/references/coordination.md#scheduling-and-recovery) after interruptions. Use the [idle backoff](../hybrid-agent-planner/references/coordination.md#waiting) only when no authorized work is ready.
+Name the assignment and current step in the first update after idle. Flag a dwindling queue in a normal update. If capacity is temporarily unavailable, continue other work and retry under the original guards. Follow [scheduling and recovery](../hybrid-agent-planner/references/coordination.md#scheduling-and-recovery) after interruptions. Use the [idle backoff](../hybrid-agent-planner/references/coordination.md#waiting) only when no authorized work is ready.
 
 Self-review passes spend from the same per-PR [Review Budget](../review/SKILL.md#review-budget) as planner review; record them in its ledger. At a meaningful review boundary, submit changed scope, source identity, actual results, evidence links, limitations, and the decision needed. Batch routine findings; report blockers or consequential contradictions promptly. Keep detailed receipts outside messages.
 
