@@ -25,9 +25,15 @@ def _with_every_lazy_input_collected(
     return self, nodes
 
 
-def hop_lazy_or_eager(self: Plottable, nodes: Optional[Any] = None, hops: Optional[int] = 1, **kwargs: Any) -> Plottable:
+def hop_lazy_or_eager(
+    self: Plottable, nodes: Optional[Any] = None, hops: Optional[int] = 1,
+    *, _index_checked: bool = False, **kwargs: Any,
+) -> Plottable:
     """Run the polars hop: lazy collect-once for a single bounded hop, eager loop otherwise."""
+    original_graph, original_nodes = self, nodes
     self, nodes = _with_every_lazy_input_collected(self, nodes)
+    if _index_checked and self is original_graph and nodes is original_nodes:
+        return hop_polars(self, nodes, hops, **kwargs)
     from graphistry.compute.gfql.index import get_index_policy, get_registry, maybe_index_hop
     _pol = get_index_policy(self)
     if (not get_registry(self).is_empty()) or _pol in ("auto", "force"):

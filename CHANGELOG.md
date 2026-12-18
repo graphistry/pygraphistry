@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan on the same inputs.
+
 - **GFQL Polars grouped projections** (#2699): when the next operation fully orders every group key, grouped counts may use parallel hash aggregation; extended projections avoid scanning unprojected passthrough string columns while preserving temporal-constructor decline boundaries. For example, `MATCH (n) WHERE n.in_p0 = true RETURN n.node_type AS node_type, count(n) AS shared_count ORDER BY node_type` runs faster on large tables.
 - **GFQL Polars indexed datetime[ns] equality**: exact singleton matches reuse their candidate frame instead of building another filtered frame; nulls and misses keep exact nonmatch behavior.
 - **GFQL bounded Parquet hop edge properties** (#2685): `g.hop(seeds, hops=2, limits=HopLimits())` reads edge properties with the IDs of the source nodes it expanded as well as the edge IDs. The reader can skip row groups by source when edge IDs are not clustered, for example in a scan of several files. Behavior change: a duplicate edge ID on an edge of a source node that the traversal did not expand, such as a node returned at the last hop, is no longer reported as an identity conflict.
