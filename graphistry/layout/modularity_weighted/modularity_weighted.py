@@ -1,8 +1,33 @@
 from typing import Any, Dict, Literal, Optional
 import pandas as pd
 
-from graphistry.Engine import Engine, EngineAbstract, resolve_input_engine
+from graphistry.compute.typing import DataFrameT, SeriesT
+from graphistry.Engine import Engine, EngineAbstract, resolve_input_engine, safe_merge
 from graphistry.Plottable import Plottable
+
+
+def _endpoint_communities(endpoints: SeriesT, lookup: DataFrameT, side: str) -> SeriesT:
+    # Join only endpoint IDs so no edge payload can collide with the lookup columns.
+    keys = endpoints.reset_index(drop=True).to_frame('endpoint').reset_index()
+    if isinstance(keys, pd.DataFrame) and isinstance(lookup, pd.DataFrame):
+        # pandas otherwise compares mixed numeric keys as floats, aliasing IDs above 2**53.
+        kinds = {endpoints.dtype.kind, lookup['node'].dtype.kind}
+        if 'f' in kinds and kinds.intersection({'i', 'u'}):
+            keys = keys.astype({'endpoint': 'object'})
+            lookup = lookup.astype({'node': 'object'})
+    matched = safe_merge(keys, lookup, left_on='endpoint', right_on='node', how='left')
+    missing = matched['node'].isna()
+    if missing.any():
+        key = matched['endpoint'][missing].iloc[0]
+        raise ValueError(f'modularity_weighted_layout: {side} endpoint {key!r} is missing from nodes')
+    if len(matched) != len(endpoints):
+        raise ValueError(f'modularity_weighted_layout: ambiguous {side} endpoint')
+    if not isinstance(matched, pd.DataFrame):
+        # cuDF joins may reorder rows, and the original edge index can contain duplicates.
+        matched = matched.sort_values('index')
+    labels = matched['community']
+    labels.index = endpoints.index
+    return labels
 
 
 def modularity_weighted_layout(
@@ -29,7 +54,9 @@ def modularity_weighted_layout(
     :param cross_community_weight: weight for edges connecting nodes in different communities
     :param edge_influence: influence of edge weights on layout
     :param engine: graph engine, e.g., 'pandas', 'cudf', 'auto'. CPU uses igraph algorithms, and GPU, cugraph
-    :return: graph with layout
+    :return: graph with layout settings and updated ``weight`` and ``same_community`` edge columns
+    :raises ValueError: if node IDs are null or duplicated, an endpoint is missing from the nodes,
+        or an output column would overwrite an endpoint or edge ID
  
     **Example: Basic**
 
@@ -68,6 +95,9 @@ def modularity_weighted_layout(
 
     """
     assert g._edges is not None, 'Expected edges to be set'
+    for output in ('weight', 'same_community'):
+        if output in (g._source, g._destination, g._edge):
+            raise ValueError(f'{output!r} cannot overwrite an edge endpoint or edge ID')
     if community_col is None:
         g = g.materialize_nodes()
         engine_concrete = resolve_input_engine(engine, g)
@@ -95,22 +125,20 @@ def modularity_weighted_layout(
 
     g = g.layout_settings(edge_influence=edge_influence)
 
-    assert 'source_community' not in g._edges, 'Expected no source_community column in edges'
-    assert 'destination_community' not in g._edges, 'Expected no destination_community column in edges'
-
-    edges = (g._edges
-        .merge(g._nodes[[community_col, g._node]], left_on=g._source, right_on=g._node).rename(columns={community_col: 'source_community'}).drop(columns=[g._node])
-        .merge(g._nodes[[community_col, g._node]], left_on=g._destination, right_on=g._node).rename(columns={community_col: 'destination_community'}).drop(columns=[g._node])
+    node_ids = g._nodes[g._node]
+    if not node_ids.is_unique or node_ids.isna().any():
+        raise ValueError('modularity_weighted_layout requires unique node IDs without nulls')
+    lookup = node_ids.reset_index(drop=True).to_frame('node').assign(
+        community=g._nodes[community_col].reset_index(drop=True)
     )
-
-    same_community = (edges['source_community'] == edges['destination_community'])
-    edges = edges.assign(
+    source = _endpoint_communities(g._edges[g._source], lookup, 'source')
+    destination = _endpoint_communities(g._edges[g._destination], lookup, 'destination')
+    same_community = source == destination
+    edges = g._edges.assign(
         weight=same_community.map({
             True: same_community_weight,
             False: cross_community_weight
         }),
         same_community=same_community
     )
-    edges = edges.drop(columns=['source_community', 'destination_community'])
-
     return g.edges(edges).bind(edge_weight='weight')
