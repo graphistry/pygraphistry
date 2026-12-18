@@ -285,6 +285,15 @@ python -m pytest -q [targeted_test]
   carries results and data contracts only. Local-box numbers do not close a perf PR.
 - **Cypher surface.** A change reachable from a Cypher query (parser, DDL, row pipeline, WHERE/RETURN
   lowering) runs the tck subset that covers it; engine-parametrize the result pin.
+- **Missing-case disposition.** A conformance gap that has no first-party TCK case needs a linked
+  TCK PR or issue, or a specific reason in the review artifact; local parity tests alone do not
+  establish coverage. Prefer the shared conformance suite for portable query semantics. Keep
+  implementation and route checks local. When contributors lack access, mark the public review
+  "Conformance candidate" with a minimal fixture, query, and expected result or error. A maintainer
+  owns porting or recording a specific reason to decline. Track private links internally.
+- **Perf receipt gate.** Independently verify pyg-bench receipts against expected values, source
+  SHA, actual route engagement, and phase memory; reject a receipt whose expectations were copied
+  from the run being reviewed.
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
   `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. For a GFQL
   query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
