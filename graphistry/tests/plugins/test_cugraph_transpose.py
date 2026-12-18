@@ -24,26 +24,33 @@ def test_dense_id_boundaries_are_rejected_or_accepted():
     dense_nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
     empty_edges = pd.DataFrame({"src": [], "dst": []})
 
-    null_nodes = pd.DataFrame({"id": [0, None, 2]})
     null_edges = pd.DataFrame({"src": [0, None], "dst": [1, 2]})
     float_edges = pd.DataFrame({"src": [0.0, 1.0], "dst": [1.0, 2.0]})
     string_edges = pd.DataFrame({"src": ["a", "b"], "dst": ["b", "c"]})
     negative_edges = pd.DataFrame({"src": [-1, 2], "dst": [1, 2]})
     out_of_range_edges = pd.DataFrame({"src": [0, 4], "dst": [1, 2]})
-    duplicate_nodes = pd.DataFrame({"id": [0, 1, 1]})
 
     assert not _has_dense_contiguous_cugraph_ids(
         empty_edges, "src", "dst", dense_nodes, "id"
     )
     assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", None, None)
     assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", nodes, "id")
-    assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", null_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(null_edges, "src", "dst", dense_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(float_edges, "src", "dst", dense_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(string_edges, "src", "dst", dense_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(negative_edges, "src", "dst", dense_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(out_of_range_edges, "src", "dst", dense_nodes, "id")
-    assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", duplicate_nodes, "id")
+
+
+@pytest.mark.parametrize("ids,expected", [
+    pytest.param([3, 0, 2, 1], True, id="shuffled"),
+    pytest.param([0, 1, None, 3], False, id="null"),
+    pytest.param([0, 1, 1, 3], False, id="duplicate-with-valid-extrema"),
+])
+def test_dense_node_ids_with_nonempty_edges(ids, expected):
+    edges = pd.DataFrame({"src": [0, 3], "dst": [3, 0]})
+    nodes = pd.DataFrame({"id": pd.Series(ids, dtype="Int64")})
+    assert _has_dense_contiguous_cugraph_ids(edges, "src", "dst", nodes, "id") is expected
 
 
 def test_dense_id_helper_rejects_empty_or_mismatched_frames():
@@ -145,14 +152,17 @@ def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
     assert captured["store_transposed"] is True
 
 
-
 @pytest.mark.parametrize("algorithm,empty,expected", [
     ("strongly_connected_components", False, None),
-    ("weakly_connected_components", False, False),
-    ("weakly_connected_components", True, None),
+    ("strongly_connected_components", True, None),
+    ("connected_components", False, False),
+    ("connected_components", True, None),
 ])
 def test_dense_renumber_dispatch(monkeypatch, algorithm, empty, expected):
+    import graphistry
     import graphistry.plugins.cugraph as plugin
+
+    assert algorithm in plugin.node_compute_algs_to_attr
 
     class StopAfterBuild(Exception):
         pass
@@ -164,10 +174,7 @@ def test_dense_renumber_dispatch(monkeypatch, algorithm, empty, expected):
     monkeypatch.setattr(plugin, "to_cugraph", capture)
     monkeypatch.setitem(sys.modules, "cugraph", SimpleNamespace())
     edges = pd.DataFrame({"src": [0, 1], "dst": [1, 0]})
-    graph = SimpleNamespace(
-        _source="src", _destination="dst", _node="id",
-        _nodes=pd.DataFrame({"id": [0, 1]}),
-        _edges=edges.iloc[:0] if empty else edges,
-    )
+    nodes = pd.DataFrame({"id": [0, 1]})
+    graph = graphistry.nodes(nodes, "id").edges(edges.iloc[:0] if empty else edges, "src", "dst")
     with pytest.raises(StopAfterBuild):
         plugin.compute_cugraph_core(graph, algorithm, params={})
