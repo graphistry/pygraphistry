@@ -34,6 +34,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **Deterministic project-Python mypy gate** (#2556): `./bin/typecheck.sh` with no arguments runs one fail-closed mypy guard through the selected project interpreter, with per-file baselines and missing-stub setup guidance. Explicit targets and flags remain raw mypy; `uvx` no longer intercepts the type check.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
 - **Logging: last T201 batch** (#2534): `graphistry/pygraphistry.py` routes its SSO instructions, countdown and success messages through the module logger at info level and its token-expired and engine-ignored messages at warning level instead of `print()`; the T201 per-file-ignore and `PRINT_BASELINE` ratchet are now empty.
