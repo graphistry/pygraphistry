@@ -77,3 +77,27 @@ def test_host_sort_optional_dependency(monkeypatch):
     np.testing.assert_array_equal(keys, [1, 2])
     np.testing.assert_array_equal(offsets, [0, 1, 2])
     np.testing.assert_array_equal(positions, [1, 0])
+
+
+def test_host_sort_retry_and_prepared_query(monkeypatch):
+    import graphistry
+
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame({"src": [0, 0, 1], "dst": [2, 1, 2], "eid": [10, 11, 12]})
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid")
+    setting = "GFQL_POLARS_CSR_MIN_ROWS"
+    monkeypatch.setenv(setting, "typo")
+    forward = graph.gfql_index_edges("forward", "polars")
+    with pytest.raises(ValueError, match=setting):
+        forward.gfql_index_edges("reverse", "polars")
+    assert set(forward.show_indexes()["kind"]) == {"edge_out_adj"}
+
+    monkeypatch.setenv(setting, "off")
+    prepared = forward.gfql_index_edges("reverse", "polars").create_index("node_id", engine="polars")
+    assert set(prepared.show_indexes()["kind"]) == {"edge_out_adj", "edge_in_adj", "node_id"}
+    monkeypatch.setenv(setting, "typo")
+    query = "MATCH (a)-[e]->(b) WHERE b.id IN [2] RETURN e.eid AS eid ORDER BY eid"
+    for policy in ("use", "off"):
+        result = prepared.gfql(query, engine="polars", index_policy=policy)
+        assert result._nodes["eid"].to_list() == [10, 12]
