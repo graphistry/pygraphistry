@@ -1,6 +1,9 @@
 """Explicit relationship-type adjacency must preserve canonical GFQL results."""
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -8,7 +11,7 @@ import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.ast import e_forward, e_undirected, n, rows
 from graphistry.compute.gfql.index import get_registry, with_index_policy
-from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
+from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ, AdjacencyIndex
 from graphistry.compute.gfql.index.traverse import _indices_for_direction
 
 
@@ -267,3 +270,79 @@ def test_typed_adjacency_migrates_both_directions(engine: str) -> None:
     for kind in (EDGE_OUT_ADJ, EDGE_IN_ADJ):
         assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "src", "dst", Engine(engine)) is not None
         assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "dst", "src", Engine(engine)) is None
+
+
+def _skewed_edges(shuffle: bool) -> pd.DataFrame:
+    """Hub-heavy typed edges with interleaved types, duplicates and a null endpoint."""
+    src = [0] * 12 + [1, 1, 2, 2, 3, None, 4, 4, 5, 6]
+    dst = list(range(10, 22)) + [0, 0, 0, 2, 9, 7, 3, 3, 1, None]
+    types = (["K", "T", "X"] * 4) + ["K", "K", "T", "K", "X", "K", "T", "T", "K", "T"]
+    # Duplicate endpoints: (1, 0, K) twice and (4, 3, T) twice.
+    edges = pd.DataFrame({"src": src, "dst": dst, "type": types})
+    edges["eid"] = [100 + i for i in range(len(edges))]
+    edges = edges.sort_values(["type", "src"], kind="stable", ignore_index=True)  # grouped by type
+    if shuffle:
+        order = np.random.default_rng(2748).permutation(len(edges))
+        edges = edges.iloc[order].reset_index(drop=True)
+    return edges
+
+
+def _oracle(records: Sequence[Mapping[str, object]], type_value: str, key: str) -> dict[object, list[int]]:
+    """{key value: sorted original row positions} for live edges of one type."""
+    groups: dict[object, list[int]] = {}
+    for position, record in enumerate(records):
+        if record["type"] != type_value or _missing(record["src"]) or _missing(record["dst"]):
+            continue
+        groups.setdefault(record[key], []).append(position)
+    return {k: sorted(v) for k, v in groups.items()}
+
+
+def _missing(value: object) -> bool:
+    return value is None or value != value
+
+
+def _csr_groups(index: AdjacencyIndex) -> dict[object, list[int]]:
+    keys = np.asarray(index.keys_sorted).tolist()
+    offsets = np.asarray(index.group_offsets).tolist()
+    positions = np.asarray(index.row_positions).tolist()
+    assert offsets[0] == 0 and offsets[-1] == len(positions)
+    assert all(lo < hi for lo, hi in zip(offsets, offsets[1:]))
+    assert keys == sorted(keys)
+    # Membership only: rows may tie in any order inside one key group.
+    return {k: sorted(positions[lo:hi]) for k, lo, hi in zip(keys, offsets, offsets[1:])}
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shuffle", [False, True], ids=["grouped", "shuffled"])
+def test_typed_csr_keeps_original_rows_on_skewed_input(engine: str, shuffle: bool) -> None:
+    """Typed CSR groups must point at original edge rows, not filtered-subset rows."""
+    source = _skewed_edges(shuffle)
+    records: list[Mapping[str, object]] = [
+        {str(k): v for k, v in row.items()} for row in source.to_dict("records")
+    ]
+    edges = source
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        edges = pl.from_pandas(source)
+    before = _pandas(edges).copy()
+    graph = graphistry.bind(node="id", source="src", destination="dst").edges(edges)
+
+    indexed = graph.gfql_index_edges(type_column="type", type_values=["K", "T"], engine=engine)
+    registry = get_registry(indexed)
+
+    eids = source["eid"].tolist()
+    for type_value in ("K", "T"):
+        for kind, key in ((EDGE_OUT_ADJ, "src"), (EDGE_IN_ADJ, "dst")):
+            expected = _oracle(records, type_value, key)
+            actual = _csr_groups(registry.typed_adjacencies[("type", type_value, kind)])
+            assert actual == expected, (type_value, kind)
+            # Positions are original rows: the duplicate pair keeps both distinct ids.
+            if type_value == "K" and key == "src":
+                assert sorted(eids[p] for p in actual[1.0]) == sorted(
+                    source.loc[(source["src"] == 1) & (source["type"] == "K"), "eid"]
+                )
+    assert sum(len(v) for v in _oracle(records, "K", "src").values()) == 8
+    assert len(_oracle(records, "K", "src")[1.0]) == 2  # duplicate (1, 0, K)
+
+    pd.testing.assert_frame_equal(_pandas(edges), before)
+    pd.testing.assert_frame_equal(source, _skewed_edges(shuffle))
