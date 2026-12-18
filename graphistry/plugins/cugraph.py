@@ -453,13 +453,62 @@ def from_cugraph(self,
 
     return g
 
-def to_cugraph(self: Plottable, 
+def _has_dense_contiguous_cugraph_ids(
+    edges_df: DataFrameT,
+    source: str,
+    destination: str,
+    nodes_df: Optional[DataFrameT],
+    node_column: Optional[str],
+) -> bool:
+    """Return whether IDs are non-null integers and exactly dense ``0..N-1``."""
+    if nodes_df is None or node_column is None:
+        return False
+
+    if isinstance(edges_df, pd.DataFrame):
+        if not isinstance(nodes_df, pd.DataFrame):
+            return False
+    else:
+        try:
+            import cudf
+        except ImportError:
+            return False
+        if not isinstance(edges_df, cudf.DataFrame) or not isinstance(nodes_df, cudf.DataFrame):
+            return False
+
+    vertex_count = len(nodes_df)
+    if vertex_count == 0:
+        return False
+    node_values = nodes_df[node_column]
+    if not pd.api.types.is_integer_dtype(node_values.dtype) or node_values.isna().any():
+        return False
+    if (
+        int(node_values.min()) != 0
+        or int(node_values.max()) != vertex_count - 1
+        or int(node_values.nunique()) != vertex_count
+    ):
+        return False
+
+    if len(edges_df) == 0:
+        return True
+    for col in (source, destination):
+        vals = edges_df[col]
+        if not pd.api.types.is_integer_dtype(vals.dtype) or vals.isna().any():
+            return False
+        if int(vals.min()) < 0 or int(vals.max()) >= vertex_count:
+            return False
+    return True
+
+
+def to_cugraph(
+    self: Plottable,
     directed: bool = True,
     include_nodes: bool = True,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
-    kind : CuGraphKind = 'Graph'
-):
+    kind: CuGraphKind = 'Graph',
+    renumber: Optional[bool] = None,
+    store_transposed: Optional[bool] = None,
+    ) -> 'cugraph.Graph':
     """Convert current graph to a cugraph.Graph object
 
     To assign an edge weight, use `g.bind(edge_weight='some_col').to_cugraph()`
@@ -468,6 +517,9 @@ def to_cugraph(self: Plottable,
     """
 
     import cudf, cugraph
+    if self._source is None or self._destination is None:
+        raise ValueError('Graph must bind source and destination columns before cuGraph conversion')
+
     if kind == 'Graph':
         CG = cugraph.Graph
     elif kind == 'MultiGraph':
@@ -491,9 +543,19 @@ def to_cugraph(self: Plottable,
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        G.from_cudf_edgelist(edges_df, **opts)
+        cudf_opts: Dict[str, Union[str, bool]] = dict(opts)
+        if renumber is not None:
+            cudf_opts['renumber'] = renumber
+        if store_transposed is not None:
+            cudf_opts['store_transposed'] = store_transposed
+        G.from_cudf_edgelist(edges_df, **cudf_opts)
     elif isinstance(edges_df, pd.DataFrame):
-        G.from_pandas_edgelist(edges_df, **opts)
+        pandas_opts: Dict[str, Union[str, bool]] = dict(opts)
+        if renumber is not None:
+            pandas_opts['renumber'] = renumber
+        if store_transposed is not None:
+            pandas_opts['store_transposed'] = store_transposed
+        G.from_pandas_edgelist(edges_df, **pandas_opts)
     else:
         was_dask = False
         try:
@@ -849,7 +911,24 @@ def compute_cugraph_core(
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
-            G = to_cugraph(self, kind=kind, directed=directed)
+            if self._source is not None and self._destination is not None:
+                edges_df = self._edges[list({self._source, self._destination})]
+                can_skip_renumber = _has_dense_contiguous_cugraph_ids(
+                    edges_df,
+                    self._source,
+                    self._destination,
+                    self._nodes,
+                    self._node,
+                )
+            else:
+                can_skip_renumber = False
+            G = to_cugraph(
+                self,
+                kind=kind,
+                directed=directed,
+                renumber=False if can_skip_renumber else None,
+                store_transposed=True if alg in {'pagerank', 'katz_centrality', 'hits'} else None,
+            )
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():

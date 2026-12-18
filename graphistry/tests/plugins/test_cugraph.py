@@ -2115,7 +2115,16 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
         graph, "pagerank", params={}, kind="BiPartiteGraph"
     )
     assert selected_builders == [
-        ("generic", graph, {"kind": "BiPartiteGraph", "directed": True})
+        (
+            "generic",
+            graph,
+            {
+                "kind": "BiPartiteGraph",
+                "directed": True,
+                "renumber": None,
+                "store_transposed": True,
+            },
+        )
     ]
 
     selected_builders.clear()
@@ -2142,7 +2151,15 @@ def test_cpu_cugraph_dispatch_and_multigpu_output_contract(monkeypatch):
         cugraph_plugin.compute_cugraph_core(
             graph, "betweenness_centrality", params={}, kind="MultiGraph"
         )
-    assert routed["call"] == (graph, {"kind": "MultiGraph", "directed": True})
+    assert routed["call"] == (
+        graph,
+        {
+            "kind": "MultiGraph",
+            "directed": True,
+            "renumber": None,
+            "store_transposed": None,
+        },
+    )
 
     multi_gpu = FakeGraph()
     multi_gpu.multi_gpu = True
