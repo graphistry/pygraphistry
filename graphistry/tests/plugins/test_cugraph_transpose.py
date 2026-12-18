@@ -32,11 +32,11 @@ def test_dense_id_boundaries_are_rejected_or_accepted():
     out_of_range_edges = pd.DataFrame({"src": [0, 4], "dst": [1, 2]})
     duplicate_nodes = pd.DataFrame({"id": [0, 1, 1]})
 
-    assert _has_dense_contiguous_cugraph_ids(
+    assert not _has_dense_contiguous_cugraph_ids(
         empty_edges, "src", "dst", dense_nodes, "id"
     )
     assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", None, None)
-    assert _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", nodes, "id")
+    assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(empty_edges, "src", "dst", null_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(null_edges, "src", "dst", dense_nodes, "id")
     assert not _has_dense_contiguous_cugraph_ids(float_edges, "src", "dst", dense_nodes, "id")
@@ -84,7 +84,7 @@ def test_to_cugraph_missing_bindings_raise(monkeypatch):
         assert "must bind source and destination" in str(exc)
 
 
-def test_pandas_conversion_receives_renumber_and_store_transposed(monkeypatch):
+def test_pandas_conversion_preserves_renumber_without_transpose(monkeypatch):
     class Graph:
         def __init__(self, directed):
             self.directed = directed
@@ -106,7 +106,7 @@ def test_pandas_conversion_receives_renumber_and_store_transposed(monkeypatch):
     )
     graph_object = to_cugraph(graph, renumber=False, store_transposed=True)
     assert graph_object.captured["renumber"] is False
-    assert graph_object.captured["store_transposed"] is True
+    assert "store_transposed" not in graph_object.captured
 
 
 def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
@@ -145,3 +145,29 @@ def test_cudf_conversion_receives_renumber_and_store_transposed(monkeypatch):
     assert captured["store_transposed"] is True
 
 
+
+@pytest.mark.parametrize("algorithm,empty,expected", [
+    ("strongly_connected_components", False, None),
+    ("weakly_connected_components", False, False),
+    ("weakly_connected_components", True, None),
+])
+def test_dense_renumber_dispatch(monkeypatch, algorithm, empty, expected):
+    import graphistry.plugins.cugraph as plugin
+
+    class StopAfterBuild(Exception):
+        pass
+
+    def capture(graph, **kwargs):
+        assert kwargs["renumber"] is expected
+        raise StopAfterBuild
+
+    monkeypatch.setattr(plugin, "to_cugraph", capture)
+    monkeypatch.setitem(sys.modules, "cugraph", SimpleNamespace())
+    edges = pd.DataFrame({"src": [0, 1], "dst": [1, 0]})
+    graph = SimpleNamespace(
+        _source="src", _destination="dst", _node="id",
+        _nodes=pd.DataFrame({"id": [0, 1]}),
+        _edges=edges.iloc[:0] if empty else edges,
+    )
+    with pytest.raises(StopAfterBuild):
+        plugin.compute_cugraph_core(graph, algorithm, params={})

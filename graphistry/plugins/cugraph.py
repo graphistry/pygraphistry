@@ -460,7 +460,7 @@ def _has_dense_contiguous_cugraph_ids(
     nodes_df: Optional[DataFrameT],
     node_column: Optional[str],
 ) -> bool:
-    """Return whether IDs are non-null integers and exactly dense ``0..N-1``."""
+    """Return whether a nonempty edge list can use dense integer IDs directly."""
     if nodes_df is None or node_column is None:
         return False
 
@@ -476,7 +476,7 @@ def _has_dense_contiguous_cugraph_ids(
             return False
 
     vertex_count = len(nodes_df)
-    if vertex_count == 0:
+    if vertex_count == 0 or len(edges_df) == 0:
         return False
     node_values = nodes_df[node_column]
     if not pd.api.types.is_integer_dtype(node_values.dtype) or node_values.isna().any():
@@ -488,8 +488,6 @@ def _has_dense_contiguous_cugraph_ids(
     ):
         return False
 
-    if len(edges_df) == 0:
-        return True
     for col in (source, destination):
         vals = edges_df[col]
         if not pd.api.types.is_integer_dtype(vals.dtype) or vals.isna().any():
@@ -553,8 +551,7 @@ def to_cugraph(
         pandas_opts: Dict[str, Union[str, bool]] = dict(opts)
         if renumber is not None:
             pandas_opts['renumber'] = renumber
-        if store_transposed is not None:
-            pandas_opts['store_transposed'] = store_transposed
+        # cuGraph exposes store_transposed only on the cuDF loader.
         G.from_pandas_edgelist(edges_df, **pandas_opts)
     else:
         was_dask = False
@@ -911,7 +908,12 @@ def compute_cugraph_core(
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
-            if self._source is not None and self._destination is not None:
+            # cuGraph 26.02 SCC requires the renumber map even for dense IDs.
+            if (
+                alg != 'strongly_connected_components'
+                and self._source is not None
+                and self._destination is not None
+            ):
                 edges_df = self._edges[list({self._source, self._destination})]
                 can_skip_renumber = _has_dense_contiguous_cugraph_ids(
                     edges_df,
