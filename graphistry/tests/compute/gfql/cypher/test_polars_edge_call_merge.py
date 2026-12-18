@@ -329,7 +329,25 @@ def test_edge_write_call_on_polars_categorical_keys_matches_string_keys():
     assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
 
 
-@pytest.mark.parametrize("unsupported", ["enum", "date", "lazy"])
+def test_edge_write_call_on_polars_lazy_frames_matches_pandas():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    nodes, edges = _key_shape_frames("str")
+    expected = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="pandas")
+    lazy_edges = pl.from_pandas(edges).lazy()
+    result = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(lazy_edges, "src", "dst").gfql(
+        _EDGE_SCORE_CALL, engine="polars"
+    )
+
+    # collected like a node write-back; the caller's lazy frame is left as it was
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._edges.columns == ["src", "dst", "w", "score"]
+    assert result._edges["w"].to_list() == [0, 1, 2, 3]
+    assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
+    assert lazy_edges.collect_schema().names() == ["src", "dst", "w"]
+
+
+@pytest.mark.parametrize("unsupported", ["enum", "date"])
 def test_edge_write_call_on_polars_raises_for_unsupported_edge_frames(unsupported):
     # these edge frames are not supported yet: the call must raise, never write wrong values
     pytest.importorskip("networkx")
@@ -339,12 +357,10 @@ def test_edge_write_call_on_polars_raises_for_unsupported_edge_frames(unsupporte
     if unsupported == "enum":
         letters = pl.Enum(list("abcd"))
         nodes, edges = nodes.cast({"id": letters}), edges.cast({"src": letters, "dst": letters})
-    elif unsupported == "date":
-        nodes, edges = nodes.cast({"id": pl.Date}), edges.cast({"src": pl.Date, "dst": pl.Date})
     else:
-        nodes, edges = nodes.lazy(), edges.lazy()
+        nodes, edges = nodes.cast({"id": pl.Date}), edges.cast({"src": pl.Date, "dst": pl.Date})
 
-    with pytest.raises((pl.exceptions.PolarsError, TypeError)):
+    with pytest.raises(pl.exceptions.PolarsError):
         graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
 
 
