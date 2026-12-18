@@ -6,6 +6,7 @@ is never reordered.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple, Union, cast
 
@@ -24,9 +25,26 @@ from .types import AdjacencyIndexKind, ArrayLike, ArrayNamespace
 _POLARS_CSR_MIN_ROWS = 100_000
 
 
+def _use_polars_host_sort(rows: int) -> bool:
+    """Apply the floor once per unordered integer build, after filtering.
+
+    The provisional 100k floor limits conversion overhead on small arrays.
+    Shuffled keys can benefit at this size, but the crossover varies by host
+    and Polars version (see #2730). Ordered keys bypass this decision.
+    """
+    setting = os.getenv("GFQL_POLARS_CSR_MIN_ROWS")
+    if setting is None:
+        return rows >= _POLARS_CSR_MIN_ROWS
+    if setting == "off":
+        return False
+    if not (setting.isascii() and setting.isdecimal() and len(setting) <= 19 and int(setting) <= np.iinfo(np.int64).max):
+        raise ValueError("GFQL_POLARS_CSR_MIN_ROWS must be off or a nonnegative int64 in 1 to 19 ASCII digits")
+    return rows >= int(setting)
+
+
 def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Polars CSR build for large integer NumPy arrays."""
-    if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
+    if keys.dtype.kind not in "iu" or not _use_polars_host_sort(int(keys.shape[0])):
         return None
     try:
         import polars as pl

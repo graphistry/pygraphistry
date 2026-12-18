@@ -85,6 +85,21 @@ issue that tracks them.
 Run the :doc:`executable indexing notebook <indexing_examples>` for a complete
 account-and-transfer graph with examples of every index kind.
 
+Host sort for Polars indexes
+----------------------------
+
+Set ``GFQL_POLARS_CSR_MIN_ROWS`` before you build an index. The default
+is 100,000 keys after filtering. At or above this count, the builder
+can sort unordered integer keys with Polars. The default limits conversion
+costs on small inputs. The crossover depends on your CPU and Polars version.
+
+Use ``off`` for NumPy or ``0`` to try Polars for every eligible sort.
+Use 1 to 19 ASCII digits for a nonnegative signed 64-bit count.
+An invalid setting raises ``ValueError`` on the next eligible build.
+The process setting applies to both Polars and Polars GPU host arrays.
+It does not change device sorts, pandas, ordered keys, existing indexes
+or query policy. If Polars cannot be imported, the sort uses NumPy.
+
 Quick start
 -----------
 

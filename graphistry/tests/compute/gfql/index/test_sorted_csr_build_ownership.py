@@ -152,10 +152,10 @@ def test_polars_csr_fast_path_matches_numpy_reference(monkeypatch, values, dtype
 
     keys = np.asarray(values, dtype=dtype)
     keys.flags.writeable = False
-    monkeypatch.setattr(idx_build, "_POLARS_CSR_MIN_ROWS", 1)
+    monkeypatch.setenv("GFQL_POLARS_CSR_MIN_ROWS", "1")
     u_pl, off_pl, pos_pl = idx_build._csr_from_keys(keys, np, engine=Engine.POLARS)
 
-    monkeypatch.setattr(idx_build, "_POLARS_CSR_MIN_ROWS", 10**9)
+    monkeypatch.setenv("GFQL_POLARS_CSR_MIN_ROWS", "off")
     u_np, off_np, pos_np = idx_build._csr_from_keys(keys, np, engine=Engine.POLARS)
 
     np.testing.assert_array_equal(u_pl, u_np)
