@@ -302,16 +302,11 @@ def build_node_id_index(
     node_col: str,
     engine: Engine,
 ) -> Optional[NodeIdIndex]:
-    """Sorted non-null node-id -> first-row index; None for duplicate non-null ids.
+    """Map sorted non-null node IDs to their original row positions.
 
-    ``_csr_from_keys`` returns ``row_positions`` of length E (all rows, grouped by
-    key), but a node-id lookup indexes it with a *unique-key* searchsorted position
-    (0..U-1). Those align ONLY when keys are unique — so we (a) collapse to the FIRST
-    row position per unique key (``row_positions[group_offsets[:-1]]``, length U,
-    aligned with ``unique_keys``) and (b) REFUSE (return None) when ids aren't unique:
-    a unique-key CSR can't reproduce the scan's "all rows per id" semantics, so the
-    caller falls back to the correct ``select_by_ids`` isin path. (Regression guard: a non-unique
-    node-id index dropped reached nodes / emitted unrelated rows.)"""
+    Each unique ID has one CSR position. Duplicate IDs require a scan to
+    return every matching row, so the builder declines that index.
+    """
     xp, backend = array_namespace(engine)
     valid_nodes, original_rows = _non_null_id_rows(nodes, (node_col,), engine, xp)
     keys = col_to_array(valid_nodes, node_col, engine)
