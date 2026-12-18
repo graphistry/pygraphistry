@@ -445,3 +445,31 @@ def test_edge_write_call_keeps_one_row_per_parallel_edge_on_engine(engine):
     rows = sorted(_records(result._edges, engine), key=lambda row: row["w"])
     assert [row["w"] for row in rows] == [0, 1, 2, 3]
     assert rows[0]["score"] == rows[1]["score"]
+
+
+def test_edge_write_uses_one_snapshot_for_scoring_and_merge(monkeypatch):
+    from types import SimpleNamespace
+
+    from graphistry.compute.gfql.cypher.procedures import networkx as nx_proc
+
+    original = pd.DataFrame({"src": [1], "dst": [3], "payload": [99]})
+    snapshot = pd.DataFrame({"src": [1, 1], "dst": [2, 2], "payload": [10, 20]})
+    graph = graphistry.edges(original, "src", "dst")
+    reads = []
+
+    def collect(edges):
+        reads.append(edges)
+        return snapshot
+
+    def score(g, _call):
+        assert g._edges is snapshot
+        return pd.DataFrame({"source": [1], "destination": [2], "score": [0.25]})
+
+    monkeypatch.setattr(nx_proc, "ensure_eager_df", collect, raising=False)
+    monkeypatch.setattr(nx_proc, "networkx_edge_rows", score)
+    call = SimpleNamespace(row_kind="edge", call_params={"out_col": "score"})
+    result = nx_proc.execute_networkx_graph_call(graph, call)
+
+    assert len(reads) == 1 and reads[0] is original
+    assert graph._edges is original
+    pd.testing.assert_frame_equal(result._edges, snapshot.assign(score=0.25))
