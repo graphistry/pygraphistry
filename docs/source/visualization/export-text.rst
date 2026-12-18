@@ -18,18 +18,16 @@ Markdown file. Both helpers return text and work with an edge table alone.
 Draw the DOT output
 -------------------
 
-Save the text from ``to_dot(g)`` as ``graph.dot``. With Graphviz installed,
-run ``dot -Tsvg graph.dot -o graph.svg`` to create this diagram.
+Save this output from ``to_dot(g)`` as ``graph.dot``.
 
-.. graphviz::
+.. literalinclude:: small-graph.dot
+   :language: text
 
-   digraph G {
-     "A" [label="A"];
-     "B" [label="B"];
-     "C" [label="C"];
-     "A" -> "B";
-     "B" -> "C";
-   }
+Run ``dot -Tsvg graph.dot -o graph.svg`` with Graphviz installed.
+Open ``graph.svg`` to see the two directed edges.
+
+.. graphviz:: small-graph.dot
+   :alt: A points to B, and B points to C.
 
 Embed the Mermaid output
 -------------------------
@@ -47,6 +45,12 @@ Wrap the output in a fenced block like this one.
      n0 --> n1
      n1 --> n2
    ```
+
+The diagram follows the arrows from left to right.
+
+.. image:: small-graph-mermaid.png
+   :alt: A points to B, and B points to C.
+   :width: 320px
 
 Limit the diagram
 -----------------
