@@ -267,7 +267,7 @@ def test_gfql_index_all_preserves_typed_adjacencies_on_unchanged_graph(engine: s
     assert ("kind", "K", EDGE_OUT_ADJ) in registry.typed_adjacencies
     assert ("kind", "K", EDGE_IN_ADJ) in registry.typed_adjacencies
 
-    eng = Engine("polars" if engine == "polars-gpu" else engine)
+    eng = Engine(engine)
     fwd = _indices_for_direction(registry, "forward", rebuilt._edges, ("src", "dst"), eng, {"kind": "K"})
     rev = _indices_for_direction(registry, "reverse", rebuilt._edges, ("src", "dst"), eng, {"kind": "K"})
     assert fwd is not None and fwd[0] is registry.typed_adjacencies[("kind", "K", EDGE_OUT_ADJ)]
@@ -290,7 +290,7 @@ def test_replacement_edge_frame_does_not_reuse_stale_typed_adjacencies(engine: s
         engine,
     )
     replaced = g.edges(replacement_edges, "src", "dst")
-    eng = Engine("polars" if engine == "polars-gpu" else engine)
+    eng = Engine(engine)
     assert _indices_for_direction(get_registry(replaced), "forward", replaced._edges, ("src", "dst"), eng, {"kind": "K"}) is None
     assert _indices_for_direction(get_registry(replaced), "reverse", replaced._edges, ("src", "dst"), eng, {"kind": "K"}) is None
 

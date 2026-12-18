@@ -1109,7 +1109,7 @@ def gfql_index_all(g: Plottable,
     stale indexes automatically (identity+fingerprint). After an in-place
     content edit of the same bound frame, recover explicitly with
     ``g = g.drop_index().gfql_index_all()`` and request optional typed indexes
-    again if needed (#1881, #2734).
+    again if needed.
     """
     g = gfql_index_edges(g, "both", engine=engine)
     try:
