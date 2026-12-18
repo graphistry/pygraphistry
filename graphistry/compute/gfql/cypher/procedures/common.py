@@ -4,7 +4,7 @@ from typing import Any, NoReturn, Sequence, Tuple, Union, cast
 
 import pandas as pd
 
-from graphistry.Engine import drop_columns, ensure_eager_df, is_polars_df, ordered_left_join
+from graphistry.Engine import drop_columns, is_polars_df, ordered_left_join
 from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
@@ -124,8 +124,7 @@ def merge_edge_property_rows(
         )
     source_col = graph_with_edges._source
     destination_col = graph_with_edges._destination
-    # the CALL result rows are eager, so collect lazy edges like materialized_graph does for nodes
-    edges_df = ensure_eager_df(graph_with_edges._edges)
+    edges_df = graph_with_edges._edges
     merge_base = drop_columns(edges_df, [output_value_col]) if output_value_col in edges_df.columns else edges_df
     projected_rows = rows_df.rename(
         columns={
