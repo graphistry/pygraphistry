@@ -1114,6 +1114,7 @@ def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
 
 def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
     from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from pyg_bench.polars_execution_evidence import polars_join_probe
     from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     graph = _signed_zero_graph(pl.Float64)
@@ -1125,9 +1126,57 @@ def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
         if isinstance(op, object) and getattr(op, "function", None) == "rows"
     )
     assert "edge_join_predicates" not in disabled_rows.params
-    disabled_result = graph.gfql(query, engine="polars")._nodes
+    with polars_join_probe() as joins:
+        disabled_result = graph.gfql(disabled, engine="polars")._nodes
+    composite_keys = [
+        join
+        for join in joins
+        if isinstance(join.get("left_on"), list) and isinstance(join.get("right_on"), list)
+        and "r1.k" in [str(value) for value in join["left_on"] + join["right_on"]]
+    ]
+    assert composite_keys == []
     assert disabled_result.columns == ["x", "y"]
     assert _float_signs(disabled_result) == [(1.0, -1.0)]
+
+
+@pytest.mark.parametrize("stored_order", [
+    ["+0", "-0"],
+    ["-0", "+0"],
+])
+def test_cpu_edge_join_two_keys_preserve_prior_column_order_and_parallel_edges(stored_order):
+    k1, k2 = (0.0, -0.0) if stored_order == ["+0", "-0"] else (-0.0, 0.0)
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pl.DataFrame({
+        "s": [0, 1, 0, 1, 1, 1],
+        "d": [1, 2, 1, 2, 2, 2],
+        "eid": [10, 11, 12, 13, 14, 15],
+        "k": pl.Series([k1, k1, k2, k1, k2, k2], dtype=pl.Float64),
+        "j": pl.Series([1.0, 1.0, 1.0, 1.0, 1.0, 1.0], dtype=pl.Float64),
+        "payload": ["first", "first", "parallel", "parallel", "parallel", "parallel"],
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
+    query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) "
+        "WHERE r1.k = r2.k AND r1.j = r2.j "
+        "RETURN a.id AS a, r1.eid AS eid1, r1.k AS k1, r1.j AS j1, "
+        "n.id AS n, r2.eid AS eid2, r2.k AS k2, r2.j AS j2, b.id AS b, "
+        "r1.payload AS payload"
+    )
+    result = graph.gfql(query, engine="polars")._nodes
+    assert result.columns == [
+        "a", "eid1", "k1", "j1", "n", "eid2", "k2", "j2", "b", "payload",
+    ]
+    rows = result.to_dicts()
+    assert len(rows) == 8
+    assert {(row["eid1"], row["eid2"], row["payload"]) for row in rows} == {
+        (10, 11, "first"), (10, 13, "first"),
+        (10, 14, "first"), (10, 15, "first"),
+        (12, 11, "parallel"), (12, 13, "parallel"),
+        (12, 14, "parallel"), (12, 15, "parallel"),
+    }
+    for row in rows:
+        assert row["k1"] == row["k2"]
+        assert row["j1"] == row["j2"] == 1.0
 
 
 def test_cpu_edge_join_float_keys_respect_null_and_nan():
