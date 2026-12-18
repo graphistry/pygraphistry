@@ -2739,6 +2739,7 @@ client_protocol_hostname = PyGraphistry.client_protocol_hostname
 store_token_creds_in_memory = PyGraphistry.store_token_creds_in_memory
 server = PyGraphistry.server
 protocol = PyGraphistry.protocol
+api_version = PyGraphistry.api_version
 register = PyGraphistry.register
 sso_get_token = PyGraphistry.sso_get_token
 privacy = PyGraphistry.privacy
