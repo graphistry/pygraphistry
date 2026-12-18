@@ -90,7 +90,8 @@ Host sort for Polars indexes
 
 Set ``GFQL_POLARS_CSR_MIN_ROWS`` before you build an index. The default
 is 100,000 keys after filtering. At or above this count, the builder
-can sort unordered integer keys with Polars. The default limits conversion
+can sort unordered integer keys with Polars. These keys can include
+integer codes for string properties. The default limits conversion
 costs on small inputs. The crossover depends on your CPU and Polars version.
 
 Use ``off`` for NumPy or ``0`` to try Polars for every eligible sort.
