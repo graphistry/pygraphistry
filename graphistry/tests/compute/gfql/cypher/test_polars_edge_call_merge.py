@@ -11,6 +11,7 @@ import graphistry
 from graphistry.Engine import is_polars_df
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.procedures.common import (
+    _left_join_property_rows,
     merge_edge_property_rows,
     merge_node_property_columns,
     merge_node_property_rows,
@@ -520,7 +521,14 @@ def test_merge_edge_property_rows_aligns_categorical_to_enum():
     assert result._edges["score"].to_list() == [0.5]
 
 
-def test_merge_edge_property_rows_rejects_categorical_outside_enum():
+@pytest.mark.parametrize(
+    ("sources", "destinations"),
+    [
+        (["z"], ["b"]),
+        (["a"], ["z"]),
+    ],
+)
+def test_merge_edge_property_rows_rejects_categorical_outside_enum(sources, destinations):
     pl = pytest.importorskip("polars")
     letters = pl.Enum(list("abcd"))
     graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(
@@ -530,11 +538,73 @@ def test_merge_edge_property_rows_rejects_categorical_outside_enum():
     )
     rows = pd.DataFrame(
         {
-            "source": pd.Categorical(["z"]),
-            "destination": pd.Categorical(["b"]),
+            "source": pd.Categorical(sources),
+            "destination": pd.Categorical(destinations),
             "score": [0.5],
         }
     )
 
     with pytest.raises(pl.exceptions.SchemaError):
         merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_merge_edge_property_rows_categorical_enum_preserves_nulls_unused_categories_and_parallel_order():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    edges = pl.DataFrame(
+        {
+            "eid": [2, 0, 1],
+            "src": pl.Series(["b", "a", "a"], dtype=letters),
+            "dst": pl.Series(["c", "b", "b"], dtype=letters),
+        }
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(["a", None, "b"], categories=list("abcz")),
+            "destination": pd.Categorical(["b", "c", "c"], categories=list("abcz")),
+            "score": [0.25, 0.99, 0.75],
+        }
+    )
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges.schema["src"] == letters
+    assert result._edges.schema["dst"] == letters
+    assert result._edges["eid"].to_list() == [2, 0, 1]
+    assert result._edges["score"].to_list() == [0.75, 0.25, 0.25]
+
+
+def test_merge_edge_property_rows_wide_matching_int_keys_preserves_columns_and_order():
+    pl = pytest.importorskip("polars")
+    extra_cols = {f"c{i}": [i + r for r in range(4)] for i in range(200)}
+    edges = pl.DataFrame({"eid": [3, 1, 2, 0], "src": [1, 2, 3, 4], "dst": [2, 3, 4, 5], **extra_cols})
+    graph = graphistry.edges(edges, "src", "dst")
+    rows = pd.DataFrame({"source": [3, 1, 4], "destination": [4, 2, 5], "score": [0.3, 0.1, 0.4]})
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges.height == 4
+    assert result._edges.width == 204
+    assert result._edges["eid"].to_list() == [3, 1, 2, 0]
+    assert result._edges["score"].to_list() == [0.1, None, 0.3, 0.4]
+    assert result._edges["c199"].to_list() == [199, 200, 201, 202]
+
+
+def test_left_join_property_rows_aligns_valid_and_rejects_unknown_categorical_enum():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abc"))
+    base = pl.DataFrame({"id": pl.Series(["b", "a"], dtype=letters), "keep": [10, 20]})
+    valid_rows = pd.DataFrame({"id": pd.Categorical(["a", "b"]), "score": [0.1, 0.2]})
+
+    result = _left_join_property_rows(base, valid_rows, on="id")
+
+    assert is_polars_df(result)
+    assert result.schema["id"] == letters
+    assert result["id"].to_list() == ["b", "a"]
+    assert result["keep"].to_list() == [10, 20]
+    assert result["score"].to_list() == [0.2, 0.1]
+
+    invalid_rows = pd.DataFrame({"id": pd.Categorical(["z"]), "score": [0.9]})
+    with pytest.raises(pl.exceptions.SchemaError):
+        _left_join_property_rows(base, invalid_rows, on="id")
