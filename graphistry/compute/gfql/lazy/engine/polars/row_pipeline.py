@@ -3182,7 +3182,7 @@ def binding_rows_polars(
                         specs.extend(edge_join_predicates.get(key, []))
                     return specs
 
-                equi_keys: List[Tuple[str, str]] = []
+                equi_keys: List[Tuple[str, str, str]] = []
                 residual_exprs: List[str] = []
                 seen_left = {WALK_CURRENT_COL}
                 seen_right = {WALK_FROM_COL}
@@ -3219,19 +3219,23 @@ def binding_rows_polars(
                         continue
                     seen_left.add(state_ref)
                     seen_right.add(edge_ref)
-                    equi_keys.append((state_ref, edge_ref))
+                    rhs_shadow = generate_safe_column_name_from(
+                        "__gfql_rhs_key__", _names(state) + _names(oriented),
+                    )
+                    oriented = oriented.with_columns(pl.col(edge_ref).alias(rhs_shadow))
+                    equi_keys.append((state_ref, edge_ref, rhs_shadow))
 
                 path_order = generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
-                left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _ in equi_keys]
-                right_keys = [WALK_FROM_COL] + [right_key for _, right_key in equi_keys]
+                left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _, _ in equi_keys]
+                right_keys = [WALK_FROM_COL] + [right_key for _, right_key, _ in equi_keys]
                 state = (
                     state.with_row_index(path_order)
                     .join(oriented, left_on=left_keys, right_on=right_keys, how="inner")
                     .drop(WALK_CURRENT_COL)
                     .rename({WALK_TO_COL: WALK_CURRENT_COL})
                 )
-                for left_ref, right_ref in equi_keys:
-                    state = state.with_columns(pl.col(left_ref).alias(right_ref))
+                for _, right_ref, rhs_shadow in equi_keys:
+                    state = state.with_columns(pl.col(rhs_shadow).alias(right_ref))
                 for text in residual_exprs:
                     schema = state.collect_schema()
                     lowered = _lower_with_schema_map(schema, lambda: lower_expr_str(text, list(schema)))

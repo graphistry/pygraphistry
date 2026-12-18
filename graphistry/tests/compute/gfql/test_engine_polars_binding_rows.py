@@ -8,6 +8,7 @@ Out-of-subset shapes must raise NotImplementedError, never silently diverge.
 See plans/gfql-1709-polars-binding-ops.
 """
 import datetime
+import math
 import pandas as pd
 import pytest
 
@@ -1012,3 +1013,22 @@ def test_node_edge_predicate_is_not_join_hint():
         compiled = cypher_to_gfql(query)
         rows_op = next(op for op in compiled.chain if isinstance(op, ASTCall) and op.function == "rows")
         assert "edge_join_predicates" not in rows_op.params
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
+])
+def test_cross_edge_join_preserves_right_float_sign(query):
+    pytest.importorskip("cudf_polars")
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([0.0, -0.0], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    pushed = graph.gfql(query, engine="polars-gpu")._nodes
+    rows = pushed.to_dicts()
+    assert len(rows) == 1
+    assert math.copysign(1.0, rows[0]["x"]) == 1.0
+    assert math.copysign(1.0, rows[0]["y"]) == -1.0
