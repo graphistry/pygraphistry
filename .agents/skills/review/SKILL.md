@@ -295,8 +295,9 @@ python -m pytest -q [targeted_test]
   SHA, actual route engagement, and phase memory; reject a receipt whose expectations were copied
   from the run being reviewed.
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
-  `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. For a GFQL
-  query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
+  `[Development]`. Prefer placing it beside a related entry in the appropriate subsection.
+  Leave unrelated entries and released sections unchanged. For a GFQL query change, both
+  the PR description and its `CHANGELOG.md` entry include a short concrete query
   example showing the impacted shape (Cypher or chain syntax). Check that the PR description itself
   (especially when agent-generated) records concrete testing evidence: exact commands/test files,
   red-first before-state proof, cross-engine/cross-platform matrix (`pandas`, `Polars`, `cuDF`,

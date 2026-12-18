@@ -104,7 +104,10 @@ The commit types are `fix()`, `feat()`, `infra()`, `garden()` / `refactor()`, `d
 
 * Every pull request details the additions, removals, fixes and breaking changes
 * When adding features, add examples in the description
-* Update `CHANGELOG.md` as part of the pull request
+* Update `CHANGELOG.md` as part of the pull request. In the appropriate subsection of
+  `[Development]`, place your entry next to a related change when possible. This helps
+  avoid conflicts when several pull requests add entries at the top of the same list.
+  Leave unrelated entries and released sections unchanged.
 
 **Automation**
 
