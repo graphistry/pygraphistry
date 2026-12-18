@@ -30,7 +30,7 @@ def _use_polars_host_sort(rows: int) -> bool:
 
     The provisional 100k floor limits conversion overhead on small arrays.
     Shuffled keys can benefit at this size, but the crossover varies by host
-    and Polars version (see #2730). Ordered keys bypass this decision.
+    and Polars version. Ordered keys bypass this decision.
     """
     setting = os.getenv("GFQL_POLARS_CSR_MIN_ROWS")
     if setting is None:
