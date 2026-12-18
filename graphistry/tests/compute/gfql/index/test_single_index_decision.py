@@ -7,12 +7,17 @@ from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.compute.gfql.index import build, index_trace, with_index_policy
 
 
+@pytest.fixture(params=[False, pytest.param(True, marks=pytest.mark.route_engaged("index-hop"))])
+def check_decision(request):
+    return request.param
+
+
 @pytest.mark.parametrize("engine", [
     "polars", pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="GPU lane")),
 ])
 @pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
 @pytest.mark.parametrize("resident", [False, True])
-def test_one_auto_decision_per_polars_hop(direction, resident, engine, monkeypatch):
+def test_one_auto_decision_per_polars_hop(direction, resident, engine, monkeypatch, check_decision):
     pl = pytest.importorskip("polars")
     monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC_POLARS", "0.02")
     monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC_POLARS_GPU", "0.02")
@@ -34,18 +39,20 @@ def test_one_auto_decision_per_polars_hop(direction, resident, engine, monkeypat
         calls.append(len(keys))
         return original(keys, *args, **kwargs)
 
-    monkeypatch.setattr(build, "_csr_from_keys", spy)
+    if check_decision:
+        monkeypatch.setattr(build, "_csr_from_keys", spy)
     with index_trace() as trace:
         result = query("auto")
-    assert [s["decision_code"] for s in trace if s["op"] == "hop"] == ["scan_cost"]
-    assert calls.count(101) <= 1
-    assert calls.count(100) == (0 if resident else 2 if direction == "undirected" else 1)
+    if check_decision:
+        assert [s["decision_code"] for s in trace if s["op"] == "hop"] == ["scan_cost"]
+        assert calls.count(101) <= 1
+        assert calls.count(100) == (0 if resident else 2 if direction == "undirected" else 1)
     assert result._edges.sort("eid").equals(expected._edges.sort("eid"))
     assert result._nodes.sort("id").equals(expected._nodes.sort("id"))
 
 
 @pytest.mark.parametrize("lazy_input", ["none", "seed", "edges"])
-def test_direct_or_recollected_polars_inputs_get_a_decision(lazy_input):
+def test_direct_or_recollected_polars_inputs_get_a_decision(lazy_input, check_decision):
     pl = pytest.importorskip("polars")
     from graphistry.compute.gfql.lazy.engine.polars.hop import hop_lazy_or_eager
 
@@ -58,5 +65,6 @@ def test_direct_or_recollected_polars_inputs_get_a_decision(lazy_input):
             with_index_policy(g, "force"), seeds.lazy() if lazy_input == "seed" else seeds,
             _index_checked=lazy_input != "none",
         )
-    assert [s["path"] for s in trace if s["op"] == "hop"] == ["index"]
+    if check_decision:
+        assert [s["path"] for s in trace if s["op"] == "hop"] == ["index"]
     assert result._edges["d"].to_list() == [1]
