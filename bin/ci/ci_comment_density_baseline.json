@@ -154,7 +154,7 @@
       "graphistry/compute/gfql/expr_parser.py": 2,
       "graphistry/compute/gfql/index/api.py": 5,
       "graphistry/compute/gfql/index/bindings.py": 3,
-      "graphistry/compute/gfql/index/build.py": 3,
+      "graphistry/compute/gfql/index/build.py": 2,
       "graphistry/compute/gfql/index/cost.py": 4,
       "graphistry/compute/gfql/index/degrees.py": 2,
       "graphistry/compute/gfql/index/engine_arrays.py": 5,
