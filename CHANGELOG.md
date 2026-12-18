@@ -52,11 +52,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- **GFQL `gfql_index_all()` immutability and explicit recovery guidance** (#2734): documented that ordinary `gfql_index_all()` builds standard indexes without content comparisons while preserving valid optional indexes (such as typed adjacency sidecars), binding a replacement frame invalidates stale indexes automatically, and in-place edits on a bound frame require explicit recovery via `g = g.drop_index().gfql_index_all()` (followed by requesting optional typed indexes again if needed). Added regression tests for unchanged preservation, replacement-frame invalidation, and explicit recovery after in-place membership and endpoint edits.
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
 
-- **GFQL `gfql_index_all()` stale typed adjacency invalidation** (#2734): `gfql_index_all()` now clears prior `typed_adjacencies` sidecars when rebuilding base indexes so in-place edge frame edits do not leave stale typed adjacency entries behind, while keeping the original graph's registry isolated.
 - GFQL typed adjacency (#2732) now respects swapped endpoints. For example, `g.bind(source="dst", destination="src").hop(nodes=seed, direction="forward", hops=1, edge_match={"type": "K"}, return_as_wave_front=True)` follows incoming K edges from the original graph.
 
 - **GFQL reads an edge property named like a relationship alias** (#2695, thanks @aksbhaskar): `MATCH ()-[r1]->()-[r2]->() WHERE r1.r1 = r2.r1 RETURN r1.r1` compared and returned the alias tag (`True`) instead of the edge table's `r1` column. `RETURN`, `WITH`, `WHERE`, `OPTIONAL MATCH`, `UNION`, `USE` and `GRAPH { }` filters now read the column, as does `where=` on a chain, and a filter such as `WHERE r1.r1 = 'no'` beside a variable-length relationship no longer fails on pandas. Cross-alias `WHERE` on a node property named like a node alias (`MATCH (k)-[]->(b) WHERE k.k = b.k`) is fixed the same way. The alias tag columns of a `chain()` result are unchanged.
