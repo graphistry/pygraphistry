@@ -9,6 +9,7 @@ See plans/gfql-1709-polars-binding-ops.
 """
 import datetime
 import math
+from typing import Any, List, Tuple
 import pandas as pd
 import pytest
 
@@ -1032,3 +1033,127 @@ def test_cross_edge_join_preserves_right_float_sign(query):
     assert len(rows) == 1
     assert math.copysign(1.0, rows[0]["x"]) == 1.0
     assert math.copysign(1.0, rows[0]["y"]) == -1.0
+
+
+def _signed_zero_graph(dtype: type) -> Any:
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([0.0, -0.0], dtype=dtype),
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _float_signs(frame: Any) -> List[Tuple[float, float]]:
+    return [
+        (math.copysign(1.0, row["x"]), math.copysign(1.0, row["y"]))
+        for row in frame.to_dicts()
+    ]
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
+])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    graph = _signed_zero_graph(dtype)
+    compiled = cypher_to_gfql(query)
+    rows_op = next(
+        op for op in compiled.chain
+        if isinstance(op, object) and getattr(op, "function", None) == "rows"
+    )
+    hints = rows_op.params["edge_join_predicates"]
+    assert set(hints) == {"r1|r2"}
+    assert [spec["kind"] for spec in hints["r1|r2"]] == ["equi"]
+
+    joins = []
+    states = []
+    original_lazy_join = pl.LazyFrame.join
+    original_frame_join = pl.DataFrame.join
+    original_finisher = row_pipeline._finish_binding_rows_polars
+
+    def capture_lazy_join(self, *args, **kwargs):
+        result = original_lazy_join(self, *args, **kwargs)
+        joins.append((kwargs.get("left_on"), kwargs.get("right_on")))
+        return result
+
+    def capture_frame_join(self, *args, **kwargs):
+        result = original_frame_join(self, *args, **kwargs)
+        joins.append((kwargs.get("left_on"), kwargs.get("right_on")))
+        return result
+
+    def capture_finisher(*args, **kwargs):
+        state = args[2]
+        states.append(list(state.collect_schema().names()))
+        return original_finisher(*args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "join", capture_lazy_join)
+    monkeypatch.setattr(pl.DataFrame, "join", capture_frame_join)
+    monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", capture_finisher)
+    result = graph.gfql(query, engine="polars")._nodes
+    assert result.columns == ["x", "y"]
+    assert _float_signs(result) == [(1.0, -1.0)]
+    composite_keys = [
+        (left, right)
+        for left, right in joins
+        if isinstance(left, list) and isinstance(right, list)
+        and any("r1.k" == str(value) for value in left + right)
+    ]
+    assert composite_keys == [
+        (["__current__", "r1.k"], ["__from__", "r2.k"]),
+    ], joins
+    assert states
+    assert not any("__gfql_rhs_key__" in name for state_names in states for name in state_names)
+
+
+def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    graph = _signed_zero_graph(pl.Float64)
+    query = "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y"
+    with routes_off(["edge-where-pushdown"]):
+        disabled = cypher_to_gfql(query)
+    disabled_rows = next(
+        op for op in disabled.chain
+        if isinstance(op, object) and getattr(op, "function", None) == "rows"
+    )
+    assert "edge_join_predicates" not in disabled_rows.params
+    disabled_result = graph.gfql(query, engine="polars")._nodes
+    assert disabled_result.columns == ["x", "y"]
+    assert _float_signs(disabled_result) == [(1.0, -1.0)]
+
+
+def test_cpu_edge_join_float_keys_respect_null_and_nan():
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([float("nan"), float("nan")], dtype=pl.Float64),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y"
+    assert graph.gfql(query, engine="polars")._nodes.height == 0
+
+    nullable_edges = pl.DataFrame({
+        "s": [0, 1], "d": [1, 2],
+        "k": pl.Series([None, 1.0], dtype=pl.Float64),
+    })
+    nullable_graph = graphistry.nodes(nodes, "id").edges(nullable_edges, "s", "d")
+    assert nullable_graph.gfql(query, engine="polars")._nodes.height == 0
+
+
+def test_signed_zero_oracles_distinguish_bit_patterns():
+    graph = _signed_zero_graph(pl.Float64)
+    query = "MATCH ()-[r]->() RETURN r.k AS k"
+    for engine in ("pandas", "polars"):
+        result = _to_pandas(graph.gfql(query, engine=engine)._nodes).to_dict(orient="records")
+        assert len(result) == 2
+        signs = [math.copysign(1.0, row["k"]) for row in result]
+        assert signs == [1.0, -1.0]
+    assert (0.0).hex() != (-0.0).hex()
