@@ -19,6 +19,8 @@ To register, import Graphistry and call `graphistry.register()`:
 
 By default, this connects to **Graphistry Hub** (`hub.graphistry.com`) using the `https` protocol and sets `api=3` for the latest API version. You can override the server, authentication details, and other settings as needed.
 
+To check which API version the default client uses, call ``graphistry.api_version()``. It returns ``3`` without contacting the server.
+
 Core Concepts
 -------------
 
