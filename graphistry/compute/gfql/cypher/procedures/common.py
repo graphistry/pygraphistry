@@ -74,8 +74,9 @@ def _cast_polars_join_key(
 
     The conversions needed for procedure rows that round-tripped through pandas are
     ``Categorical -> Enum`` (same string values) and ``Datetime -> Date`` when every
-    timestamp is midnight (and its mirror, widening ``Date -> Datetime``). Anything
-    else is rejected before the join rather than silently truncated into a match.
+    timestamp is midnight. Anything else -- including the reverse widening
+    ``Date -> Datetime``, whose cast can overflow-wrap on some Polars versions --
+    is rejected before the join rather than silently truncated into a match.
     """
     import polars as pl
 
@@ -93,8 +94,6 @@ def _cast_polars_join_key(
             (datetime_values.cast(pl.Date).cast(source_dtype) == datetime_values).all()
         ):
             _incompatible_join_key(col, source_dtype, target_dtype)
-        return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
-    if isinstance(target_dtype, pl.Datetime) and source_dtype == pl.Date:
         return pl.col(col).cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
     _incompatible_join_key(col, source_dtype, target_dtype)
 

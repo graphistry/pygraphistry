@@ -467,6 +467,38 @@ def test_merge_edge_property_rows_aligns_only_midnight_datetime_to_date(timestam
             merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
 
 
+def test_merge_edge_property_rows_rejects_out_of_range_date_source_for_datetime_edges():
+    # Reviewer case: the Date -> Datetime(ns) cast of 2500-01-01 overflow-wraps
+    # to the 1915 edge timestamp on Polars 1.29/1.30, wrongly attaching the score.
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame({"s": [-1721518473709551616], "d": [2]}).cast({"s": pl.Datetime("ns")})
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "s", "d")
+    rows = pd.DataFrame({"source": [datetime.date(2500, 1, 1)], "destination": [2], "score": [0.75]})
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+@pytest.mark.parametrize("rows", [
+    # Destination-side out-of-range Date against Datetime endpoints.
+    pd.DataFrame({"source": [pd.Timestamp("2020-01-01")], "destination": [datetime.date(2500, 1, 1)], "score": [0.75]}),
+    # In-range Date widening is rejected too: only Datetime -> Date is aligned.
+    pd.DataFrame({"source": [datetime.date(2020, 1, 1)], "destination": [datetime.date(2020, 1, 2)], "score": [0.75]}),
+])
+def test_merge_edge_property_rows_rejects_date_keys_for_datetime_edges(rows):
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame(
+        {
+            "s": pl.Series("s", [datetime.datetime(2020, 1, 1)], dtype=pl.Datetime("ns")),
+            "d": pl.Series("d", [datetime.datetime(2020, 1, 2)], dtype=pl.Datetime("ns")),
+        }
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "s", "d")
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
 def test_merge_edge_property_rows_aligns_categorical_to_enum():
     pl = pytest.importorskip("polars")
     letters = pl.Enum(list("abcd"))
