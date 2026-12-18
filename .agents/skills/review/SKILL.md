@@ -262,7 +262,8 @@ python -m pytest -q [targeted_test]
 ### GFQL change boundaries, engines, engagement, perf (compute/**)
 
 - **Explain performance thresholds.** For each new or changed tuning constant, name the units,
-  the input counted after filtering, the eligible engines and where work runs (host or device).
+  what is counted and when (before or after filtering), the eligible engines and where
+  work runs (host or device).
   Explain why the value was chosen. Link calibration evidence or mark it provisional with a
   tracking issue. Require a validated override or disable path, or explain why it should stay
   fixed. Keep correctness limits separate. Check invalid settings and safe fallback.
