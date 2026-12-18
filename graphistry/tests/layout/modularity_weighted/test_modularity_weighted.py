@@ -1,7 +1,10 @@
 import os
+from typing import List, Optional
 
 import graphistry, pandas as pd, pytest
+from graphistry.Plottable import Plottable
 from graphistry.tests.common import NoAuthTestCase
+from graphistry.tests.gpu_lanes import requires_cudf
 
 
 try:
@@ -20,6 +23,74 @@ chain = [
     {'s': 'c', 'd': 'd'},
     {'s': 'd', 'd': 'e'}
 ]
+
+
+engines = ['pandas', 'polars', 'lazy', pytest.param('cudf', marks=requires_cudf)]
+
+
+def _graph(edges: pd.DataFrame, nodes: pd.DataFrame, engine: str) -> Plottable:
+    if engine == 'cudf':
+        import cudf
+        edges, nodes = cudf.from_pandas(edges), cudf.from_pandas(nodes)
+    elif engine in ('polars', 'lazy'):
+        pl = pytest.importorskip('polars')
+        edges, nodes = pl.from_pandas(edges), pl.from_pandas(nodes)
+        if engine == 'lazy':
+            edges, nodes = edges.lazy(), nodes.lazy()
+    return graphistry.edges(edges, 's', 'd').nodes(nodes, 'id')
+
+
+@pytest.mark.parametrize('engine', engines)
+@pytest.mark.parametrize('source,destination,ids,error', [
+    ('z', 'a', ['a', 'b'], 'source.*z'),
+    ('a', 'z', ['a', 'b'], 'destination.*z'),
+    ('a', 'b', ['a', 'b', 'a'], 'unique node IDs'),
+    ('a', 'b', ['a', 'b', None], 'unique node IDs'),
+])
+def test_rejects_ambiguous_or_missing_nodes(
+    engine: str, source: str, destination: str, ids: List[Optional[str]], error: str
+) -> None:
+    edges = pd.DataFrame({'s': ['a', 'b', source], 'd': ['b', 'a', destination]})
+    nodes = pd.DataFrame({'id': ids, 'comm': range(len(ids))})
+    with pytest.raises(ValueError, match=error):
+        _graph(edges, nodes, engine).modularity_weighted_layout(community_col='comm')
+
+
+@pytest.mark.parametrize('engine', engines)
+def test_preserves_edge_ids_and_order(engine: str) -> None:
+    edges = pd.DataFrame({
+        's': [1, 2, 1], 'd': [2, 2, 2], 'id': [2**53 + 1, 10, 11], 'comm': [5, 6, 7],
+        'weight': [0, 0, 0]
+    }, index=[4, 1, 4])
+    nodes = pd.DataFrame({'id': pd.Series([2, 1], dtype='int32'), 'comm': [0, 1]})
+    expected = edges.assign(weight=[0.5, 3.0, 0.5], same_community=[False, True, False])
+    g = _graph(edges, nodes, engine).bind(edge='id')
+    out = g.modularity_weighted_layout(
+        community_col='comm', same_community_weight=3.0, cross_community_weight=0.5
+    )
+    assert out._edge == 'id' and out._edge_weight == 'weight'
+    if engine in ('polars', 'lazy'):
+        expected = expected.reset_index(drop=True)
+    actual = out._edges if engine == 'pandas' else out._edges.to_pandas()
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+@pytest.mark.parametrize('source,destination,edge', [
+    ('weight', 'd', 'eid'), ('s', 'same_community', 'eid'), ('s', 'd', 'weight'),
+])
+def test_protects_edge_bindings(source: str, destination: str, edge: str) -> None:
+    edges = pd.DataFrame({source: [1], destination: [2], edge: [10]})
+    nodes = pd.DataFrame({'id': [1, 2], 'comm': [0, 1]})
+    g = graphistry.edges(edges, source, destination, edge).nodes(nodes, 'id')
+    with pytest.raises(ValueError, match='overwrite'):
+        g.modularity_weighted_layout(community_col='comm')
+
+
+def test_large_integer_endpoint_does_not_match_rounded_node() -> None:
+    edges = pd.DataFrame({'s': [2**53 + 1], 'd': [2**53]})
+    nodes = pd.DataFrame({'id': [float(2**53)], 'comm': [0]})
+    with pytest.raises(ValueError, match='source.*9007199254740993'):
+        _graph(edges, nodes, 'pandas').modularity_weighted_layout(community_col='comm')
 
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
