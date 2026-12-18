@@ -261,6 +261,15 @@ python -m pytest -q [targeted_test]
 
 ### GFQL change boundaries, engines, engagement, perf (compute/**)
 
+- **Explain performance thresholds.** For each new or changed tuning constant, name the units,
+  what is counted and when (before or after filtering), the eligible engines and where
+  work runs (host or device).
+  Explain why the value was chosen. Link calibration evidence or mark it provisional with a
+  tracking issue. Require a validated override or disable path, or explain why it should stay
+  fixed. Keep correctness limits separate. Check invalid settings and safe fallback.
+  Test below, at and above the cutoff with route assertions and an independent answer oracle.
+  For performance claims, require same-host A/A noise controls, A/B timings, peak memory
+  and a regression pin on representative workloads. Keep timing gates out of unit tests.
 - **Both sides of every boundary.** A fix carries a test that fails with the defect reinstated and
   passes with the fix; the case that must still decline or raise is pinned next to it. A differential
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
