@@ -1,8 +1,12 @@
 #!/bin/bash
 set -e
 
-# Minimal resolution: env override or host mypy
-MYPY_CMD_ARR=(${MYPY_CMD:-mypy})
+MYPY_CMD_ARR=()
+if [ -n "${MYPY_PYTHON:-}" ]; then
+    MYPY_CMD_ARR=("$MYPY_PYTHON" "-m" "mypy")
+else
+    read -r -a MYPY_CMD_ARR <<< "${MYPY_CMD:-mypy}"
+fi
 
 MYPY_EXTRA_ARGS_ARR=()
 if [ -n "${MYPY_EXTRA_ARGS:-}" ]; then

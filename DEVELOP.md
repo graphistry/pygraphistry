@@ -132,6 +132,24 @@ Then commit both code changes and baseline update together.
 The Cypher-surface and GPU-gate audits also run from `./bin/lint.sh` by default;
 set `LINT_QUICK_GUARDS=0` to skip only those two quick checks.
 
+### Mypy Project Check
+
+With an activated project environment, run `./bin/typecheck.sh` for the full
+project gate. The entrypoint resolves one project interpreter (`PYTHON_BIN`,
+then `VIRTUAL_ENV`, then a local `python` fallback), invokes that interpreter's
+mypy once, and enforces the reviewed per-file baseline. Missing project stubs
+fail closed with setup guidance instead of appearing as ordinary ratchet noise.
+
+For a focused raw check, pass a target or mypy flag:
+
+```bash
+./bin/typecheck.sh graphistry/constants.py --version
+```
+
+The raw path does not apply the project-wide baseline. Regenerate the reviewed
+baseline only from an unchanged target commit using the reviewed lock sets, then
+submit the baseline separately from enforcement changes.
+
 ### Type Hygiene Guard
 
 `bin/lint.sh` (run by the `python-lint-types` matrix on py3.8-3.14) runs
