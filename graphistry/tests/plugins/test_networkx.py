@@ -110,6 +110,58 @@ def test_compute_networkx_edge_betweenness_out_col_preserves_edges():
     assert set(g2._edges["edge_bc"]) == {2.0 / 3.0}
 
 
+# Repeated pairs, a reverse edge and a self-loop, each with its own payload.
+_PARALLEL_EDGES = pd.DataFrame(
+    {
+        "s": [1, 1, 2, 1, 3, 1],
+        "d": [2, 2, 3, 2, 3, 3],
+        "eid": [7, 5, 3, 9, 4, 6],
+        "payload": ["a", "b", "c", "d", "e", "f"],
+    }
+)
+_REVERSE_EDGE = pd.DataFrame({"s": [2], "d": [1], "eid": [8], "payload": ["g"]})
+
+
+@pytest.mark.parametrize("edge_id", ["eid", None])
+@pytest.mark.parametrize("directed", [True, False])
+@pytest.mark.parametrize("frame", ["pandas", "polars"])
+def test_compute_networkx_edge_scores_keep_each_edge_once(edge_id, directed, frame):
+    edges = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True)
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    if frame == "polars":
+        pl = pytest.importorskip("polars")
+        edges, nodes = pl.from_pandas(edges), pl.from_pandas(nodes)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge_id)
+
+    out = g.compute_networkx("edge_betweenness_centrality", out_col="score", directed=directed)
+    out_edges = out._edges if isinstance(out._edges, pd.DataFrame) else out._edges.to_pandas()
+
+    expected = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True)
+    assert out_edges[["s", "d", "eid", "payload"]].to_dict("records") == expected.to_dict("records")
+    scores = nx.edge_betweenness_centrality(_graph_of(expected, directed))
+    assert out_edges["score"].tolist() == [_edge_score(scores, s, d, directed) for s, d in zip(expected["s"], expected["d"])]
+
+    if directed:
+        call = g.gfql(
+            "CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})",
+            engine="pandas",
+        )
+        assert call._edges[["eid", "payload", "score"]].to_dict("records") == out_edges[
+            ["eid", "payload", "score"]
+        ].to_dict("records")
+
+
+def _graph_of(edges: pd.DataFrame, directed: bool):
+    graph = nx.DiGraph() if directed else nx.Graph()
+    graph.add_nodes_from([1, 2, 3, 4])
+    graph.add_edges_from(zip(edges["s"], edges["d"]))
+    return graph
+
+
+def _edge_score(scores, s, d, directed):
+    return scores[(s, d)] if directed else scores.get((s, d), scores.get((d, s)))
+
+
 def test_compute_networkx_k_core_projects_graph_and_preserves_attrs():
     g = _graph(
         pd.DataFrame(

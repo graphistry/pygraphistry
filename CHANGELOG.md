@@ -64,6 +64,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`compute_networkx()` edge algorithms keep each edge once** (#2755): with edges that share endpoints, `g.compute_networkx("edge_betweenness_centrality", out_col="score")` joined the scores back on the endpoints, so k copies of a pair became k² rows. Scores are now assigned to the original edges in order, as `CALL graphistry.nx.edge_betweenness_centrality.write()` does.
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 

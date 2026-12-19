@@ -325,22 +325,11 @@ def _merge_node_property_columns(base_graph: Plottable, rows_df: pd.DataFrame, v
 def _merge_edge_property_rows(base_graph: Plottable, rows_df: pd.DataFrame, source_value_col: str, output_value_col: str) -> Plottable:
     if base_graph._edges is None or base_graph._source is None or base_graph._destination is None:
         raise ValueError("compute_networkx() requires an edge table for edge-enriching algorithms.")
-    source_col = base_graph._source
-    destination_col = base_graph._destination
     edges_pdf = ensure_pandas(base_graph._edges)
-    merge_base = edges_pdf.drop(columns=[output_value_col]) if output_value_col in edges_pdf.columns else edges_pdf
-    projected_rows = rows_df.rename(
-        columns={
-            "source": source_col,
-            "destination": destination_col,
-            source_value_col: output_value_col,
-        }
-    )[[source_col, destination_col, output_value_col]]
-    merged_edges = cast(
-        DataFrameT,
-        safe_merge(merge_base, projected_rows, on=[source_col, destination_col], how="left"),
-    )
-    return base_graph.edges(merged_edges, source_col, destination_col)
+    # rows_df holds one row per edge, in edge order. Joining on the endpoints would
+    # multiply edges that share them, so assign the scores by position.
+    merged_edges = cast(DataFrameT, edges_pdf.assign(**{output_value_col: rows_df[source_value_col].to_numpy()}))
+    return base_graph.edges(merged_edges, base_graph._source, base_graph._destination)
 
 
 def _merge_undirected_reverse_edge_attrs(
