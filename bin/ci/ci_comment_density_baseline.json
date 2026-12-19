@@ -243,7 +243,7 @@
       "graphistry/compute/gfql/exec_context.py": 2,
       "graphistry/compute/gfql/expr_const_fold.py": 1,
       "graphistry/compute/gfql/frontends/cypher/binder.py": 3,
-      "graphistry/compute/gfql/index/api.py": 4,
+      "graphistry/compute/gfql/index/api.py": 3,
       "graphistry/compute/gfql/index/engine_arrays.py": 1,
       "graphistry/compute/gfql/ir/arrow_bridge.py": 1,
       "graphistry/compute/gfql/ir/metadata.py": 1,
