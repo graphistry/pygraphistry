@@ -32,7 +32,7 @@ A plan that touches a PR from a fork or a non-member starts with the mandatory [
 
 When work depends on recurring checks, record the schedule owner, target session or workspace, cadence, and last confirmed scheduled check in UTC with evidence. Mark delivery unverified until the target receives a scheduled check. On takeover or a missed check, reconcile the live schedule and run history before adding or replacing a job. Preserve other sessions' jobs.
 
-For delegated work, distinguish the last substantive result from a polling heartbeat. Record what the worker can start before the next planner check, including any independent fallback. If nothing can proceed, record what will unblock the work and who resumes it.
+For planner/worker collaboration, keep the [full queue](../hybrid-agent-planner/references/coordination.md#full-queue) in the planner’s `plan.md` and share its absolute path at dispatch and handoff. Record all planned outcomes, decisions and independent fallbacks before sending assignments. Distinguish the last substantive result from a polling heartbeat. If nothing can proceed, record what will unblock the work and who resumes it.
 
 ## Writing Style
 Terse but recoverable — every token earns its place, but a cold-start agent with zero context must still understand and resume. Abbreviate, omit filler. Test: would a stranger understand this with no other context? If yes, cut further. If no, add the minimum needed.
