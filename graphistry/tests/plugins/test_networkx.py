@@ -147,6 +147,21 @@ def test_compute_networkx_edge_scores_keep_each_edge_once(edge_id, directed):
         ].to_dict("records")
 
 
+def test_compute_networkx_edge_scores_follow_position_on_an_unordered_index():
+    edges = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True)
+    expected = edges.copy()
+    edges.index = [10, 3, 3, 7, 0, 3, 42]
+    edges["score"] = -1.0
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3, 4]}), "id").edges(edges, "s", "d", "eid")
+
+    out_edges = g.compute_networkx("edge_betweenness_centrality", out_col="score", directed=True)._edges
+
+    assert out_edges.index.tolist() == edges.index.tolist()
+    assert out_edges["payload"].tolist() == edges["payload"].tolist()
+    scores = nx.edge_betweenness_centrality(_graph_of(expected, True))
+    assert out_edges["score"].tolist() == [scores[(s, d)] for s, d in zip(expected["s"], expected["d"])]
+
+
 def _graph_of(edges: pd.DataFrame, directed: bool):
     graph = nx.DiGraph() if directed else nx.Graph()
     graph.add_nodes_from([1, 2, 3, 4])

@@ -326,8 +326,7 @@ def _merge_edge_property_rows(base_graph: Plottable, rows_df: pd.DataFrame, sour
     if base_graph._edges is None or base_graph._source is None or base_graph._destination is None:
         raise ValueError("compute_networkx() requires an edge table for edge-enriching algorithms.")
     edges_pdf = ensure_pandas(base_graph._edges)
-    # rows_df holds one row per edge, in edge order. Joining on the endpoints would
-    # multiply edges that share them, so assign the scores by position.
+    # One score per edge in edge order; a join on endpoints would multiply parallel edges.
     merged_edges = edges_pdf.assign(**{output_value_col: rows_df[source_value_col].to_numpy()})
     return base_graph.edges(merged_edges, base_graph._source, base_graph._destination)
 
