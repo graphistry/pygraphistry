@@ -424,7 +424,6 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
         )
     if compiled_call.row_kind == "edge":
         if base_graph._edges is not None:
-            # read a lazy edge source once, so the scored edges and the written-back edges are the same rows
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
         rows_df = networkx_edge_rows(base_graph, compiled_call)
         out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
