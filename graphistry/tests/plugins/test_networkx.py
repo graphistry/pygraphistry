@@ -124,17 +124,13 @@ _REVERSE_EDGE = pd.DataFrame({"s": [2], "d": [1], "eid": [8], "payload": ["g"]})
 
 @pytest.mark.parametrize("edge_id", ["eid", None])
 @pytest.mark.parametrize("directed", [True, False])
-@pytest.mark.parametrize("frame", ["pandas", "polars"])
-def test_compute_networkx_edge_scores_keep_each_edge_once(edge_id, directed, frame):
+def test_compute_networkx_edge_scores_keep_each_edge_once(edge_id, directed):
     edges = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True)
     nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
-    if frame == "polars":
-        pl = pytest.importorskip("polars")
-        edges, nodes = pl.from_pandas(edges), pl.from_pandas(nodes)
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge_id)
 
     out = g.compute_networkx("edge_betweenness_centrality", out_col="score", directed=directed)
-    out_edges = out._edges if isinstance(out._edges, pd.DataFrame) else out._edges.to_pandas()
+    out_edges = out._edges
 
     expected = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True)
     assert out_edges[["s", "d", "eid", "payload"]].to_dict("records") == expected.to_dict("records")

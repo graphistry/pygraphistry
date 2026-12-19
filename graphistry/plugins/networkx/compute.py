@@ -328,7 +328,7 @@ def _merge_edge_property_rows(base_graph: Plottable, rows_df: pd.DataFrame, sour
     edges_pdf = ensure_pandas(base_graph._edges)
     # rows_df holds one row per edge, in edge order. Joining on the endpoints would
     # multiply edges that share them, so assign the scores by position.
-    merged_edges = cast(DataFrameT, edges_pdf.assign(**{output_value_col: rows_df[source_value_col].to_numpy()}))
+    merged_edges = edges_pdf.assign(**{output_value_col: rows_df[source_value_col].to_numpy()})
     return base_graph.edges(merged_edges, base_graph._source, base_graph._destination)
 
 
