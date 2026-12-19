@@ -35,6 +35,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
+    graphistry/tests/compute/test_chain_consecutive_edges.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
     # engine-parametrized (pandas/polars/cudf/polars-gpu); the pandas params also run in

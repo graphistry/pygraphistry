@@ -367,12 +367,21 @@ def _combine_edges(g: "_LazyShim",
             frames.append(edges_df.select(pl.col(edge_id)))
             continue
         prev_nodes = label_steps[idx - 1][1]._nodes if idx > 0 else g._nodes
-        next_nodes = label_steps[idx + 1][1]._nodes if idx + 1 < len(label_steps) else None
+        # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+        next_nodes = (
+            label_steps[idx + 1][1]._nodes
+            if idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+            else None
+        )
         direction = op.direction if isinstance(op, ASTEdge) else "forward"
 
         if direction == "undirected" and prev_nodes is not None and next_nodes is not None:
             fwd = _semi(_semi(edges_df, prev_nodes, src, node_col), next_nodes, dst, node_col)
             rev = _semi(_semi(edges_df, prev_nodes, dst, node_col), next_nodes, src, node_col)
+            edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
+        elif direction == "undirected" and prev_nodes is not None:
+            fwd = _semi(edges_df, prev_nodes, src, node_col)
+            rev = _semi(edges_df, prev_nodes, dst, node_col)
             edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
         else:
             prev_col, next_col = (dst, src) if direction == "reverse" else (src, dst)

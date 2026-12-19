@@ -260,7 +260,12 @@ def combine_steps(
                     continue
 
                 prev_nodes = label_steps[idx - 1][1]._nodes if label_steps and idx > 0 else g._nodes
-                next_nodes = label_steps[idx + 1][1]._nodes if label_steps and idx + 1 < len(label_steps) else None
+                # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+                next_nodes = (
+                    label_steps[idx + 1][1]._nodes
+                    if label_steps and idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+                    else None
+                )
                 direction = op.direction if isinstance(op, ASTEdge) else 'forward'
 
                 if direction == 'undirected' and prev_nodes is not None and next_nodes is not None and node_id:
@@ -270,6 +275,9 @@ def combine_steps(
                     fwd_mask = edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(next_ids)
                     rev_mask = edges_df[dst_col].isin(prev_ids) & edges_df[src_col].isin(next_ids)
                     edges_df = edges_df[fwd_mask | rev_mask]
+                elif direction == 'undirected' and prev_nodes is not None and node_id:
+                    prev_ids = prev_nodes[node_id]
+                    edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
                 else:
                     prev_col, next_col = (dst_col, src_col) if direction == 'reverse' else (src_col, dst_col)
                     edges_df = _filter_edges_by_endpoint(edges_df, prev_nodes, node_id, prev_col)
