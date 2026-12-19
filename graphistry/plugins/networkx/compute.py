@@ -228,7 +228,9 @@ def _as_pandas_frame(df: Any, columns: Sequence[str]) -> pd.DataFrame:
     return ensure_pandas(df[list(columns)]).copy()
 
 
-def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Optional[Any]) -> Tuple[Plottable, Any]:
+def _networkx_graph(
+    base_graph: Plottable, nx: Any, *, directed: bool, G: Optional[Any], alg: Optional[str] = None
+) -> Tuple[Plottable, Any]:
     graph_with_nodes = _materialized_graph(base_graph)
     if G is not None:
         return graph_with_nodes, G
@@ -242,6 +244,14 @@ def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Option
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_df = getattr(graph_with_nodes, "_edges", None)
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else _as_pandas_frame(edges_df, edge_columns)
+    if alg is not None:
+        missing = int(edges_pdf[list(edge_columns)].isna().any(axis=1).sum())
+        if missing:
+            # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
+            raise ValueError(
+                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
+                f"destination ID in {list(edge_columns)}; drop or fill them first"
+            )
 
     graph_nx = nx.DiGraph() if directed else nx.Graph()
     graph_nx.add_nodes_from(nodes_pdf[graph_with_nodes._node].tolist())
@@ -456,8 +466,10 @@ def compute_networkx(
     original_nodes = self._nodes
     original_edges = self._edges
     nx = _networkx_module()
-    graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
+    graph_with_nodes, graph_nx = _networkx_graph(
+        self, nx, directed=directed, G=G, alg=alg if result_kind == "edge" else None
+    )
     value_columns = _normalized_value_columns(alg, out_col)
 
     if result_kind == "node":
