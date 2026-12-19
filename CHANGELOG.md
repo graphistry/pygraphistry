@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
+
 - A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan when the graph and seed frame retain their identity. Converted or recollected inputs may require another decision.
 
 - **GFQL Polars grouped projections** (#2699): when the next operation fully orders every group key, grouped counts may use parallel hash aggregation; extended projections avoid scanning unprojected passthrough string columns while preserving temporal-constructor decline boundaries. For example, `MATCH (n) WHERE n.in_p0 = true RETURN n.node_type AS node_type, count(n) AS shared_count ORDER BY node_type` runs faster on large tables.

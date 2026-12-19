@@ -4,7 +4,7 @@ import pytest
 
 import graphistry
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
-from graphistry.compute.gfql.index import build, index_trace, with_index_policy
+from graphistry.compute.gfql.index import api, build, index_trace, with_index_policy
 
 
 @pytest.fixture(params=[False, pytest.param(True, marks=pytest.mark.route_engaged("index-hop"))])
@@ -45,7 +45,7 @@ def test_one_auto_decision_per_polars_hop(direction, resident, engine, monkeypat
         result = query("auto")
     if check_decision:
         assert [s["decision_code"] for s in trace if s["op"] == "hop"] == ["scan_cost"]
-        assert calls.count(101) <= 1
+        assert calls.count(101) == 0
         assert calls.count(100) == (0 if resident else 2 if direction == "undirected" else 1)
     assert result._edges.sort("eid").equals(expected._edges.sort("eid"))
     assert result._nodes.sort("id").equals(expected._nodes.sort("id"))
@@ -68,3 +68,34 @@ def test_direct_or_recollected_polars_inputs_get_a_decision(lazy_input, check_de
     if check_decision:
         assert [s["path"] for s in trace if s["op"] == "hop"] == ["index"]
     assert result._edges["d"].to_list() == [1]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("policy,count,decision,builds", [
+    ("auto", 1, "index_selected", 1),
+    ("auto", 2, "scan_cost", 0),
+    ("force", 2, "index_selected", 1),
+    ("use", 1, "index_selected", 0),
+])
+def test_node_build_after_cost_gate(engine, policy, count, decision, builds, monkeypatch):
+    frame = pytest.importorskip(engine).DataFrame
+    # Two seeds land exactly at the configured gate for 100 distinct sources.
+    monkeypatch.setenv(f"GFQL_INDEX_COST_GATE_FRAC_{engine.upper()}", "0.02")
+    edges = frame({"s": range(100), "d": range(100, 200), "eid": range(100)})
+    graph = graphistry.nodes(frame({"id": range(200)}), "id").edges(edges, "s", "d", edge="eid")
+    graph = graph.gfql_index_edges("forward", engine)
+    calls = []
+    original = api.build_node_id_index
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(api, "build_node_id_index", spy)
+    with index_trace() as trace:
+        result = with_index_policy(graph, policy).hop(nodes=frame({"id": range(count)}), engine=engine)
+    assert sorted(result._edges["eid"]) == list(range(count))
+    assert sorted(result._nodes["id"]) == list(range(count)) + list(range(100, 100 + count))
+    assert [step["decision_code"] for step in trace if step["op"] == "hop"] == [decision]
+    assert len(calls) == builds
