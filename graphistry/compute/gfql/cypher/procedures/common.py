@@ -82,17 +82,17 @@ def _cast_polars_join_key(
 
     if source_dtype == pl.Null:
         # An empty right frame's key columns carry no values to lose.
-        return series.cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+        return series.cast(target_dtype)
     if isinstance(target_dtype, pl.Enum) and source_dtype == pl.Categorical:
         try:
-            return series.cast(pl.String).cast(target_dtype, strict=True)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+            return series.cast(pl.String).cast(target_dtype, strict=True)
         except (pl.exceptions.InvalidOperationError, pl.exceptions.ComputeError):
             _incompatible_join_key(col, source_dtype, target_dtype)
     if isinstance(target_dtype, pl.Date) and isinstance(source_dtype, pl.Datetime):
-        date_series = series.cast(target_dtype)  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+        date_series = series.cast(target_dtype)
         if len(series):
             try:
-                roundtrips = bool((date_series.cast(source_dtype) == series).all())  # hygiene-ok: explicit-cast -- Polars runtime dtype cast
+                roundtrips = bool((date_series.cast(source_dtype) == series).all())
             except (pl.exceptions.InvalidOperationError, pl.exceptions.ComputeError):
                 _incompatible_join_key(col, source_dtype, target_dtype)
             if not roundtrips:
