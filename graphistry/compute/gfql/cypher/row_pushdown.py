@@ -17,13 +17,16 @@ the rewrite can only ever move work earlier, never change results.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import DefaultDict, Dict, List, Optional, Sequence, Set, Tuple
+from typing import DefaultDict, Dict, List, Literal, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTCall, ASTObject
+from graphistry.compute.gfql.expr_parser import BinaryOp
+from graphistry.compute.gfql.expr_parser import ExprNode
 from graphistry.compute.chain import Chain
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.row.prefilter import (
     AliasPrefilterSpec, MutableAliasPrefilters, is_alias_prefilters,
+    EdgeJoinPredicateSpec, MutableEdgeJoinPredicates,
 )
 from graphistry.utils.json import JSONVal
 from graphistry.compute.gfql.identifiers import is_shortest_path_hops_column
@@ -209,6 +212,66 @@ def _conjunct_single_alias(
     return next(iter(non_aggregate))
 
 
+def _property_reference(node: ExprNode) -> Optional[Tuple[str, str]]:
+    from graphistry.compute.gfql.expr_parser import Identifier, PropertyAccessExpr
+    if not isinstance(node, PropertyAccessExpr) or not isinstance(node.value, Identifier):
+        return None
+    return node.value.name, node.property
+
+
+def prepare_edge_join_predicates(
+    steps: Sequence[ASTObject],
+    rows_idx: int,
+    alias_targets: Dict[str, ASTObject],
+    eligible: Set[str],
+) -> Optional[MutableEdgeJoinPredicates]:
+    from graphistry.compute.ast import ASTEdge
+    from graphistry.compute.gfql.expr_parser import parse_expr
+
+    hints: MutableEdgeJoinPredicates = {}
+    idx = rows_idx + 1
+    while idx < len(steps):
+        op = steps[idx]
+        if not isinstance(op, ASTCall) or op.function != "where_rows":
+            break
+        expr = op.params.get("expr")
+        if not isinstance(expr, str):
+            break
+        for conjunct in _flatten_and_conjuncts(expr):
+            if "__gfql_" in conjunct or "__cypher_" in conjunct:
+                continue
+            try:
+                parsed = parse_expr(conjunct)
+            except Exception:
+                continue
+            if not isinstance(parsed, BinaryOp) or parsed.op not in {"=", "!=", "<", "<=", ">", ">="}:
+                continue
+            left = _property_reference(parsed.left)
+            right = _property_reference(parsed.right)
+            if left is None or right is None:
+                continue
+            left_alias, left_column = left
+            right_alias, right_column = right
+            if (
+                left_alias == right_alias
+                or left_alias not in eligible or right_alias not in eligible
+                or not all(isinstance(alias_targets.get(alias), ASTEdge)
+                           for alias in (left_alias, right_alias))
+            ):
+                continue
+            kind: Literal["equi", "expr"] = "equi" if parsed.op == "=" else "expr"
+            key = f"{min(left_alias, right_alias)}|{max(left_alias, right_alias)}"
+            spec: EdgeJoinPredicateSpec = {"kind": kind, "text": conjunct}
+            if kind == "equi":
+                spec.update({
+                    "left_alias": left_alias, "right_alias": right_alias,
+                    "left_column": left_column, "right_column": right_column,
+                })
+            hints.setdefault(key, []).append(spec)
+        idx += 1
+    return hints or None
+
+
 def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
     """Attach single-alias predicates to the ``rows(binding_ops=...)`` op as an
     advisory ``alias_prefilters`` hint — WITHOUT removing the post-join filters.
@@ -251,6 +314,7 @@ def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
 
     prefilters: DefaultDict[str, List[AliasPrefilterSpec]] = defaultdict(list)
     positive_search_markers = _positive_search_any_markers(steps, rows_idx + 1)
+    edge_join_predicates = prepare_edge_join_predicates(steps, rows_idx, alias_targets, eligible)
 
     # Scan the contiguous filter region immediately following the rows op and
     # COLLECT (never remove) pushable single-alias predicates.
@@ -282,11 +346,13 @@ def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
                         prefilters[alias].append({"kind": "expr", "text": conjunct})
         idx += 1
 
-    if not prefilters:
+    if not prefilters and not edge_join_predicates:
         return chain
 
     # Attach the hint to the rows op; every other op is left byte-for-byte intact.
     new_params = dict(rows_op.params)
+    if edge_join_predicates:
+        new_params["edge_join_predicates"] = edge_join_predicates
     merged: MutableAliasPrefilters = {}
     existing_prefilters = new_params.get("alias_prefilters")
     if is_alias_prefilters(existing_prefilters):
