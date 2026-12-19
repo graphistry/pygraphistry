@@ -1102,10 +1102,14 @@ def gfql_index_all(g: Plottable,
     traversal stays correct via the un-indexed node materialization path. (Explicit
     ``create_index(NODE_ID)`` still raises, since the caller asked for it specifically.)
 
-    Frame-immutability assumption (like any database index): a DECLARED index
-    describes the frames as bound at build time. Rebinding or reshaping the
-    frames invalidates it (identity+fingerprint); in-place CONTENT edits of the
-    same bound frame are undefined behavior -- rebuild after mutating (#1881).
+    Frame-immutability assumption (like any database index): bound frames are
+    treated as immutable. An ordinary ``gfql_index_all()`` builds the standard
+    indexes without content comparisons and preserves valid optional indexes
+    (such as typed adjacency sidecars). Binding a replacement frame invalidates
+    stale indexes automatically (identity+fingerprint). After an in-place
+    content edit of the same bound frame, recover explicitly with
+    ``g = g.drop_index().gfql_index_all()`` and request optional typed indexes
+    again if needed.
     """
     g = gfql_index_edges(g, "both", engine=engine)
     try:
