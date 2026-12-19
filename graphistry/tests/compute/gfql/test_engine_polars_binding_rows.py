@@ -1051,29 +1051,12 @@ def _float_signs(frame: Any) -> List[Tuple[float, float]]:
     ]
 
 
-@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
-@pytest.mark.parametrize("query", [
-    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
-    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
-])
-@pytest.mark.route_engaged("edge-where-pushdown")
-def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
-    import polars as pl
-    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+def _spy_polars_joins_and_binding_state(monkeypatch: Any) -> Tuple[List[Tuple[Any, Any]], List[List[str]]]:
+    """Record every polars join's key lists and each binding frame's columns at finish."""
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
 
-    graph = _signed_zero_graph(dtype)
-    compiled = cypher_to_gfql(query)
-    rows_op = next(
-        op for op in compiled.chain
-        if isinstance(op, object) and getattr(op, "function", None) == "rows"
-    )
-    hints = rows_op.params["edge_join_predicates"]
-    assert set(hints) == {"r1|r2"}
-    assert [spec["kind"] for spec in hints["r1|r2"]] == ["equi"]
-
-    joins = []
-    states = []
+    joins: List[Tuple[Any, Any]] = []
+    states: List[List[str]] = []
     original_lazy_join = pl.LazyFrame.join
     original_frame_join = pl.DataFrame.join
     original_finisher = row_pipeline._finish_binding_rows_polars
@@ -1089,13 +1072,35 @@ def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
         return result
 
     def capture_finisher(*args, **kwargs):
-        state = args[2]
-        states.append(list(state.collect_schema().names()))
+        states.append(list(args[2].collect_schema().names()))
         return original_finisher(*args, **kwargs)
 
     monkeypatch.setattr(pl.LazyFrame, "join", capture_lazy_join)
     monkeypatch.setattr(pl.DataFrame, "join", capture_frame_join)
     monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", capture_finisher)
+    return joins, states
+
+
+@pytest.mark.parametrize("dtype", [pl.Float32, pl.Float64])
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r1.k = r2.k RETURN r1.k AS x, r2.k AS y",
+    "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k RETURN r1.k AS x, r2.k AS y",
+])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+
+    graph = _signed_zero_graph(dtype)
+    compiled = cypher_to_gfql(query)
+    rows_op = next(
+        op for op in compiled.chain
+        if isinstance(op, object) and getattr(op, "function", None) == "rows"
+    )
+    hints = rows_op.params["edge_join_predicates"]
+    assert set(hints) == {"r1|r2"}
+    assert [spec["kind"] for spec in hints["r1|r2"]] == ["equi"]
+
+    joins, states = _spy_polars_joins_and_binding_state(monkeypatch)
     result = graph.gfql(query, engine="polars")._nodes
     assert result.columns == ["x", "y"]
     assert _float_signs(result) == [(1.0, -1.0)]
@@ -1114,7 +1119,6 @@ def test_cpu_edge_join_runtime_keys_and_rhs_sign(dtype, query, monkeypatch):
 
 def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
     from graphistry.compute.gfql.cypher.api import cypher_to_gfql
-    from pyg_bench.polars_execution_evidence import polars_join_probe
     from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     graph = _signed_zero_graph(pl.Float64)
@@ -1126,17 +1130,80 @@ def test_cpu_edge_join_disabled_route_has_separate_rhs_parity(monkeypatch):
         if isinstance(op, object) and getattr(op, "function", None) == "rows"
     )
     assert "edge_join_predicates" not in disabled_rows.params
-    with polars_join_probe() as joins:
-        disabled_result = graph.gfql(disabled, engine="polars")._nodes
+    joins, states = _spy_polars_joins_and_binding_state(monkeypatch)
+    disabled_result = graph.gfql(disabled, engine="polars")._nodes
     composite_keys = [
-        join
-        for join in joins
-        if isinstance(join.get("left_on"), list) and isinstance(join.get("right_on"), list)
-        and "r1.k" in [str(value) for value in join["left_on"] + join["right_on"]]
+        (left, right)
+        for left, right in joins
+        if isinstance(left, list) and isinstance(right, list)
+        and any("r1.k" == str(value) for value in left + right)
     ]
-    assert composite_keys == []
+    assert composite_keys == [], joins
+    assert states
+    assert not any("__gfql_rhs_key__" in name for state_names in states for name in state_names)
     assert disabled_result.columns == ["x", "y"]
     assert _float_signs(disabled_result) == [(1.0, -1.0)]
+
+
+_BINDING_HEAD = ["a", "r1.eid", "r1.k", "r1.j", "r1.payload", "n", "__current__"]
+
+
+@pytest.mark.parametrize("stored_order", [["+0", "-0"], ["-0", "+0"]])
+@pytest.mark.parametrize("where, binding_tail", [
+    # Binding column order of the published f99ce485c: surviving columns keep
+    # their order, then the restored right-hand keys follow in predicate order.
+    ("r1.k = r2.k", ["r2.eid", "r2.j", "r2.payload", "r2.k", "b"]),
+    ("r2.k = r1.k", ["r2.eid", "r2.j", "r2.payload", "r2.k", "b"]),
+    ("r1.k = r2.k AND r1.j = r2.j", ["r2.eid", "r2.payload", "r2.k", "r2.j", "b"]),
+    ("r2.j = r1.j AND r2.k = r1.k", ["r2.eid", "r2.payload", "r2.j", "r2.k", "b"]),
+])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cpu_edge_join_binding_schema_keeps_survivor_order_then_restored_keys(
+    stored_order, where, binding_tail, monkeypatch
+):
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    k1, k2 = (0.0, -0.0) if stored_order == ["+0", "-0"] else (-0.0, 0.0)
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
+        pl.DataFrame({
+            "s": [0, 1, 0, 1, 1],
+            "d": [1, 2, 1, 2, 2],
+            "eid": [10, 11, 12, 13, 14],
+            "k": pl.Series([k1, k2, k2, k1, k2], dtype=pl.Float64),
+            "j": pl.Series([1.0] * 5, dtype=pl.Float64),
+            "payload": ["a", "b", "c", "d", "e"],
+        }),
+        "s", "d", edge="eid",
+    )
+    query = (
+        f"MATCH (a)-[r1]->(n)-[r2]->(b) WHERE {where} "
+        "RETURN r1.eid AS eid1, r1.k AS k1, r2.eid AS eid2, r2.k AS k2, r2.payload AS payload"
+    )
+    with routes_off(["edge-where-pushdown"]):
+        disabled = cypher_to_gfql(query)
+    with monkeypatch.context() as scoped:
+        _, disabled_states = _spy_polars_joins_and_binding_state(scoped)
+        disabled_result = graph.gfql(disabled, engine="polars")._nodes
+    disabled_binding = ["a", "r1.eid", "r1.k", "r1.j", "r1.payload", "n", "__current__",
+                        "r2.eid", "r2.k", "r2.j", "r2.payload", "b"]
+    assert disabled_states == [disabled_binding]
+
+    with monkeypatch.context() as scoped:
+        _, states = _spy_polars_joins_and_binding_state(scoped)
+        pushed_result = graph.gfql(query, engine="polars")._nodes
+    assert states == [_BINDING_HEAD + binding_tail]
+    assert not any("__gfql_rhs_key__" in name for names in states for name in names)
+
+    def signed(frame: Any) -> List[Tuple[Any, ...]]:
+        return sorted(
+            (r["eid1"], r["eid2"], r["payload"], math.copysign(1.0, r["k1"]), math.copysign(1.0, r["k2"]))
+            for r in frame.to_dicts()
+        )
+
+    assert pushed_result.columns == disabled_result.columns
+    assert signed(pushed_result) == signed(disabled_result)
+    assert len(pushed_result) >= 4
 
 
 @pytest.mark.parametrize("stored_order", [

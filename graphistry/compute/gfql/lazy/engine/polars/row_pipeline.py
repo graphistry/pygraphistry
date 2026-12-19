@@ -3236,15 +3236,15 @@ def binding_rows_polars(
                 )
                 if equi_keys:
                     state_names = state.collect_schema().names()
-                    restore_exprs = []
                     shadow_names = {rhs_shadow for _, _, rhs_shadow in equi_keys}
                     right_refs = {right_ref for _, right_ref, _ in equi_keys}
-                    for _, right_ref, rhs_shadow in equi_keys:
-                        restore_exprs.append(pl.col(rhs_shadow).alias(right_ref))
-                    restore_exprs.extend(
-                        pl.col(name).alias(name)
+                    restore_exprs = [
+                        pl.col(name)
                         for name in state_names
                         if name not in shadow_names and name not in right_refs
+                    ]
+                    restore_exprs.extend(
+                        pl.col(rhs_shadow).alias(right_ref) for _, right_ref, rhs_shadow in equi_keys
                     )
                     state = state.select(restore_exprs)
                 for text in residual_exprs:
