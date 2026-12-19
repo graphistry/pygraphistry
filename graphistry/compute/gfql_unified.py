@@ -3198,6 +3198,13 @@ def _gfql_with_strictness(
 
 
 
+def _coerce_polars_frames_for_same_path_executor(g: Plottable, engine: Engine) -> Plottable:
+    if not any(is_polars_df(df) for df in (g._nodes, g._edges) if df is not None):
+        return g
+    from graphistry.compute.ComputeMixin import _coerce_input_formats
+    return _coerce_input_formats(g, engine)
+
+
 def _chain_dispatch(
     g: Plottable,
     chain_obj: Chain,
@@ -3239,6 +3246,7 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        g = _coerce_polars_frames_for_same_path_executor(g, engine_enum)  # #2758
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]
