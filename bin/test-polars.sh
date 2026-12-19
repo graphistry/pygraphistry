@@ -61,6 +61,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
+    graphistry/tests/compute/gfql/test_parquet_key_reuse.py
     graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
     graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
