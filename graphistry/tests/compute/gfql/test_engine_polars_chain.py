@@ -796,3 +796,11 @@ class TestVarlenAliasHopGate:
         gp = g_pd.chain(ch, engine="pandas")
         gl = g_pl.chain(ch, engine="polars")
         assert set(gp._nodes["id"].tolist()) == set(gl._nodes["id"].to_list())
+
+
+def test_consecutive_forward_steps_keep_all_edges_polars():
+    edges = pl.DataFrame({'s': [1, 2], 'd': [2, 3], 'eid': [10, 11]})
+    nodes = pl.DataFrame({'id': [1, 2, 3]})
+    g = graphistry.edges(edges, 's', 'd').nodes(nodes, 'id')
+    out = g.gfql([n({'id': 1}), e_forward(), e_forward()], engine='polars')
+    assert sorted(out._edges['eid'].to_list()) == [10, 11]

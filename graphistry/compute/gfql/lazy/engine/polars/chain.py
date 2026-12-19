@@ -367,7 +367,12 @@ def _combine_edges(g: "_LazyShim",
             frames.append(edges_df.select(pl.col(edge_id)))
             continue
         prev_nodes = label_steps[idx - 1][1]._nodes if idx > 0 else g._nodes
-        next_nodes = label_steps[idx + 1][1]._nodes if idx + 1 < len(label_steps) else None
+        # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+        next_nodes = (
+            label_steps[idx + 1][1]._nodes
+            if idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+            else None
+        )
         direction = op.direction if isinstance(op, ASTEdge) else "forward"
 
         if direction == "undirected" and prev_nodes is not None and next_nodes is not None:
