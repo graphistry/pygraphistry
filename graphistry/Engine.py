@@ -472,7 +472,7 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
             import cudf
             if isinstance(df, cudf.DataFrame):
                 # see the pa.Table branch above for the from_arrow union
-                return _pl_nan_to_null(pl.from_arrow(df.to_arrow()))
+                return _pl_nan_to_null(pl.from_arrow(df.to_arrow(preserve_index=False)))
         # dask/spark and anything else: route through pandas
         return _pl_from_pandas(df_to_engine(df, Engine.PANDAS), validate=pl_validate, warn=warn)
     raise ValueError(f'Only engines pandas/cudf/dask/polars supported, got: {engine}')
