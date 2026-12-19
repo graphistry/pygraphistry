@@ -62,6 +62,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- `gfql(..., engine='pandas')` with a same-path `WHERE` (Cypher or native chain) accepts Polars input, converting it the same way `engine='auto'` does (#2758). It used to fail with `AttributeError: 'DataFrame' object has no attribute 'assign'`.
+
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 
 - GFQL typed adjacency (#2732) now respects swapped endpoints. For example, `g.bind(source="dst", destination="src").hop(nodes=seed, direction="forward", hops=1, edge_match={"type": "K"}, return_as_wave_front=True)` follows incoming K edges from the original graph.

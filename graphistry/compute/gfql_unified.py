@@ -3239,6 +3239,9 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        # Same conversion AUTO applies, so explicit engine='pandas' accepts Polars/Arrow input.
+        from graphistry.compute.ComputeMixin import _coerce_input_formats
+        g = _coerce_input_formats(g, engine_enum)
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]
