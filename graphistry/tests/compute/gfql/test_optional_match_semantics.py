@@ -806,3 +806,75 @@ def test_1896_orderby_property_decline_hints_output_alias():
     with pytest.raises(GFQLValidationError) as exc:
         _run_1896(q, "pandas")
     assert "output alias" in str(exc.value) or "AS sort_key" in str(exc.value)
+
+
+# ===========================================================================
+# #2765: empty base stream keeps aggregate identity + grouped schema
+# ===========================================================================
+def _run_2765(query: str, engine: str) -> pd.DataFrame:
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf", reason="cudf engine lane requires a GPU box")
+        nodes = cudf.from_pandas(pd.DataFrame({"id": [1, 2]}))
+        edges = cudf.from_pandas(pd.DataFrame({"s": [1], "d": [2]}))
+    elif engine == "polars-gpu":
+        pytest.importorskip("cudf", reason="polars-gpu lane requires a GPU box")
+        pytest.importorskip("cudf_polars", reason="polars-gpu lane requires cudf_polars")
+        nodes = pl.DataFrame({"id": [1, 2]})
+        edges = pl.DataFrame({"s": [1], "d": [2]})
+    elif engine == "polars":
+        if not HAS_POLARS:
+            pytest.skip("polars not installed")
+        nodes = pl.DataFrame({"id": [1, 2]})
+        edges = pl.DataFrame({"s": [1], "d": [2]})
+    else:
+        nodes = pd.DataFrame({"id": [1, 2]})
+        edges = pd.DataFrame({"s": [1], "d": [2]})
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine=engine)._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    return out.reset_index(drop=True)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_2765_empty_base_optional_match_aggregate_identity(engine):
+    """Graph is only 1 -> 2: base id 3 matches nothing, so the ungrouped
+    aggregate still yields its one identity row; grouping by a.id yields
+    zero rows with the declared columns. Matched (1) and dangling (2)
+    bases and the no-OPTIONAL control keep their values."""
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n", engine),
+        [{"n": 0}],
+    )
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN count(b) AS n", engine),
+        [{"n": 0}],
+    )
+    _assert_rows(
+        _run_2765(
+            "MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) "
+            "RETURN sum(b.id) AS s, collect(b.id) AS c, min(b.id) AS m",
+            engine,
+        ),
+        [{"s": 0, "c": [], "m": None}],
+    )
+    grouped = _run_2765(
+        "MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN a.id AS aid, count(b) AS n",
+        engine,
+    )
+    assert list(grouped.columns) == ["aid", "n"]
+    assert len(grouped) == 0
+    _assert_rows(
+        _run_2765("MATCH (a {id: 1}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n", engine),
+        [{"n": 1}],
+    )
+    _assert_rows(
+        _run_2765(
+            "MATCH (a {id: 2}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n, count(b) AS nb",
+            engine,
+        ),
+        [{"n": 1, "nb": 0}],
+    )
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) RETURN count(*) AS n", engine),
+        [{"n": 0}],
+    )

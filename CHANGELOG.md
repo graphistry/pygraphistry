@@ -64,6 +64,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL OPTIONAL MATCH over an empty base** (#2765): `MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n` on a graph containing only `1 -> 2` returned zero rows with no columns instead of one row with `n = 0`; grouped returns also lost their declared columns. The empty base stream now flows through the optional arms and final projection, preserving ungrouped aggregate identities and grouped output schema.
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 

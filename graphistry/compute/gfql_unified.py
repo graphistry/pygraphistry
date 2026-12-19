@@ -656,11 +656,8 @@ def _apply_connected_optional_match(
     base_rows_result = _chain_dispatch(base_graph, base_with_rows, engine, policy, context)
     joined = base_rows_result._nodes
 
-    if joined is None or len(joined) == 0:
-        out = base_graph.bind()
-        out._nodes = df_ctor()
-        out._edges = df_ctor()
-        return out
+    if joined is None:
+        joined = df_ctor()
 
     # Chained left-outer-join: one pass per OPTIONAL MATCH arm.
     for arm in plan.arms:
@@ -750,7 +747,12 @@ def _apply_connected_optional_match(
         if isinstance(op, ASTEdge) and isinstance(op._name, str)
     }
 
-    return clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    result = clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    if result._nodes is not None and len(result._nodes) == 0:  # empty-stream identity row (#2765)
+        identity_row = ungrouped_aggregate_identity_row(plan.post_join_chain.chain)
+        if identity_row is not None and set(identity_row) == set(result._nodes.columns):
+            result = _apply_empty_result_row(result, engine=engine, empty_result_row=identity_row)
+    return result
 
 
 
