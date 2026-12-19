@@ -11,7 +11,7 @@ from typing import Any, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
-from graphistry.Engine import Engine
+from graphistry.Engine import Engine, POLARS_ENGINES
 from graphistry.compute.typing import DataFrameT, SeriesT
 from .engine_arrays import array_namespace, col_to_array
 from .registry import (
@@ -21,21 +21,53 @@ from .registry import (
 from .types import AdjacencyIndexKind, ArrayLike, ArrayNamespace
 
 
-def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, ArrayLike, ArrayLike]:
+_POLARS_CSR_MIN_ROWS = 100_000
+
+
+def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Polars CSR build for large integer NumPy arrays."""
+    if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
+        return None
+    try:
+        import polars as pl
+    except ImportError:
+        return None
+    series = pl.Series("k", keys)
+    order_s = series.arg_sort()
+    sorted_s = series.gather(order_s)
+    rle = sorted_s.rle()
+    lengths = rle.struct.field("len")
+    unique_keys = rle.struct.field("value").to_numpy()
+    offsets = pl.concat(
+        [pl.Series([0], dtype=pl.Int64), lengths.cast(pl.Int64).cum_sum()]
+    ).to_numpy()
+    positions = order_s.cast(pl.Int64).to_numpy()
+    return unique_keys, offsets, positions
+
+
+def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace, *, engine: Engine = Engine.PANDAS) -> Tuple[ArrayLike, ArrayLike, ArrayLike]:
     """(keys array over E rows) -> (unique_keys, group_offsets[U+1], row_positions[E]).
 
     row_positions = the original row indices grouped (contiguously) by key value.
-    Fully vectorized: sorted unique NumPy keys directly form singleton buckets;
-    other inputs use argsort followed by a boundary scan.
     """
     E = int(keys.shape[0])
     if E == 0:
         empty = keys[:0]
         return empty, xp.zeros(1, dtype=xp.int64), xp.zeros(0, dtype=xp.int64)
-    import numpy as np
-    if type(keys) is np.ndarray and xp is np and keys.dtype.kind in "iuf" and E > 1 and int(xp.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
-        # Strict ordering proves the existing sort's identity permutation.
-        return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+    ordered = False
+    if isinstance(keys, np.ndarray) and type(keys) is np.ndarray and xp is np:
+        if keys.dtype.kind in "iuf" and E > 1:
+            if int(np.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
+                # Strict ordering proves the existing sort's identity permutation.
+                return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+            ordered = int(np.count_nonzero(keys[1:] >= keys[:-1])) == E - 1
+            if not ordered and engine in POLARS_ENGINES:
+                polars_csr = _csr_from_keys_polars(keys)
+                if polars_csr is not None:
+                    return polars_csr
+    if ordered:
+        sorted_keys: ArrayLike = keys
+        row_positions: ArrayLike = xp.arange(E, dtype=xp.int64)
     else:
         order = xp.argsort(keys)
         sorted_keys = keys[order]
@@ -94,7 +126,7 @@ def build_adjacency_index(
     valid_edges, original_rows = _non_null_id_rows(edges, (key_col, other_col), engine, xp)
     keys = col_to_array(valid_edges, key_col, engine)
     other_values = col_to_array(valid_edges, other_col, engine)
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     if original_rows is not None:
         row_positions = original_rows[row_positions]
         neighbors = xp.zeros(len(edges), dtype=other_values.dtype)
@@ -265,11 +297,12 @@ def build_node_id_index(
     xp, backend = array_namespace(engine)
     valid_nodes, original_rows = _non_null_id_rows(nodes, (node_col,), engine, xp)
     keys = col_to_array(valid_nodes, node_col, engine)
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     n_keys = int(unique_keys.shape[0])
     if n_keys != int(keys.shape[0]):
         return None  # duplicate node ids -> not a valid unique index; scan fallback
-    first_row_per_key = row_positions[group_offsets[:-1]]  # length U, aligned to keys
+    # All keys are unique so every bucket has size 1 (group_offsets[:-1] == arange(n_keys)).
+    first_row_per_key = row_positions
     if original_rows is not None:
         first_row_per_key = original_rows[first_row_per_key]
     return NodeIdIndex(
@@ -349,7 +382,7 @@ def build_property_index(
             return None
     if str(keys.dtype.kind) not in ("i", "u", "f", "b"):  # numpy/cupy arrays always carry dtype.kind
         return None
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     if original_rows is not None:
         row_positions = original_rows[row_positions]
     string_key_positions, string_key_positions_bytes = bounded_string_key_positions(dictionary, engine)

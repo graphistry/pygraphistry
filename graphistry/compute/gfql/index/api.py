@@ -429,6 +429,11 @@ def create_index(
     O(E log E) once, amortized over later seeded queries.
     """
     from dataclasses import replace
+    if kind == NODE_ID and g._nodes is not None and g._node is None:
+        raise ValueError(
+            "Cannot build a 'node_id' index: the node table has no node id binding. "
+            "Bind the id column first, e.g. g.nodes(df, 'id')."
+        )
     eng = resolve_index_engine(engine, g)
     # Build over frames already in the target engine so the index arrays land on
     # the right backend (cupy for cudf, numpy otherwise). No-op when already in-engine.
@@ -454,7 +459,7 @@ def create_index(
     if kind == NODE_ID:
         g2 = g.materialize_nodes() if g._nodes is None else g
         node_col = g2._node
-        if node_col is None or g2._nodes is None:  # pragma: no cover - materialize_nodes binds both
+        if node_col is None or g2._nodes is None:  # pragma: no cover - checked above; materialize_nodes binds both
             raise RuntimeError("gfql_index: node id index needs a node table and node id binding")
         _check_column(column, node_col, kind)
         node_idx = build_node_id_index(g2._nodes, node_col, eng)
@@ -600,10 +605,11 @@ def show_indexes(
         if idx is None:  # pragma: no cover - iterating registry.kinds() -> present
             raise RuntimeError(f"show_indexes: registry lists {kind!r} but holds no index for it")
         if kind in ADJ_KINDS:
-            if g._source is None or g._destination is None:
-                raise ValueError(f"show_indexes: {kind!r} index needs source/destination bindings on the graph")
             adj = cast(AdjacencyIndex, idx)
-            valid = registry.get_valid(kind, g._edges, (g._source, g._destination), adj.engine) is not None
+            valid = (
+                g._edges is not None and g._source is not None and g._destination is not None
+                and registry.get_valid(kind, g._edges, (g._source, g._destination), adj.engine) is not None
+            )
             n_keys, n_rows = adj.n_keys, adj.n_edges
         else:  # NODE_ID
             node_idx = cast(NodeIdIndex, idx)
@@ -1109,10 +1115,14 @@ def gfql_index_all(g: Plottable,
     traversal stays correct via the un-indexed node materialization path. (Explicit
     ``create_index(NODE_ID)`` still raises, since the caller asked for it specifically.)
 
-    Frame-immutability assumption (like any database index): a DECLARED index
-    describes the frames as bound at build time. Rebinding or reshaping the
-    frames invalidates it (identity+fingerprint); in-place CONTENT edits of the
-    same bound frame are undefined behavior -- rebuild after mutating (#1881).
+    Frame-immutability assumption (like any database index): bound frames are
+    treated as immutable. An ordinary ``gfql_index_all()`` builds the standard
+    indexes without content comparisons and preserves valid optional indexes
+    (such as typed adjacency sidecars). Binding a replacement frame invalidates
+    stale indexes automatically (identity+fingerprint). After an in-place
+    content edit of the same bound frame, recover explicitly with
+    ``g = g.drop_index().gfql_index_all()`` and request optional typed indexes
+    again if needed.
     """
     g = gfql_index_edges(g, "both", engine=engine)
     try:

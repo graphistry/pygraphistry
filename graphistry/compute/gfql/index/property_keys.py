@@ -289,7 +289,7 @@ def timestamp_property_keys(frame: DataFrameT, column: str, engine: Engine) -> T
 
 
 def _timestamp_query_values(
-    index: NodePropIndex, dtype: DType, members: Sequence[object], predicate: object, xp: ArrayNamespace,
+    index: NodePropIndex, dtype: DType, members: Sequence[object], is_membership: bool, xp: ArrayNamespace,
 ) -> Optional[ArrayLike]:
     if not all(isinstance(value, (datetime, np.datetime64, str)) for value in members):
         return None
@@ -299,7 +299,7 @@ def _timestamp_query_values(
             "pl.Datetime", dtype,
         )
         # Canonical temporal membership coercion differs from scalar equality.
-        if isinstance(predicate, (IsIn, list, tuple)):
+        if is_membership:
             return None
         value = members[0]
         if isinstance(value, str):
@@ -526,7 +526,9 @@ def property_query_values(index: NodePropIndex, predicate: object, xp: ArrayName
         predicate if isinstance(predicate, (list, tuple)) else [predicate]
     )
     if index.timestamp_dtype is not None:
-        return _timestamp_query_values(index, index.timestamp_dtype, members, predicate, xp)
+        return _timestamp_query_values(
+            index, index.timestamp_dtype, members, isinstance(predicate, (IsIn, list, tuple)), xp,
+        )
     if index.category_keys is not None:
         if not all(isinstance(value, (str, Integral, float, bool)) for value in members):
             return None
