@@ -886,6 +886,7 @@ def _try_native_row_op(
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
+                edge_join_predicates=op.params.get("edge_join_predicates"),
             )
             if bindings_result is not None:
                 return bindings_result
