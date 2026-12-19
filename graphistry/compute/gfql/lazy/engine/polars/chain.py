@@ -379,6 +379,10 @@ def _combine_edges(g: "_LazyShim",
             fwd = _semi(_semi(edges_df, prev_nodes, src, node_col), next_nodes, dst, node_col)
             rev = _semi(_semi(edges_df, prev_nodes, dst, node_col), next_nodes, src, node_col)
             edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
+        elif direction == "undirected" and prev_nodes is not None:
+            fwd = _semi(edges_df, prev_nodes, src, node_col)
+            rev = _semi(edges_df, prev_nodes, dst, node_col)
+            edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
         else:
             prev_col, next_col = (dst, src) if direction == "reverse" else (src, dst)
             if prev_nodes is not None:
