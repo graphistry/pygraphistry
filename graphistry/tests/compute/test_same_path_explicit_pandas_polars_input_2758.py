@@ -1,4 +1,8 @@
-"""Explicit engine='pandas' serves same-path WHERE on Polars input like AUTO does (#2758)."""
+"""Explicit engine='pandas' serves same-path WHERE on Polars input like AUTO does (#2758).
+
+Compared integers beyond +/-2**53 are declined: the same-path executor compares them as
+float64, where neighbours merge and a valid match would be dropped silently.
+"""
 import pandas as pd
 import pytest
 
@@ -9,45 +13,82 @@ from graphistry.compute.gfql.same_path_types import col, compare
 pl = pytest.importorskip("polars")
 
 BIG = 2 ** 53
+CYPHER = "MATCH (a)-[r]->(b) WHERE a.v < b.v RETURN a.id AS a, b.id AS b"
+NATIVE_WHERE = [compare(col("a", "v"), "<", col("b", "v"))]
 
 
-def _graph(id_dtype):
-    # ids above 2**53 with a null score: a float round trip would merge 2**53 and 2**53 + 1
-    ids = [BIG, BIG + 1, BIG + 2, BIG + 3]
-    nodes = pl.DataFrame({"id": ids, "score": [1, 2, 3, None]},
-                         schema={"id": id_dtype, "score": pl.Int64})
-    edges = pl.DataFrame({"src": ids[:3], "dst": ids[1:]},
-                         schema={"src": id_dtype, "dst": id_dtype})
+def _graph(ids, values, id_dtype=pl.Int64, lazy=False):
+    # path ids[0] -> ids[1] -> ids[2]
+    nodes = pl.DataFrame({"id": ids, "v": values}, schema={"id": id_dtype, "v": pl.Int64})
+    edges = pl.DataFrame({"src": ids[:2], "dst": ids[1:]}, schema={"src": id_dtype, "dst": id_dtype})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
-def _pairs(frame, a="a", b="b"):
-    if hasattr(frame, "to_pandas"):
-        frame = frame.to_pandas()
-    return sorted((int(x), int(y)) for x, y in zip(frame[a], frame[b]))
+def _cypher_pairs(g, engine="pandas"):
+    rows = g.gfql(CYPHER, engine=engine)._nodes
+    return sorted((int(x), int(y)) for x, y in zip(rows["a"], rows["b"]))
 
 
-EXPECTED = [(BIG, BIG + 1), (BIG + 1, BIG + 2)]
+def _native_pairs(g):
+    out = g.gfql([n(name="a"), e_forward(name="r"), n(name="b")], engine="pandas", where=NATIVE_WHERE)
+    assert isinstance(out._edges, pd.DataFrame)
+    return sorted((int(x), int(y)) for x, y in zip(out._edges["src"], out._edges["dst"]))
 
 
+IDS = [BIG + 1, BIG + 2, BIG + 3]  # ids above 2**53 are join keys, not compared, and stay exact
+CASES = [
+    # values, expected pairs
+    pytest.param([1, 2, 1], [(IDS[0], IDS[1])], id="match"),
+    pytest.param([2, 1, 1], [], id="no-match"),
+    pytest.param([1, 2, None], [(IDS[0], IDS[1])], id="nullable-match"),
+    pytest.param([None, 2, 1], [], id="nullable-no-match"),
+    pytest.param([BIG - 1, BIG, BIG - 1], [(IDS[0], IDS[1])], id="at-2**53"),
+    pytest.param([-BIG, 1 - BIG, -BIG], [(IDS[0], IDS[1])], id="at-minus-2**53"),
+]
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("id_dtype", [pl.Int64, pl.UInt64])
-@pytest.mark.parametrize("engine", ["pandas", "auto"])
-def test_cypher_same_path_where_on_polars_input(engine, id_dtype):
-    q = "MATCH (a)-[r]->(b) WHERE a.score < b.score RETURN a.id AS a, b.id AS b"
-    assert _pairs(_graph(id_dtype).gfql(q, engine=engine)._nodes) == EXPECTED
+@pytest.mark.parametrize("values,expected", CASES)
+def test_explicit_pandas_gives_exact_pairs_on_polars_input(values, expected, id_dtype, lazy):
+    g = _graph(IDS, values, id_dtype, lazy)
+    assert _cypher_pairs(g) == expected
+    assert _native_pairs(g) == expected
 
 
-@pytest.mark.parametrize("id_dtype", [pl.Int64, pl.UInt64])
-def test_native_chain_same_path_where_on_polars_input(id_dtype):
-    g = _graph(id_dtype)
-    out = g.gfql([n(name="a"), e_forward(name="r"), n(name="b")], engine="pandas",
-                 where=[compare(col("a", "score"), "<", col("b", "score"))])
-    edges = out._edges
-    assert isinstance(edges, pd.DataFrame)
-    assert _pairs(edges, "src", "dst") == EXPECTED
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([BIG, BIG + 1, BIG], id="above-2**53"),
+        pytest.param([BIG, BIG + 2, BIG], id="above-2**53-representable"),
+        pytest.param([-BIG - 1, -BIG, -BIG - 1], id="below-minus-2**53"),
+        pytest.param([BIG, BIG + 1, None], id="nullable-above-2**53"),
+    ],
+)
+def test_explicit_pandas_declines_compared_integers_beyond_2_53(values, lazy):
+    g = _graph([1, 2, 3], values, lazy=lazy)
+    with pytest.raises(NotImplementedError, match=r"column 'v' with integers beyond \+/-2\*\*53"):
+        g.gfql(CYPHER, engine="pandas")
+    with pytest.raises(NotImplementedError, match=r"column 'v' with integers beyond \+/-2\*\*53"):
+        _native_pairs(g)
+
+
+def test_edge_column_beyond_2_53_is_declined():
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2], "v": [1, 2]}), "id").edges(
+        pl.DataFrame({"src": [1], "dst": [2], "w": [BIG + 1]}), "src", "dst"
+    )
+    with pytest.raises(NotImplementedError, match=r"edges column 'w'"):
+        g.gfql("MATCH (a)-[r]->(b) WHERE r.w > a.v RETURN a.id AS a", engine="pandas")
+
+
+def test_auto_still_matches_explicit_pandas():
+    g = _graph(IDS, [1, 2, 1])
+    assert _cypher_pairs(g, engine="auto") == _cypher_pairs(g) == [(IDS[0], IDS[1])]
 
 
 def test_explicit_polars_still_declines_same_path_where():
-    q = "MATCH (a)-[r]->(b) WHERE a.score < b.score RETURN a.id AS a, b.id AS b"
     with pytest.raises(NotImplementedError, match="same-path"):
-        _graph(pl.Int64).gfql(q, engine="polars")
+        _graph(IDS, [1, 2, 1]).gfql(CYPHER, engine="polars")

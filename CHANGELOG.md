@@ -62,7 +62,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `gfql(..., engine='pandas')` with a same-path `WHERE` (Cypher or native chain) accepts Polars input, converting it the same way `engine='auto'` does (#2758). It used to fail with `AttributeError: 'DataFrame' object has no attribute 'assign'`.
+- `gfql(..., engine='pandas')` with a same-path `WHERE` (Cypher or native chain) accepts Polars input, converting it the same way `engine='auto'` does (#2758), e.g. `MATCH (a)-[r]->(b) WHERE a.v < b.v RETURN a.id AS a, b.id AS b`. It used to fail with `AttributeError: 'DataFrame' object has no attribute 'assign'`. Compared integer columns with values beyond +/-2**53 raise `NotImplementedError` instead, since they cannot yet be compared exactly. Other input formats keep their current behavior.
 
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 
