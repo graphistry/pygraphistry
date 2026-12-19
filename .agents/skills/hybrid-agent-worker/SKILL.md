@@ -11,7 +11,8 @@ Own implementation, your plan.md, verification, and evidence. Follow [plan](../p
 
 - Preserve subagent-safe Markdown filenames when creating delegated artifacts, per [plan](../plan/SKILL.md).
 - [Identify the active agent](../hybrid-agent-planner/references/coordination.md#identify-the-active-agent) at setup and handoff.
-- Recover current plans, authority, unread messages, and actual execution state. Keep the plan’s next-action pointer accurate.
+- Recover current plans, authority, unread messages, and actual execution state. Verify you can read the planner’s [full queue](../hybrid-agent-planner/references/coordination.md#full-queue). Record the path, current item ID and next action in your own `plan.md`.
+- At each task boundary, select the highest-priority ready item within your grant from the entire queue. Continue through authorized follow-ups without a new dispatch. If access fails, report the missing path and continue known authorized work.
 - Incorporate planner guidance or explain an evidence-backed alternative. Update your plan and continue within authority; notification need not become a permission wait.
 - Execute successive authorized steps, including routine debugging and tests, without new assignments or ACKs. Ask when a consequential decision is needed; continue unaffected work.
 - After a handoff, blocked step, or CI submission, [choose the next runnable step](../hybrid-agent-planner/references/coordination.md#before-waiting) before polling. Start it immediately, even if the planner checks in less often. Enter the wait loop only when no independent authorized work remains.
