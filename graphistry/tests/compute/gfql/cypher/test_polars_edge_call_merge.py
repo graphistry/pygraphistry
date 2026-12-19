@@ -375,14 +375,82 @@ def test_edge_write_call_on_polars_empty_enum_edges_preserves_dtype():
     assert result._edges.schema["dst"] == letters
 
 
-def test_edge_write_call_on_polars_raises_for_lazy_edge_frames():
+def test_edge_write_call_on_polars_lazy_frames_matches_pandas():
     pytest.importorskip("networkx")
     pl = pytest.importorskip("polars")
     nodes, edges = _key_shape_frames("str")
-    nodes, edges = pl.from_pandas(nodes).lazy(), pl.from_pandas(edges).lazy()
+    expected = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="pandas")
+    lazy_edges = pl.from_pandas(edges).lazy()
+    result = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(lazy_edges, "src", "dst").gfql(
+        _EDGE_SCORE_CALL, engine="polars"
+    )
 
-    with pytest.raises((pl.exceptions.PolarsError, TypeError)):
-        graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._edges.columns == ["src", "dst", "w", "score"]
+    assert result._edges["w"].to_list() == [0, 1, 2, 3]
+    assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
+    assert lazy_edges.collect_schema().names() == ["src", "dst", "w"]
+
+
+def _write_path_edges(path, rows) -> None:
+    path.write_text("src,dst,payload\n" + "".join(f"{s},{d},{p}\n" for s, d, p in rows))
+
+
+_PATH_ROWS = [(1, 2, 10), (2, 3, 20), (3, 4, 30)]
+_CHANGED_ROWS = [(1, 3, 99), (2, 3, 20), (3, 4, 30)]
+
+
+def _pandas_scored_rows(rows) -> List[Dict[str, float]]:
+    edges = pd.DataFrame(rows, columns=["src", "dst", "payload"])
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    out = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="pandas")
+    return out._edges.to_dict("records")
+
+
+def _assert_same_scored_edges(actual, expected) -> None:
+    assert [{k: v for k, v in r.items() if k != "score"} for r in actual] == [
+        {k: v for k, v in r.items() if k != "score"} for r in expected
+    ]
+    assert [r["score"] for r in actual] == pytest.approx([r["score"] for r in expected])
+
+
+@pytest.mark.parametrize("lazy_nodes", [False, True])
+def test_edge_write_call_scores_and_writes_back_one_read_of_lazy_edges(tmp_path, monkeypatch, lazy_nodes):
+    nx = pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    expected = _pandas_scored_rows(_PATH_ROWS)
+    csv = tmp_path / "edges.csv"
+    _write_path_edges(csv, _PATH_ROWS)
+    real_scores = nx.edge_betweenness_centrality
+
+    def score_then_change_source(*args, **kwargs):
+        scores = real_scores(*args, **kwargs)
+        _write_path_edges(csv, _CHANGED_ROWS)
+        return scores
+
+    monkeypatch.setattr(nx, "edge_betweenness_centrality", score_then_change_source)
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4]})
+    lazy_edges = pl.scan_csv(csv)
+    g = graphistry.nodes(nodes.lazy() if lazy_nodes else nodes, "id").edges(lazy_edges, "src", "dst")
+    result = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    _assert_same_scored_edges(result._edges.to_dicts(), expected)
+    assert isinstance(g._edges, pl.LazyFrame)
+
+
+def test_edge_write_call_on_stable_lazy_edges_matches_eager_and_rereads_on_next_call(tmp_path):
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    csv = tmp_path / "edges.csv"
+    _write_path_edges(csv, _PATH_ROWS)
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3, 4]}), "id").edges(pl.scan_csv(csv), "src", "dst")
+
+    first = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+    _write_path_edges(csv, _CHANGED_ROWS)
+    second = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    _assert_same_scored_edges(first._edges.to_dicts(), _pandas_scored_rows(_PATH_ROWS))
+    _assert_same_scored_edges(second._edges.to_dicts(), _pandas_scored_rows(_CHANGED_ROWS))
 
 
 @pytest.mark.parametrize(
@@ -608,3 +676,31 @@ def test_left_join_property_rows_aligns_valid_and_rejects_unknown_categorical_en
     invalid_rows = pd.DataFrame({"id": pd.Categorical(["z"]), "score": [0.9]})
     with pytest.raises(pl.exceptions.SchemaError):
         _left_join_property_rows(base, invalid_rows, on="id")
+
+
+def test_edge_write_uses_one_snapshot_for_scoring_and_merge(monkeypatch):
+    from types import SimpleNamespace
+
+    from graphistry.compute.gfql.cypher.procedures import networkx as nx_proc
+
+    original = pd.DataFrame({"src": [1], "dst": [3], "payload": [99]})
+    snapshot = pd.DataFrame({"src": [1, 1], "dst": [2, 2], "payload": [10, 20]})
+    graph = graphistry.edges(original, "src", "dst")
+    reads = []
+
+    def collect(edges):
+        reads.append(edges)
+        return snapshot
+
+    def score(g, _call):
+        assert g._edges is snapshot
+        return pd.DataFrame({"source": [1], "destination": [2], "score": [0.25]})
+
+    monkeypatch.setattr(nx_proc, "ensure_eager_df", collect, raising=False)
+    monkeypatch.setattr(nx_proc, "networkx_edge_rows", score)
+    call = SimpleNamespace(row_kind="edge", call_params={"out_col": "score"})
+    result = nx_proc.execute_networkx_graph_call(graph, call)
+
+    assert len(reads) == 1 and reads[0] is original
+    assert graph._edges is original
+    pd.testing.assert_frame_equal(result._edges, snapshot.assign(score=0.25))
