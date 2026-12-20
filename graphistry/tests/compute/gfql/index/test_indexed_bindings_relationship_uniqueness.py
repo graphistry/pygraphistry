@@ -387,3 +387,8 @@ def test_seed_membership_declines_overridden_predicate() -> None:
 
     assert _membership_seed_ids(IsIn([1, 2])) == [1, 2]
     assert _membership_seed_ids(OddOnly([1, 2])) is None
+
+    class PredicateList(OddOnly, list):
+        pass
+
+    assert _membership_seed_ids(PredicateList([1, 2])) is None

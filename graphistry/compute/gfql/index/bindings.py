@@ -93,11 +93,12 @@ def _plain_scalar_filter(value: Any) -> bool:
 def _membership_seed_ids(value: object) -> Optional[List[int]]:
     """The integral ids a membership filter on the node-id column names, else None."""
     from graphistry.compute.filter_by_dict import _is_membership_filter_value
+    from graphistry.compute.predicates.ASTPredicate import ASTPredicate
     from graphistry.compute.predicates.is_in import IsIn
 
     if type(value) is IsIn:  # A subclass can enforce conditions beyond membership.
         options = list(value.options)
-    elif _is_membership_filter_value(value) and not isinstance(value, dict):
+    elif not isinstance(value, ASTPredicate) and _is_membership_filter_value(value):
         options = list(value)  # type: ignore[call-overload]  # _is_membership_filter_value admits only iterables
     else:
         return None
