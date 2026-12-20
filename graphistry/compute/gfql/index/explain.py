@@ -181,7 +181,7 @@ def _run(
                         steps=[GfqlPartialStep(op=s.get("op"), decision_code=s.get("decision_code"))
                                for s in _profile_steps(steps)],
                     )
-                    setattr(ex, "gfql_partial_profile", partial)
+                    ex.gfql_partial_profile = partial  # type: ignore[attr-defined]
                 except Exception:
                     # A second allocation failure or a read-only exception must not mask the cause.
                     pass
