@@ -95,7 +95,7 @@ def _membership_seed_ids(value: object) -> Optional[List[int]]:
     from graphistry.compute.filter_by_dict import _is_membership_filter_value
     from graphistry.compute.predicates.is_in import IsIn
 
-    if isinstance(value, IsIn):
+    if type(value) is IsIn:  # A subclass can enforce conditions beyond membership.
         options = list(value.options)
     elif _is_membership_filter_value(value) and not isinstance(value, dict):
         options = list(value)  # type: ignore[call-overload]  # _is_membership_filter_value admits only iterables

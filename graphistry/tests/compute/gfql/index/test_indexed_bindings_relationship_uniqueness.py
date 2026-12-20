@@ -375,3 +375,15 @@ def test_mixed_seed_list_keeps_both_unsigned_targets(engine: str, check_engageme
     assert sorted(targets.to_arrow().to_pylist() if engine == "cudf" else list(targets)) == ([5] if restrict else [5, 6])
     if check_engagement:
         assert any(step.get("seam") == "connected_bindings" and step["served"] for step in steps)
+
+
+def test_seed_membership_declines_overridden_predicate() -> None:
+    from graphistry.compute.gfql.index.bindings import _membership_seed_ids
+    from graphistry.compute.predicates.is_in import IsIn
+
+    class OddOnly(IsIn):
+        def __call__(self, series):
+            return super().__call__(series) & (series % 2 == 1)
+
+    assert _membership_seed_ids(IsIn([1, 2])) == [1, 2]
+    assert _membership_seed_ids(OddOnly([1, 2])) is None
