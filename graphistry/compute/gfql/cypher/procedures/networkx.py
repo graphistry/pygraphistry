@@ -17,6 +17,7 @@ from graphistry.compute.gfql.cypher.procedures.common import (
     raise_missing_backend_dependency,
 )
 from graphistry.compute.typing import DataFrameT
+from graphistry.plugins.networkx.compute import missing_endpoint_count
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
 
 if TYPE_CHECKING:
@@ -309,7 +310,6 @@ def _networkx_graph(
     compiled_call: CompiledCypherProcedureCall,
     *,
     directed: bool,
-    edge_write: bool = False,
 ) -> Tuple[Plottable, Any]:
     nx = _networkx_module(compiled_call)
     graph_with_nodes = materialized_graph(base_graph)
@@ -322,8 +322,6 @@ def _networkx_graph(
     edges_df = graph_with_nodes._edges
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else as_pandas_frame(edges_df, edge_columns)
-    if edge_write:
-        _reject_missing_endpoint_ids(edges_pdf, edge_columns, compiled_call)
 
     graph_nx = nx.DiGraph() if directed else nx.Graph()
     graph_nx.add_nodes_from(nodes_pdf[graph_with_nodes._node].tolist())
@@ -332,24 +330,22 @@ def _networkx_graph(
     return graph_with_nodes, graph_nx
 
 
-def _reject_missing_endpoint_ids(
-    edges_pdf: pd.DataFrame,
-    edge_columns: Tuple[str, str],
-    compiled_call: CompiledCypherProcedureCall,
-) -> None:
-    missing = int(edges_pdf[list(edge_columns)].isna().any(axis=1).sum())
-    if missing:
-        # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
-        raise GFQLValidationError(
-            ErrorCode.E304,
-            f"{compiled_call.procedure} cannot score {missing} edge(s) with a missing source or destination ID",
-            field="edges",
-            value=list(edge_columns),
-            suggestion="Drop or fill edges with a missing source or destination ID before this CALL.",
-            line=compiled_call.line,
-            column=compiled_call.column,
-            language="cypher",
-        )
+def _reject_missing_endpoint_ids(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> None:
+    edges, source, destination = base_graph._edges, base_graph._source, base_graph._destination
+    if edges is not None and source is not None and destination is not None:
+        missing = missing_endpoint_count(edges, [source, destination])
+        if missing:
+            # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
+            raise GFQLValidationError(
+                ErrorCode.E304,
+                f"{compiled_call.procedure} cannot score {missing} edge(s) with a missing source or destination ID",
+                field="edges",
+                value=[source, destination],
+                suggestion="Drop or fill edges with a missing source or destination ID before this CALL.",
+                line=compiled_call.line,
+                column=compiled_call.column,
+                language="cypher",
+            )
 
 
 def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple[bool, Dict[str, Any]]:
@@ -375,9 +371,9 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
-    graph_with_nodes, graph_nx = _networkx_graph(
-        base_graph, compiled_call, directed=directed, edge_write=compiled_call.result_kind == "graph"
-    )
+    if compiled_call.result_kind == "graph":
+        _reject_missing_endpoint_ids(base_graph, compiled_call)
+    graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
     assert graph_with_nodes._source is not None
     assert graph_with_nodes._destination is not None
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)

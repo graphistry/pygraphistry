@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, cast
 
+import numpy as np
 import pandas as pd
 
-from graphistry.Engine import safe_merge
+from graphistry.Engine import is_polars_df, safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.compute.typing import DataFrameT
@@ -228,9 +229,7 @@ def _as_pandas_frame(df: Any, columns: Sequence[str]) -> pd.DataFrame:
     return ensure_pandas(df[list(columns)]).copy()
 
 
-def _networkx_graph(
-    base_graph: Plottable, nx: Any, *, directed: bool, G: Optional[Any], alg: Optional[str] = None
-) -> Tuple[Plottable, Any]:
+def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Optional[Any]) -> Tuple[Plottable, Any]:
     graph_with_nodes = _materialized_graph(base_graph)
     if G is not None:
         return graph_with_nodes, G
@@ -244,20 +243,38 @@ def _networkx_graph(
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_df = getattr(graph_with_nodes, "_edges", None)
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else _as_pandas_frame(edges_df, edge_columns)
-    if alg is not None:
-        missing = int(edges_pdf[list(edge_columns)].isna().any(axis=1).sum())
-        if missing:
-            # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
-            raise ValueError(
-                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
-                f"destination ID in {list(edge_columns)}; drop or fill them first"
-            )
 
     graph_nx = nx.DiGraph() if directed else nx.Graph()
     graph_nx.add_nodes_from(nodes_pdf[graph_with_nodes._node].tolist())
     if not edges_pdf.empty:
         graph_nx.add_edges_from(edges_pdf[list(edge_columns)].itertuples(index=False, name=None))
     return graph_with_nodes, graph_nx
+
+
+def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> int:
+    """Count edges with a missing source or destination ID; the row mask is built only when a column has one."""
+    columns = list(edge_columns)
+    if is_polars_df(edges):
+        import polars as pl
+
+        if isinstance(edges, pl.DataFrame):
+            has_missing = any(edges[col].null_count() for col in columns)
+        else:
+            has_missing = any(edges.select([pl.col(col).null_count() for col in columns]).collect().row(0))
+        if not has_missing:
+            return 0
+        missing = pl.any_horizontal([pl.col(col).is_null() for col in columns]).sum()
+        return int(edges.lazy().select(missing).collect().item())
+    for col in columns:
+        series = edges[col]
+        # numpy int/bool columns cannot hold a missing value (nullable Int64 is an extension dtype)
+        if isinstance(series.dtype, np.dtype) and series.dtype.kind in "iub":
+            continue
+        if bool(series.isna().any()):
+            break
+    else:
+        return 0
+    return int(edges[columns].isna().any(axis=1).sum())
 
 
 def _normalized_value_columns(alg: str, out_col: Optional[str]) -> Tuple[str, ...]:
@@ -467,9 +484,15 @@ def compute_networkx(
     original_edges = self._edges
     nx = _networkx_module()
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
-    graph_with_nodes, graph_nx = _networkx_graph(
-        self, nx, directed=directed, G=G, alg=alg if result_kind == "edge" else None
-    )
+    if result_kind == "edge" and self._edges is not None and self._source is not None and self._destination is not None:
+        missing = missing_endpoint_count(self._edges, (self._source, self._destination))
+        if missing:
+            # NetworkX would score missing IDs as one shared node, or as no edge in a supplied G.
+            raise ValueError(
+                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
+                f"destination ID in {[self._source, self._destination]}; drop or fill them first"
+            )
+    graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
     value_columns = _normalized_value_columns(alg, out_col)
 
     if result_kind == "node":

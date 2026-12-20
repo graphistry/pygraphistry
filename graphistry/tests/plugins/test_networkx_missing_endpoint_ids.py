@@ -99,3 +99,62 @@ def test_rows_only_call_is_not_checked():
         assert "missing source or destination ID" not in str(exc)
     else:
         assert len(rows) == 3
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("integer", [False, True], ids=["string", "nullable-int"])
+def test_supplied_graph_does_not_skip_the_check(engine, integer, scoring_calls):
+    a, b, c = (1, 2, 3) if integer else ("a", "b", "c")
+    g = _graph(engine, integer, [a, b], [b, None])
+    with pytest.raises(ValueError, match=r"cannot score 1 edge\(s\) with a missing source or destination ID"):
+        g.compute_networkx("edge_betweenness_centrality", G=nx.DiGraph([(a, b), (b, c)]), out_col="score")
+    assert scoring_calls == []
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_supplied_graph_scores_valid_edges(engine, scoring_calls):
+    g = _graph(engine, True, [1, 2], [2, 3])
+    edges = g.compute_networkx("edge_betweenness_centrality", G=nx.DiGraph([(1, 2), (2, 3)]), out_col="score")._edges
+    edges = edges.to_pandas() if hasattr(edges, "to_pandas") else edges
+    assert [(s, d, w) for s, d, w in zip(edges["src"], edges["dst"], edges["w"])] == [(1, 2, 0), (2, 3, 1)]
+    # each edge lies on 2 of the 6 ordered pairs' shortest paths in 1 -> 2 -> 3
+    assert list(edges["score"]) == pytest.approx([1 / 3, 1 / 3])
+    assert len(scoring_calls) == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("path", ["direct", "call"])
+def test_an_edge_missing_both_endpoints_counts_once(engine, path):
+    g = _graph(engine, False, ["a", None, None], ["b", None, "c"])
+    with pytest.raises((ValueError, GFQLValidationError), match=r"cannot score 2 edge\(s\)"):
+        _write(g, path, engine)
+
+
+def test_node_algorithms_are_not_checked():
+    g = _graph("pandas", False, *_endpoints(False, "source"))
+    try:
+        g.compute_networkx("pagerank", out_col="pr")
+    except Exception as exc:  # noqa: BLE001 -- pandas 2 rejects a None node on its own
+        assert "missing source or destination ID" not in str(exc)
+
+
+@pytest.mark.parametrize(
+    "src, dst, dtype, expected",
+    [
+        ([0, 1, 2], [1, 2, 0], "int64", 0),
+        ([0.0, None, None], [1.0, None, 2.0], "float64", 2),
+        (["a", None, "c"], ["b", "c", None], "object", 2),
+        ([0, None, None], [1, None, 2], "Int64", 2),
+    ],
+)
+@pytest.mark.parametrize("engine", ENGINES)
+def test_missing_endpoint_count_counts_rows_not_cells(src, dst, dtype, expected, engine):
+    from graphistry.plugins.networkx.compute import missing_endpoint_count
+
+    edges = pd.DataFrame({"src": src, "dst": dst}).astype(dtype)
+    if engine != "pandas":
+        pl = pytest.importorskip("polars")
+        edges = pl.from_pandas(edges, nan_to_null=True)
+        edges = edges.lazy() if engine == "polars-lazy" else edges
+    assert missing_endpoint_count(edges, ("src", "dst")) == expected
+
