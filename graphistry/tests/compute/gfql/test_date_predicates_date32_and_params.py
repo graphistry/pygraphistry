@@ -25,7 +25,9 @@ DAYS = [date(2024, 1, 4), DAY, date(2024, 1, 6), None]
 def _graph(kind: str):
     edges = pd.DataFrame({"src": [1, 2, 3, 4], "dst": [2, 3, 4, 1]})
     nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
-    if kind in ("date32", "date64"):
+    if kind == "datetime64":
+        edges["date"] = pd.to_datetime(DAYS)
+    elif kind in ("date32", "date64"):
         arrow_type = pa.date32() if kind == "date32" else pa.date64()
         edges["date"] = pd.Series(DAYS, dtype=pd.ArrowDtype(arrow_type))
     else:
@@ -43,7 +45,8 @@ def _graph(kind: str):
 ENGINE_KINDS = [
     (engine, kind)
     for engine in ALL_ENGINES
-    for kind in ["object", "date32", "date64"] + (["polars", "polars-lazy"] if engine == "pandas" else [])
+    for kind in (["datetime64"] if engine == "cudf" else ["object", "date32", "date64"]
+                 + (["polars", "polars-lazy"] if engine == "pandas" else []))
 ]
 
 
@@ -102,7 +105,9 @@ def test_arrow_date_column_to_column_equality(kind):
 
 
 @pytest.mark.parametrize("op,sources", [("=", [1, 2]), ("<>", [3])])
-def test_date_parameter_compares_timestamps_by_calendar_day(op, sources):
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_date_parameter_compares_timestamps_by_calendar_day(engine, op, sources):
+    _require_engine(engine)
     edges = pd.DataFrame({
         "src": [1, 2, 3], "dst": [2, 3, 1],
         "ts": pd.to_datetime(["2024-01-05 00:00:00", "2024-01-05 10:00:00", "2024-01-06 00:00:00"]),
@@ -110,8 +115,9 @@ def test_date_parameter_compares_timestamps_by_calendar_day(op, sources):
     g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
     out = g.gfql(
         f"MATCH ()-[r]->() WHERE r.ts {op} $d RETURN r.src AS s, r.ts AS ts ORDER BY s",
-        engine="pandas", language="cypher", params={"d": DAY},
+        engine=engine, language="cypher", params={"d": DAY},
     )._nodes
+    out = _pandas(out)
     assert out["s"].tolist() == sources
     assert out["ts"].tolist() == [edges["ts"].iloc[src - 1] for src in sources]
 
