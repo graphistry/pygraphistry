@@ -171,3 +171,15 @@ def test_temporal_parameter_equality_polars_engine(lazy, values, param, expected
         engine="polars", language="cypher", params={"p": param},
     )._nodes
     assert out["s"].to_list() == expected
+
+
+@pytest.mark.parametrize("pattern", ["MATCH ()-[r]->() WHERE r.ts = $p", "MATCH ()-[r {ts: $p}]->()"])
+def test_timestamp_equality_rejects_submicrosecond_truncation(pattern):
+    midnight = pd.Timestamp("2024-01-05")
+    later = midnight + pd.Timedelta(1, unit="ns")
+    edges = pd.DataFrame({"src": [1, 2], "dst": [2, 3], "ts": [midnight, later]})
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
+    query = pattern + " RETURN r.src AS s"
+    assert g.gfql(query, params={"p": midnight})._nodes["s"].tolist() == [1]
+    with pytest.raises(ValueError, match="microsecond precision"):
+        g.gfql(query, params={"p": later})

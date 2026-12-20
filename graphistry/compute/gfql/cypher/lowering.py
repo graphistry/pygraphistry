@@ -3911,6 +3911,8 @@ def _predicate_value(op: str, value: Any) -> Any:
         if op == "!=":
             return notna()
     if op == "==":
+        if isinstance(value, pd.Timestamp) and value.nanosecond:
+            raise ValueError("Timestamp equality requires microsecond precision or coarser")
         return never_match() if value is None else eq(value) if isinstance(value, date) or (isinstance(value, time) and value.tzinfo is None) else value
     if op == "!=":
         return ne(value)
