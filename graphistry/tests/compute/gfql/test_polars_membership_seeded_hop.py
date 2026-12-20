@@ -80,7 +80,7 @@ def test_membership_seed_keeps_typed_nonempty_graph_and_engages(engine, column, 
         monkeypatch.setattr(lookup, "lookup_edge_rows", spy)
         monkeypatch.setattr(property_lookup if column == "id" else lookup,
                             "lookup_prop_rows" if column == "id" else "lookup_node_rows", seed_spy)
-        report = g.gfql_explain(query, engine=engine, index_policy="use")
+        report = g.gfql_explain(query, analyze=True, engine=engine, index_policy="use")
         assert report["error"] is None
         assert any(step.get("seam") == "native_seeded_hop" and step.get("path") == "index" for step in report["steps"])
         assert any(count == 100 for count in gathers)

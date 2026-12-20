@@ -1387,8 +1387,8 @@ def test_explain_trace_does_not_depend_on_the_twin_cache(engine):
     query = SHAPES["seeded_forward_select"][0]
     g = graph(engine)
     gfql_clear_caches()
-    cold = g.gfql_explain(query, engine=engine, index_policy="off")["steps"]
-    warm = g.gfql_explain(query, engine=engine, index_policy="off")["steps"]
+    cold = g.gfql_explain(query, analyze=True, engine=engine, index_policy="off")["steps"]
+    warm = g.gfql_explain(query, analyze=True, engine=engine, index_policy="off")["steps"]
     assert cold == warm
 
 

@@ -61,7 +61,7 @@ def test_limited_entity_property_and_shadow_payload_keep_full_frame_order(
     assert g._gfql_indexed_bindings_handoff is None
     assert actual._gfql_indexed_bindings_handoff is None
     if engagement:
-        report = g.gfql_explain(query, engine=engine)
+        report = g.gfql_explain(query, analyze=True, engine=engine)
         served = any(s.get("seam") == "unseeded_binding_limit" and s.get("served")
                      for s in report["steps"])
         assert served is (engine in ("pandas", "cudf") and count < len(edges))
@@ -87,7 +87,7 @@ def test_unsafe_ordering_cardinality_and_expression_shapes_keep_existing_route(e
         assert getattr(actual, "context", None) == getattr(expected, "context", None)
         return
     assert_same_frame(actual._nodes, expected._nodes, engine)
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     assert not any(s.get("seam") == "unseeded_binding_limit" for s in report["steps"])
 
 
@@ -103,7 +103,7 @@ def test_noncovered_graphs_and_patterns_keep_canonical_results(engine, change, m
     expected = _reference(g, query, engine, monkeypatch)
     actual = g.gfql(query, engine=engine)
     assert_same_frame(actual._nodes, expected._nodes, engine)
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     assert not any(s.get("seam") == "unseeded_binding_limit" for s in report["steps"])
 
 
@@ -123,7 +123,7 @@ def test_public_limit_bounds_actual_wide_gathers_and_preserves_parallel_edges(en
     assert len(result._nodes) == 5
     assert gathered == [5]
     assert list(result._nodes["b.id"].to_pandas() if engine == "cudf" else result._nodes["b.id"]) == [0, 0, 0, 0, 499]
-    report = g.gfql_explain("MATCH (a)-[e]->(b) RETURN b.id LIMIT 5", engine=engine)
+    report = g.gfql_explain("MATCH (a)-[e]->(b) RETURN b.id LIMIT 5", analyze=True, engine=engine)
     assert report["used_index"] is False
     assert any(s.get("op") == "binding_limit" and s.get("served") for s in report["steps"])
 

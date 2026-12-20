@@ -298,7 +298,7 @@ def test_projection_carry_survives_repeated_reentry(engine: str) -> None:
     ],
 )
 def test_reentry_shapes_use_the_general_fallback_pipeline(query: str, engine: str) -> None:
-    report = _graph(engine).gfql_explain(query, engine=engine)
+    report = _graph(engine).gfql_explain(query, analyze=True, engine=engine)
     general_pipeline_seams = {"rows_bindings_skip_traversal"}
     served = [step.get("seam") for step in report.get("steps", []) if step.get("served") is True]
     # the first MATCH stage is a plain seeded point-rows query and may be served by one scan;

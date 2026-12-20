@@ -197,7 +197,7 @@ def test_category_mixed_membership_keeps_canonical_inference(engine, labels, oth
 def test_categorical_cypher_lookup_reports_gather(engine):
     base, _ = typed_graph(engine, "category")
     indexed = base.create_index("node_prop", column="value", engine=engine)
-    assert indexed.gfql_explain("MATCH (a {value: 'alice'}) RETURN a.id AS id", engine=engine)["used_index"]
+    assert indexed.gfql_explain("MATCH (a {value: 'alice'}) RETURN a.id AS id", analyze=True, engine=engine)["used_index"]
 
 
 @pytest.mark.parametrize("unit", ["ns", "us", "ms"])

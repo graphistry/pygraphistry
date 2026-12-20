@@ -70,9 +70,9 @@ def main():
     # explain with a seeded 1-hop chain (explain needs a real, seeded query)
     from graphistry.compute.ast import n, e_forward
     seeded_chain = [n({"id": 0}), e_forward(hops=1)]
-    rep_off = gp.gfql_explain(seeded_chain, index_policy="off")
+    rep_off = gp.gfql_explain(seeded_chain, analyze=True, index_policy="off")
     fails += check("explain off -> scan", rep_off["used_index"] is False)
-    rep_force = gp.gfql_explain(seeded_chain, index_policy="force")
+    rep_force = gp.gfql_explain(seeded_chain, analyze=True, index_policy="force")
     fails += check("explain force -> index", rep_force["used_index"] is True)
 
     # force on a fresh graph actually returns correct result

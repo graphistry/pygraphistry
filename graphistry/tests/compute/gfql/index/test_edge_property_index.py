@@ -58,7 +58,7 @@ def test_indexed_edge_seed_matches_scan_and_engages(engine, pattern):
     indexed_rows = indexed.gfql(query, engine=engine)._nodes
     scan_rows = indexed.gfql(query, engine=engine, index_policy="off")._nodes
     assert frame_records(indexed_rows) == frame_records(scan_rows)
-    report = indexed.gfql_explain(query, engine=engine)
+    report = indexed.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None
     assert report["used_index"]
     assert report["decision_code"] == "index_selected"
@@ -115,9 +115,9 @@ def test_stale_frame_is_never_laundered(engine):
 def test_force_bypasses_cost_and_off_bypasses_lookup(engine):
     indexed = graph(engine, np.zeros(400, dtype=np.int64)).create_index("edge_prop", column="txn", engine=engine)
     ops = [n(), e_forward({"txn": 0}), n()]
-    use = indexed.gfql_explain(ops, engine=engine)
-    force = indexed.gfql_explain(ops, engine=engine, index_policy="force")
-    off = indexed.gfql_explain(ops, engine=engine, index_policy="off")
+    use = indexed.gfql_explain(ops, analyze=True, engine=engine)
+    force = indexed.gfql_explain(ops, analyze=True, engine=engine, index_policy="force")
+    off = indexed.gfql_explain(ops, analyze=True, engine=engine, index_policy="off")
     assert not use["used_index"]
     assert force["used_index"]
     assert not off["used_index"]

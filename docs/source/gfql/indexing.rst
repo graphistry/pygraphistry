@@ -112,7 +112,8 @@ A complete, runnable example:
    print(g_indexed.gfql("SHOW GFQL INDEXES")[["name", "kind", "key_col", "n_keys", "valid"]])
 
    # 1-hop from a known node: who did account 0 transfer to?
-   out = g_indexed.gfql("MATCH (m {id: 0})-[e]->(p) RETURN p")
+   query = "MATCH (m {id: 0})-[e]->(p) RETURN p"
+   out, report = g_indexed.gfql_profile(query)  # run once and record index use
    print(sorted(out._nodes["p.id"].tolist()))        # [1, 2]
 
    # 2-hop from the same node
@@ -130,17 +131,16 @@ A complete, runnable example:
    out_scan = g_indexed.gfql("MATCH (m {id: 0})-[e]->(p) RETURN p", index_policy="off")
    assert sorted(out._nodes["p.id"].tolist()) == sorted(out_scan._nodes["p.id"].tolist())
 
-   # Was the index used? gfql_explain says so
-   assert g_indexed.gfql_explain("MATCH (m {id: 0})-[e]->(p) RETURN p")["used_index"]
+   assert report["used_index"]
 
    # A seed LIST takes the index too, in both forms
    out_many = g_indexed.gfql("MATCH (m)-[e]->(p) WHERE m.id IN [0, 3] RETURN p")
    print(sorted(out_many._nodes["p.id"].tolist()))   # [1, 2, 4]
-   sub_many = g_indexed.gfql("GRAPH { MATCH (m)-[e]->(p) WHERE m.id IN [0, 3] }")
+   sub_many, many_report = g_indexed.gfql_profile("GRAPH { MATCH (m)-[e]->(p) WHERE m.id IN [0, 3] }")
    print(sorted(sub_many._nodes["id"].tolist()), len(sub_many._edges))   # [0, 1, 2, 3, 4] 3
-   assert g_indexed.gfql_explain("GRAPH { MATCH (m)-[e]->(p) WHERE m.id IN [0, 3] }")["used_index"]
+   assert many_report["used_index"]
 
-Both forms use the index for a query from one known node, as ``gfql_explain`` reports.
+Both forms use the index for a query from one known node, as the first profile shows.
 A list of start nodes, written ``WHERE m.id IN [0, 3]``, uses the index too: in the
 row-returning form, in the ``GRAPH { }`` form, and in the native ``is_in`` chain below.
 A list that contains ``null``, or an ``IN`` inside ``OR`` or ``NOT``, is applied as a
@@ -301,7 +301,8 @@ and the remaining query predicates are still applied.
    g_accounts = graphistry.nodes(accounts, "id").create_index("node_prop", column="email")
    g_accounts.gfql("MATCH (p {email: 'alice@example.test'}) RETURN p")
    query = "MATCH (p) WHERE p.email IN ['alice@example.test', 'bob@example.test'] RETURN p"
-   assert g_accounts.gfql_explain(query)["used_index"]
+   _, report = g_accounts.gfql_profile(query)
+   assert report["used_index"]
 
 An edge property can seed a query in the same way:
 
@@ -313,7 +314,7 @@ An edge property can seed a query in the same way:
    g_transfers = graphistry.edges(transfers, "src", "dst").materialize_nodes()
    g_transfers = g_transfers.create_index("edge_prop", column="txn_id")
    query = "MATCH (a)-[e {txn_id: 7}]->(b) RETURN a, b"
-   report = g_transfers.gfql_explain(query)
+   _, report = g_transfers.gfql_profile(query)
    assert report["used_index"] and report["decision_code"] == "index_selected"
 
    # DDL and per-column lifecycle are also available
@@ -323,7 +324,7 @@ An edge property can seed a query in the same way:
 Equality and ``is_in`` edge filters use a live edge-property index on native
 chains and Cypher queries. The most selective indexed column supplies candidate
 rows; the full filter still applies, preserving row order and duplicate edges.
-A dense lookup can be costed out; inspect ``gfql_explain`` for the actual decision.
+A dense lookup can be costed out; inspect the report from ``gfql_profile`` for the actual decision.
 
 What uses an index
 ------------------
@@ -341,7 +342,7 @@ These queries use a resident index automatically:
 - **A direct** ``g.hop(nodes=..., hops=..., direction=...)``.
 
 Queries that do not start from known nodes, such as a filter over every node, scan. To
-check a specific query, use ``g.gfql_explain(query)`` (see `Controlling the planner`_).
+check a specific query, run ``g.gfql_profile(query)`` (see `Controlling the planner`_).
 When an index cannot serve a query, the scan answers it, so the slowest case is the
 speed you had without the index.
 
@@ -397,7 +398,7 @@ binding during one invocation, but build cost may exceed the benefit of a single
 hop. Measure the full multi-stage pipeline before making a speed claim.
 
 In a pipeline, ``used_index`` is ``True`` when any stage used an index. Read the
-``steps`` list from ``gfql_explain`` to see which stages used one.
+``steps`` list from ``gfql_profile`` to see which stages used one.
 
 When indexes go stale
 ---------------------
@@ -505,10 +506,48 @@ Controlling the planner
    * - ``'off'``
      - Ignore indexes and scan.
 
-``g.gfql_explain(query, index_policy=...)`` shows whether the index path was taken. It
-returns ``used_index`` (bool), ``resident_indexes``, a per-step ``steps`` trace, the
-planner's ``decision_reason`` (text), and a stable ``decision_code`` for programs and
-tests:
+Inspect a query before you run it
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``gfql_explain`` to see the operations in a query without running it.
+For example, follow the transfers from account 0 in the `Quick start`_.
+
+.. code-block:: python
+
+   query = "MATCH (m {id: 0})-[e]->(p) RETURN p"
+   plan = g_indexed.gfql_explain(query)
+   assert plan["executed"] is False
+   print(plan["operations"][0][:3])  # ['node', 'forward', 'node']
+
+The first three operations find the starting account, follow outgoing transfers and find the recipients.
+The plan lists the main operations in each chain. It omits details such as filter values.
+It cannot tell you which indexes GFQL will use.
+Use ``gfql_validate`` to check the query against the graph schema.
+
+Run a query and check index use
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``gfql_profile`` when you want both the answer and the index decisions from one run.
+It runs the query each time you call it. It cannot inspect a previous run.
+
+.. code-block:: python
+
+   result, report = g_indexed.gfql_profile(query)
+   assert sorted(result._nodes["p.id"].tolist()) == [1, 2]
+   assert report["used_index"]
+
+Here, ``used_index`` means at least one step used an index.
+Read ``steps`` to see which steps did. The report does not measure elapsed time.
+
+.. warning::
+
+   Earlier versions ran the query when you called ``gfql_explain(query)``, despite the Python docstring.
+   To get the old report, call ``gfql_explain(query, analyze=True)``.
+   This runs the query, discards the result and records query errors in ``report["error"]``.
+   Use ``gfql_profile`` if you want query errors to raise exceptions.
+
+The report lists available indexes in ``resident_indexes``.
+Use ``decision_reason`` for the explanation and ``decision_code`` in programs and tests.
 
 - ``index_selected`` -- the index served the query.
 - ``policy_off`` -- ``index_policy='off'``.
@@ -596,7 +635,7 @@ graph without indexes:
    assert limited._nodes["id"].tolist() == [1, 2, 2]
 
 The existing binding order and parallel matches are preserved. Endpoint columns
-are still scanned; ``gfql_explain()`` records this optimization as
+are still scanned. The profile records this optimization as
 ``op='binding_limit'`` with ``path='scan'``. Filters, ordering, ``DISTINCT``,
 aggregation, arbitrary projection expressions, and unsupported graph shapes
 retain their existing execution path. Polars and Polars GPU also retain their

@@ -151,7 +151,7 @@ def test_node_lookup_uses_the_property_index_when_the_seed_is_not_the_binding(en
     q = "MATCH (p:Person {id: 7}) RETURN p.firstName AS f, p.key AS k"
     got = _assert_parity(g, engine, q, "seeded_node_lookup")
     assert got["k"].tolist() == [1007]
-    steps = g.gfql_explain(q, engine=engine).get("steps", [])
+    steps = g.gfql_explain(q, analyze=True, engine=engine).get("steps", [])
     lookups = [s for s in steps if s.get("seam") == "node_lookup"]
     assert lookups and lookups[0]["served"] is True
 
@@ -338,16 +338,16 @@ def _lookup_step(report):
 def test_node_lookup_explains_why_it_scanned(engine):
     q = "MATCH (p:Person {id: 7}) RETURN p.age AS age"
     g = _graph(engine)
-    missing = _lookup_step(g.gfql_explain(q, engine=engine, index_policy="use"))
+    missing = _lookup_step(g.gfql_explain(q, analyze=True, engine=engine, index_policy="use"))
     assert (missing["served"], missing["reason"]) == (False, "index_missing")
     gi = _graph(engine, indexed=True)
-    served = _lookup_step(gi.gfql_explain(q, engine=engine, index_policy="use"))
+    served = _lookup_step(gi.gfql_explain(q, analyze=True, engine=engine, index_policy="use"))
     assert (served["served"], served["reason"]) == (True, "served")
-    off = gi.gfql_explain(q, engine=engine, index_policy="off")
+    off = gi.gfql_explain(q, analyze=True, engine=engine, index_policy="off")
     assert off["used_index"] is False and off["decision_code"] == "policy_off"
     nodes, _ = _frames()
     rebound = gi.nodes(gi._nodes.head(len(nodes) - 1))
-    stale = _lookup_step(rebound.gfql_explain(q, engine=engine, index_policy="use"))
+    stale = _lookup_step(rebound.gfql_explain(q, analyze=True, engine=engine, index_policy="use"))
     assert (stale["served"], stale["reason"]) == (False, "index_stale")
 
 
@@ -391,7 +391,7 @@ def test_node_lookup_served_under_policy_off_is_not_reported_as_an_index(engine)
         gi.gfql(q, engine=engine, index_policy="off")
     assert any(s.get("op") == "fast_path" and s.get("seam") == "seeded_node_lookup" and s.get("served")
                for s in steps), steps
-    off = gi.gfql_explain(q, engine=engine, index_policy="off")
+    off = gi.gfql_explain(q, analyze=True, engine=engine, index_policy="off")
     assert off["used_index"] is False and off["decision_code"] == "policy_off", off
 
 

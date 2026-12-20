@@ -66,7 +66,7 @@ def test_or_overlap_parallel_edges_order_and_owned_gathers(engine, reverse, swap
         return result
 
     monkeypatch.setattr(route, "lookup_edge_rows", spy)
-    report = g.gfql_explain(q, engine=engine, index_policy="use")
+    report = g.gfql_explain(q, analyze=True, engine=engine, index_policy="use")
     assert report["error"] is None
     assert any(step.get("seam") == "cross_alias_or" and step.get("served") for step in report["steps"])
     assert sorted(gathers) == [2, 4]
@@ -89,7 +89,7 @@ def test_or_unsafe_or_unindexed_shapes_keep_canonical_execution(engine, change, 
     q = query(predicate="m.id IN [10000] OR p.firstName = 'other'" if change == "dense" else None)
     policy = "off" if change == "off" else "use"
     actual = g.gfql(q, engine=engine, index_policy=policy)
-    report = g.gfql_explain(q, engine=engine, index_policy=policy)
+    report = g.gfql_explain(q, analyze=True, engine=engine, index_policy=policy)
     assert not any(step.get("seam") == "cross_alias_or" and step.get("served") for step in report["steps"])
     monkeypatch.setattr(route, "prepare_indexed_or_bindings", lambda *args, **kwargs: None)
     expected = g.gfql(q, engine=engine, index_policy=policy)
@@ -216,7 +216,7 @@ def test_or_unlabeled_seed_remains_bounded_and_canonical(engine, engagement):
         assert_same_frame(actual._nodes, expected._nodes, engine)
         assert_same_frame(actual._edges, expected._edges, engine)
     if engagement:
-        report = g.gfql_explain(q, engine=engine, index_policy="use")
+        report = g.gfql_explain(q, analyze=True, engine=engine, index_policy="use")
         assert any(step.get("seam") == "cross_alias_or" and step.get("served") for step in report["steps"])
 
 

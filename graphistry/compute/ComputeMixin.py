@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union, overload
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
@@ -34,7 +34,7 @@ from .filter_by_dict import (
 if TYPE_CHECKING:
     from graphistry.compute.gfql.index.types import IndexKind
     from graphistry.compute.gfql.index.registry import PartitionValue
-    from graphistry.compute.gfql.index.explain import GfqlExplainReport
+    from graphistry.compute.gfql.index.explain import GfqlExplainReport, GfqlPlan
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.query_types import GFQLQuery
 
@@ -845,16 +845,42 @@ class ComputeMixin(Plottable):
         ``Plottable`` that owns it.
         """
 
+    @overload
     def gfql_explain(
-        self,
-        query: 'GFQLQuery',
-        *,
-        index_policy: 'IndexPolicy' = 'use',
+        self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
+        engine: EngineAbstractType = 'auto', analyze: Literal[False] = False,
+    ) -> 'GfqlPlan': ...
+
+    @overload
+    def gfql_explain(
+        self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
+        engine: EngineAbstractType = 'auto', analyze: Literal[True],
+    ) -> 'GfqlExplainReport': ...
+
+    def gfql_explain(
+        self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
+        engine: EngineAbstractType = 'auto', analyze: bool = False,
+    ) -> Union['GfqlPlan', 'GfqlExplainReport']:
+        """Show logical operations without running the query.
+
+        Set ``analyze=True`` to run the query and return the execution report
+        used by earlier versions. The report captures query errors.
+        Use ``gfql_profile`` to also get the result from that execution.
+        """
+        from graphistry.compute.gfql.index.explain import gfql_explain
+        return gfql_explain(self, query, index_policy=index_policy, engine=engine, analyze=analyze)
+
+    def gfql_profile(
+        self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
         engine: EngineAbstractType = 'auto',
-    ) -> 'GfqlExplainReport':
-        """Explain how the GFQL planner would run ``query``: per-hop index-vs-scan choice, cost-gate numbers, and resident-index validity. Read-only (no execution). Returns a report object; print it for a human-readable plan."""
-        from graphistry.compute.gfql.index.explain import gfql_explain as _ge
-        return _ge(self, query, index_policy=index_policy, engine=engine)
+    ) -> Tuple[Union[Plottable, pd.DataFrame], 'GfqlExplainReport']:
+        """Run the query once and return its result and index decisions.
+
+        Query errors propagate as they do for ``gfql``. The report describes
+        this run only. It does not measure elapsed time.
+        """
+        from graphistry.compute.gfql.index.explain import gfql_profile
+        return gfql_profile(self, query, index_policy=index_policy, engine=engine)
 
     def gfql_validate(self, *args, **kwargs):
         return gfql_validate_base(self, *args, **kwargs)

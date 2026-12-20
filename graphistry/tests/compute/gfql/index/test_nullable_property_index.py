@@ -120,7 +120,7 @@ def test_nullable_public_cypher_seeds(engine, pattern, expected, check_engagemen
     assert [r["id"] for r in scan] == expected
     assert frame_records(indexed.gfql(pattern, engine=engine)._nodes) == scan
     if check_engagement:
-        assert indexed.gfql_explain(pattern, engine=engine)["used_index"]
+        assert indexed.gfql_explain(pattern, analyze=True, engine=engine)["used_index"]
 
 
 @pytest.mark.parametrize("dtype", ["Int8", "Int64", "UInt64"])

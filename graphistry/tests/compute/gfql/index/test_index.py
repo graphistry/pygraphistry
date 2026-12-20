@@ -219,22 +219,22 @@ def test_invalid_index_policy_raises(graph):
     with pytest.raises(ValueError, match="index_policy"):
         graph.gfql(chain, index_policy="")
     with pytest.raises(ValueError, match="index_policy"):
-        graph.gfql_explain(chain, index_policy="bogus")
+        graph.gfql_explain(chain, analyze=True, index_policy="bogus")
 
     # Documented values remain accepted.
     graph.gfql(chain, index_policy="off")
-    graph.gfql_explain(chain, index_policy="use")
+    graph.gfql_explain(chain, analyze=True, index_policy="use")
 
 
 @pytest.mark.route_engaged("index-hop")
 @pytest.mark.parametrize("engine", ENGINES)
 def test_index_policy_force_and_explain(graph, engine):
     chain = [n({"id": 0}), e_forward(hops=1)]
-    rep_off = graph.gfql_explain(chain, index_policy="off", engine=engine)
+    rep_off = graph.gfql_explain(chain, analyze=True, index_policy="off", engine=engine)
     assert rep_off["used_index"] is False
     assert rep_off["decision_code"] == "policy_off"
     assert rep_off["decision_reason"] == "policy=off"
-    rep_force = graph.gfql_explain(chain, index_policy="force", engine=engine)
+    rep_force = graph.gfql_explain(chain, analyze=True, index_policy="force", engine=engine)
     assert rep_force["used_index"] is True
     assert rep_force["decision_code"] == "index_selected"
     # results identical regardless of policy
@@ -321,7 +321,7 @@ def test_explain_exposes_planner_diagnostics(graph, engine):
     yes/no. This is the EXPLAIN enrichment the indexing roadmap calls for."""
     chain = [n({"id": 0}), e_forward(hops=1)]
     # force → index path taken → per-step + top-level diagnostics populated
-    rep = graph.gfql_explain(chain, index_policy="force", engine=engine)
+    rep = graph.gfql_explain(chain, analyze=True, index_policy="force", engine=engine)
     assert rep["used_index"] is True, (engine, rep)
     assert rep["chosen_direction"] == "forward"
     assert isinstance(rep["est_result_rows"], int) and rep["est_result_rows"] >= 0
@@ -334,7 +334,7 @@ def test_explain_exposes_planner_diagnostics(graph, engine):
 
     # off (index resident) → the planner records *why* it scanned, not just that it did
     gi = graph.gfql_index_all(engine=engine)
-    rep_off = gi.gfql_explain(chain, index_policy="off", engine=engine)
+    rep_off = gi.gfql_explain(chain, analyze=True, index_policy="off", engine=engine)
     assert rep_off["used_index"] is False
     assert rep_off["decision_code"] == "policy_off"
     assert rep_off["decision_reason"] == "policy=off", rep_off
@@ -894,7 +894,7 @@ def test_chain_typed_edge_engages_index(typed_graph, engine):
     ENGAGES the resident #1658 index instead of scanning (pandas/cuDF via the eager
     chain rebind; polars/polars-gpu via the native lazy chain executor rebind)."""
     gi = typed_graph.gfql_index_all(engine=engine)
-    rep = gi.gfql_explain(_TYPED_CHAIN, index_policy="use", engine=engine)
+    rep = gi.gfql_explain(_TYPED_CHAIN, analyze=True, index_policy="use", engine=engine)
     assert rep["used_index"] is True, (engine, rep)
 
 
@@ -904,7 +904,7 @@ def test_chain_untyped_engages_index(typed_graph, engine):
     """An untyped seeded chain hop engages the index on every engine (pandas/cuDF via
     the rebind fix; polars/polars-gpu via their native lazy executor)."""
     gi = typed_graph.gfql_index_all(engine=engine)
-    rep = gi.gfql_explain(_UNTYPED_CHAIN, index_policy="use", engine=engine)
+    rep = gi.gfql_explain(_UNTYPED_CHAIN, analyze=True, index_policy="use", engine=engine)
     assert rep["used_index"] is True, (engine, rep)
 
 
@@ -913,7 +913,7 @@ def test_chain_membership_edge_match_stays_on_scan(typed_graph, engine):
     """A membership-list edge_match is NOT simple-equality, so it deliberately stays on
     the scan path (parity preserved; no over-reach of the index coverage)."""
     gi = typed_graph.gfql_index_all(engine=engine)
-    rep = gi.gfql_explain(_MEMBER_CHAIN, index_policy="use", engine=engine)
+    rep = gi.gfql_explain(_MEMBER_CHAIN, analyze=True, index_policy="use", engine=engine)
     assert rep["used_index"] is False, (engine, rep)
 
 
@@ -927,7 +927,7 @@ def test_chain_range_with_auto_labels_stays_on_scan(typed_graph):
     base = typed_graph.gfql(_RANGE_CHAIN, index_policy="off", engine=engine)
     with index_trace() as steps:
         indexed = gi.gfql(_RANGE_CHAIN, index_policy="force", engine=engine)
-    rep = gi.gfql_explain(_RANGE_CHAIN, index_policy="force", engine=engine)
+    rep = gi.gfql_explain(_RANGE_CHAIN, analyze=True, index_policy="force", engine=engine)
     assert _sig_typed(base) == _sig_typed(indexed)
     assert rep["used_index"] is False, (engine, rep)
     assert not any(step["path"] == "index" for step in steps), steps
@@ -1403,7 +1403,7 @@ def test_explain_reports_bidirectional_engine_mismatch(
     assert all(bool(valid) for valid in shown["valid"].tolist())
 
     report = gi.gfql_explain(
-        [n({"id": 0}), edge(hops=1)],
+        [n({"id": 0}), edge(hops=1)], analyze=True,
         index_policy="use",
         engine=requested_engine,
     )
@@ -2034,7 +2034,7 @@ def test_i1913_guard_keeps_the_executor_rebind_engaging(typed_graph, engine):
     from graphistry.compute.gfql.index import index_trace
 
     gi = typed_graph.gfql_index_all(engine=engine)
-    rep = gi.gfql_explain(_TYPED_CHAIN, index_policy="use", engine=engine)
+    rep = gi.gfql_explain(_TYPED_CHAIN, analyze=True, index_policy="use", engine=engine)
     assert rep["used_index"] is True, (engine, rep)
     with index_trace() as steps:
         gi.gfql(_TYPED_CHAIN, index_policy="use", engine=engine)

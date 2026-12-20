@@ -77,7 +77,7 @@ def test_a_cypher_in_list_is_served_by_the_bindings_kernel(engine: str) -> None:
     seeds = [3, 77, 1234, 3999]
     query = f"MATCH (a)-[e]->(b) WHERE a.id IN {seeds} RETURN b"
     if engine in KERNEL_DISPATCHED:
-        assert _served(g.gfql_explain(query, engine=engine)) == ["connected_bindings"]
+        assert _served(g.gfql_explain(query, analyze=True, engine=engine)) == ["connected_bindings"]
     expected = sorted(edges[edges["src"].isin(seeds)]["dst"].tolist())
     assert _ids(g.gfql(query, engine=engine), "b.id") == expected
     assert _ids(g.gfql(query, engine=engine, index_policy="off"), "b.id") == expected
@@ -91,7 +91,7 @@ def test_two_hops_from_a_seed_set_are_served_too(engine: str) -> None:
     seeds = [3, 77]
     query = f"MATCH (a)-[e1]->(b)-[e2]->(c) WHERE a.id IN {seeds} RETURN c"
     if engine in KERNEL_DISPATCHED:
-        assert _served(g.gfql_explain(query, engine=engine)) == ["connected_bindings"]
+        assert _served(g.gfql_explain(query, analyze=True, engine=engine)) == ["connected_bindings"]
     expected = sorted(edges[edges["src"].isin(seeds)][["dst"]].merge(edges, left_on="dst", right_on="src")["dst_y"].tolist())
     assert _ids(g.gfql(query, engine=engine), "c.id") == expected
 
@@ -103,7 +103,7 @@ def test_a_seed_set_covering_most_of_the_graph_takes_the_scan_and_still_agrees(e
     g, edges = _graph(list(range(4_000)), engine)
     seeds = list(range(0, 3_600))
     query = f"MATCH (a)-[e]->(b) WHERE a.id IN {seeds} RETURN count(b) AS c"
-    assert _served(g.gfql_explain(query, engine=engine)) == []
+    assert _served(g.gfql_explain(query, analyze=True, engine=engine)) == []
     frame = g.gfql(query, engine=engine)._nodes
     frame = frame.to_pandas() if hasattr(frame, "to_pandas") else frame
     assert int(frame["c"].iloc[0]) == int(edges["src"].isin(seeds).sum())
@@ -183,7 +183,7 @@ def test_string_ids_decline_the_kernel_and_still_agree() -> None:
     g, edges = _graph(ids)
     seeds = [ids[3], ids[77], ids[1999]]
     query = f"MATCH (a)-[e]->(b) WHERE a.id IN {seeds!r} RETURN b"
-    assert "connected_bindings" not in _served(g.gfql_explain(query))
+    assert "connected_bindings" not in _served(g.gfql_explain(query, analyze=True))
     assert sorted(g.gfql(query)._nodes["b.id"].tolist()) == sorted(edges[edges["src"].isin(seeds)]["dst"].tolist())
 
 
@@ -191,7 +191,7 @@ def test_string_ids_decline_the_kernel_and_still_agree() -> None:
 def test_seed_ids_absent_from_the_graph_are_simply_unmatched() -> None:
     g, edges = _graph(list(range(4_000)))
     query = "MATCH (a)-[e]->(b) WHERE a.id IN [3, 999999, -7] RETURN b"
-    assert _served(g.gfql_explain(query)) == ["connected_bindings"]
+    assert _served(g.gfql_explain(query, analyze=True)) == ["connected_bindings"]
     assert _ids(g.gfql(query), "b.id") == sorted(edges[edges["src"] == 3]["dst"].tolist())
 
 
@@ -203,7 +203,7 @@ def test_a_label_beside_the_seed_set_still_goes_through_the_kernel() -> None:
     g = graphistry.edges(edges, "src", "dst").nodes(nodes, "id").gfql("CREATE GFQL INDEX FOR edge_out_adj").gfql("CREATE GFQL INDEX FOR node_id")
     seeds = [3, 77, 1234, 2999]
     query = f"MATCH (a:person)-[e]->(b) WHERE a.id IN {seeds} RETURN b"
-    assert _served(g.gfql_explain(query)) == ["connected_bindings"]
+    assert _served(g.gfql_explain(query, analyze=True)) == ["connected_bindings"]
     persons = set(nodes[nodes["type"] == "person"]["id"]) & set(seeds)
     assert _ids(g.gfql(query), "b.id") == sorted(edges[edges["src"].isin(persons)]["dst"].tolist())
 

@@ -32,7 +32,7 @@ from .wire import (
 )
 from .cypher_ddl import parse_index_ddl, looks_like_index_ddl
 from .cost import cost_gate_frac, reset_cost_gate_frac, set_cost_gate_frac
-from .explain import GfqlExplainReport
+from .explain import GfqlExplainReport, GfqlPlan
 
 __all__ = [
     "AdjacencyIndexKind", "ArrayLike", "ArrayNamespace", "EdgeIndexDirection",
@@ -49,5 +49,5 @@ __all__ = [
     "index_op_from_json", "is_index_op", "is_index_op_json",
     "parse_index_ddl", "looks_like_index_ddl",
     "cost_gate_frac", "reset_cost_gate_frac", "set_cost_gate_frac",
-    "GfqlExplainReport",
+    "GfqlExplainReport", "GfqlPlan",
 ]
