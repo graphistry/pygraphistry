@@ -1,6 +1,7 @@
 """NetworkX edge write-back rejects edges with a missing source or destination ID before scoring."""
 from typing import Any, List
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -130,12 +131,123 @@ def test_an_edge_missing_both_endpoints_counts_once(engine, path):
         _write(g, path, engine)
 
 
-def test_node_algorithms_are_not_checked():
-    g = _graph("pandas", False, *_endpoints(False, "source"))
-    try:
-        g.compute_networkx("pagerank", out_col="pr")
-    except Exception as exc:  # noqa: BLE001 -- pandas 2 rejects a None node on its own
-        assert "missing source or destination ID" not in str(exc)
+@pytest.fixture
+def endpoint_checks(monkeypatch):
+    from graphistry.compute.gfql.cypher.procedures import networkx as call_module
+    from graphistry.plugins.networkx import compute as direct_module
+
+    calls: List[str] = []
+    real = direct_module.missing_endpoint_count
+
+    def spy(edges, edge_columns):
+        calls.append(type(edges).__name__)
+        return real(edges, edge_columns)
+
+    monkeypatch.setattr(direct_module, "missing_endpoint_count", spy)
+    monkeypatch.setattr(call_module, "missing_endpoint_count", spy)
+    return calls
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "run, checks",
+    [
+        (lambda g, engine: g.compute_networkx("pagerank", out_col="pr"), 0),
+        (lambda g, engine: g.gfql("CALL graphistry.nx.pagerank.write({out_col: 'pr'})", engine=_gfql_engine(engine)), 0),
+        (lambda g, engine: g.gfql("CALL graphistry.nx.edge_betweenness_centrality()", engine=_gfql_engine(engine)), 0),
+        (lambda g, engine: _write(g, "direct", engine), 1),
+        (lambda g, engine: _write(g, "call", engine), 1),
+    ],
+    ids=["node-direct", "node-call-write", "rows-only-call", "edge-direct", "edge-call-write"],
+)
+def test_only_edge_write_back_checks_endpoints_once(engine, run, checks, endpoint_checks):
+    run(_graph(engine, True, [1, 2], [2, 3]), engine)
+    assert len(endpoint_checks) == checks
+    # the check sees the materialized frame, never a lazy one
+    assert "LazyFrame" not in endpoint_checks
+
+
+def _gfql_engine(engine: str) -> str:
+    return "polars" if engine.startswith("polars") else "pandas"
+
+
+def _nan_edges(kind: str, missing: str):
+    src, dst = [1.0, 2.0], [2.0, 3.0]
+    (src if missing == "source" else dst)[1] = float("nan")
+    if kind == "pandas-float64":
+        return pd.DataFrame({"id": [1.0, 2.0, 3.0]}), pd.DataFrame({"src": src, "dst": dst})
+    if kind == "pandas-Float64":
+        # a nullable Float64 column can hold NaN as a value, apart from <NA>
+        def floating(values):
+            return pd.arrays.FloatingArray(np.array(values), np.zeros(len(values), dtype=bool))
+
+        frame = pd.DataFrame({"src": floating(src), "dst": floating(dst)})
+        assert frame.isna().sum().sum() == 0
+        return pd.DataFrame({"id": floating([1.0, 2.0, 3.0])}), frame
+    pl = pytest.importorskip("polars")
+    nodes, edges = pl.DataFrame({"id": [1.0, 2.0, 3.0]}), pl.DataFrame({"src": src, "dst": dst})
+    assert edges.null_count().row(0) == (0, 0)
+    return (nodes.lazy(), edges.lazy()) if kind == "polars-lazy-Float64" else (nodes, edges)
+
+
+@pytest.mark.parametrize("kind", ["pandas-float64", "pandas-Float64", "polars-Float64", "polars-lazy-Float64"])
+@pytest.mark.parametrize("missing", ["source", "destination"])
+@pytest.mark.parametrize("path", ["direct", "call"])
+def test_nan_endpoint_is_rejected_before_scoring(kind, missing, path, scoring_calls):
+    nodes, edges = _nan_edges(kind, missing)
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    with pytest.raises((ValueError, GFQLValidationError), match=r"cannot score 1 edge\(s\) with a missing source or destination ID"):
+        _write(g, path, "polars" if kind.startswith("polars") else "pandas")
+    assert scoring_calls == []
+
+
+def _counted_lazy_edges(*reads):
+    """Lazy edges served by a source that returns reads[i] on read i and counts the reads."""
+    pl = pytest.importorskip("polars")
+    plugins = pytest.importorskip("polars.io.plugins")
+    count = {"reads": 0}
+
+    def source(with_columns, predicate, n_rows, batch_size):
+        frame = reads[min(count["reads"], len(reads) - 1)]
+        count["reads"] += 1
+        frame = frame if with_columns is None else frame.select(with_columns)
+        frame = frame if predicate is None else frame.filter(predicate)
+        yield frame if n_rows is None else frame.head(n_rows)
+
+    schema = {"src": pl.Int64, "dst": pl.Int64}
+    clean = pl.DataFrame({"src": [1, 2], "dst": [2, 3]}, schema=schema)
+    null_dst = pl.DataFrame({"src": [1, 2], "dst": [2, None]}, schema=schema)
+    frames = [clean if r == "clean" else null_dst for r in reads]
+    reads = tuple(frames)
+    return pl.DataFrame({"id": [1, 2, 3]}), plugins.register_io_source(source, schema=schema), count
+
+
+LAZY_WRITES = {
+    "direct": lambda g: g.compute_networkx("edge_betweenness_centrality", out_col="score"),
+    "direct-supplied-G": lambda g: g.compute_networkx("edge_betweenness_centrality", out_col="score", G=nx.DiGraph([(1, 2), (2, 3)])),
+    "call": lambda g: g.gfql(CALL, engine="polars"),
+}
+
+
+@pytest.mark.parametrize("path", list(LAZY_WRITES))
+@pytest.mark.parametrize("reads", [("clean",), ("clean", "null-dst")], ids=["clean", "clean-then-null"])
+def test_lazy_edges_are_read_once_and_scored_as_read(path, reads, scoring_calls):
+    nodes, edges, count = _counted_lazy_edges(*reads)
+    out = LAZY_WRITES[path](graphistry.nodes(nodes, "id").edges(edges, "src", "dst"))._edges
+    assert count["reads"] == 1
+    assert out["dst"].to_list() == [2, 3]
+    # each edge lies on 2 of the 6 ordered pairs' shortest paths in 1 -> 2 -> 3
+    assert out["score"].to_list() == pytest.approx([1 / 3, 1 / 3])
+    assert len(scoring_calls) == 1
+
+
+@pytest.mark.parametrize("path", list(LAZY_WRITES))
+def test_lazy_edges_with_a_null_endpoint_are_rejected_after_one_read(path, scoring_calls):
+    nodes, edges, count = _counted_lazy_edges("null-dst", "clean")
+    with pytest.raises((ValueError, GFQLValidationError), match=r"cannot score 1 edge\(s\)"):
+        LAZY_WRITES[path](graphistry.nodes(nodes, "id").edges(edges, "src", "dst"))
+    assert count["reads"] == 1
+    assert scoring_calls == []
 
 
 @pytest.mark.parametrize(
@@ -147,14 +259,20 @@ def test_node_algorithms_are_not_checked():
         ([0, None, None], [1, None, 2], "Int64", 2),
     ],
 )
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_missing_endpoint_count_counts_rows_not_cells(src, dst, dtype, expected, engine):
     from graphistry.plugins.networkx.compute import missing_endpoint_count
 
     edges = pd.DataFrame({"src": src, "dst": dst}).astype(dtype)
-    if engine != "pandas":
+    if engine == "polars":
         pl = pytest.importorskip("polars")
         edges = pl.from_pandas(edges, nan_to_null=True)
-        edges = edges.lazy() if engine == "polars-lazy" else edges
     assert missing_endpoint_count(edges, ("src", "dst")) == expected
 
+
+def test_missing_endpoint_count_counts_polars_nan_and_null_once_per_row():
+    pl = pytest.importorskip("polars")
+    from graphistry.plugins.networkx.compute import missing_endpoint_count
+
+    edges = pl.DataFrame({"src": [1.0, float("nan"), None, float("nan")], "dst": [2.0, 3.0, float("nan"), None]})
+    assert missing_endpoint_count(edges, ("src", "dst")) == 3

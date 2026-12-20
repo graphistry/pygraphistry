@@ -8,7 +8,7 @@ import pandas as pd
 from graphistry.Engine import is_polars_df, safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
-from graphistry.compute.typing import DataFrameT
+from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
 
 
@@ -251,30 +251,52 @@ def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Option
     return graph_with_nodes, graph_nx
 
 
+def _missing_endpoint_mask(series: SeriesT) -> Optional[SeriesT]:
+    """Null or NaN per row, or None for a pandas numpy int/bool column, which can hold neither."""
+    dtype = series.dtype
+    if isinstance(series, pd.Series) and isinstance(dtype, np.dtype) and dtype.kind in "iub":
+        return None
+    mask = series.isna()
+    if dtype.kind == "f":
+        # cuDF and pandas nullable floats keep NaN apart from null
+        mask = mask | (series != series).fillna(False)
+    return mask
+
+
 def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> int:
-    """Count edges with a missing source or destination ID; the row mask is built only when a column has one."""
+    """Count rows of an eager edge frame whose source or destination is null or NaN.
+
+    The row-level count is only built when some endpoint column has a missing value.
+    """
     columns = list(edge_columns)
     if is_polars_df(edges):
         import polars as pl
 
-        if isinstance(edges, pl.DataFrame):
-            has_missing = any(edges[col].null_count() for col in columns)
-        else:
-            has_missing = any(edges.select([pl.col(col).null_count() for col in columns]).collect().row(0))
-        if not has_missing:
+        assert isinstance(edges, pl.DataFrame), "endpoint IDs are checked on materialized edges"
+        floats = {col for col in columns if edges.schema[col].is_float()}
+        if not any(edges[col].null_count() or (col in floats and edges[col].is_nan().any()) for col in columns):
             return 0
-        missing = pl.any_horizontal([pl.col(col).is_null() for col in columns]).sum()
-        return int(edges.lazy().select(missing).collect().item())
-    for col in columns:
-        series = edges[col]
-        # numpy int/bool columns cannot hold a missing value (nullable Int64 is an extension dtype)
-        if isinstance(series.dtype, np.dtype) and series.dtype.kind in "iub":
-            continue
-        if bool(series.isna().any()):
-            break
-    else:
+        missing = [pl.col(col).is_null() | pl.col(col).is_nan() if col in floats else pl.col(col).is_null() for col in columns]
+        return int(edges.select(pl.any_horizontal(missing).sum()).item())
+    masks = [mask for mask in (_missing_endpoint_mask(edges[col]) for col in columns) if mask is not None and bool(mask.any())]
+    if not masks:
         return 0
-    return int(edges[columns].isna().any(axis=1).sum())
+    rows = masks[0]
+    for mask in masks[1:]:
+        rows = rows | mask
+    return int(rows.sum())
+
+
+def _reject_missing_endpoint_ids(graph_with_nodes: Plottable, alg: str) -> None:
+    edges, source, destination = graph_with_nodes._edges, graph_with_nodes._source, graph_with_nodes._destination
+    if edges is not None and source is not None and destination is not None:
+        missing = missing_endpoint_count(edges, (source, destination))
+        if missing:
+            # NetworkX would score missing IDs as one shared node, or as no edge in a supplied G.
+            raise ValueError(
+                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
+                f"destination ID in {[source, destination]}; drop or fill them first"
+            )
 
 
 def _normalized_value_columns(alg: str, out_col: Optional[str]) -> Tuple[str, ...]:
@@ -484,15 +506,12 @@ def compute_networkx(
     original_edges = self._edges
     nx = _networkx_module()
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
-    if result_kind == "edge" and self._edges is not None and self._source is not None and self._destination is not None:
-        missing = missing_endpoint_count(self._edges, (self._source, self._destination))
-        if missing:
-            # NetworkX would score missing IDs as one shared node, or as no edge in a supplied G.
-            raise ValueError(
-                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
-                f"destination ID in {[self._source, self._destination]}; drop or fill them first"
-            )
-    graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
+    graph = self
+    if result_kind == "edge":
+        # validate the materialized edges that are scored and written back, read once
+        graph = _materialized_graph(self)
+        _reject_missing_endpoint_ids(graph, alg)
+    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, directed=directed, G=G)
     value_columns = _normalized_value_columns(alg, out_col)
 
     if result_kind == "node":

@@ -64,7 +64,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- NetworkX edge write-back (`compute_networkx('edge_betweenness_centrality')` and `CALL graphistry.nx.edge_betweenness_centrality.write(...)`) rejects edges with a missing source or destination ID before scoring, with a clear error, on pandas and Polars, including when a graph is supplied with `G=` (#2694). NetworkX used to score all missing IDs as one shared node, which also changed other edges' scores, or gave the edge 0.0 with a supplied `G`.
+- NetworkX edge write-back (`compute_networkx('edge_betweenness_centrality')` and `CALL graphistry.nx.edge_betweenness_centrality.write(...)`) rejects edges with a missing (null or NaN) source or destination ID before scoring, with a clear error, on pandas and Polars, including when a graph is supplied with `G=` (#2694). The check runs on the materialized edges that are scored and written back, so lazy edges are still read once. NetworkX used to score all missing IDs as one shared node, which also changed other edges' scores, or gave the edge 0.0 with a supplied `G`.
 
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.

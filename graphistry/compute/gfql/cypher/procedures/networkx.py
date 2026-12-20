@@ -333,7 +333,7 @@ def _networkx_graph(
 def _reject_missing_endpoint_ids(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> None:
     edges, source, destination = base_graph._edges, base_graph._source, base_graph._destination
     if edges is not None and source is not None and destination is not None:
-        missing = missing_endpoint_count(edges, [source, destination])
+        missing = missing_endpoint_count(edges, (source, destination))
         if missing:
             # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
             raise GFQLValidationError(
@@ -371,8 +371,6 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
-    if compiled_call.result_kind == "graph":
-        _reject_missing_endpoint_ids(base_graph, compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
     assert graph_with_nodes._source is not None
     assert graph_with_nodes._destination is not None
@@ -446,6 +444,7 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
     if compiled_call.row_kind == "edge":
         if base_graph._edges is not None:
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
+        _reject_missing_endpoint_ids(base_graph, compiled_call)
         rows_df = networkx_edge_rows(base_graph, compiled_call)
         out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
         return merge_edge_property_rows(
