@@ -203,7 +203,7 @@ def make_safe_umap_gpu_dataframes(
 # #############################################################################
 
 
-def reuse_umap(g: Plottable, memoize: bool, metadata: Any) -> Tuple[Optional[Plottable], Optional[MemoizeSlot]]:
+def reuse_umap(g: Plottable, memoize: bool, metadata: Dict[str, object]) -> Tuple[Optional[Plottable], Optional[MemoizeSlot]]:
     o, slot = check_memoize(
         g, metadata, attribute="_umap_param_to_g", name="umap", memoize=memoize
     )
