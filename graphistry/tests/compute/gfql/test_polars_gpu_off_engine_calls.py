@@ -100,5 +100,7 @@ def test_polars_gpu_off_engine_calls_match_pandas_columns(call_name, call_params
         .gfql(ops, engine="polars-gpu")
     )
 
+    assert isinstance(actual._nodes, pl.DataFrame)
+    assert isinstance(actual._edges, pl.DataFrame)
     assert _rows(actual._nodes) == _rows(expected._nodes)
     assert _rows(actual._edges) == _rows(expected._edges)
