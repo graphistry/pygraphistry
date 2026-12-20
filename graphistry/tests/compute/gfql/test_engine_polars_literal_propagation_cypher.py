@@ -143,26 +143,58 @@ def test_other_day_literal_and_empty_day_keep_oracle_equality(monkeypatch):
     assert on_rows == off_rows == []
 
 
+def _classify_collect_engine(engine: Any) -> str:
+    """strict = GPUEngine with raise_on_fail True (the repo's no-fallback contract); permissive = GPUEngine that may fall back to CPU; cpu = anything else (None, 'streaming', 'in-memory')."""
+    if isinstance(engine, pl.GPUEngine):
+        return "strict" if engine.config.get("raise_on_fail") is True else "permissive"
+    return "cpu"
+
+
+def _count_collect_engines(monkeypatch: Any) -> Dict[str, int]:
+    """Spy every ``LazyFrame.collect`` and ``collect_all``; the returned dict fills with the engine class of each call (route substitution and forced CPU show up as 'cpu')."""
+    counts: Dict[str, int] = {"strict": 0, "permissive": 0, "cpu": 0}
+    original_collect, original_collect_all = pl.LazyFrame.collect, pl.collect_all
+
+    def collect(self: Any, *args: Any, **kwargs: Any) -> Any:
+        counts[_classify_collect_engine(kwargs.get("engine"))] += 1
+        return original_collect(self, *args, **kwargs)
+
+    def collect_all(frames: Any, *args: Any, **kwargs: Any) -> Any:
+        counts[_classify_collect_engine(kwargs.get("engine"))] += 1
+        return original_collect_all(frames, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    monkeypatch.setattr(pl, "collect_all", collect_all)
+    return counts
+
+
+def test_collect_engine_classifier_separates_strict_permissive_and_cpu():
+    assert _classify_collect_engine(pl.GPUEngine(raise_on_fail=True)) == "strict"
+    assert _classify_collect_engine(pl.GPUEngine(raise_on_fail=False)) == "permissive"
+    assert _classify_collect_engine(pl.GPUEngine()) == "permissive"
+    assert [_classify_collect_engine(e) for e in (None, "cpu", "streaming", "in-memory")] == ["cpu"] * 4
+
+
+def test_forced_cpu_engine_is_detected_as_cpu_collections_and_no_strict_gpu(monkeypatch):
+    """Detector control that runs everywhere: the same Q3 shape on engine='polars' issues collections, none of them strict GPU, and equals the oracle."""
+    counts = _count_collect_engines(monkeypatch)
+    rows, _, _ = _run(_graph(), _q3(), True, monkeypatch, engine="polars")
+    assert rows == _oracle_q3() and counts["strict"] == 0 and counts["permissive"] == 0
+
+
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
 @pytest.mark.parametrize("query_name", ["q3", "q4"])
-def test_strict_gpu_executes_the_derived_filter_with_gpu_collections_and_equal_results(query_name, monkeypatch):
-    """GPU lane: under the GPU target the same tiny Cypher runs on strict collects (at least one, none CPU-only), derives the alias filter, and equals the oracle."""
-    from graphistry.compute.gfql import lazy
+def test_strict_gpu_executes_the_derived_filter_with_strict_engine_collections_and_equal_results(query_name, monkeypatch):
+    """GPU lane: under the GPU target the same tiny Cypher issues strict GPUEngine(raise_on_fail=True) collections, no permissive GPU collection, derives the alias filter and equals the oracle.
+
+    A route substituted to CPU Polars would show zero strict collections; a permissive engine would show up as 'permissive'."""
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 
-    counted: List[int] = []
-    original = lazy.collect
-
-    def counting(frame: Any, *args: Any, **kwargs: Any) -> Any:
-        counted.append(1)
-        return original(frame, *args, **kwargs)
-
+    counts = _count_collect_engines(monkeypatch)
     graph = _graph()
     query = _q3() if query_name == "q3" else _q4()
-    with monkeypatch.context() as scoped:
-        scoped.setattr(lazy, "collect", counting)
-        with target_mode(ExecutionTarget.GPU):
-            rows, derived, kept = _run(graph, query, True, monkeypatch, engine="polars-gpu")
-    assert counted, "no strict collection observed under the GPU target"
+    with target_mode(ExecutionTarget.GPU):
+        rows, derived, _ = _run(graph, query, True, monkeypatch, engine="polars-gpu")
+    assert counts["strict"] >= 1 and counts["permissive"] == 0, counts
     assert rows == (_oracle_q3() if query_name == "q3" else [(_oracle_q4(),)])
     assert derived.get("r2") and (query_name == "q3" or derived.get("r3")), derived
