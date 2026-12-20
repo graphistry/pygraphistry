@@ -37,7 +37,7 @@ from graphistry.compute.gfql.same_path_types import (
 )
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
-from graphistry.compute.gfql.cypher.ast import CypherParams
+from graphistry.compute.gfql.cypher.ast import CypherParams, CypherScalar
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
@@ -215,15 +215,51 @@ def _empty_reentry_output_frame(
     return df_cons(concrete_engine)(data)
 
 
+def _node_filter_matches_any_node(
+    nodes_df: Optional[DataFrameT],
+    filter_dict: Mapping[str, CypherScalar],
+) -> bool:
+    if nodes_df is None or len(nodes_df) == 0:
+        return False
+    columns = list(nodes_df.columns)
+    if any(key not in columns for key in filter_dict):
+        return False
+    column_values = [series_to_pylist(nodes_df[key]) for key in filter_dict]
+    expected = list(filter_dict.values())
+    for row_values in zip(*column_values):
+        if all(value == want for value, want in zip(row_values, expected)):
+            return True
+    return False
+
+
 def _apply_empty_result_row(
     result: Plottable,
     *,
     engine: Union[EngineAbstract, str],
     empty_result_row: Mapping[str, Any],
+    required_node_filters: Sequence[Mapping[str, CypherScalar]] = (),
+    guard_chain: Optional[Chain] = None,
+    base_graph: Optional[Plottable] = None,
+    policy: Optional[PolicyDict] = None,
+    context: Optional[ExecutionContext] = None,
 ) -> Plottable:
     rows_df = result._nodes
     if rows_df is not None and len(rows_df) > 0:
         return result
+    if guard_chain is not None and base_graph is not None and context is not None:
+        # Only null-extend when the required MATCH produced an incoming binding.
+        guard_result = _chain_dispatch(base_graph, guard_chain, engine, policy, context)
+        guard_rows = guard_result._nodes
+        if guard_rows is None or len(guard_rows) == 0:
+            return result
+    if required_node_filters:
+        # A required node filter matching nothing means no incoming row to null-extend.
+        base_nodes = base_graph._nodes if base_graph is not None else None
+        if not all(
+            _node_filter_matches_any_node(base_nodes, filter_dict)
+            for filter_dict in required_node_filters
+        ):
+            return result
     concrete_engine = resolve_engine(cast(Any, engine), result)
     df_ctor = df_cons(concrete_engine)
     out = result.bind()
@@ -1908,6 +1944,11 @@ def _execute_compiled_query_chain_non_union(
             result,
             engine=engine,
             empty_result_row=compiled_query.empty_result_row,
+            required_node_filters=compiled_query.empty_result_row_required_node_filters,
+            guard_chain=compiled_query.empty_result_row_guard_chain,
+            base_graph=base_graph,
+            policy=policy,
+            context=context,
         )
     if compiled_query.result_projection is not None:
         row_guard_needs_single_column_entity_text = (
@@ -2182,6 +2223,11 @@ def _execute_compiled_query_with_reentry_impl(
                         combined_result,
                         engine=engine,
                         empty_result_row=compiled_query.empty_result_row,
+                        required_node_filters=compiled_query.empty_result_row_required_node_filters,
+                        guard_chain=compiled_query.empty_result_row_guard_chain,
+                        base_graph=base_graph,
+                        policy=policy,
+                        context=context,
                     )
                 return combined_result
             compiled_base_graph, start_nodes = _compiled_query_freeform_reentry_state(
@@ -2260,6 +2306,11 @@ def _execute_compiled_query_with_reentry_impl(
                 empty_result,
                 engine=engine,
                 empty_result_row=compiled_query.empty_result_row,
+                required_node_filters=compiled_query.empty_result_row_required_node_filters,
+                guard_chain=compiled_query.empty_result_row_guard_chain,
+                base_graph=base_graph,
+                policy=policy,
+                context=context,
             )
         return empty_result
     result = _execute_compiled_query(

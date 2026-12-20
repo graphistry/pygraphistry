@@ -199,6 +199,9 @@ _CYPHER_INT64_MAX = (2**63) - 1
 class CompiledCypherPostProcessing:
     result_projection: Optional["ResultProjectionPlan"] = None
     empty_result_row: Optional[Dict[str, Any]] = None
+    # Guards on empty_result_row: it may only null-extend an incoming row the required MATCH actually bound.
+    empty_result_row_required_node_filters: Tuple[Dict[str, CypherScalar], ...] = ()
+    empty_result_row_guard_chain: Optional[Chain] = None
     optional_null_fill: Optional["OptionalNullFillPlan"] = None
     optional_projection_row_guard: Optional["OptionalProjectionRowGuardPlan"] = None
 
@@ -250,6 +253,18 @@ class CompiledCypherQuery:
     @property
     def empty_result_row(self) -> Optional[Dict[str, Any]]:
         return None if self.post_processing is None else self.post_processing.empty_result_row
+
+    @property
+    def empty_result_row_required_node_filters(self) -> Tuple[Dict[str, CypherScalar], ...]:
+        if self.post_processing is None:
+            return ()
+        return self.post_processing.empty_result_row_required_node_filters
+
+    @property
+    def empty_result_row_guard_chain(self) -> Optional[Chain]:
+        if self.post_processing is None:
+            return None
+        return self.post_processing.empty_result_row_guard_chain
 
     @property
     def optional_null_fill(self) -> Optional["OptionalNullFillPlan"]:
@@ -6223,10 +6238,89 @@ def _reentry_carried_aliases(query: CypherQuery) -> Set[str]:
     return {name for name in names if name is not None}
 
 
+def _required_match_aliases(query: CypherQuery) -> Set[str]:
+    """Aliases bound by non-optional MATCH clauses (the incoming bindings
+    an OPTIONAL MATCH null-extends on a miss)."""
+    out: Set[str] = set()
+    for clause in query.matches:
+        if not clause.optional:
+            out.update(_match_clause_aliases(clause))
+    return out
+
+
+def _shortest_path_required_node_filters(
+    query: CypherQuery,
+    alias_targets: Mapping[str, ASTObject],
+) -> Tuple[Dict[str, CypherScalar], ...]:
+    """filter_dicts of required-bound node aliases, for the runtime guard
+    on the synthesized OPTIONAL MATCH shortestPath null row."""
+    filters: List[Dict[str, CypherScalar]] = []
+    for alias in sorted(_required_match_aliases(query)):
+        target = alias_targets.get(alias)
+        if isinstance(target, ASTNode) and target.filter_dict:
+            filters.append({key: value for key, value in target.filter_dict.items()})
+    return tuple(filters)
+
+
+def _shortest_path_empty_result_guard_chain(
+    query: CypherQuery,
+    *,
+    params: Optional[CypherParams],
+) -> Optional[Chain]:
+    """Compile the required MATCH clauses alone as RETURN count(*).
+
+    The synthesized OPTIONAL MATCH shortestPath null row may only be
+    emitted when this yields a row: the required MATCH (including its
+    WHERE) produced an incoming binding to null-extend. Returns
+    None when there is no required clause (the single incoming empty row
+    always null-extends) or when the required-only shape does not compile
+    on its own, in which case the required-node-filter guard still applies.
+    """
+    required = tuple(clause for clause in query.matches if not clause.optional)
+    if not required:
+        return None
+    span = query.return_.span
+    guard_query = replace(
+        query,
+        matches=required,
+        where=required[-1].where,
+        call=None,
+        unwinds=(),
+        with_stages=(),
+        row_sequence=(),
+        reentry_matches=(),
+        reentry_wheres=(),
+        reentry_unwinds=(),
+        order_by=None,
+        skip=None,
+        limit=None,
+        return_=ReturnClause(
+            items=(
+                ReturnItem(
+                    expression=ExpressionText(text="count(*)", span=span),
+                    alias="n",
+                    span=span,
+                ),
+            ),
+            distinct=False,
+            kind="return",
+            span=span,
+        ),
+    )
+    try:
+        compiled = compile_cypher_query(guard_query, params=params)
+    except Exception:
+        return None
+    if not isinstance(compiled, CompiledCypherQuery):
+        return None
+    return compiled.chain
+
+
 def _shortest_path_empty_result_seed_df(
     *,
     specs: Mapping[str, _ShortestPathAliasSpec],
     alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
 ) -> pd.DataFrame:
     row: Dict[str, Any] = {}
     for spec in specs.values():
@@ -6238,8 +6332,9 @@ def _shortest_path_empty_result_seed_df(
             continue
         if target.filter_dict is None:
             continue
+        # Optional-only aliases null-extend: their pattern literals must not leak into the row.
         for key, value in target.filter_dict.items():
-            row[f"{alias}.{key}"] = value
+            row[f"{alias}.{key}"] = value if alias in required_aliases else pd.NA
     return pd.DataFrame([row])
 
 
@@ -6248,12 +6343,14 @@ def _shortest_path_empty_result_row_for_row_steps(
     row_steps: Sequence[ASTObject],
     specs: Mapping[str, _ShortestPathAliasSpec],
     alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
 ) -> Optional[Dict[str, Any]]:
     from graphistry.compute.gfql.row.pipeline import execute_row_pipeline_call
 
     seed_df = _shortest_path_empty_result_seed_df(
         specs=specs,
         alias_targets=alias_targets,
+        required_aliases=required_aliases,
     )
     graph: Any = _SyntheticRowGraph(seed_df)
     start_idx = 0
@@ -7107,6 +7204,8 @@ def _lower_general_row_projection(
     post_aggregate_items: List[_PostAggregateExprPlan] = []
     post_aggregate_temp_names: Set[str] = set()
     empty_result_row: Optional[Dict[str, Any]] = None
+    empty_result_row_required_node_filters: Tuple[Dict[str, CypherScalar], ...] = ()
+    empty_result_row_guard_chain: Optional[Chain] = None
     empty_aggregate_row: Optional[Dict[str, Any]] = None
     for item in query.return_.items:
         agg_spec = _aggregate_spec(item, params=params, alias_targets=alias_targets)
@@ -7762,6 +7861,7 @@ def _lower_general_row_projection(
         seed_df = _shortest_path_empty_result_seed_df(
             specs=shortest_specs,
             alias_targets=alias_targets,
+            required_aliases=_required_match_aliases(query) | set(bound_visible_aliases),
         )
         adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(seed_df)))
         empty_projection = adapter.select(items=projection_items)
@@ -7770,6 +7870,13 @@ def _lower_general_row_projection(
             if empty_projection._nodes is not None and len(empty_projection._nodes) > 0
             else None
         )
+        if empty_result_row is not None:
+            empty_result_row_required_node_filters = _shortest_path_required_node_filters(
+                query, alias_targets
+            )
+            empty_result_row_guard_chain = _shortest_path_empty_result_guard_chain(
+                query, params=params
+            )
 
     if query.order_by is not None:
         row_steps.append(
@@ -7794,6 +7901,8 @@ def _lower_general_row_projection(
             CompiledCypherPostProcessing(
                 result_projection=result_projection,
                 empty_result_row=empty_result_row,
+                empty_result_row_required_node_filters=empty_result_row_required_node_filters,
+                empty_result_row_guard_chain=empty_result_row_guard_chain,
             )
         ),
     )
@@ -9714,6 +9823,8 @@ def compile_cypher_query(
             row_steps.extend(stage_steps)
 
         empty_result_row: Optional[Dict[str, Any]] = None
+        empty_result_row_required_node_filters: Tuple[Dict[str, CypherScalar], ...] = ()
+        empty_result_row_guard_chain: Optional[Chain] = None
         if (
             binding_row_aliases
             and _query_has_shortest_path_patterns(query)
@@ -9726,7 +9837,16 @@ def compile_cypher_query(
                 row_steps=row_steps,
                 specs=_shortest_path_alias_specs(query),
                 alias_targets=alias_targets,
+                required_aliases=_required_match_aliases(query)
+                | set(bound_context.visible_aliases),
             )
+            if empty_result_row is not None:
+                empty_result_row_required_node_filters = (
+                    _shortest_path_required_node_filters(query, alias_targets)
+                )
+                empty_result_row_guard_chain = _shortest_path_empty_result_guard_chain(
+                    query, params=params
+                )
         if empty_result_row is None and result_projection is None:
             empty_result_row = apply_ungrouped_aggregate_identity(row_steps)
 
@@ -9737,6 +9857,10 @@ def compile_cypher_query(
                 CompiledCypherPostProcessing(
                     result_projection=result_projection,
                     empty_result_row=empty_result_row,
+                    empty_result_row_required_node_filters=(
+                        empty_result_row_required_node_filters
+                    ),
+                    empty_result_row_guard_chain=empty_result_row_guard_chain,
                 )
             ),
         ))
