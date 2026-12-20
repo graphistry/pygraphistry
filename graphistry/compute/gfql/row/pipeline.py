@@ -25,6 +25,7 @@ from graphistry.Engine import (
     s_cons,
     s_to_numeric,
     safe_map_series,
+    ShortestPathBackend,
 )
 from graphistry.compute.exceptions import (
     ErrorCode,
@@ -40,7 +41,10 @@ from graphistry.compute.dataframe_utils import (
     series_values,
 )
 from graphistry.compute.gfql.call.support import AggSpec
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.row import frame_ops as row_frame_ops
+from graphistry.compute.predicates.is_in import integer_column_isin_options
 from graphistry.compute.predicates.str import _str_ops_series
 from graphistry.compute.gfql.row.prefilter import AliasPrefilters
 from graphistry.compute.typing import ArrayLike, DataFrameT, SeriesT
@@ -255,7 +259,7 @@ def _gfql_anti_semi_rows(
         return _gfql_filter_rows_by_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
             left, matched
         )
-    merged = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    merged = gfql_merge_preserve_integer_payloads(left, right_keys, on=list(join_columns), how="left", sort=False)
     kept = merged.loc[merged[marker_column].isna()].drop(columns=[marker_column])
     if order_column is not None:
         kept = _gfql_restore_order(kept, order_column)
@@ -281,7 +285,7 @@ def _gfql_semi_apply_rows(
         return _gfql_assign_match_mask(  # pragma: no cover - cuDF-only; exercised on GPU lanes
             left, output_column, matched
         )
-    out = left.merge(right_keys, on=list(join_columns), how="left", sort=False)
+    out = gfql_merge_preserve_integer_payloads(left, right_keys, on=list(join_columns), how="left", sort=False)
     if order_column is not None:
         out = _gfql_restore_order(out, order_column)
     out[output_column] = ~out[marker_column].isna()
@@ -306,6 +310,7 @@ GFQLRuntimeParserBundle = Tuple[GFQLParseExprFn, GFQLValidateExprFn, ModuleType]
 _GFQL_MISSING_BOOL_OPERAND = object()
 _GFQL_STRING_PREDICATE_PAIR_OPS: Dict[str, Callable[[str, str], bool]] = {"contains": operator.contains, "starts_with": str.startswith, "ends_with": str.endswith}  # (left, right) -> bool
 _GFQL_STRING_PREDICATE_MAX_PATTERNS = 4096  # cuDF: distinct column patterns answered before it declines by name; pandas has no cap
+_FLOAT64_EXACT_INT_MAX = 2 ** 53  # float64 holds every integer up to here exactly
 _INT64_MIN = -(2**63)
 _INT64_LIMIT_HIGH = 2**63
 _INT64_MIN_AS_FLOAT = float(_INT64_MIN)
@@ -630,7 +635,7 @@ class RowPipelineMixin:
     _gfql_index_policy: str = "use"
     _gfql_index_registry: Optional["GfqlIndexRegistry"] = None
     _gfql_indexed_bindings_handoff: Optional["IndexedBindingsHandoff"] = None
-    _gfql_shortest_path_backend: str = "auto"
+    _gfql_shortest_path_backend: ShortestPathBackend = "auto"
 
     _g: Optional["Plottable"] = None
     _gfql_start_nodes: Optional["DataFrameT"] = None
@@ -640,8 +645,8 @@ class RowPipelineMixin:
     _nodes: Any
     _edges: Any
     _node: Any
-    _source: Any
-    _destination: Any
+    _source: Any = None
+    _destination: Any = None
     _edge: Any
 
     def bind(self) -> "Plottable":
@@ -687,6 +692,17 @@ class RowPipelineMixin:
             return True  # alias identity is not carried on this frame: keep the column-value inference
         return name in set(node_aliases or ()) | set(edge_aliases or ())
 
+    def _gfql_alias_names_user_column(self, alias: str) -> bool:
+        """The matched entity has its own property named like its alias, so ``alias.alias`` holds that and not the marker."""
+        base_graph = self._gfql_base_graph()
+        if base_graph is None:
+            return False
+        if alias in (self._gfql_rows_edge_aliases or ()):
+            return base_graph._edges is not None and alias in base_graph._edges.columns
+        if alias in (self._gfql_rows_node_aliases or ()):
+            return base_graph._nodes is not None and alias in base_graph._nodes.columns
+        return False
+
     def _gfql_node_id_column(self) -> Optional[str]:
         node_id = self._node
         if node_id is not None:
@@ -712,6 +728,19 @@ class RowPipelineMixin:
         if base_graph is None and fallback_to_self:
             return self
         return base_graph
+
+    def _gfql_edge_endpoint_names(self) -> Tuple[str, ...]:
+        """Configured edge endpoint columns, including from the pre-rows base graph."""
+        candidates: List[Any] = [self]
+        base_graph = self._gfql_base_graph()
+        if base_graph is not None and base_graph is not self:
+            candidates.append(base_graph)
+        names: List[str] = []
+        for candidate in candidates:
+            for name in (candidate._source, candidate._destination):
+                if name is not None and str(name) not in names:
+                    names.append(str(name))
+        return tuple(names)
 
     @staticmethod
     def _gfql_native_shortest_path_cache(base_graph: Any) -> Optional[Dict[Any, Any]]:
@@ -1330,7 +1359,7 @@ class RowPipelineMixin:
             rhs_expanded = rhs_expanded.assign(**{pos_col: rhs_expanded.groupby(row_col, sort=False).cumcount()})
             rhs_expanded = rhs_expanded.loc[rhs_expanded[pos_col] < rhs_expanded[rhs_len_col]]
 
-        expanded = lhs_expanded.merge(
+        expanded = gfql_merge_preserve_integer_payloads(lhs_expanded,
             rhs_expanded[[row_col, rhs_col, pos_col]],
             on=[row_col, pos_col],
             how="outer",
@@ -1363,8 +1392,8 @@ class RowPipelineMixin:
             unknown_counts = non_null[[row_col]].iloc[0:0].copy()
             unknown_counts[unknown_col] = []
 
-        summary = base[[row_col, lhs_len_col, rhs_len_col]].merge(match_counts, on=row_col, how="left", sort=False)
-        summary = summary.merge(unknown_counts, on=row_col, how="left", sort=False)
+        summary = gfql_merge_preserve_integer_payloads(base[[row_col, lhs_len_col, rhs_len_col]], match_counts, on=row_col, how="left", sort=False)
+        summary = gfql_merge_preserve_integer_payloads(summary, unknown_counts, on=row_col, how="left", sort=False)
         summary = self._gfql_restore_row_order(summary, row_col)
         summary = summary.assign(
             **{
@@ -1417,6 +1446,7 @@ class RowPipelineMixin:
         return ok, value
 
     def _gfql_eval_expr_ast_values(self, table_df: Any, node: Any) -> Tuple[bool, Any]:
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
         parser_bundle = _gfql_expr_runtime_parser_bundle()
         if parser_bundle is None:
             return False, None
@@ -1495,7 +1525,7 @@ class RowPipelineMixin:
                 melted = melted.sort_values(by=[row_col, ord_col], kind="mergesort")
                 grouped = melted.groupby(row_col, sort=False)[val_col].agg(list).reset_index()
                 out = self._gfql_restore_row_order(
-                    base[[row_col]].merge(grouped, on=row_col, how="left", sort=False),
+                    gfql_merge_preserve_integer_payloads(base[[row_col]], grouped, on=row_col, how="left", sort=False, engine=engine),
                     row_col,
                 )[val_col]
                 return True, out.reset_index(drop=True)
@@ -1562,7 +1592,10 @@ class RowPipelineMixin:
                     ):
                         self._gfql_report_absent_property(f"{alias_name}.{node.property}")
                         return True, self._gfql_broadcast_scalar(table_df, pd.NA)
-                    if RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name):
+                    if (
+                        RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name)
+                        and not self._gfql_alias_names_user_column(alias_name)
+                    ):
                         self._gfql_report_absent_property(f"{alias_name}.{node.property}")
                         return True, self._gfql_broadcast_scalar(table_df, pd.NA)
                 # Quoted aliases are raw user identifiers; punctuation in their spelling
@@ -1916,11 +1949,15 @@ class RowPipelineMixin:
                     source_table_df, source_alias = scoped
                 elif source_alias not in table_df.columns:
                     return False, None
+                excluded = tuple(alias_names)
+                if fn == "__edge_keys__":
+                    endpoint_names = self._gfql_edge_endpoint_names()
+                    excluded = tuple(dict.fromkeys((*excluded, *endpoint_names)))
                 out = entity_keys_series(
                     source_table_df,
                     alias_col=source_alias,
                     table=("nodes" if fn == "__node_keys__" else "edges"),
-                    excluded=tuple(alias_names),
+                    excluded=excluded,
                 )
                 null_mask = self._gfql_null_mask(source_table_df, source_table_df[source_alias])
                 if hasattr(out, "where"):
@@ -2275,7 +2312,10 @@ class RowPipelineMixin:
                     return True, None
                 if hasattr(inner, "astype"):
                     try:
-                        return True, series_sequence_len(inner)
+                        out = series_sequence_len(inner)
+                        if isinstance(out, pd.Series) and pd.api.types.is_float_dtype(out.dtype):
+                            out = out.astype("Int64")
+                        return True, out
                     except Exception as exc:
                         # Never fall through to len(series): that is the frame's height.
                         if not RowPipelineMixin._gfql_series_holds_no_typed_cell(inner):
@@ -2546,7 +2586,10 @@ class RowPipelineMixin:
                     out = self._gfql_broadcast_scalar(table_df, 0)
                     out = out.where(~gt, 1)
                     out = out.where(~lt, -1)
-                    return True, out.where(~null_mask, pd.NA)
+                    out = out.where(~null_mask, pd.NA)
+                    if isinstance(out, pd.Series) and pd.api.types.is_float_dtype(out.dtype):
+                        out = out.astype("Int64")
+                    return True, out
                 if is_null_scalar(inner):
                     return True, None
                 if inner > 0:
@@ -2677,7 +2720,7 @@ class RowPipelineMixin:
                 grouped["true_count"] = []
                 grouped["null_count"] = []
 
-            summary = base[[row_col, total_col]].merge(grouped, on=row_col, how="left", sort=False)
+            summary = gfql_merge_preserve_integer_payloads(base[[row_col, total_col]], grouped, on=row_col, how="left", sort=False, engine=engine)
             summary = self._gfql_restore_row_order(summary, row_col)
             summary = summary.assign(
                 true_count=summary["true_count"].fillna(0),
@@ -2797,7 +2840,7 @@ class RowPipelineMixin:
                 grouped = non_null[[row_col]].iloc[0:0].copy()
                 grouped[out_col] = []
 
-            merged = base[[row_col, len_col]].merge(grouped, on=row_col, how="left", sort=False)
+            merged = gfql_merge_preserve_integer_payloads(base[[row_col, len_col]], grouped, on=row_col, how="left", sort=False, engine=engine)
             merged = self._gfql_restore_row_order(merged, row_col)
             result = (
                 merged[out_col].copy()
@@ -3033,6 +3076,9 @@ class RowPipelineMixin:
 
     def _gfql_format_entity_series(self, table_df: Any, *, alias_col: str, table: str, excluded: Sequence[str] = ()) -> Any:
         excluded_cols = tuple(dict.fromkeys((alias_col,) + tuple(str(name) for name in excluded)))
+        if table == "edges":
+            endpoint_names = self._gfql_edge_endpoint_names()
+            excluded_cols = tuple(dict.fromkeys((*excluded_cols, *endpoint_names)))
         if table == "nodes":
             return format_node_entity_text(
                 table_df,
@@ -3198,6 +3244,11 @@ class RowPipelineMixin:
             entity_id = node_id
         elif edge_id is not None and f"{alias_name}.{edge_id}" in table_df.columns:
             entity_id = edge_id
+        elif (
+            alias_name in (self._gfql_rows_edge_aliases or ())
+            and RowPipelineMixin._gfql_has_bindings_alias_prefix(table_df, alias_name)
+        ):
+            entity_id = None
         else:
             return False, None
 
@@ -3214,8 +3265,16 @@ class RowPipelineMixin:
         else:
             self._gfql_report_absent_property(f"{alias_name}.{key_value}")
             out = self._gfql_broadcast_scalar(source, None)
-        null_mask = self._gfql_null_mask(source, source[entity_id])
-        if is_series_like(out):
+        null_mask = (
+            self._gfql_null_mask(source, source[entity_id])
+            if entity_id is not None
+            else None
+        )
+        if null_mask is None:
+            for column in source.columns:
+                column_null = self._gfql_null_mask(source, source[column])
+                null_mask = column_null if null_mask is None else (null_mask & column_null)
+        if is_series_like(out) and null_mask is not None:
             out = self._gfql_mask_fill(out, null_mask, None)
         return True, out
 
@@ -4047,7 +4106,7 @@ class RowPipelineMixin:
         expanded = expanded.assign(**{out_col: expanded[start_col] + expanded[pos_col] * expanded[step_col]})
 
         grouped = expanded.groupby(row_col, sort=False)[out_col].agg(list).reset_index()
-        merged = base[[row_col]].merge(grouped, on=row_col, how="left", sort=False)
+        merged = gfql_merge_preserve_integer_payloads(base[[row_col]], grouped, on=row_col, how="left", sort=False)
         merged = self._gfql_restore_row_order(merged, row_col)
         result = merged[out_col].copy()
         missing_mask = result.isna() if hasattr(result, "isna") else None
@@ -4137,8 +4196,7 @@ class RowPipelineMixin:
         excluded = [
             str(x)
             for x in (
-                self._source,
-                self._destination,
+                *self._gfql_edge_endpoint_names(),
                 alias,
                 presence_col,
             )
@@ -4334,7 +4392,7 @@ class RowPipelineMixin:
         if key_dtype == "object" and hasattr(expanded[pos_col], "astype"):
             expanded[pos_col] = expanded[pos_col].astype("object")
 
-        merged = base[[row_col, key_col]].merge(
+        merged = gfql_merge_preserve_integer_payloads(base[[row_col, key_col]],
             expanded,
             left_on=[row_col, key_col],
             right_on=[row_col, pos_col],
@@ -4435,7 +4493,7 @@ class RowPipelineMixin:
                     **{pos_col: expanded.groupby(row_col, sort=False).cumcount()}
                 )
                 bounds = non_null[[row_col, len_col, start_col, stop_col]]
-                expanded = expanded.merge(bounds, on=row_col, how="left", sort=False)
+                expanded = gfql_merge_preserve_integer_payloads(expanded, bounds, on=row_col, how="left", sort=False)
                 keep_mask = (
                     (expanded[pos_col] < expanded[len_col])
                     & (expanded[pos_col] >= expanded[start_col])
@@ -4447,7 +4505,7 @@ class RowPipelineMixin:
                 grouped = non_null[[row_col]].iloc[0:0].copy()
                 grouped[out_col] = []
 
-            merged = base[[row_col, start_col, stop_col]].merge(grouped, on=row_col, how="left", sort=False)
+            merged = gfql_merge_preserve_integer_payloads(base[[row_col, start_col, stop_col]], grouped, on=row_col, how="left", sort=False)
             merged = self._gfql_restore_row_order(merged, row_col)
             result = (
                 merged[out_col].copy()
@@ -4477,6 +4535,8 @@ class RowPipelineMixin:
         scalar_series: Any,
         prepend: bool = False,
     ) -> Any:
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
+
         def _python_fallback() -> Any:
             list_values = self._gfql_series_to_pylist(list_series)
             scalar_values = self._gfql_series_to_pylist(scalar_series)
@@ -4488,7 +4548,7 @@ class RowPipelineMixin:
                 seq = list(list_value) if isinstance(list_value, (list, tuple)) else [list_value]
                 scalar_item = None if is_null_scalar(scalar_value) else scalar_value
                 out_values.append(([scalar_item] + seq) if prepend else (seq + [scalar_item]))
-            if resolve_engine(EngineAbstract.AUTO, table_df) == Engine.CUDF:
+            if engine == Engine.CUDF:
                 try:
                     out = s_cons(Engine.CUDF)(out_values)
                     if hasattr(list_series, "name") and hasattr(out, "name"):
@@ -4506,7 +4566,7 @@ class RowPipelineMixin:
             return pd.Series(out_values)
 
         if (
-            resolve_engine(EngineAbstract.AUTO, table_df) == Engine.CUDF
+            engine == Engine.CUDF
             and RowPipelineMixin._gfql_series_bool_like(scalar_series)
         ):
             return _python_fallback()
@@ -4558,7 +4618,7 @@ class RowPipelineMixin:
                 grouped[val_col] = []
 
             out = self._gfql_restore_row_order(
-                base[[row_col, len_col]].merge(grouped, on=row_col, how="left", sort=False),
+                gfql_merge_preserve_integer_payloads(base[[row_col, len_col]], grouped, on=row_col, how="left", sort=False, engine=engine),
                 row_col,
             )[val_col]
             out = self._gfql_mask_fill(out, null_mask, None)
@@ -4702,6 +4762,7 @@ class RowPipelineMixin:
         if probe and (any(probe_bools) != all(probe_bools) or any(probe_bools) != series_is_bool):
             return None  # `True == 1` holds in the loop but not in every engine's isin; the loop decides
         try:
+            probe = integer_column_isin_options(left_series, probe)
             hit = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isin(probe)), dtype=bool) if probe \
                 else np.zeros(len(left_series), dtype=bool)
             missing = np.asarray(RowPipelineMixin._gfql_series_to_pylist(left_series.isna()), dtype=bool)
@@ -4836,7 +4897,7 @@ class RowPipelineMixin:
             return lookup_source
         if key_col not in base_frame.columns:
             return lookup_source
-        return lookup_source.drop(columns=[alias]).merge(
+        return gfql_merge_preserve_integer_payloads(lookup_source.drop(columns=[alias]),
             base_frame[[key_col, alias]], on=key_col, how="left"
         )
 
@@ -5063,11 +5124,12 @@ class RowPipelineMixin:
                     current = current.drop_duplicates(subset=key_cols, keep="first")
                 if seen_states is not None and len(current) > 0:
                     seen_flag = "__gfql_seen_state__"
-                    current = current.merge(
+                    current = gfql_merge_preserve_integer_payloads(current,
                         seen_states.assign(**{seen_flag: 1}),
                         on=key_cols,
                         how="left",
                         sort=False,
+                        right_non_payload_columns={seen_flag},
                     )
                     current = current[current[seen_flag].isna()].drop(columns=[seen_flag])
                 if len(current) == 0:
@@ -5116,6 +5178,8 @@ class RowPipelineMixin:
         frame: DataFrameT,
         alias: Optional[str],
         alias_prefilters: Optional[AliasPrefilters],
+        base_frame: Optional[DataFrameT],
+        key_col: str,
         *,
         is_edge: bool = False,
         src_col: Optional[str] = None,
@@ -5139,6 +5203,13 @@ class RowPipelineMixin:
         specs = alias_prefilters.get(alias)
         if not specs or len(frame) == 0:
             return frame
+        names_user_column = base_frame is not None and alias in base_frame.columns
+        if names_user_column:
+            # the step stamped its marker over this column: filter on the user's values
+            unshadowed = self._gfql_unshadow_alias_marker_column(frame, alias, base_frame, key_col)
+            if unshadowed is None:  # pragma: no cover - a frame in returns a frame
+                raise RuntimeError('unshadowing an alias column must keep the frame')
+            frame = unshadowed
         reserved = set()
         if is_edge:
             if src_col is not None:
@@ -5151,6 +5222,8 @@ class RowPipelineMixin:
                 # Rename to alias-qualified columns so the shared evaluator resolves
                 # ``alias.prop`` exactly as it would against the full binding table.
                 view = frame.rename(columns={c: f"{alias}.{c}" for c in frame.columns})
+                if names_user_column:
+                    view[shadow_restore_column(alias)] = view[f"{alias}.{alias}"]
                 value = self._gfql_eval_string_expr(view, spec["text"])
                 mask = self._gfql_bool_mask(view, value)
                 frame = _rows_where(frame, mask)
@@ -5205,6 +5278,7 @@ class RowPipelineMixin:
         self,
         ops: Sequence["ASTObject"],
         alias_prefilters: Optional[AliasPrefilters] = None,
+        attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Tuple[DataFrameT, Dict[str, DataFrameT]]:
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
         from graphistry.compute.ast import ASTEdge, ASTNode, serialize_binding_ops
@@ -5260,6 +5334,7 @@ class RowPipelineMixin:
                 engine=engine,
                 start_nodes=start_nodes,
                 alias_prefilters=alias_prefilters,
+                attach_prop_columns=attach_prop_columns,
             )
             if indexed_state is not None:
                 return indexed_state.state, indexed_state.alias_frames
@@ -5280,7 +5355,7 @@ class RowPipelineMixin:
         # BEFORE it becomes the traversal wavefront (shrinks every downstream hop).
         first_alias = first_op._name
         first_nodes = self._gfql_apply_alias_prefilter(
-            first_nodes, first_alias, alias_prefilters
+            first_nodes, first_alias, alias_prefilters, base_nodes, node_id_col
         )
         owner_graph = self._g
         if owner_graph is None:
@@ -5381,7 +5456,7 @@ class RowPipelineMixin:
             # the post-join binding table (where they are consumed as join keys).
             if not sem.is_multihop and isinstance(edge_alias, str) and edges_df_step is not None:
                 edges_df_step = self._gfql_apply_alias_prefilter(
-                    edges_df_step, edge_alias, alias_prefilters,
+                    edges_df_step, edge_alias, alias_prefilters, base_graph._edges, ident_col,
                     is_edge=True, src_col=src_col, dst_col=dst_col,
                 )
             if not sem.is_multihop and (edges_df_step is None or len(edges_df_step) == 0):
@@ -5411,6 +5486,25 @@ class RowPipelineMixin:
                     for col in edges_df_step.columns
                     if col not in {src_col, dst_col, ident_col}
                 }
+            endpoint_rename_map: Dict[str, str] = {}
+            if isinstance(edge_alias, str) and edges_df_step is not None:
+                endpoint_plan = edge_alias_endpoint_plan(
+                    list(edges_df_step.columns),
+                    alias=edge_alias,
+                    src=src_col,
+                    dst=dst_col,
+                    attach_prop_columns=attach_prop_columns,
+                )
+                endpoint_copies: Dict[str, Any] = {
+                    temp_col: edges_df_step[source_col]
+                    for temp_col, (source_col, _) in endpoint_plan.items()
+                }
+                endpoint_rename_map = {
+                    temp_col: target
+                    for temp_col, (_, target) in endpoint_plan.items()
+                }
+                if endpoint_copies:
+                    edges_df_step = edges_df_step.assign(**endpoint_copies)
             hop_column = getattr(edge_op, "label_node_hops", None)
             shortest_path_mode = is_shortest_path_hops_column(hop_column)
             if edges_df_step is None or len(edges_df_step) == 0:
@@ -5427,6 +5521,8 @@ class RowPipelineMixin:
                     dst_col,
                     dedupe=False,
                 ).rename(columns=rename_map)
+                if endpoint_rename_map:
+                    oriented = oriented.rename(columns=endpoint_rename_map)
                 if not shortest_path_mode and ident_col in oriented.columns:
                     # A self-loop's two undirected orientations are the SAME binding: drop the twin.
                     oriented = oriented.drop_duplicates(
@@ -5576,7 +5672,7 @@ class RowPipelineMixin:
             # residual before the isin-restrict, so only satisfying endpoints survive.
             node_alias = next_node_op._name
             next_nodes = self._gfql_apply_alias_prefilter(
-                next_nodes, node_alias, alias_prefilters
+                next_nodes, node_alias, alias_prefilters, base_nodes, node_id_col
             )
             state_df = state_df[state_df[WALK_CURRENT_COL].isin(next_nodes[node_id_col])].copy()
             if isinstance(node_alias, str):
@@ -5590,11 +5686,12 @@ class RowPipelineMixin:
                         .min()
                         .reset_index()
                     )
-                    next_nodes = next_nodes.drop(columns=[hop_column], errors="ignore").merge(
+                    next_nodes = gfql_merge_preserve_integer_payloads(next_nodes.drop(columns=[hop_column], errors="ignore"),
                         hop_lookup,
                         on=node_id_col,
                         how="left",
                         sort=False,
+                        engine=engine,
                     )
                 alias_frames[node_alias] = next_nodes
 
@@ -5651,7 +5748,11 @@ class RowPipelineMixin:
     ) -> "Plottable":
         from graphistry.compute.ast import ASTEdge, ASTNode
 
-        state_df, alias_frames = self._gfql_connected_bindings_state(ops, alias_prefilters=alias_prefilters)
+        state_df, alias_frames = self._gfql_connected_bindings_state(
+            ops,
+            alias_prefilters=alias_prefilters,
+            attach_prop_columns=attach_prop_columns,
+        )
         bindings = self._gfql_connected_bindings_row_frame_from_state(
             ops, state_df, alias_frames, attach_prop_aliases, attach_prop_columns
         )
@@ -5688,8 +5789,6 @@ class RowPipelineMixin:
 
         base_graph = self._gfql_base_graph()
         edges = base_graph._edges if base_graph is not None else None
-        src_col = base_graph._source if base_graph is not None else None
-        dst_col = base_graph._destination if base_graph is not None else None
         # (column_name, source_series) — carry the source dtype so an edge property like
         # `e1.w` stays int64 at 0 rows instead of an untyped object column (which would upcast
         # a sum/avg and escape via UNION ALL). Mirrors the node path's typed empty slice. The
@@ -5702,8 +5801,6 @@ class RowPipelineMixin:
             missing.append((f"{alias}.{alias}", None))  # the alias.alias marker
             if isinstance(op, ASTEdge) and edges is not None:
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     missing.append((f"{alias}.{col}", edges[col]))
         for col, source in missing:
             if col not in bindings.columns:
@@ -5721,13 +5818,14 @@ class RowPipelineMixin:
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
     ) -> DataFrameT:
-        from graphistry.compute.ast import ASTNode
+        from graphistry.compute.ast import ASTEdge, ASTNode
         from graphistry.compute.gfql.cypher.reentry.naming import (
             REENTRY_HIDDEN_COLUMN_PREFIX,
             REENTRY_ROW_TOKEN_OUTPUT,
             _reentry_hidden_column_name,
         )
 
+        engine = resolve_engine(EngineAbstract.AUTO, state_df)
         node_id = self._node
         if node_id is None:
             self._gfql_bindings_error(
@@ -5742,6 +5840,19 @@ class RowPipelineMixin:
         )
         # attach_prop_aliases names the aliases whose PROPERTIES are read downstream; None = all.
         attach_set = None if attach_prop_aliases is None else set(attach_prop_aliases)
+        edge_aliases = {
+            op._name
+            for op in ops
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        }
+        node_attach_prop_columns: Optional[Dict[str, List[str]]] = None
+        if attach_prop_columns is not None:
+            filtered_attach = {
+                alias: list(cols)
+                for alias, cols in attach_prop_columns.items()
+                if alias not in edge_aliases
+            }
+            node_attach_prop_columns = filtered_attach or None
 
         bindings = state_df.copy()
         node_aliases = [
@@ -5775,9 +5886,9 @@ class RowPipelineMixin:
                     lookup_source = lookup_source.drop_duplicates(
                         subset=[node_id], keep="first"
                     )
-            if attach_prop_columns is not None:
+            if node_attach_prop_columns is not None:
                 # projection pushdown: only the property columns the next select reads
-                wanted = set(attach_prop_columns.get(alias) or ())
+                wanted = set(node_attach_prop_columns.get(alias) or ())
                 if not wanted:
                     continue
                 id_col = str(node_id)
@@ -5794,12 +5905,16 @@ class RowPipelineMixin:
                 bindings = bindings.assign(**{order_col: range(len(bindings))})
                 lookup = lookup.assign(**{lookup_order: range(len(lookup))})
                 order_cols = [order_col, lookup_order]
-            bindings = bindings.merge(
+            bindings = gfql_merge_preserve_integer_payloads(
+                bindings,
                 lookup,
                 left_on=alias,
                 right_on=node_id,
                 how="left",
                 suffixes=("", f"__{alias}_join__"),
+                engine=engine,
+                left_non_payload_columns=set(order_cols[:1]),
+                right_non_payload_columns=set(order_cols[1:]),
             )
             if order_cols:
                 bindings = bindings.sort_values(order_cols).drop(columns=order_cols)
@@ -5825,7 +5940,7 @@ class RowPipelineMixin:
         start_alias: str,
         end_alias: str,
         hop_column: str,
-        backend: str = "auto",
+        backend: ShortestPathBackend = "auto",
     ) -> Optional[Any]:
         """
         Attempt to compute shortestPath hop distances via igraph/cugraph.
@@ -5836,7 +5951,7 @@ class RowPipelineMixin:
         """
         from graphistry.compute.ast import ASTEdge
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
-        from graphistry.compute.gfql.same_path.native_shortest_path import ShortestPathBackend, try_native_shortest_path
+        from graphistry.compute.gfql.same_path.native_shortest_path import try_native_shortest_path
 
         if self._nodes is None or self._edges is None or len(seed_table) == 0:
             return None
@@ -5904,7 +6019,7 @@ class RowPipelineMixin:
             max_hops=max_hops,
             directed=not sem.is_undirected,
             engine=engine,
-            backend=cast(ShortestPathBackend, backend),
+            backend=backend,
             cache=sp_cache,
             cache_key=sp_cache_key,
         )
@@ -5958,7 +6073,7 @@ class RowPipelineMixin:
                 if col in reachable.columns and col not in reachable_cols:
                     reachable_cols.append(col)
             reachable_hops = reachable[reachable_cols].drop_duplicates(subset=[start_alias, end_alias], keep="first")
-        merged = seed_table.merge(
+        merged = gfql_merge_preserve_integer_payloads(seed_table,
             reachable_hops,
             on=[start_alias, end_alias],
             how="left",
@@ -6032,7 +6147,7 @@ class RowPipelineMixin:
             # L4 pushdown: pre-filter each disconnected-pattern node alias frame.
             alias = node_op._name
             matched_nodes = self._gfql_apply_alias_prefilter(
-                matched_nodes, alias, alias_prefilters
+                matched_nodes, alias, alias_prefilters, base_nodes, str(node_id)
             )
 
             if isinstance(alias, str):
@@ -6116,6 +6231,7 @@ class RowPipelineMixin:
         nodes = self._nodes
         if edges is None or nodes is None:
             return self._gfql_row_table(self._gfql_empty_frame())
+        engine = resolve_engine(EngineAbstract.AUTO, edges)
 
         node_id = self._node
         src_col = self._source
@@ -6129,12 +6245,13 @@ class RowPipelineMixin:
         for alias, endpoint in alias_endpoints.items():
             join_col = src_col if endpoint == "src" else dst_col
             lookup = self._gfql_node_alias_lookup_frame(nodes, node_id, alias)
-            bindings = bindings.merge(
+            bindings = gfql_merge_preserve_integer_payloads(bindings,
                 lookup,
                 left_on=join_col,
                 right_on=node_id,
                 how="left",
                 suffixes=("", f"__{alias}_join__"),
+                engine=engine,
             )
             # Drop the duplicate node_id column from the merge
             dup_col = f"{node_id}__{alias}_join__"
@@ -6145,8 +6262,6 @@ class RowPipelineMixin:
         for alias, endpoint in alias_endpoints.items():
             if endpoint == "edge":
                 for col in edges.columns:
-                    if col in (src_col, dst_col):
-                        continue
                     bindings[f"{alias}.{col}"] = edges[col]
 
         return self._gfql_row_table(bindings)
@@ -6590,6 +6705,29 @@ class RowPipelineMixin:
         )
         return self._gfql_row_table(out_df)
 
+    @staticmethod
+    def _gfql_left_join_exact_int_dtypes(right_payload: DataFrameT, joined: DataFrameT, join_cols: Sequence[str]) -> Dict[str, str]:
+        """Nullable dtypes for the integer payload columns a left join rounded.
+
+        pandas holds the unmatched rows as NaN, so an int64/uint64 payload comes
+        back float64, which is exact only up to 2**53. Columns that fit keep
+        float64. pandas only: cuDF integers stay exact in the shared merge helper.
+        """
+        exact_dtypes: Dict[str, str] = {}
+        for col in right_payload.columns:
+            dtype = right_payload[col].dtype
+            if (
+                col in join_cols
+                or not pd.api.types.is_integer_dtype(dtype)
+                or dtype.itemsize < 8
+                or not pd.api.types.is_float_dtype(joined[col].dtype)
+            ):
+                continue
+            values = right_payload[col]
+            if int(values.max()) > _FLOAT64_EXACT_INT_MAX or int(values.min()) < -_FLOAT64_EXACT_INT_MAX:
+                exact_dtypes[col] = "UInt64" if pd.api.types.is_unsigned_integer_dtype(dtype) else "Int64"
+        return exact_dtypes
+
     def join_apply(
         self,
         binding_ops: List[Dict[str, Any]],
@@ -6642,12 +6780,18 @@ class RowPipelineMixin:
                     out_df = out_df.assign(**{col: self._gfql_broadcast_scalar(out_df, None)})
             return self._gfql_row_table(out_df)
 
-        joined = left_df.merge(
-            right_df[right_payload_cols],
-            on=join_cols,
-            how=how,
-            sort=False,
-        )
+        right_payload = right_df[right_payload_cols]
+        if how == "left":
+            joined = gfql_merge_preserve_integer_payloads(left_df, right_payload, on=join_cols, how="left", sort=False)
+            if isinstance(joined, pd.DataFrame):
+                exact_dtypes = RowPipelineMixin._gfql_left_join_exact_int_dtypes(right_payload, joined, join_cols)
+                if exact_dtypes:
+                    del joined  # release the rounded frame before the second merge
+                    joined = gfql_merge_preserve_integer_payloads(
+                            left_df, right_payload.astype(exact_dtypes), on=join_cols, how="left", sort=False
+                        )
+        else:
+            joined = left_df.merge(right_payload, on=join_cols, how="inner", sort=False)
         return self._gfql_row_table(joined)
 
     def return_(self, items: List[Any]) -> "Plottable":
@@ -6988,6 +7132,7 @@ class RowPipelineMixin:
     ) -> "Plottable":
         """Vectorized grouped aggregations for row-table pipelines."""
         table_df = self._gfql_get_active_table()
+        engine = resolve_engine(EngineAbstract.AUTO, table_df)
         key_cols = [str(k) for k in keys]
         if key_prefixes:
             seen = set(key_cols)
@@ -7053,7 +7198,7 @@ class RowPipelineMixin:
 
         base = grouped.size().reset_index(name="__gfql_group_size__")
         group_order_df = grouped[group_order_col].min().reset_index(name=group_order_col)
-        base = base.merge(group_order_df, on=key_cols, how="left", sort=False)
+        base = gfql_merge_preserve_integer_payloads(base, group_order_df, on=key_cols, how="left", sort=False, engine=engine)
         base = base.sort_values(by=[group_order_col]).reset_index(drop=True)
         out_df = base[key_cols + [group_order_col]].copy()
 
@@ -7158,7 +7303,7 @@ class RowPipelineMixin:
                             result_dtype = "float64"
                         agg_df = out_df[key_cols].iloc[0:0].copy()
                         agg_df[alias] = cudf.Series([], dtype=result_dtype)
-                        out_df = out_df.merge(agg_df, on=key_cols, how="left", sort=False)
+                        out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
                         continue
                     all_null_numeric = False
                     if func in GFQL_NUMERIC_ONLY_AGGREGATIONS:
@@ -7189,7 +7334,7 @@ class RowPipelineMixin:
                         agg_df[alias] = self._gfql_broadcast_scalar(
                             agg_df, numeric_agg_all_null_value(func)
                         )
-                        out_df = out_df.merge(agg_df, on=key_cols, how="left", sort=False)
+                        out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
                         continue
                     if func in {"min", "max"} and (
                         RowPipelineMixin._gfql_series_object_non_null_str_like(table_df[expr_col])
@@ -7209,7 +7354,7 @@ class RowPipelineMixin:
                         agg_df[alias], func,
                         str(table_df[expr_col].dtype).lower() in {"bool", "boolean"})})
 
-            out_df = out_df.merge(agg_df, on=key_cols, how="left", sort=False)
+            out_df = gfql_merge_preserve_integer_payloads(out_df, agg_df, on=key_cols, how="left", sort=False, engine=engine)
             if func in {"collect", "collect_distinct"}:
                 null_mask = out_df[alias].isna()
                 has_nulls = True
@@ -7268,6 +7413,7 @@ class _RowPipelineAdapter(RowPipelineMixin):
         self._gfql_rows_edge_aliases = g._gfql_rows_edge_aliases
         self._gfql_rows_node_aliases = g._gfql_rows_node_aliases
         self._gfql_indexed_bindings_handoff = read_handoff(g)
+        self._gfql_shortest_path_backend = g._gfql_shortest_path_backend
         self._nodes = g._nodes
         self._edges = g._edges
         self._node = g._node

@@ -14,6 +14,15 @@ NO_ASSERT_FILES = [
     "graphistry/compute/hop.py",
     "graphistry/compute/gfql/row/pipeline.py",
     "graphistry/compute/gfql/row/ordering.py",
+    "graphistry/compute/gfql/lazy/engine/polars/chain.py",
+    "graphistry/compute/gfql/lazy/engine/polars/degrees.py",
+    "graphistry/compute/gfql/lazy/engine/polars/hop_eager.py",
+    "graphistry/compute/gfql/lazy/engine/polars/hop_parquet.py",
+    "graphistry/compute/gfql/lazy/engine/polars/predicates.py",
+    "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py",
+    "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/admission.py",
+    "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/hotpaths.py",
+    "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/point_rows.py",
 ]
 
 

@@ -41,6 +41,10 @@ SELF = "graphistry/tests/compute/gfql/test_polars_lane_completeness.py"
 # Modules that mention polars but are NOT polars-gated, each with the reason. A new entry
 # here is a deliberate, reviewable statement -- which is the point of the guard.
 NOT_POLARS_GATED: Dict[str, str] = {
+    "graphistry/tests/test_check_gfql_script.py": (
+        "standalone check-gfql subprocess contract test; it stubs the Polars runner and uses "
+        "a local import stub only for the script preflight, without exercising the Polars engine"
+    ),
     "graphistry/tests/test_pandas_without_polars.py": (
         "the ANTI-polars pin: a subprocess hard-blocks the polars import and asserts the "
         "pandas engine works without ever importing it -- running it in the polars lane "
@@ -51,6 +55,10 @@ NOT_POLARS_GATED: Dict[str, str] = {
     ),
     "graphistry/tests/test_compute_filter_by_dict.py": (
         "pandas oracle only; the sentence naming polars is a docstring cross-reference"
+    ),
+    "graphistry/tests/compute/gfql/test_no_runtime_asserts.py": (
+        "static AST scan for assert statements; polars appears only in the scanned file paths, "
+        "and the polars engine checks run in lazy/engine/polars/test_runtime_binding_checks.py"
     ),
     "graphistry/tests/test_ci_gpu_gate_audit.py": (
         "static AST audit of environment-switch policy only; it imports no Polars runtime "

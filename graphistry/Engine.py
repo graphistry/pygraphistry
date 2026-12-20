@@ -3,11 +3,13 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
 from typing_extensions import Literal
 from enum import Enum
 
 from graphistry.models.types import ValidationParam
+
+ShortestPathBackend = Literal["auto", "bfs", "cugraph", "igraph"]
 
 if TYPE_CHECKING:
     # Frame aliases (pandas types for mypy; ``Any`` at runtime). Imported under TYPE_CHECKING
@@ -319,6 +321,15 @@ def series_to_numpy(
     if _is_arrow_convertible_series(series):
         return np.asarray(series.to_arrow().to_numpy(zero_copy_only=False))
     return np.asarray(series)
+
+
+FrameT = TypeVar("FrameT")
+
+
+def is_dask_cudf_df(df: FrameT) -> bool:
+    """Identify a dask-cuDF frame without importing its optional package."""
+    module = getmodule(type(df))
+    return module is not None and module.__name__.startswith('dask_cudf')
 
 
 def is_cupy_array(array: object) -> "TypeGuard[cupy.ndarray]":
@@ -1121,19 +1132,21 @@ def frame_filter(df: "DataFrameT", mask: "SeriesT") -> "DataFrameT":
     return df.loc[mask].reset_index(drop=True)
 
 
-def ordered_left_join(left: "DataFrameT", right: "DataFrameT", *, on: str) -> "DataFrameT":
-    """Left join preserving ``left`` row order, engine-aware. Polars ``.merge`` does not exist;
-    ``safe_merge`` (pandas/cuDF ``.merge``) cannot run on polars frames, so branch to
-    ``.join(..., maintain_order='left')`` which pins the left-row ordering the caller needs.
+def ordered_left_join(left: "DataFrameT", right: "DataFrameT", *, on: Union[str, Sequence[str]]) -> "DataFrameT":
+    """Left join on one or more same-named key columns, preserving ``left`` row order, engine-aware.
+    Polars ``.merge`` does not exist; ``safe_merge`` (pandas/cuDF ``.merge``) cannot run on polars
+    frames, so branch to ``.join(..., maintain_order='left')`` which pins the left-row ordering the
+    caller needs.
 
     ``right`` may arrive on a different engine than ``left`` (e.g. natively-projected polars
     ``left`` against a still-pandas base table), so align ``right`` onto ``left``'s engine
     before the polars join."""
+    keys = on if isinstance(on, str) else list(on)
     if is_polars_df(left):
         if not is_polars_df(right):
             right = df_to_engine(right, Engine.POLARS)
-        return left.join(right, on=on, how="left", maintain_order="left")
-    return safe_merge(left, right, on=on, how="left")
+        return left.join(right, on=keys, how="left", maintain_order="left")
+    return safe_merge(left, right, on=keys, how="left")
 
 
 def row_as_mapping(rows: "DataFrameT", row_index: int) -> Mapping[str, object]:

@@ -10,9 +10,12 @@ Own implementation, your plan.md, verification, and evidence. Follow [plan](../p
 ## Keep progressing
 
 - Preserve subagent-safe Markdown filenames when creating delegated artifacts, per [plan](../plan/SKILL.md).
-- Recover current plans, authority, unread messages, and actual execution state. Keep the plan’s next-action pointer accurate.
+- [Identify the active agent](../hybrid-agent-planner/references/coordination.md#identify-the-active-agent) at setup and handoff.
+- Recover current plans, authority, unread messages, and actual execution state. Verify you can read the planner’s [full queue](../hybrid-agent-planner/references/coordination.md#full-queue). Record the path, current item ID and next action in your own `plan.md`.
+- At each task boundary, select the highest-priority ready item within your grant from the entire queue. Continue through authorized follow-ups without a new dispatch. If access fails, report the missing path and continue known authorized work.
 - Incorporate planner guidance or explain an evidence-backed alternative. Update your plan and continue within authority; notification need not become a permission wait.
 - Execute successive authorized steps, including routine debugging and tests, without new assignments or ACKs. Ask when a consequential decision is needed; continue unaffected work.
+- After a handoff, blocked step, or CI submission, [choose the next runnable step](../hybrid-agent-planner/references/coordination.md#before-waiting) before polling. Start it immediately, even if the planner checks in less often. Enter the wait loop only when no independent authorized work remains.
 - Inspect real APIs, response shapes, entrypoints, CI discovery, and side effects before building adapters or harnesses. Establish target/version prerequisites early.
 
 ## Verify and report
@@ -23,8 +26,8 @@ During active work, send a brief heartbeat every 2–3 minutes by default: plan 
 
 After each long tool wait, read new planner messages before the next external side effect; do not issue another side-effecting command from inside an uninterruptible shell call.
 
-While awaiting a live planner review, clearance, or CI gate, keep the goal active in a bounded poll loop: check the incoming mailbox and known gate every 2–3 minutes, with no single wait over 60 seconds. Read only deltas, ACK new messages, and continue authorized independent plan work. A timeout or quiet mailbox is not a stopping condition; do not repeat tests or send status essays on unchanged state. If the reviewer or execution is confirmed unavailable and no independent work remains, record the next actor/resume event and follow the platform's blocked-state rules. A file write cannot wake a stopped session.
+Name the assignment and current step in the first update after idle. Flag a dwindling queue in a normal update. If capacity is temporarily unavailable, continue other work and retry under the original guards. Follow [scheduling and recovery](../hybrid-agent-planner/references/coordination.md#scheduling-and-recovery) after interruptions. Use the [idle backoff](../hybrid-agent-planner/references/coordination.md#waiting) only when no authorized work is ready.
 
-Self-review passes spend from the same per-PR [Review Budget](../review/SKILL.md#review-budget-hard-limits) as planner review; record them in its ledger. At a meaningful review boundary, submit changed scope, source identity, actual results, evidence links, limitations, and the decision needed. Batch routine findings; report blockers or consequential contradictions promptly. Keep detailed receipts outside messages.
+Self-review passes spend from the same per-PR [Review Budget](../review/SKILL.md#review-budget) as planner review; record them in its ledger. At a meaningful review boundary, submit changed scope, source identity, actual results, evidence links, limitations, and the decision needed. Batch routine findings; report blockers or consequential contradictions promptly. Keep detailed receipts outside messages.
 
 Declare only the proved outcome: local tests, PR readiness, landing, and deployed acceptance are distinct. A submitted PR or review packet is not completion of a goal that includes landing or later queue steps. Preserve an accurate resume state when execution is unavailable.

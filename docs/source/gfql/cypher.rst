@@ -267,6 +267,12 @@ WHERE Forms
 
 - Literal and parameter comparisons on node and edge properties.
 - Same-path alias comparisons such as ``WHERE p.team = q.team``.
+- Fixed adjacent relationship comparisons such as ``WHERE r1.k = r2.k`` use a
+  composite equi-join key when the compared columns have compatible types.
+  The value comparison follows Cypher null semantics, so ``NaN`` and null keys
+  do not match. Projected relationship values preserve signed-zero bit patterns
+  in both operand orders; TCK-style oracles must compare sign explicitly, not
+  only ``+0.0 == -0.0``.
 - ``IS NULL`` and ``IS NOT NULL`` predicates.
 - List membership ``x IN [...]`` (literals or a ``$param`` list), three-valued as in
   openCypher: a null ``x`` is unknown (not kept by ``IN`` nor by ``NOT (... IN ...)``), a
@@ -599,6 +605,13 @@ Expression Families
 - Dynamic graph property lookup such as ``n['name']`` and ``n[$idx]``.
 - List predicates such as ``all(...)``, ``any(...)``, ``none(...)``, and
   ``single(...)``.
+- Relationship-alias access to configured endpoint columns: when an edge dataframe
+  binds endpoints such as ``src`` and ``dst``, ``e.src`` / ``e.dst`` and
+  ``e['src']`` / ``e['dst']`` resolve to the matched edge's original endpoint
+  values in projections, predicates, and grouping keys on pandas, cuDF, Polars,
+  and Polars-GPU. Endpoint columns remain structural and are not listed by
+  ``properties(e)`` or ``keys(e)``. If the graph binds endpoints to ``s`` and
+  ``d``, an ordinary edge column named ``src`` keeps resolving as payload data.
 - Temporal constructors and operations over ``date``, ``time``, ``datetime``,
   ``localtime``, ``localdatetime``, and ``duration`` in the current vectorized
   subset.

@@ -133,6 +133,17 @@ git diff origin/<base>...HEAD | \
 
 If any likely secret is found, raise `BLOCKER` and stop until surfaced.
 
+### Tooling and automation
+
+- Check whether a built-in option or declarative configuration covers the requirement. Compare
+  failure behavior and scope, including a legitimate empty selection where relevant.
+- Prefer direct, testable Python APIs when logic is necessary. Ask for a simpler implementation
+  when shell commands, child processes, temporary files or log parsing add avoidable risk.
+  Apply this to tests, hooks, CI and installation steps as well as production code.
+- For necessary execution, trace inputs, argument boundaries, inherited credentials, permissions,
+  network and file access, cleanup and exit status. Verify both a failure and a successful control.
+  Treat executable configuration and plugins as code. Keep the outside contribution screen in force.
+
 ## Phase 2: Multi-Wave Review Loop
 
 Run waves until convergence or exhaustion, per the [Review Budget](#review-budget).
@@ -250,6 +261,15 @@ python -m pytest -q [targeted_test]
 
 ### GFQL change boundaries, engines, engagement, perf (compute/**)
 
+- **Explain performance thresholds.** For each new or changed tuning constant, name the units,
+  what is counted and when (before or after filtering), the eligible engines and where
+  work runs (host or device).
+  Explain why the value was chosen. Link calibration evidence or mark it provisional with a
+  tracking issue. Require a validated override or disable path, or explain why it should stay
+  fixed. Keep correctness limits separate. Check invalid settings and safe fallback.
+  Test below, at and above the cutoff with route assertions and an independent answer oracle.
+  For performance claims, require same-host A/A noise controls, A/B timings, peak memory
+  and a regression pin on representative workloads. Keep timing gates out of unit tests.
 - **Both sides of every boundary.** A fix carries a test that fails with the defect reinstated and
   passes with the fix; the case that must still decline or raise is pinned next to it. A differential
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
@@ -274,8 +294,18 @@ python -m pytest -q [targeted_test]
   carries results and data contracts only. Local-box numbers do not close a perf PR.
 - **Cypher surface.** A change reachable from a Cypher query (parser, DDL, row pipeline, WHERE/RETURN
   lowering) runs the tck subset that covers it; engine-parametrize the result pin.
+- **Missing-case disposition.** A conformance gap that has no first-party TCK case needs a linked
+  TCK PR or issue, or a specific reason in the review artifact; local parity tests alone do not
+  establish coverage. Prefer the shared conformance suite for portable query semantics. Keep
+  implementation and route checks local. When contributors lack access, mark the public review
+  "Conformance candidate" with a minimal fixture, query, and expected result or error. A maintainer
+  owns porting or recording a specific reason to decline. Track private links internally.
+- **Perf receipt gate.** Independently verify pyg-bench receipts against expected values, source
+  SHA, actual route engagement, and phase memory; reject a receipt whose expectations were copied
+  from the run being reviewed.
 - **Release notes and docs.** Every user-visible change has a CHANGELOG.md entry under
-  `[Development]` -- never inside a released `## [x.y.z - date]` section, which is history. For a GFQL
+  `[Development]`, never in a released section. Prefer a spot near related entries in
+  the same subsection without moving existing entries. For a GFQL
   query change, both the PR description and its `CHANGELOG.md` entry include a short concrete query
   example showing the impacted shape (Cypher or chain syntax). Check that the PR description itself
   (especially when agent-generated) records concrete testing evidence: exact commands/test files,

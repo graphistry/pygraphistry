@@ -133,8 +133,21 @@ def _coerce_temporal_filter_members(values: Iterable[FilterValue], dtype: DType,
     ]
 
 
-def _looks_like_edge_dataframe(df: DataFrameT) -> bool:
-    cols = {str(col) for col in df.columns}
+def _lazy_frame_columns(df: DataFrameT) -> Optional[List[str]]:
+    """Column names of a polars LazyFrame, read once from its schema (``.columns`` on a
+    LazyFrame resolves the plan and emits ``PerformanceWarning``); None for other frames,
+    which keep native ``col in df.columns`` membership."""
+    from graphistry.Engine import is_polars_df
+
+    if is_polars_df(df):
+        from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
+        if is_lazy(df):
+            return df.collect_schema().names()
+    return None
+
+
+def _looks_like_edge_dataframe(df: DataFrameT, columns: Optional[Iterable[object]] = None) -> bool:
+    cols = {str(col) for col in (df.columns if columns is None else columns)}
     return {"s", "d"} <= cols or {"src", "dst"} <= cols or "edge_id" in cols
 
 
@@ -175,18 +188,20 @@ def _label_series_contains(series: Any, label: str) -> Any:
 
 
 def resolve_filter_column(df: DataFrameT, col: str, val: Any) -> Tuple[str, Any]:
-    if col in df.columns:
+    lazy_columns = _lazy_frame_columns(df)
+    columns = df.columns if lazy_columns is None else lazy_columns
+    if col in columns:
         return col, val
 
     if col.startswith("label__") and val is True:
         label = col[len("label__") :]
-        if "labels" in df.columns:
+        if "labels" in columns:
             return "labels", label
-        if "type" in df.columns and not _looks_like_edge_dataframe(df):
+        if "type" in columns and not _looks_like_edge_dataframe(df, columns):
             return "type", label
 
     # mirror of the rewrite above, for frames carrying labels as per-label boolean columns
-    if col in ("type", "labels") and isinstance(val, str) and f"label__{val}" in df.columns:
+    if col in ("type", "labels") and isinstance(val, str) and f"label__{val}" in columns:
         return f"label__{val}", True
 
     from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
@@ -196,7 +211,7 @@ def resolve_filter_column(df: DataFrameT, col: str, val: Any) -> Tuple[str, Any]
         f'Column "{col}" does not exist in dataframe',
         field=col,
         value=val,
-        suggestion=f'Available columns: {", ".join(df.columns[:10])}{"..." if len(df.columns) > 10 else ""}'
+        suggestion=f'Available columns: {", ".join(columns[:10])}{"..." if len(columns) > 10 else ""}'
     )
 
 
@@ -424,10 +439,24 @@ def _filter_native_property_scalar(df: DataFrameT, column: str, value: object) -
         if _literal_admissibility_result(series.dtype, value) is False:
             return df.head(0)
     if isinstance(series.dtype, pl.Datetime) and isinstance(value, str):
-        from graphistry.compute.gfql.lazy.engine.polars.predicates import _parse_temporal_filter_scalar
+        from graphistry.compute.gfql.lazy.engine.polars.predicates import (
+            _parse_temporal_filter_scalar,
+            _temporal_ns_tick_count,
+        )
         value = _parse_temporal_filter_scalar(value, series.dtype)
         if series.dtype.time_unit == "ns":
-            series = series.cast(pl.Datetime("us", series.dtype.time_zone))
+            from datetime import datetime as _datetime
+
+            ticks = _temporal_ns_tick_count(value) if isinstance(value, _datetime) else None
+            if ticks is None:
+                return df.head(0)
+            if len(series) == 1:
+                single_tick = series.cast(pl.Int64).item()
+                if single_tick is not None and single_tick == ticks:
+                    return df
+                return df.head(0)
+            mask = series.cast(pl.Int64) == ticks
+            return df_cons(Engine.POLARS)([column.filter(mask) for column in df.iter_columns()])
     mask = series == value
     return df_cons(Engine.POLARS)([series.filter(mask) for series in df.iter_columns()])
 
@@ -460,6 +489,9 @@ def _filter_property_candidates(
                         or dtype == pl.Float64 and type(value) is float
                         or isinstance(dtype, pl.Datetime) and type(value) is str
                         and _supports_native_property_scalar(eager, column, value)):
+                    if isinstance(dtype, pl.Datetime) and dtype.time_unit == "ns" and type(value) is str:
+                        # Refine coarse microsecond candidates with exact nanosecond equality.
+                        return _filter_native_property_scalar(eager, column, value)
                     return candidates
     if engine == Engine.PANDAS and candidates is not original and filter_dict:
         if isinstance(candidates, pd.DataFrame) and len(filter_dict) == 1:
@@ -648,7 +680,18 @@ def _read_node_dtypes_uncached(
         # (`bool` empty, `object` with a null in it). Identity for pandas; for other engines
         # this costs a real conversion, which is why the caller defers it until a pushdown
         # decision actually needs it.
-        probe = df_to_engine(nodes, resolve_engine(cast(Any, engine), nodes), warn=False)
+        engine_value = EngineAbstract(engine) if isinstance(engine, str) else engine
+        resolved_engine = resolve_engine(engine_value, nodes)
+        if resolved_engine in POLARS_ENGINES:
+            import polars as pl
+            if isinstance(nodes, pl.LazyFrame):
+                schema = nodes.collect_schema()
+                return {
+                    str(column): dtype
+                    for column, dtype in schema.items()
+                    if dtype != pl.Object
+                }
+        probe = df_to_engine(nodes, resolved_engine, warn=False)
         # zip rather than `.items()`: pandas/cuDF expose a column-indexed Series, polars a list.
         dtypes = {str(col): dtype for col, dtype in zip(list(probe.columns), list(probe.dtypes))}
         return {

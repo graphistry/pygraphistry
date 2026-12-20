@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 import pandas as pd
 
 from graphistry.compute.dataframe_utils import df_cons as template_df_cons
-from graphistry.compute.gfql.row.prefilter import AliasPrefilters
+from graphistry.compute.gfql.row.prefilter import AliasPrefilters, EdgeJoinPredicates
 from graphistry.utils.json import JSONVal
 
 if TYPE_CHECKING:
@@ -49,6 +49,16 @@ def _empty_like(df: Any) -> Any:
     if _is_polars(df):
         return df.clear()
     return df.iloc[0:0]
+
+
+def _drop_restore_columns(df: "DataFrameT") -> "DataFrameT":
+    """``df`` without the hidden columns that keep user values beside an alias marker."""
+    from graphistry.compute.gfql.identifiers import SHADOW_RESTORE_COLUMN_PREFIX
+
+    hidden = [col for col in df.columns if str(col).startswith(SHADOW_RESTORE_COLUMN_PREFIX)]
+    if not hidden:
+        return df
+    return df.drop(hidden) if _is_polars(df) else df.drop(columns=hidden)
 
 
 def _alias_true_mask(table_df: Any, source: str) -> Any:
@@ -143,6 +153,21 @@ def _restore_alias_shadowed_user_column(
     return table_df
 
 
+def _restore_columns_tagged_by_other_aliases(table_df: "DataFrameT", source: str) -> "DataFrameT":
+    """``rows(source=...)`` reads one alias, so a column another alias tagged is a plain user property
+    again: put back the values the chain kept for it."""
+    from graphistry.compute.gfql.identifiers import shadow_restore_column
+
+    columns = set(table_df.columns)
+    kept = {col: shadow_restore_column(col) for col in columns if col != source and shadow_restore_column(col) in columns}
+    if not kept:
+        return table_df
+    if _is_polars(table_df):
+        import polars as pl
+        return table_df.with_columns([pl.col(restore).alias(col) for col, restore in kept.items()]).drop(list(kept.values()))
+    return table_df.assign(**{col: table_df[restore] for col, restore in kept.items()}).drop(columns=list(kept.values()))
+
+
 def row_table(ctx: RowPipelineCtx, table_df: Any) -> "Plottable":
     """Return a plottable that treats ``table_df`` as the active row table."""
     from graphistry.compute.gfql.index.handoff import clear_handoff, read_handoff
@@ -155,7 +180,7 @@ def row_table(ctx: RowPipelineCtx, table_df: Any) -> "Plottable":
         table_df = table_df.reset_index(drop=True)
     out._nodes = table_df
     if ctx._edges is not None:
-        out._edges = _empty_like(ctx._edges)
+        out._edges = _drop_restore_columns(_empty_like(ctx._edges))
     else:
         out._edges = _empty_like(table_df)
     if handoff is not None and handoff.state is not None and out._edges is not None:
@@ -276,6 +301,7 @@ def rows(
     alias_endpoints: Optional[Dict[str, str]] = None,
     binding_ops: Optional[List[Dict[str, JSONVal]]] = None,
     alias_prefilters: Optional[AliasPrefilters] = None,
+    edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     attach_prop_aliases: Optional[List[str]] = None,
     attach_prop_columns: Optional[Dict[str, List[str]]] = None,
 ) -> "Plottable":
@@ -314,6 +340,7 @@ def rows(
         else:
             table_df = table_df.loc[_alias_true_mask(table_df, source)]
         table_df = _restore_alias_shadowed_user_column(ctx, table_df, table, source)
+        table_df = _restore_columns_tagged_by_other_aliases(table_df, source)
 
     out = row_table(ctx, table_df)
     if source is not None:

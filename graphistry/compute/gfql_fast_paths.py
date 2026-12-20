@@ -11,7 +11,7 @@ no back-edge into gfql_unified (the .chain import is a leaf-ward edge, cycle-fre
 from dataclasses import replace
 import pandas as pd
 from types import MappingProxyType
-from typing import Any, Dict, Final, List, Literal, Mapping, Optional, Protocol, Sequence, Set, Tuple, TYPE_CHECKING, Union, cast
+from typing import Any, Callable, Dict, Final, List, Literal, Mapping, Optional, Protocol, Sequence, Set, Tuple, TYPE_CHECKING, Union, cast
 from graphistry.Plottable import Plottable
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.api import ColStatsOutcome
     from graphistry.compute.gfql.index.registry import ColStatsFact, DegreeFact, NodeIdIndex, PartitionValue
     from graphistry.compute.typing import ArrayLike, ArrayNamespace
+    from graphistry.compute.chain_fast_paths import SeededReturn
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, resolve_engine
 from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.util import setup_logger
@@ -81,6 +82,7 @@ from graphistry.compute.gfql.cypher.call_procedures import execute_cypher_call
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_meta_entry as _entity_projection_meta_entry,
+    graph_edge_endpoint_columns,
 )
 from graphistry.compute.gfql.df_executor import (
     DFSamePathExecutor,
@@ -3613,7 +3615,31 @@ def _execute_seeded_node_lookup_fast_path(
         tagged = rows.with_columns(pl.lit(True).alias(projection.alias))
     else:
         tagged = rows.assign(**{projection.alias: True})
-    return apply_result_projection(base_graph.nodes(tagged), projection)
+    return apply_result_projection(
+        base_graph.nodes(tagged),
+        projection,
+        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
+    )
+
+
+def execute_seeded_lazy_single_hop(
+    graph: Plottable,
+    n0: ASTNode,
+    e1: ASTEdge,
+    n2: ASTNode,
+    select_items: Sequence[Tuple[str, str, str]],
+    source: str,
+    destination: str,
+    node: str,
+) -> Optional[Tuple["pl.DataFrame", "pl.DataFrame"]]:
+    nodes, edges = graph._nodes, graph._edges
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+        execute_seeded_lazy_single_hop as _execute_seeded_lazy_single_hop,
+    )
+
+    return _execute_seeded_lazy_single_hop(
+        nodes, edges, n0, e1, n2, select_items, source, destination, node,
+    )
 
 
 def _execute_seeded_typed_hop_fast_path(
@@ -3697,10 +3723,26 @@ def _execute_seeded_typed_hop_fast_path(
     if not (isinstance(n0, ASTNode) and isinstance(e1, ASTEdge)
             and isinstance(n2, ASTNode) and isinstance(call, ASTCall)):
         return None
+    def _frame_columns(frame: Optional[DataFrameT]) -> Set[str]:
+        if frame is None:
+            return set()
+        from graphistry.Engine import is_polars_df
+
+        if is_polars_df(frame):
+            import polars as pl
+            if isinstance(frame, pl.LazyFrame):
+                return set(map(str, frame.collect_schema().names()))
+        return set(map(str, frame.columns))
+
+    nodes_frame_cols = None if base_graph._nodes is None else _frame_columns(base_graph._nodes)
+    edges_frame_cols = _frame_columns(base_graph._edges)
     _alias_shadows_a_column = (
-        (e1._name is not None and base_graph._edges is not None and e1._name in set(map(str, base_graph._edges.columns)))
-        or (base_graph._nodes is not None and any(
-            alias in set(map(str, base_graph._nodes.columns)) for alias in (n0._name, n2._name) if alias is not None))
+        (e1._name is not None and e1._name in edges_frame_cols)
+        or any(
+            alias in nodes_frame_cols
+            for alias in (n0._name, n2._name)
+            if alias is not None and nodes_frame_cols is not None
+        )
     )
     if _alias_shadows_a_column:
         return None  # an alias that shadows a column of its frame keeps the full path's collision contract
@@ -3737,7 +3779,6 @@ def _execute_seeded_typed_hop_fast_path(
         raw_items = (select_op.params or {}).get("items")
         if not raw_items or not isinstance(raw_items, (list, tuple)):
             return None
-        nodes_frame_cols = None if base_graph._nodes is None else set(map(str, base_graph._nodes.columns))
         if nodes_frame_cols is None:
             return None
         prefix = f"{return_alias}."
@@ -3747,7 +3788,6 @@ def _execute_seeded_typed_hop_fast_path(
         seed_prefix = None if seed_alias is None else f"{seed_alias}."
         edge_alias = e1._name if bag_rows and e1._name and e1._name not in (return_alias, seed_alias) else None
         edge_prefix = None if edge_alias is None else f"{edge_alias}."
-        edges_frame_cols: Set[str] = set() if base_graph._edges is None else set(map(str, base_graph._edges.columns))
         select_items = []
         for it in raw_items:
             if not (isinstance(it, (list, tuple)) and len(it) == 2):
@@ -3778,7 +3818,6 @@ def _execute_seeded_typed_hop_fast_path(
     from graphistry.Engine import is_polars_df
     from graphistry.compute.chain_fast_paths import _resident_seed_indexes
     from graphistry.compute.chain_specializations.hotpaths import _seeded_typed_return_dst_pandas_cudf
-    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths import _seeded_typed_return_dst_polars
     nodes_frame = base_graph._nodes
     is_polars = is_polars_df(nodes_frame)
     if is_polars != is_polars_df(base_graph._edges):
@@ -3788,6 +3827,28 @@ def _execute_seeded_typed_hop_fast_path(
         # the full path CONVERTS the result to the requested engine, so the lean
         # projection would leak actual-engine frames. Decline; the full path decides.
         return None
+    if is_polars:
+        if select_items is not None and requested_engine == Engine.POLARS:
+            import polars as pl
+
+            if isinstance(base_graph._nodes, pl.LazyFrame) and isinstance(
+                base_graph._edges, pl.LazyFrame
+            ):
+                lazy_result = execute_seeded_lazy_single_hop(
+                    base_graph, n0, e1, n2, select_items, src, dst, node,
+                )
+                if lazy_result is not None:
+                    out = base_graph.bind()
+                    out._nodes, out._edges = lazy_result
+                    if suffix_ops:
+                        return chain_impl(
+                            out,
+                            list(suffix_ops),
+                            engine=engine,
+                            policy=policy,
+                            context=context,
+                        )
+                    return out
     from graphistry.compute.gfql.index import get_index_policy, get_registry
     from graphistry.compute.gfql.index.api import _record_indexed_traversal
     from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ, NODE_ID
@@ -3807,7 +3868,16 @@ def _execute_seeded_typed_hop_fast_path(
             if registry.get(NODE_ID) is None or registry.get(adjacency_kind) is None
             else "index_stale"
         )
-    helper = _seeded_typed_return_dst_polars if is_polars else _seeded_typed_return_dst_pandas_cudf
+    def _seeded_helper() -> Callable[..., Optional["SeededReturn"]]:
+        if is_polars:
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths import (
+                _seeded_typed_return_dst_polars,
+            )
+
+            return _seeded_typed_return_dst_polars
+        return _seeded_typed_return_dst_pandas_cudf
+
+    helper = _seeded_helper()
     wants_multi_alias = select_items is not None and any(side != "dst" for _, side, _ in select_items)
     dst_res = helper(base_graph, n0, n2, e1, src, dst, node, direction)
     if dst_res is None:
@@ -3915,4 +3985,8 @@ def _execute_seeded_typed_hop_fast_path(
     else:
         tagged = p_rows.assign(**{projection.alias: True})
     result = base_graph.nodes(tagged)
-    return apply_result_projection(result, projection)
+    return apply_result_projection(
+        result,
+        projection,
+        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
+    )
