@@ -703,3 +703,55 @@ def test_transitive_chain_stops_at_the_first_unadmitted_hint(monkeypatch):
     on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, attach, chain=3, target_column="n", source_column="n", heights=heights)
     off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach, chain=3, target_column="n", source_column="n")
     assert on == off and min(heights["r3"]) == 3, heights
+
+
+# --- pure helper branches: every decline path of the sibling module is pinned by behavior, not by the engine path that happens to reach it ------
+
+
+def _equi(left: str, lc: str, right: str, rc: str) -> Dict[str, Any]:
+    return dict(kind="equi", text=f"{left}.{lc} = {right}.{rc}", left_alias=left, right_alias=right, left_column=lc, right_column=rc)
+
+
+def test_literal_sources_ignore_non_expr_unparseable_and_non_equality_prefilters():
+    from graphistry.compute.gfql.lazy.engine.polars.literal_inference import equality_literal_prefilters
+
+    sources: Dict[Any, str] = {}
+    specs = {"r1": [dict(kind="search_any", term="x"), dict(kind="expr", text=7), dict(kind="expr", text="r1.n = ("), dict(kind="expr", text="r1.n > 1"), dict(kind="expr", text="r1.n = 1")]}
+    literals = equality_literal_prefilters(specs, sources)
+    assert literals == {("r1", "n"): "1"} and sources == {("r1", "n"): "r1.n = 1"}
+
+
+def test_edge_match_literals_skip_absent_columns_and_dtype_mismatches():
+    from graphistry.compute.gfql.lazy.engine.polars.literal_inference import edge_match_equality_literals
+
+    schema = {"n": pl.Int64, "s": pl.String, "b": pl.Boolean, "f": pl.Float64}
+    got = edge_match_equality_literals("r", {"n": 1, "s": "x", "b": True, "f": 1, "missing": 1, "n2": 2, "b2": 1}, lambda: schema)
+    assert got == {("r", "n"): "1", ("r", "s"): "'x'", ("r", "b"): "true"}
+    assert edge_match_equality_literals("r", None, lambda: schema) == {} and edge_match_equality_literals("r", {"n": "1"}, lambda: schema) == {}
+
+
+def test_admission_rule_declines_residuals_other_pairs_unkeyable_dtypes_and_duplicate_keys():
+    from graphistry.compute.gfql.lazy.engine.polars.literal_inference import admit_equi_keys
+
+    state = {"r1.n": pl.Int64, "r1.m": pl.Int64, "r1.f": pl.Float64, "r1.l": pl.List(pl.Int64), "r1.s": pl.String}
+    oriented = {"r2.n": pl.Int64, "r2.m": pl.Int64, "r2.l": pl.List(pl.Int64), "r2.s": pl.Int32, "r2.f": pl.Float64}
+    residual_only = dict(kind="residual", text="r1.n <> r2.n")
+    specs = [
+        residual_only, _equi("r1", "n", "r2", "n"), _equi("r9", "n", "r8", "n"), _equi("r1", "l", "r2", "l"), _equi("r1", "n", "r2", "m"),
+        _equi("r1", "m", "r2", "n"), _equi("r1", "s", "r2", "s"), _equi("r1", "ghost", "r2", "n"), _equi("r2", "f", "r1", "f"),
+    ]
+    admitted, residual = admit_equi_keys(specs, "r2", ["r1"], state, oriented, ("cur",), ("from",))
+    assert admitted == [("r1.n", "r2.n"), ("r1.f", "r2.f")]
+    assert residual == ["r1.n <> r2.n", "r1.l = r2.l", "r1.n = r2.m", "r1.m = r2.n", "r1.s = r2.s", "r1.ghost = r2.n"]
+
+
+def test_derivation_declines_non_equi_other_pair_and_unsupported_literal_dtypes():
+    from graphistry.compute.gfql.lazy.engine.polars.literal_inference import derive_equality_prefilters, lazy_schema
+
+    raw = {"r1": lambda: {"n": pl.Float64, "k": pl.Int64, "z": pl.Int64}, "r2": lambda: {"n": pl.Float64, "k": pl.Int64, "z": pl.Int32}}
+    hints = {"r1|r2": [dict(kind="residual", text="r1.k <> r2.k"), _equi("r3", "k", "r4", "k"), _equi("r1", "n", "r2", "n"), _equi("r1", "z", "r2", "z"), _equi("r1", "k", "r2", "k")]}
+    admitted = frozenset({("r1.n", "r2.n"), ("r1.z", "r2.z"), ("r1.k", "r2.k")})
+    literals = {("r1", "n"): "1", ("r1", "z"): "1", ("r1", "k"): "1"}
+    assert derive_equality_prefilters("r2", ["r1"], hints, literals, raw, lambda: admitted, {}) == [("k", "1")]  # float and mismatched-int dtypes decline, the int pair derives
+    assert derive_equality_prefilters("r2", ["r1"], None, {("r1", "k"): "1"}, raw, lambda: admitted, {}) == []
+    assert lazy_schema(pl.DataFrame({"a": [1]}))() == {"a": pl.Int64} and lazy_schema(pl.LazyFrame({"a": ["x"]}))() == {"a": pl.String}
