@@ -80,11 +80,24 @@ def test_profile_distinguishes_shortcuts_from_index_access(graph):
     assert sorted(ids.to_arrow().to_pylist() if engine == "cudf" else list(ids)) == list(range(1, 128))
     assert not report["used_index"]
     shortcuts = [s for s in report["steps"] if s.get("op") == "fast_path"]
-    assert any(s["served"] for s in shortcuts)
     assert all("path" not in s and "decision_code" not in s for s in shortcuts)
 
     legacy = g.gfql_explain(query, analyze=True, engine=engine)
-    assert any(s.get("path") == "index" and s.get("op") == "fast_path" for s in legacy["steps"])
+    legacy_shortcuts = [s for s in legacy["steps"] if s.get("op") == "fast_path"]
+    assert [(s["seam"], s["served"]) for s in shortcuts] == [
+        (s["seam"], s["served"]) for s in legacy_shortcuts
+    ]
+    assert all(s["path"] == ("index" if s["served"] else "scan") for s in legacy_shortcuts)
+
+
+@pytest.mark.route_engaged("bindings-skip-traversal")
+def test_profile_records_served_bindings_shortcut(graph):
+    g, engine = graph
+    _, report = g.gfql_profile("MATCH (a)-[e]->(b) RETURN b.id AS target", engine=engine)
+    assert any(
+        s.get("seam") == "rows_bindings_skip_traversal" and s["served"]
+        for s in report["steps"] if s.get("op") == "fast_path"
+    )
 
 
 def test_explain_index_statements_and_bindings_do_not_execute():
