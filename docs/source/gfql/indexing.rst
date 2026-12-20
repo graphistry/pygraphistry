@@ -170,6 +170,33 @@ The lifecycle calls. Each returns a new ``g``, like the rest of the API:
 ``gfql_index_all()`` skips the ``node_id`` index when node ids repeat. An explicit
 ``create_index("node_id")`` raises an error instead.
 
+When does reuse pay off?
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the same prepared graph for several starting accounts. First check the
+answers against the transfers above and confirm that GFQL used an index
+for each lookup. The ``use`` policy allows a scan when a lookup is unsuitable.
+
+.. code-block:: python
+
+   for account, expected in [(0, [1, 2]), (3, [4])]:
+       query = f"MATCH (m {{id: {account}}})-[e]->(p) RETURN p"
+       for policy in ("off", "use"):
+           result = g_indexed.gfql(query, index_policy=policy)
+           assert sorted(result._nodes["p.id"].tolist()) == expected
+       report = g_indexed.gfql_explain(query, index_policy="use")
+       assert report["error"] is None and report["used_index"]
+
+For your workload, include both ordinary accounts and hubs. Time the same
+sequence with each policy in a fresh process for cold measurements.
+Run the checks separately because ``gfql_explain`` also runs the query.
+For repeated queries on one graph, compare ``build + first + (N - 1) * mean_warm``,
+where ``mean_warm`` averages requests 2 through ``N``.
+Count index construction once for a new prepared graph
+and zero times for a scan or an already prepared graph. Include transfers
+and fetching the results if the application pays those costs. If the graph
+changes, count any rebuilds before deciding whether reuse saves time.
+
 Index selected relationship types
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
