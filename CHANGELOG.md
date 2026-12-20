@@ -1,6 +1,5 @@
 # Changelog
 
-- **NetworkX PageRank on undirected self-loops** (#2772): `g.compute_networkx("pagerank", directed=False)` (and the GFQL `graphistry.nx.pagerank` procedure) counted a self-loop twice in the degree denominator but once among neighbors, so scores lost probability mass and could rank below lower-scoring vertices; for example, a one-node graph with one loop returned `0.2609` instead of `1.0`, and edges `(0, 0), (0, 1), (2, 3)` ranked vertex `0` at `0.1458` instead of `0.3246`. Transitions now split over distinct neighbor entries, matching NetworkX: that example returns `{0: 0.3246, 1: 0.1754, 2: 0.25, 3: 0.25}` with unit total mass on pandas and Polars. Directed and no-loop results are unchanged.
 All notable changes to the PyGraphistry are documented in this file. The PyGraphistry client and other Graphistry components are tracked in the main [Graphistry major release history documentation](https://graphistry.zendesk.com/hc/en-us/articles/360033184174-Enterprise-Release-List-Downloads).
 
 The changelog format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
@@ -68,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **NetworkX PageRank on undirected self-loops** (#2772): `g.compute_networkx("pagerank", directed=False)` (and the GFQL `graphistry.nx.pagerank` procedure) counted a self-loop twice in the degree denominator but once among neighbors, so scores lost probability mass and could rank below lower-scoring vertices; for example, a one-node graph with one loop returned `0.2609` instead of `1.0`, and edges `(0, 0), (0, 1), (2, 3)` ranked vertex `0` at `0.1458` instead of `0.3246`. Transitions now split over distinct neighbor entries, matching NetworkX: that example returns `{0: 0.3246, 1: 0.1754, 2: 0.25, 3: 0.25}` with unit total mass on pandas and Polars. Directed and no-loop results are unchanged.
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 
