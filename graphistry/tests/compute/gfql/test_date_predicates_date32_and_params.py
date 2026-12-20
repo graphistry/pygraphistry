@@ -13,6 +13,8 @@ import pytest
 import graphistry
 from graphistry.compute.gfql.cypher import cypher_to_gfql
 
+from .test_endpoint_closure_matrix import ALL_ENGINES, _frame, _require_engine
+
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")
 
@@ -36,17 +38,39 @@ def _graph(kind: str):
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
-def _count(kind: str, query: str, params=None) -> int:
-    out = _graph(kind).gfql(query, engine="pandas", language="cypher", params=params)._nodes
+# Polars input frames only make sense under engine="pandas"; the other engines
+# take the same column storage converted to their own frame type.
+ENGINE_KINDS = [
+    (engine, kind)
+    for engine in ALL_ENGINES
+    for kind in ["object", "date32", "date64"] + (["polars", "polars-lazy"] if engine == "pandas" else [])
+]
+
+
+def _engine_graph(engine: str, kind: str):
+    g = _graph(kind)
+    if engine == "pandas":
+        return g
+    return graphistry.nodes(_frame(g._nodes, engine), "id").edges(_frame(g._edges, engine), "src", "dst")
+
+
+def _pandas(df):
+    return df.to_pandas() if hasattr(df, "to_pandas") else df
+
+
+def _count(kind: str, query: str, params=None, engine: str = "pandas") -> int:
+    _require_engine(engine)
+    g = _engine_graph(engine, kind)
+    out = _pandas(g.gfql(query, engine=engine, language="cypher", params=params)._nodes)
     return int(out["n"].iloc[0]) if len(out) else 0
 
 
-@pytest.mark.parametrize("kind", ["object", "date32", "date64", "polars", "polars-lazy"])
+@pytest.mark.parametrize("engine,kind", ENGINE_KINDS)
 @pytest.mark.parametrize("expr,params", [("date('2024-01-05')", None), ("$d", {"d": DAY})])
 @pytest.mark.parametrize("op,expected", [("=", 1), ("<>", 2), ("<", 1), (">", 1), ("<=", 2), (">=", 2)])
-def test_date_predicate_counts(kind, expr, params, op, expected):
+def test_date_predicate_counts(engine, kind, expr, params, op, expected):
     query = f"MATCH ()-[r]->() WHERE r.date {op} {expr} RETURN count(*) AS n"
-    assert _count(kind, query, params) == expected
+    assert _count(kind, query, params, engine=engine) == expected
 
 
 @pytest.mark.parametrize("kind", ["date32", "date64", "polars", "polars-lazy"])
@@ -101,20 +125,22 @@ def test_date_parameter_equality_serializes(query):
     assert '"type": "EQ"' in wire and '"type": "date"' in wire
 
 
-@pytest.mark.parametrize("kind", ["object", "date32", "date64", "polars"])
+@pytest.mark.parametrize("engine,kind", [(e, k) for e, k in ENGINE_KINDS if k != "polars-lazy"])
 @pytest.mark.parametrize("query", [
     "MATCH (n) WHERE n.d = $d RETURN n.id AS i ORDER BY i",
     "MATCH (n {d: $d}) RETURN n.id AS i ORDER BY i",
 ])
-def test_date_parameter_node_equality(kind, query):
+def test_date_parameter_node_equality(engine, kind, query):
+    _require_engine(engine)
     edges = _graph(kind)._edges
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4], "d": edges["date"]})
     if kind == "polars":
         nodes = pl.DataFrame({"id": [1, 2, 3, 4], "d": DAYS})
-    else:
-        nodes = pd.DataFrame({"id": [1, 2, 3, 4], "d": _graph(kind)._edges["date"]})
+    elif engine != "pandas":
+        nodes, edges = _frame(nodes, engine), _frame(edges, engine)
     g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
-    out = g.gfql(query, engine="pandas", language="cypher", params={"d": DAY})._nodes
-    assert out["i"].tolist() == [2]
+    out = g.gfql(query, engine=engine, language="cypher", params={"d": DAY})._nodes
+    assert _pandas(out)["i"].tolist() == [2]
 
 
 @pytest.mark.parametrize("lazy", [False, True])
