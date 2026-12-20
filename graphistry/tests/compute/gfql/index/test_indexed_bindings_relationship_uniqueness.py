@@ -346,3 +346,32 @@ def test_nullable_mixed_signedness_large_ids_ignore_na_and_never_merge_through_f
     if check_engagement:
         seams = [step for step in steps if step.get("seam") == "connected_bindings"]
         assert [(seam["served"], seam["path"]) for seam in seams] == [(True, "index")], seams
+
+
+@pytest.mark.parametrize("engine", [engine for engine in _engines() if engine != "polars"])
+@pytest.mark.parametrize("check_engagement", [
+    False,
+    pytest.param(True, marks=pytest.mark.route_engaged("indexed-kernel")),
+])
+@pytest.mark.parametrize("restrict", [False, True])
+def test_mixed_seed_list_keeps_both_unsigned_targets(engine: str, check_engagement: bool, restrict: bool) -> None:
+    from graphistry.compute.ast import e_forward, n, rows, select
+
+    high = 2**63
+    nodes = pd.DataFrame({"id": np.asarray([_PARTNER, _SEED, high, 1, 2, 3, 4, 5, 6], dtype="uint64")})
+    edges = pd.DataFrame({
+        "s": np.asarray([_PARTNER, _SEED, high, 1, 2, 3], dtype="uint64"),
+        "d": np.asarray([1, 2, 3, 4, 5, 6], dtype="uint64"),
+    })
+    nodes["keep"] = nodes["id"] == _SEED
+    query = [
+        n({"id": [_SEED, high], **({"keep": True} if restrict else {})}, name="a"), e_forward(name="e"), n(name="b"),
+        e_forward(name="f"), n(name="c"), rows(), select([("target", "c.id")]),
+    ]
+    graph = _bind(nodes, edges, engine).gfql_index_all(engine=engine)
+    with index_trace() as steps:
+        frame = graph.gfql(query, engine=engine, index_policy="force")._nodes
+    targets = frame["target"]
+    assert sorted(targets.to_arrow().to_pylist() if engine == "cudf" else list(targets)) == ([5] if restrict else [5, 6])
+    if check_engagement:
+        assert any(step.get("seam") == "connected_bindings" and step["served"] for step in steps)

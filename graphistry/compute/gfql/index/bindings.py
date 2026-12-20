@@ -640,7 +640,17 @@ def _try_indexed_connected_bindings_state(
     elif node_id in first_filter:
         seed_members = _membership_seed_ids(first_filter[node_id])
         if seed_members is not None:
-            seed_ids = xp.asarray(seed_members)
+            from bisect import bisect_left, bisect_right
+
+            import numpy as np
+
+            # Array inference can round a Python list containing both int64 and uint64.
+            # Slice the sorted IDs to the key domain before casting, so misses never wrap.
+            key_dtype = node_index.keys_sorted.dtype
+            bounds = np.iinfo(key_dtype)
+            lo = bisect_left(seed_members, int(bounds.min))
+            hi = bisect_right(seed_members, int(bounds.max))
+            seed_ids = xp.asarray(seed_members[lo:hi], dtype=key_dtype)
         elif (
             not isinstance(first_filter[node_id], Integral)
             or isinstance(first_filter[node_id], bool)
@@ -650,7 +660,13 @@ def _try_indexed_connected_bindings_state(
             seed_ids = xp.asarray([first_filter[node_id]])
         seed_rows = xp.sort(lookup_node_rows(node_index, seed_ids, xp))
         first_nodes = take_rows(nodes, seed_rows, engine)
-        first_nodes = _filter_frame(first_nodes, first_filter, engine)
+        # A second isin on the original Python integers can overflow in cuDF.
+        # The exact node lookup has already enforced membership.
+        residual = first_filter if seed_members is None else {
+            col: value for col, value in first_filter.items() if col != node_id
+        }
+        if residual:
+            first_nodes = _filter_frame(first_nodes, residual, engine)
     else:
         prop_rows = _seed_rows_via_property_index(
             registry, nodes, first_filter, engine, xp, policy=get_index_policy(base_graph),
