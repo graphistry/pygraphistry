@@ -856,7 +856,7 @@ def gfql_index_node_props(g: Plottable, columns: Sequence[str],
     if columns:
         # Outside the loop: a lazy input must be reported, not skipped per column.
         eng = resolve_index_engine(engine, g)
-        if eng == Engine.POLARS:
+        if eng in POLARS_ENGINES:
             _reject_lazy_frame(g, NODE_PROP)
     for column in columns:
         try:
@@ -1132,7 +1132,7 @@ def gfql_index_all(g: Plottable,
     again if needed.
     """
     # A lazy node frame would otherwise be skipped as unindexable, then fail below.
-    if resolve_index_engine(engine, g) == Engine.POLARS:
+    if resolve_index_engine(engine, g) in POLARS_ENGINES:
         _reject_lazy_frame(g, NODE_ID)
     g = gfql_index_edges(g, "both", engine=engine)
     try:
