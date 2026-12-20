@@ -36,7 +36,7 @@ def _networkx_module() -> Any:
         import networkx as nx
     except ImportError as exc:
         raise ImportError(
-            "compute_networkx() requires the optional 'networkx' dependency; install pygraphistry[networkx]."
+            "compute_networkx() requires the optional 'networkx' dependency; install graphistry[networkx]."
         ) from exc
     error = networkx_version_error(getattr(nx, "__version__", None))
     if error is not None:
@@ -139,17 +139,21 @@ def _networkx_pagerank_scores(
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (
-        (graph_nx.out_degree, graph_nx.predecessors)
-        if graph_nx.is_directed()
-        else (graph_nx.degree, graph_nx.neighbors)
-    )
+    if graph_nx.is_directed():
+        predecessors = {node: list(graph_nx.predecessors(node)) for node in nodes}
+        out_degrees = {node: graph_nx.out_degree(node) for node in nodes}
+    else:
+        # An undirected self-loop adds two to degree() but one neighbor
+        # entry; NetworkX transitions split over neighbor entries, so the
+        # denominator is the distinct-neighbor count, not degree().
+        predecessors = {node: list(dict.fromkeys(graph_nx.neighbors(node))) for node in nodes}
+        out_degrees = {node: len(predecessors[node]) for node in nodes}
     for _ in range(max_iter):
-        dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
+        dangling_mass = alpha * sum(scores[node] for node in nodes if out_degrees[node] == 0) / node_count
         next_scores = {
             node: ((1.0 - alpha) / node_count)
             + dangling_mass
-            + alpha * sum(scores[pred] / degree_fn(pred) for pred in predecessor_fn(node) if degree_fn(pred) > 0)
+            + alpha * sum(scores[pred] / out_degrees[pred] for pred in predecessors[node] if out_degrees[pred] > 0)
             for node in nodes
         }
         if sum(abs(next_scores[node] - scores[node]) for node in nodes) <= tol * node_count:
