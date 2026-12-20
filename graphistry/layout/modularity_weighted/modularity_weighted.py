@@ -7,14 +7,27 @@ from graphistry.Plottable import Plottable
 
 
 def _endpoint_communities(endpoints: SeriesT, lookup: DataFrameT, side: str) -> SeriesT:
-    # Join only endpoint IDs so no edge payload can collide with the lookup columns.
+    nodes = lookup['node']
+    kinds = {endpoints.dtype.kind, nodes.dtype.kind}
+    if len(kinds) == 2 and kinds <= {'i', 'u', 'f'}:
+        # Mixed signed/unsigned or integer/float joins can round IDs above 2**53.
+        node_keys = nodes.tolist() if isinstance(nodes, pd.Series) else nodes.to_arrow().to_pylist()
+        edge_keys = endpoints.tolist() if isinstance(endpoints, pd.Series) else endpoints.to_arrow().to_pylist()
+        positions = pd.Index(node_keys, dtype=object).get_indexer(pd.Index(edge_keys, dtype=object))
+    elif isinstance(endpoints, pd.Series):
+        positions = pd.Index(nodes).get_indexer(endpoints)
+    else:
+        return _gpu_endpoint_communities(endpoints, lookup, side)
+    if (positions < 0).any():
+        key = endpoints.iloc[positions.argmin()]
+        raise ValueError(f'modularity_weighted_layout: {side} endpoint {key!r} is missing from nodes')
+    labels = lookup['community'].iloc[positions]
+    labels.index = endpoints.index
+    return labels
+
+
+def _gpu_endpoint_communities(endpoints: SeriesT, lookup: DataFrameT, side: str) -> SeriesT:
     keys = endpoints.reset_index(drop=True).to_frame('endpoint').reset_index()
-    if isinstance(keys, pd.DataFrame) and isinstance(lookup, pd.DataFrame):
-        # pandas otherwise compares mixed numeric keys as floats, aliasing IDs above 2**53.
-        kinds = {endpoints.dtype.kind, lookup['node'].dtype.kind}
-        if 'f' in kinds and kinds.intersection({'i', 'u'}):
-            keys = keys.astype({'endpoint': 'object'})
-            lookup = lookup.astype({'node': 'object'})
     matched = safe_merge(keys, lookup, left_on='endpoint', right_on='node', how='left')
     missing = matched['node'].isna()
     if missing.any():
@@ -22,9 +35,8 @@ def _endpoint_communities(endpoints: SeriesT, lookup: DataFrameT, side: str) -> 
         raise ValueError(f'modularity_weighted_layout: {side} endpoint {key!r} is missing from nodes')
     if len(matched) != len(endpoints):
         raise ValueError(f'modularity_weighted_layout: ambiguous {side} endpoint')
-    if not isinstance(matched, pd.DataFrame):
-        # cuDF joins may reorder rows, and the original edge index can contain duplicates.
-        matched = matched.sort_values('index')
+    # cuDF joins may reorder rows, and the original edge index can contain duplicates.
+    matched = matched.sort_values('index')
     labels = matched['community']
     labels.index = endpoints.index
     return labels

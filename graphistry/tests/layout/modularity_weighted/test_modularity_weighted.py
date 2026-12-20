@@ -86,6 +86,35 @@ def test_protects_edge_bindings(source: str, destination: str, edge: str) -> Non
         g.modularity_weighted_layout(community_col='comm')
 
 
+@pytest.mark.parametrize('engine', engines)
+@pytest.mark.parametrize('side', ['s', 'd'])
+@pytest.mark.parametrize('node_dtype,edge_dtype,node,missing', [
+    ('uint64', 'int64', 2**53, 2**53 + 1),
+    ('int64', 'uint64', 2**53, 2**53 + 1),
+    ('float64', 'int64', 2**53, 2**53 + 1),
+    ('int64', 'float64', 2**53 + 1, 2**53),
+    ('uint64', 'int64', 2**63, 2**63 - 1),
+])
+def test_exact_mixed_numeric_endpoints(
+    engine: str, side: str, node_dtype: str, edge_dtype: str, node: int, missing: int
+) -> None:
+    nodes = pd.DataFrame({'id': pd.Series([node, 1, 2**52], dtype=node_dtype), 'comm': [0, 1, 0]})
+    other = 'd' if side == 's' else 's'
+    edges = pd.DataFrame({
+        side: pd.Series([2**52, 1, 2**52], dtype=edge_dtype),
+        other: pd.Series([1, 1, node], dtype=node_dtype),
+        'eid': [19, 2, 8],
+    })
+    graph = _graph(edges, nodes, engine).bind(edge='eid')
+    out = graph.modularity_weighted_layout(community_col='comm')
+    actual = out._edges if engine == 'pandas' else out._edges.to_pandas()
+    expected = edges.assign(weight=[0.3, 2.0, 2.0], same_community=[False, True, True])
+    pd.testing.assert_frame_equal(actual, expected)
+    edges[side] = pd.Series([missing, 1, missing], dtype=edge_dtype)
+    with pytest.raises(ValueError, match='source' if side == 's' else 'destination'):
+        _graph(edges, nodes, engine).modularity_weighted_layout(community_col='comm')
+
+
 def test_large_integer_endpoint_does_not_match_rounded_node() -> None:
     edges = pd.DataFrame({'s': [2**53 + 1], 'd': [2**53]})
     nodes = pd.DataFrame({'id': [float(2**53)], 'comm': [0]})
