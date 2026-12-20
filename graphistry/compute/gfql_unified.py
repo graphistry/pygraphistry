@@ -578,8 +578,9 @@ def _apply_connected_optional_match(
             seed_ids = seed_col.drop_nulls().unique().to_list()
         else:
             seed_ids = seed_col.dropna().drop_duplicates().tolist()
-        if not seed_ids:
-            return None
+        # Empty seed_ids (empty base / all-null shared alias) still prunes: an
+        # id-membership filter over [] binds no arm rows, so the arm dispatch
+        # keeps its schema without materializing the full arm (#2765).
         pruned_first = ASTNode(
             filter_dict={**filter_dict, node_col: seed_ids},
             name=first_alias,
