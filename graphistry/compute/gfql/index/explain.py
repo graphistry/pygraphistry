@@ -13,7 +13,10 @@ from .policy import IndexPolicy, validate_index_policy
 from .types import IndexDecisionCode, IndexTraceStep
 
 if TYPE_CHECKING:
+    from graphistry.compute.ast import ASTObject
+    from graphistry.compute.chain import Chain
     from graphistry.compute.ComputeMixin import ComputeMixin
+    from .wire import IndexOp
 
 
 class GfqlExplainReport(TypedDict):
@@ -37,7 +40,7 @@ class GfqlPlan(TypedDict):
     operations: List[List[str]]
 
 
-def _labels(op: object) -> List[str]:
+def _labels(op: Union[ASTObject, Chain, Plottable, IndexOp]) -> List[str]:
     from graphistry.compute.ast import ASTCall, ASTEdge, ASTLet, ASTNode, ASTRef
     from graphistry.compute.chain import Chain
 
@@ -73,7 +76,10 @@ def _operations(query: GFQLQuery) -> List[List[str]]:
         if looks_like_index_ddl(query):
             ops, rest = split_leading_index_ddl(query)
             if not ops:
-                return [_labels(parse_index_ddl(query))]
+                statement = parse_index_ddl(query)
+                if statement is None:
+                    raise ValueError("Expected a GFQL index statement")
+                return [_labels(statement)]
             if (rest or len(ops) > 1) and any(isinstance(op, ShowIndexes) for op in ops):
                 raise ValueError("SHOW GFQL INDEXES cannot be combined with other statements")
             prefix = [_labels(op) for op in ops]
