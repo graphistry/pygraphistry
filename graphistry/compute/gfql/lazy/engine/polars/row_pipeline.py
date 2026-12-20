@@ -17,14 +17,15 @@ import inspect
 import operator
 import re
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTObject
+    from graphistry.compute.ast import ASTEdge, ASTObject
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
 
@@ -60,6 +61,14 @@ from .dtypes import (
     is_numeric as _dtype_is_numeric,
     is_stringlike as _dtype_is_stringlike,
     is_unsigned as _dtype_is_unsigned,
+)
+from .literal_inference import (
+    admit_equi_keys as _admit_equi_keys,
+    derive_equality_prefilters as _derive_equality_prefilters,
+    simple_unique_binding_names as _simple_unique_binding_names,
+    edge_match_equality_literals as _edge_match_equality_literals,
+    equality_literal_prefilters as _equality_literal_prefilters,
+    lazy_schema as _lazy_schema,
 )
 from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
@@ -1561,6 +1570,7 @@ def _finish_binding_rows_polars(
 
 
 _LowerT = TypeVar("_LowerT")
+_MemoT = TypeVar("_MemoT")
 
 
 def _declared_node_aliases(g: Plottable) -> Tuple[str, ...]:
@@ -1637,6 +1647,124 @@ def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[],
 def _source_categorical_columns(g: Plottable, entity_kind: str) -> FrozenSet[str]:
     base_graph = g._gfql_rows_base_graph if g._gfql_rows_base_graph is not None else g
     return base_graph._gfql_search_any_categorical_columns.get(entity_kind, frozenset())
+
+
+def _has_label_destination_probe_col(edge_op: "ASTEdge", next_op: "ASTObject", node_columns: Collection[str], is_multihop: bool) -> Optional[str]:
+    """Label column when this hop narrows an unlabeled forward ``HAS_<Label>`` destination by the endpoints its edges reach, else None."""
+    from graphistry.compute.ast import ASTNode
+    from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+
+    if is_multihop or edge_op.direction != "forward" or not isinstance(next_op, ASTNode):
+        return None
+    if RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict):
+        return None
+    return RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, node_columns)
+
+
+def _memoized(thunk: "Callable[[], _MemoT]") -> "Callable[[], _MemoT]":
+    """Evaluate ``thunk`` at most once."""
+    cache: "List[_MemoT]" = []
+
+    def value() -> "_MemoT":
+        if not cache:
+            cache.append(thunk())
+        return cache[0]
+
+    return value
+
+
+def _alias_payload_renames(names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str) -> Dict[str, str]:
+    """``raw payload column -> oriented qualified name``; the alias marker's shadow-restore column is the user's ``alias.alias``."""
+    restore = shadow_restore_column(edge_alias)
+    shadowed = restore in names
+    return {
+        col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
+        for col in names
+        if col not in (src, dst, ident_col) and not (shadowed and col == edge_alias)
+    }
+
+
+def _alias_column_origins(
+    names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> Dict[str, str]:
+    """``oriented qualified name -> raw edge column`` it is copied from, by the same renames the binding join applies.
+
+    An alias prefilter text reads the RAW column of that name, so a literal may travel only through a qualified name whose origin is that same raw column."""
+    origins = {target: col for col, target in _alias_payload_renames(names, edge_alias, src, dst, ident_col).items()}
+    for source_col, target in edge_alias_endpoint_plan(names, alias=edge_alias, src=src, dst=dst, attach_prop_columns=attach_prop_columns).values():
+        origins[target] = source_col
+    return origins
+
+
+def _origins_thunk(
+    frame: "PolarsFrameT", edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> "Callable[[], Mapping[str, str]]":
+    """Memoized ``_alias_column_origins`` bound to THIS alias's frame (a function scope, so later hops cannot rebind it)."""
+    return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
+
+
+def _orient_alias_edges(
+    edges_f: "PolarsFrameT",
+    edge_alias: Optional[str],
+    edge_op: "ASTEdge",
+    sem: "EdgeSemantics",
+    src: str,
+    dst: str,
+    ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> "Tuple[PolarsFrameT, PolarsFrameT]":
+    """``(edges frame with endpoint copies, oriented frame)`` exactly as the binding join consumes them (qualified payload and endpoint names).
+
+    Shared with the literal derivation, which probes it on an empty frame to learn the oriented schema without re-deriving the renames."""
+    import polars as pl
+
+    if isinstance(edge_alias, str):
+        payload_renames = _alias_payload_renames(edges_f.collect_schema().names(), edge_alias, src, dst, ident_col)
+        endpoint_renames: Dict[str, str] = {}
+        endpoint_plan = edge_alias_endpoint_plan(
+            edges_f.collect_schema().names(),
+            alias=edge_alias,
+            src=src,
+            dst=dst,
+            attach_prop_columns=attach_prop_columns,
+        )
+        endpoint_exprs = [
+            pl.col(source_col).alias(temp_col)
+            for temp_col, (source_col, _) in endpoint_plan.items()
+        ]
+        endpoint_renames = {
+            temp_col: target
+            for temp_col, (_, target) in endpoint_plan.items()
+        }
+        if endpoint_exprs:
+            edges_f = edges_f.with_columns(endpoint_exprs)
+    else:
+        # Unaliased edge payload is unaddressable downstream and unprefixed carrying only risks collisions.
+        edges_f = edges_f.select([src, dst, ident_col])
+        payload_renames = {}
+        endpoint_renames = {}
+    if sem.is_undirected:
+        fwd = edges_f.rename({src: WALK_FROM_COL, dst: WALK_TO_COL})
+        rev = edges_f.rename({dst: WALK_FROM_COL, src: WALK_TO_COL})
+        oriented = pl.concat([fwd, rev.select(fwd.collect_schema().names())], how="vertical")
+        # A self-loop's two undirected orientations are the SAME binding: dedupe the flip twin.
+        oriented = oriented.unique(
+            subset=[WALK_FROM_COL, WALK_TO_COL, ident_col],
+            keep="first",
+            maintain_order=True,
+        )
+    else:
+        join_col, result_col = (dst, src) if edge_op.direction == "reverse" else (src, dst)
+        oriented = edges_f.rename({join_col: WALK_FROM_COL, result_col: WALK_TO_COL})
+    if payload_renames:
+        oriented = oriented.rename(payload_renames)
+    if endpoint_renames:
+        oriented = oriented.rename(endpoint_renames)
+
+
+    return edges_f, oriented
 
 
 def _apply_alias_prefilters_polars(
@@ -2957,6 +3085,12 @@ def binding_rows_polars(
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
         edge_aliases: List[str] = []
+        literal_sources: Dict[Tuple[str, str], str] = {}
+        edge_schemas: Dict[str, Callable[[], Mapping[str, pl.DataType]]] = {}
+        edge_origins: Dict[str, Callable[[], Mapping[str, str]]] = {}
+        pattern_alias_names = frozenset(op._name for op in ops if isinstance(op._name, str))
+        propagation_eligible = _simple_unique_binding_names(op._name for op in ops)
+        equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(first_alias))
@@ -3005,74 +3139,68 @@ def binding_rows_polars(
                     candidates_lf = candidates_lf.with_columns(_endpoint_casts)
             edges_f = filter_by_dict_polars(candidates_lf, edge_op.edge_match)
             edge_alias = edge_op._name
+            def _spec_filters() -> List[EdgeJoinPredicateSpec]:
+                if edge_join_predicates is None or not isinstance(edge_alias, str):
+                    return []
+                specs: List[EdgeJoinPredicateSpec] = []
+                for prev_alias in edge_aliases:
+                    key = f"{min(prev_alias, edge_alias)}|{max(prev_alias, edge_alias)}"
+                    specs.extend(edge_join_predicates.get(key, []))
+                return specs
+
             if not sem.is_multihop and isinstance(edge_alias, str):
                 # pandas' per-hop edge prefilter twin; src/dst = join keys, never searched
                 edges_f = _apply_alias_prefilters_polars(
                     edges_f, edge_alias, alias_prefilters, reserved=(src, dst),
                     categorical_columns=_source_categorical_columns(g, "edges"),
                 )
-            if isinstance(edge_alias, str):
-                restore = shadow_restore_column(edge_alias)
-                shadowed = restore in _names(edges_f)
-                payload_renames = {
-                    col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
-                    for col in _names(edges_f)
-                    if col not in (src, dst, _ident_col) and not (shadowed and col == edge_alias)
-                }
-                endpoint_renames: Dict[str, str] = {}
-                endpoint_plan = edge_alias_endpoint_plan(
-                    _names(edges_f),
-                    alias=edge_alias,
-                    src=src,
-                    dst=dst,
-                    attach_prop_columns=attach_prop_columns,
-                )
-                endpoint_exprs = [
-                    pl.col(source_col).alias(temp_col)
-                    for temp_col, (source_col, _) in endpoint_plan.items()
-                ]
-                endpoint_renames = {
-                    temp_col: target
-                    for temp_col, (_, target) in endpoint_plan.items()
-                }
-                if endpoint_exprs:
-                    edges_f = edges_f.with_columns(endpoint_exprs)
-            else:
-                # Unaliased edge payload is unaddressable downstream; carrying it
-                # unprefixed (as pandas does) only risks column collisions.
-                edges_f = edges_f.select([src, dst, _ident_col])
-                payload_renames = {}
-                endpoint_renames = {}
-            if sem.is_undirected:
-                fwd = edges_f.rename({src: WALK_FROM_COL, dst: WALK_TO_COL})
-                rev = edges_f.rename({dst: WALK_FROM_COL, src: WALK_TO_COL})
-                oriented = pl.concat([fwd, rev.select(_names(fwd))], how="vertical")
-                # A self-loop's two undirected orientations are the SAME binding:
-                # dedupe the flip twin.
-                oriented = oriented.unique(
-                    subset=[WALK_FROM_COL, WALK_TO_COL, _ident_col],
-                    keep="first",
-                    maintain_order=True,
-                )
-            else:
-                join_col, result_col = (dst, src) if edge_op.direction == "reverse" else (src, dst)
-                oriented = edges_f.rename({join_col: WALK_FROM_COL, result_col: WALK_TO_COL})
-            if payload_renames:
-                oriented = oriented.rename(payload_renames)
-            if endpoint_renames:
-                oriented = oriented.rename(endpoint_renames)
+                # Equalities the join already enforces, hoisted onto this alias; declining one never changes results.
+                from graphistry.compute.exceptions import GFQLValidationError
+                from graphistry.compute.gfql.identifiers import render_cypher_identifier
+
+                hop_alias: str = edge_alias
+                hop_op: ASTEdge = edge_op
+                hop_src: str = src
+                hop_dst: str = dst
+                hop_edges = edges_f
+                edge_schemas[hop_alias] = _lazy_schema(hop_edges)
+                edge_origins[hop_alias] = _origins_thunk(hop_edges, hop_alias, hop_src, hop_dst, _ident_col, attach_prop_columns)
+
+                equality_literals.update(_edge_match_equality_literals(hop_alias, hop_op.edge_match, edge_schemas[hop_alias]))
+                # Filtering this alias's edges first would change the endpoints the forward HAS_<Label> probe sees.
+                _keeps_collision_domain = _has_label_destination_probe_col(hop_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
+
+                def _admitted_keys() -> "FrozenSet[Tuple[str, str]]":
+                    oriented_probe = _orient_alias_edges(
+                        hop_edges.head(0), hop_alias, hop_op, sem, hop_src, hop_dst, _ident_col, attach_prop_columns,
+                    )[1]
+                    keys, _ = _admit_equi_keys(
+                        _spec_filters(), hop_alias, edge_aliases, dict(state.collect_schema()), dict(oriented_probe.collect_schema()),
+                        (WALK_CURRENT_COL,), (WALK_FROM_COL,),
+                    )
+                    return frozenset(keys)
+
+                for own_col, literal in ([] if _keeps_collision_domain or not propagation_eligible else _derive_equality_prefilters(
+                    hop_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, _memoized(_admitted_keys), edge_origins, pattern_alias_names, literal_sources,
+                )):
+                    try:
+                        text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
+                        edges_f = _apply_alias_prefilters_polars(
+                            edges_f, edge_alias, {edge_alias: [{"kind": "expr", "text": text}]},
+                            reserved=(src, dst), categorical_columns=_source_categorical_columns(g, "edges"),
+                        )
+                    except (NotImplementedError, GFQLValidationError, ValueError):
+                        equality_literals.pop((edge_alias, own_col), None)
+            edges_f, oriented = _orient_alias_edges(
+                edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
+            )
 
             next_op = ops[edge_idx + 1]
             if not isinstance(next_op, ASTNode):
                 return None
             candidate_nodes = nodes_lf
-            dis_label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, nodes.columns)
-            if (
-                dis_label_col is not None
-                and not sem.is_multihop
-                and edge_op.direction == "forward"
-                and not RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict)
-            ):
+            dis_label_col = _has_label_destination_probe_col(edge_op, next_op, nodes.columns, sem.is_multihop)
+            if dis_label_col is not None:
                 # Only collisions among reached nodes trigger HAS_<Label> narrowing.
                 # Probe before destination predicates, matching the eager binding walk.
                 reached = state.select(WALK_CURRENT_COL).join(
@@ -3173,52 +3301,12 @@ def binding_rows_polars(
                     )
                     trail_cols_pl = trail_cols_pl + _seg_trail_cols
             else:
-                def _spec_filters() -> List[EdgeJoinPredicateSpec]:
-                    if edge_join_predicates is None or not isinstance(edge_alias, str):
-                        return []
-                    specs: List[EdgeJoinPredicateSpec] = []
-                    for prev_alias in edge_aliases:
-                        key = f"{min(prev_alias, edge_alias)}|{max(prev_alias, edge_alias)}"
-                        specs.extend(edge_join_predicates.get(key, []))
-                    return specs
-
                 equi_keys: List[Tuple[str, str, str]] = []
-                residual_exprs: List[str] = []
-                seen_left = {WALK_CURRENT_COL}
-                seen_right = {WALK_FROM_COL}
-                for spec in _spec_filters():
-                    if spec["kind"] != "equi":
-                        residual_exprs.append(spec["text"])
-                        continue
-                    text = spec["text"]
-                    left_ref = f"{spec['left_alias']}.{spec['left_column']}"
-                    right_ref = f"{spec['right_alias']}.{spec['right_column']}"
-                    if spec["right_alias"] == edge_alias and spec["left_alias"] in edge_aliases:
-                        state_ref, edge_ref = left_ref, right_ref
-                    elif spec["left_alias"] == edge_alias and spec["right_alias"] in edge_aliases:
-                        state_ref, edge_ref = right_ref, left_ref
-                    else:
-                        continue
-                    state_schema = state.collect_schema()
-                    edge_schema = oriented.collect_schema()
-                    left_dtype = state_schema.get(state_ref)
-                    right_dtype = edge_schema.get(edge_ref)
-                    if left_dtype is None or right_dtype is None or left_dtype != right_dtype:
-                        residual_exprs.append(text)
-                        continue
-                    if not (
-                        left_dtype == right_dtype
-                        and (left_dtype == pl.Boolean or _dtype_is_numeric(left_dtype)
-                             or left_dtype in (pl.String, pl.Date, pl.Time)
-                             or isinstance(left_dtype, pl.Datetime))
-                    ):
-                        residual_exprs.append(text)
-                        continue
-                    if state_ref in seen_left or edge_ref in seen_right:
-                        residual_exprs.append(text)
-                        continue
-                    seen_left.add(state_ref)
-                    seen_right.add(edge_ref)
+                admitted, residual_exprs = _admit_equi_keys(
+                    _spec_filters(), edge_alias, edge_aliases, dict(state.collect_schema()), dict(oriented.collect_schema()),
+                    (WALK_CURRENT_COL,), (WALK_FROM_COL,),
+                ) if isinstance(edge_alias, str) else ([], [])
+                for state_ref, edge_ref in admitted:
                     rhs_shadow = generate_safe_column_name_from(
                         "__gfql_rhs_key__", _names(state) + _names(oriented),
                     )
