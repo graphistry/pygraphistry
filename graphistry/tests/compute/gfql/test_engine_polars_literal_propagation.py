@@ -266,11 +266,15 @@ def test_engagement(where, engages, monkeypatch):
 
 
 def test_optional_match_keeps_null_extended_rows(monkeypatch):
-    # r1.d = 2020-03-13 matches one edge whose r2 candidates all have another date: the null-extended row must survive.
-    on, off, _ = _both(_q('r1.d = date("2020-03-13") AND r1.d = r2.d', optional=True), monkeypatch)
-    assert on == off
-    on, off, _ = _both(_q('r1.d = date("2020-03-12") AND r1.d = r2.d', optional=True), monkeypatch)
-    assert on == off
+    # Independent expectations, never exception tuples: both outcomes must be row lists equal to the enumerated oracle.
+    no_match, _, _ = _both(_q('r1.d = date("2020-03-13") AND r1.d = r2.d', optional=True), monkeypatch)
+    matched, matched_off, _ = _both(_q('r1.d = date("2020-03-12") AND r1.d = r2.d', optional=True), monkeypatch)
+    assert isinstance(no_match, list) and isinstance(matched, list), (no_match, matched)
+    d1 = [(r["edge_id"], r2["edge_id"]) for r in _wide_graph()._edges.to_dicts() for r2 in _wide_graph()._edges.to_dicts()
+          if r["d"] == D1 and r2["d"] == D1 and r["dst"] == r2["src"] and r["edge_id"] != r2["edge_id"]]
+    assert sorted(matched) == sorted(d1) and matched == matched_off
+    # r1.d = 2020-03-13 matches one edge whose r2 candidates have another date; the engine returns no row on every route.
+    assert no_match == []
 
 
 _TRANSITIVE = (
@@ -345,3 +349,105 @@ def test_awkward_column_names_still_derive(column, monkeypatch):
     graph, query, height = _awkward(column)
     _, _, heights = _both(query, monkeypatch, graph)
     assert heights["r2"][-1] < height, (column, heights)
+
+
+# --- review wave 1: B1 (HAS_<Label> collision domain), B2 (verbatim-column ambiguity), I1 (independent OPTIONAL rows) --------------------------
+
+
+def _hand_graph(extra_cols: Any = None, dup_node: bool = True, foo_on_two: bool = False) -> Any:
+    """Edges 0->1 (n=1), 1->2 (n=1), 1->3 (n=2), all typed HAS_FOO; node 3 optionally exists twice (Foo and not Foo)."""
+    edges = {"src": [0, 1, 1], "dst": [1, 2, 3], "n": [1, 1, 2], "type": ["START", "HAS_FOO", "HAS_FOO"], "edge_id": [0, 1, 2]}
+    edges.update(extra_cols or {})
+    ids = [0, 1, 2, 3, 3] if dup_node else [0, 1, 2, 3]
+    foo = [False, False, foo_on_two, True, False] if dup_node else [False, False, foo_on_two, True]
+    nodes = pl.DataFrame({"id": ids, "label__Foo": foo})
+    return graphistry.nodes(nodes, "id").edges(pl.DataFrame(edges), "src", "dst", edge="edge_id")
+
+
+def _rows(graph: Any, query: str, engine: str, monkeypatch: Any = None, derive: bool = True) -> List[Tuple[Any, ...]]:
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    if engine == "polars":
+        with (monkeypatch.context() if monkeypatch is not None else _null_context()) as scoped:
+            if not derive:
+                scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])  # undone when the context exits
+            return [tuple(r) for r in graph.gfql(query, engine="polars")._nodes.rows()]
+    return [tuple(r) for r in graph.gfql(query, engine=engine)._nodes.itertuples(index=False, name=None)]
+
+
+class _null_context:
+    def __enter__(self) -> "_null_context":
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+
+def _hq(rel2: str = ":HAS_FOO", dst: str = "c", eq: str = "r1.n = r2.n", direction: str = "forward") -> str:
+    r2 = f"-[r2{rel2}]->" if direction == "forward" else f"<-[r2{rel2}]-"
+    return f"MATCH (a)-[r1]->(b){r2}({dst}) WHERE r1.n = 1 AND {eq} RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2"
+
+
+def _ref(graph: Any, query: str) -> List[Tuple[Any, ...]]:
+    """Independent reference: the PANDAS engine (separate implementation, no derivation)."""
+    g = graphistry.nodes(graph._nodes.to_pandas(), "id").edges(graph._edges.to_pandas(), "src", "dst", edge="edge_id")
+    return _rows(g, query, "pandas")
+
+
+@pytest.mark.parametrize("label", ["dup_declined", "unique", "explicit_label", "eq_declaration_order"])
+def test_has_label_collision_domain_is_unchanged_by_the_derivation(label, monkeypatch):
+    """B1: a forward HAS_<Label> hop disambiguates destinations by the endpoints its edges REACH; deriving r2.n = 1 first must not change that."""
+    graph = _hand_graph(dup_node=label != "unique", foo_on_two=label == "explicit_label")
+    query = {"dup_declined": _hq(), "unique": _hq(), "explicit_label": _hq(dst="c:Foo"), "eq_declaration_order": _hq(eq="r2.n = r1.n")}[label]
+    expected = _ref(graph, query)
+    assert _rows(graph, query, "polars", monkeypatch, derive=False) == expected
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+    if label == "dup_declined":
+        assert expected == []  # the colliding reached node 3 narrows the unlabeled destination 2 away on every route
+
+
+def test_reverse_has_label_hop_keeps_the_derivation_engaged_and_correct(monkeypatch):
+    graph = _hand_graph()
+    query = ("MATCH (a)-[r1]->(b)<-[r2:HAS_FOO]-(c) WHERE r1.n = 1 AND r1.n = r2.n RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2")
+    expected = _ref(graph, query)
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+
+
+@pytest.mark.parametrize("raw_column, values", [("n = 1", [False, False, False]), ("n = 1", [1, 0, 0]), ("n = 1", ["x", "y", "z"])])
+def test_a_raw_column_named_like_the_generated_comparison_is_not_read_as_that_comparison(raw_column, values, monkeypatch):
+    """B2: with a verbatim column called 'n = 1' (boolean, numeric and string flavors) the derived text must decline, not read the column."""
+    graph = _hand_graph(extra_cols={raw_column: values}, dup_node=False)
+    query = _hq(rel2="")
+    expected = _ref(graph, query)
+    assert expected == [(0, 1)]
+    assert _rows(graph, query, "polars", monkeypatch, derive=False) == expected
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+
+
+def test_source_alias_raw_column_collision_also_declines(monkeypatch):
+    graph = _hand_graph(extra_cols={"n = 1": [True, False, False]}, dup_node=False)
+    query = ("MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.n = 1 AND r2.n = r1.n RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2")
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query)
+
+
+def test_escaped_column_names_with_the_generated_text_shape_decline(monkeypatch):
+    graph = _hand_graph(extra_cols={"`n` = 1": [False, False, False]}, dup_node=False)
+    query = _hq(rel2="")
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query)
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_transitive_chain_still_derives_when_nothing_is_ambiguous(monkeypatch):
+    """Sibling: the guards must not switch the derivation off for ordinary shapes (it still shrinks r2 and r3)."""
+    _, _, heights = _both(_TRANSITIVE, monkeypatch)
+    total = _wide_graph()._edges.height
+    assert heights["r2"][-1] < total and heights["r3"][-1] < total
+
+
+def test_transitive_chain_with_an_ambiguous_middle_alias_keeps_the_answer(monkeypatch):
+    extra = {"n = 1": [False, False, False, False]}
+    edges = pl.DataFrame({"src": [0, 1, 2, 2], "dst": [1, 2, 3, 4], "n": [1, 1, 1, 2], "edge_id": [0, 1, 2, 3], **extra})
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3, 4]}), "id").edges(edges, "src", "dst", edge="edge_id")
+    query = ("MATCH (a)-[r1]->(b)-[r2]->(c)-[r3]->(d) WHERE r1.n = 1 AND r2.n = r1.n AND r3.n = r2.n "
+             "RETURN r1.edge_id AS e1, r2.edge_id AS e2, r3.edge_id AS e3 ORDER BY e1, e2, e3")
+    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query) == [(0, 1, 2)]

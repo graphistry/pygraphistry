@@ -1708,6 +1708,35 @@ def _equality_literal_dtype_ok(dtype: "pl.DataType") -> bool:
     )
 
 
+def _comparison_text_is_ambiguous(
+    alias: str,
+    own_col: str,
+    prior: str,
+    prior_col: str,
+    literal: str,
+    state_schema: "Callable[[], Mapping[str, pl.DataType]]",
+    edge_schema: "Callable[[], Mapping[str, pl.DataType]]",
+) -> bool:
+    """True when the generated comparison text could also name a verbatim column.
+
+    Alias prefilters evaluate ``alias.col = <literal>`` against a view whose columns are qualified ``alias.<name>``, so a raw
+    column called ``col = <literal>`` on the target (or the source alias) makes the text a column reference, not a comparison."""
+    from graphistry.compute.gfql.identifiers import render_cypher_identifier
+
+    target_texts = {
+        f"{alias}.{own_col} = {literal}",
+        f"{render_cypher_identifier(alias)}.{render_cypher_identifier(own_col)} = {literal}",
+    }
+    source_texts = {
+        f"{prior}.{prior_col} = {literal}",
+        f"{render_cypher_identifier(prior)}.{render_cypher_identifier(prior_col)} = {literal}",
+    }
+    if target_texts & {f"{alias}.{column}" for column in edge_schema()}:
+        return True
+    state_names = set(state_schema())
+    return bool(source_texts & state_names) or bool(target_texts & state_names)
+
+
 def _derive_equality_prefilters(
     alias: str,
     prior_aliases: Sequence[str],
@@ -1742,6 +1771,8 @@ def _derive_equality_prefilters(
                 prior_dtype is None or own_dtype is None or prior_dtype != own_dtype
                 or not _equality_literal_dtype_ok(own_dtype)
             ):
+                continue
+            if _comparison_text_is_ambiguous(alias, own_col, prior, prior_col, literal, state_schema, edge_schema):
                 continue
             derived.append((own_col, literal))
             literals[(alias, own_col)] = literal
@@ -3134,9 +3165,18 @@ def binding_rows_polars(
                     return dict(_state.collect_schema())
 
                 equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, _own_edge_schema))
-                for own_col, literal in _derive_equality_prefilters(
+                _dest_op = ops[edge_idx + 1]
+                # Forward HAS_<Label> disambiguation probes the endpoints this alias's edges reach, so filtering them first changes its answer.
+                _keeps_collision_domain = (
+                    isinstance(_dest_op, ASTNode)
+                    and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, nodes.columns) is not None
+                    and not sem.is_multihop
+                    and edge_op.direction == "forward"
+                    and not RowPipelineMixin._gfql_node_filter_has_label(_dest_op.filter_dict)
+                )
+                for own_col, literal in ([] if _keeps_collision_domain else _derive_equality_prefilters(
                     edge_alias, edge_aliases, edge_join_predicates, equality_literals, _own_state_schema, _own_edge_schema,
-                ):
+                )):
                     try:
                         text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
                         edges_f = _apply_alias_prefilters_polars(
