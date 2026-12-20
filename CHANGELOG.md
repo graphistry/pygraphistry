@@ -68,6 +68,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **GFQL `polars-gpu` off-engine graph calls** (#2691): `df_to_engine` now calls `df.to_arrow(preserve_index=False)` when converting cuDF frames back to Polars, preventing off-engine calls such as `prune_self_edges`, `filter_edges_by_dict`, `drop_nodes`, and `hop` from materializing a non-default cuDF index as an extra `index` column on node or edge frames. For example, `g.gfql([n(), e_forward(), n(), call("prune_self_edges")], engine="polars-gpu")` now returns only the edge columns of `g` (a real property named `index` is kept), with no extra cuDF index column.
+
+- **GFQL date predicates on `engine="pandas"`** (#2763): `MATCH ()-[r]->() WHERE r.date = date('2024-01-05') RETURN count(*) AS n` on an Arrow `date32`/`date64` column, and `WHERE r.date = $d` with a Python `date` parameter on a Polars `Date` (pandas `datetime64`) column, no longer return zero matches. Ordering comparisons on Arrow date columns are fixed too. A `date` parameter matches only midnight values of a timestamp column.
+
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 

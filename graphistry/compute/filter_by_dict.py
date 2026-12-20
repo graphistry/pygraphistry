@@ -1,3 +1,4 @@
+from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Union, cast
 from importlib import import_module
 from functools import lru_cache
@@ -76,6 +77,14 @@ def _is_temporal_dtype(dtype: DType) -> bool:
 
 
 def _coerce_temporal_filter_scalar(value: FilterValue, dtype: DType, *, field: str) -> FilterValue:
+    # datetime64 cells never equal a plain date; Arrow date cells do, though pandas calls them datetime64 too.
+    if (
+        isinstance(value, date)
+        and not isinstance(value, datetime)
+        and pd.api.types.is_datetime64_any_dtype(dtype)
+        and not str(dtype).startswith(("date32[", "date64["))
+    ):
+        value = value.isoformat()
     if not isinstance(value, str) or not _is_temporal_dtype(dtype):
         return value
 

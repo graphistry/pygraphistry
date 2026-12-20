@@ -1,0 +1,78 @@
+"""#2763: date predicates must not depend on how the date column is stored.
+
+Arrow ``date32``/``date64`` columns compared with a ``date(...)`` literal, and
+``datetime64`` columns (what a Polars ``Date`` becomes under ``engine='pandas'``)
+compared with a Python ``date`` parameter, used to drop every matching edge.
+"""
+from datetime import date
+
+import pandas as pd
+import pytest
+
+import graphistry
+
+pa = pytest.importorskip("pyarrow")
+pl = pytest.importorskip("polars")
+
+DAY = date(2024, 1, 5)
+DAYS = [date(2024, 1, 4), DAY, date(2024, 1, 6), None]
+
+
+def _graph(kind: str):
+    edges = pd.DataFrame({"src": [1, 2, 3, 4], "dst": [2, 3, 4, 1]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    if kind in ("date32", "date64"):
+        arrow_type = pa.date32() if kind == "date32" else pa.date64()
+        edges["date"] = pd.Series(DAYS, dtype=pd.ArrowDtype(arrow_type))
+    else:
+        edges["date"] = pd.Series(DAYS, dtype=object)
+    if kind.startswith("polars"):
+        nodes_pl, edges_pl = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if kind == "polars-lazy":
+            return graphistry.nodes(nodes_pl.lazy(), "id").edges(edges_pl.lazy(), "src", "dst")
+        return graphistry.nodes(nodes_pl, "id").edges(edges_pl, "src", "dst")
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _count(kind: str, query: str, params=None) -> int:
+    out = _graph(kind).gfql(query, engine="pandas", language="cypher", params=params)._nodes
+    return int(out["n"].iloc[0]) if len(out) else 0
+
+
+@pytest.mark.parametrize("kind", ["object", "date32", "date64", "polars", "polars-lazy"])
+@pytest.mark.parametrize("expr,params", [("date('2024-01-05')", None), ("$d", {"d": DAY})])
+@pytest.mark.parametrize("op,expected", [("=", 1), ("<>", 2), ("<", 1), (">", 1), ("<=", 2), (">=", 2)])
+def test_date_predicate_counts(kind, expr, params, op, expected):
+    query = f"MATCH ()-[r]->() WHERE r.date {op} {expr} RETURN count(*) AS n"
+    assert _count(kind, query, params) == expected
+
+
+@pytest.mark.parametrize("kind", ["date32", "date64", "polars"])
+@pytest.mark.parametrize("expr,params", [("date('2024-01-05')", None), ("$d", {"d": DAY})])
+def test_date_equality_multi_hop(kind, expr, params):
+    query = f"MATCH ()-[r]->()-[s]->() WHERE r.date = {expr} RETURN count(*) AS n"
+    assert _count(kind, query, params) == 1
+
+
+@pytest.mark.parametrize("kind", ["date32", "date64"])
+def test_arrow_date_column_to_column_equality(kind):
+    g = _graph(kind)
+    g = g.edges(g._edges.assign(due=g._edges["date"].iloc[1]), "src", "dst")
+    out = g.gfql(
+        "MATCH ()-[r]->() WHERE r.date = r.due RETURN count(*) AS n",
+        engine="pandas", language="cypher",
+    )._nodes
+    assert out["n"].tolist() == [1]
+
+
+def test_date_parameter_does_not_truncate_timestamps():
+    edges = pd.DataFrame({
+        "src": [1, 2], "dst": [2, 3],
+        "ts": pd.to_datetime(["2024-01-05 00:00:00", "2024-01-05 10:00:00"]),
+    })
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
+    out = g.gfql(
+        "MATCH ()-[r]->() WHERE r.ts = $d RETURN count(*) AS n",
+        engine="pandas", language="cypher", params={"d": DAY},
+    )._nodes
+    assert out["n"].tolist() == [1]
