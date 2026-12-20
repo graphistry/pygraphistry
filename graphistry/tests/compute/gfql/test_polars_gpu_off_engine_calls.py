@@ -13,41 +13,54 @@ from graphistry.compute.ast import ASTCall, e_forward, n
 
 
 def _sample_frames():
-    nodes = pd.DataFrame({"id": [1, 2, 3, 4], "cohort": ["A", "A", "B", None]})
+    """Parallel edges, a self-edge, and real user properties named ``index``."""
+    nodes = pd.DataFrame(
+        {"id": [1, 2, 3, 4], "cohort": ["A", "A", "B", None], "index": [101, 102, 103, 104]}
+    )
     edges = pd.DataFrame(
         {
-            "s": [1, 1, 2, 3],
-            "d": [2, 3, 3, 4],
-            "edge_type": ["FOLLOWS"] * 4,
-            "w": [1.0, None, 3.0, 4.0],
+            "s": [1, 1, 1, 2, 3, 3],
+            "d": [2, 2, 3, 3, 3, 4],
+            "edge_type": ["FOLLOWS", "FOLLOWS", "LIKES", "FOLLOWS", "FOLLOWS", "FOLLOWS"],
+            "w": [1.0, 2.0, None, 3.0, 5.0, 4.0],
+            "index": [70, 60, 50, 40, 30, 20],
         }
     )
     return nodes, edges
 
 
+def _rows(df):
+    """Order-insensitive row values, with every missing value as None."""
+    pdf = df.to_pandas() if hasattr(df, "to_pandas") else df
+    columns = sorted(pdf.columns)
+    records = pdf[columns].astype(object).where(pdf[columns].notna(), None)
+    return columns, sorted(records.itertuples(index=False, name=None), key=repr)
+
+
 def test_df_to_engine_cudf_to_polars_drops_index_cpu(monkeypatch):
-    """df_to_engine passes preserve_index=False when converting cuDF to Polars."""
+    """A cuDF frame's row index is dropped; its rows and ``index`` property are not."""
     pl = pytest.importorskip("polars")
 
-    calls = []
-
     class FakeCuDFDataFrame:
+        def __init__(self, pdf):
+            self.pdf = pdf
+
         def to_arrow(self, preserve_index=None):
-            calls.append(preserve_index)
-            if preserve_index is False:
-                return pa.table({"id": [2, 4]})
-            return pa.table({"index": [1, 3], "id": [2, 4]})
+            return pa.Table.from_pandas(self.pdf, preserve_index=preserve_index)
 
     FakeCuDFDataFrame.__module__ = "cudf.core.dataframe"
     fake_cudf = types.ModuleType("cudf")
     fake_cudf.DataFrame = FakeCuDFDataFrame
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
 
-    out = df_to_engine(FakeCuDFDataFrame(), Engine.POLARS_GPU)
+    _, edges = _sample_frames()
+    survivors = edges.iloc[[0, 1, 3, 5]]  # non-default row index, parallel 1->2 edges
+
+    out = df_to_engine(FakeCuDFDataFrame(survivors), Engine.POLARS_GPU)
+
     assert isinstance(out, pl.DataFrame)
-    assert calls == [False]
-    assert out.columns == ["id"]
-    assert out["id"].to_list() == [2, 4]
+    assert out.columns == list(edges.columns)
+    assert out.to_dicts() == survivors.to_dict("records")
 
 
 @pytest.mark.parametrize(
@@ -87,9 +100,5 @@ def test_polars_gpu_off_engine_calls_match_pandas_columns(call_name, call_params
         .gfql(ops, engine="polars-gpu")
     )
 
-    assert sorted(actual._nodes.columns) == sorted(expected._nodes.columns)
-    assert sorted(actual._edges.columns) == sorted(expected._edges.columns)
-    assert "index" not in actual._nodes.columns
-    assert "index" not in actual._edges.columns
-    assert len(actual._nodes) == len(expected._nodes)
-    assert len(actual._edges) == len(expected._edges)
+    assert _rows(actual._nodes) == _rows(expected._nodes)
+    assert _rows(actual._edges) == _rows(expected._edges)
