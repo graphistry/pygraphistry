@@ -65,7 +65,7 @@
       "graphistry/compute/gfql/lazy/engine/polars/pattern_apply.py": 9,
       "graphistry/compute/gfql/lazy/engine/polars/predicates.py": 18,
       "graphistry/compute/gfql/lazy/engine/polars/projection.py": 4,
-      "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py": 82,
+      "graphistry/compute/gfql/lazy/engine/polars/row_pipeline.py": 80,
       "graphistry/compute/gfql/lazy/engine/polars/search.py": 3,
       "graphistry/compute/gfql/lazy/engine/polars/varlen_rows.py": 1,
       "graphistry/compute/gfql/logical_planner.py": 1,
