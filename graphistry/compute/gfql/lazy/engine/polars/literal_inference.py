@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Map
 
 if TYPE_CHECKING:
     import polars as pl
-    from graphistry.compute.gfql.row.prefilter import AliasPrefilters, EdgeJoinPredicates
+    from graphistry.compute.gfql.row.prefilter import AliasPrefilters, EdgeJoinPredicateSpec, EdgeJoinPredicates
 
 
 def equality_literal_prefilters(
@@ -98,6 +98,57 @@ def _names_a_column(texts: "Iterable[str]", squashed_columns: "FrozenSet[str]") 
     return any(_squash(text) in squashed_columns for text in texts)
 
 
+def admit_equi_keys(
+    specs: "Sequence[EdgeJoinPredicateSpec]",
+    edge_alias: str,
+    edge_aliases: Sequence[str],
+    state_types: "Mapping[str, pl.DataType]",
+    oriented_types: "Mapping[str, pl.DataType]",
+    seen_left: "Iterable[str]",
+    seen_right: "Iterable[str]",
+) -> "Tuple[List[Tuple[str, str]], List[str]]":
+    """``(admitted (state_ref, edge_ref) join keys, residual spec texts)`` for the hints joining ``edge_alias`` to the earlier aliases.
+
+    The ONE admission rule of the binding join and of the literal derivation: a hint becomes a join key only when both qualified columns exist in
+    the (possibly projected) state and the oriented edge frame with the same keyable dtype and neither side is already a key; anything else is a
+    residual text. A hint that is not admitted enforces nothing here, so nothing may be derived from it."""
+    import polars as pl
+    from .dtypes import is_numeric
+
+    admitted: List[Tuple[str, str]] = []
+    residual: List[str] = []
+    left_taken, right_taken = set(seen_left), set(seen_right)
+    for spec in specs:
+        if spec["kind"] != "equi":
+            residual.append(spec["text"])
+            continue
+        left_ref = f"{spec['left_alias']}.{spec['left_column']}"
+        right_ref = f"{spec['right_alias']}.{spec['right_column']}"
+        if spec["right_alias"] == edge_alias and spec["left_alias"] in edge_aliases:
+            state_ref, edge_ref = left_ref, right_ref
+        elif spec["left_alias"] == edge_alias and spec["right_alias"] in edge_aliases:
+            state_ref, edge_ref = right_ref, left_ref
+        else:
+            continue
+        left_dtype, right_dtype = state_types.get(state_ref), oriented_types.get(edge_ref)
+        if left_dtype is None or right_dtype is None or left_dtype != right_dtype:
+            residual.append(spec["text"])
+            continue
+        if not (
+            left_dtype == pl.Boolean or is_numeric(left_dtype) or left_dtype in (pl.String, pl.Date, pl.Time)
+            or isinstance(left_dtype, pl.Datetime)
+        ):
+            residual.append(spec["text"])
+            continue
+        if state_ref in left_taken or edge_ref in right_taken:
+            residual.append(spec["text"])
+            continue
+        left_taken.add(state_ref)
+        right_taken.add(edge_ref)
+        admitted.append((state_ref, edge_ref))
+    return admitted, residual
+
+
 def lazy_schema(frame: "Union[pl.DataFrame, pl.LazyFrame]") -> "Callable[[], Mapping[str, pl.DataType]]":
     """Schema thunk: read once on first use, so aliases that never take part in a derivation cost no schema work."""
     import polars as pl
@@ -118,13 +169,16 @@ def derive_equality_prefilters(
     edge_join_predicates: "Optional[EdgeJoinPredicates]",
     literals: Dict[Tuple[str, str], str],
     edge_schemas: "Mapping[str, Callable[[], Mapping[str, pl.DataType]]]",
+    admitted_keys: "Callable[[], FrozenSet[Tuple[str, str]]]",
     sources: "Optional[Mapping[Tuple[str, str], str]]" = None,
 ) -> List[Tuple[str, str]]:
     """``(column, literal text)`` for ``alias`` implied by ``prior.p = <literal>`` and a mandatory ``prior.p = alias.c``.
 
     The join already enforces the equality, so the derived filter only moves work earlier. ``edge_schemas`` holds each processed
     relationship alias's UNPRUNED edge schema (every payload and endpoint column the alias prefilter text is evaluated against), never the
-    pruned binding state. A derivation happens only when both columns have the same allow-listed dtype and neither the EXACT original
+    pruned binding state. A derivation happens only when the hint is one of ``admitted_keys`` (the join keys the binding join will really enforce for this
+    alias, per ``admit_equi_keys``: a hint left as a residual, on a projected-out state column or on an endpoint the oriented frame does not carry, is declined),
+    both columns have the same allow-listed dtype and neither the EXACT original
     source spec text nor the generated source/target comparison texts, exactly or ignoring whitespace, spell a qualified column of the
     alias they are evaluated on (the lowering reads such a text as that column). A declined alias records no literal, so no later alias derives from it."""
     from graphistry.compute.gfql.identifiers import render_cypher_identifier
@@ -151,6 +205,8 @@ def derive_equality_prefilters(
                 continue
             literal = literals.get((prior, prior_col))
             if literal is None or (alias, own_col) in literals or prior not in edge_schemas or alias not in edge_schemas:
+                continue
+            if (f"{prior}.{prior_col}", f"{alias}.{own_col}") not in admitted_keys():
                 continue
             prior_dtype = edge_schemas[prior]().get(prior_col)
             own_dtype = edge_schemas[alias]().get(own_col)

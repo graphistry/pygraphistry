@@ -539,18 +539,27 @@ def _endpoint_graph(src_name: str, chain: int = 2, extra: Any = None) -> Any:
     return graphistry.nodes(pl.DataFrame({"id": ids[: min(2, chain + 1)] if chain < 2 else [True, False]}), "id").edges(pl.DataFrame(edges), src_name, "dst", edge="edge_id")
 
 
-def _projected_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, attach: Any, chain: int = 2, target_column: str = "m") -> int:
+def _projected_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, attach: Any, chain: int = 2, target_column: str = "m", source_column: str = "n", heights: Any = None) -> int:
     from graphistry.compute.ast import ASTCall, e_forward, n, serialize_binding_ops
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
 
     ops = [n(name="a")]
     for i in range(1, chain + 1):
         ops += [e_forward(name=f"r{i}"), n(name=f"v{i}")]
-    hints = {f"r{i - 1}|r{i}": [dict(kind="equi", text=f"r{i - 1}.n = r{i}.{target_column}", left_alias=f"r{i - 1}", right_alias=f"r{i}", left_column="n", right_column=target_column)] for i in range(2, chain + 1)}
+    hints = {f"r{i - 1}|r{i}": [dict(kind="equi", text=f"r{i - 1}.{source_column} = r{i}.{target_column}", left_alias=f"r{i - 1}", right_alias=f"r{i}", left_column=source_column, right_column=target_column)] for i in range(2, chain + 1)}
     kw = dict(binding_ops=serialize_binding_ops(ops), alias_prefilters={"r1": [dict(kind="expr", text=source_text)]}, edge_join_predicates=hints)
     if attach is not None:
         kw["attach_prop_columns"] = attach
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if heights is not None and isinstance(alias, str) and alias.startswith("r"):
+            heights.setdefault(alias, []).append(int((out if isinstance(out, pl.LazyFrame) else out.lazy()).select(pl.len()).collect().item()))
+        return out
+
     with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
         if not derive:
             scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])
         direct = row_pipeline.binding_rows_polars(graph, **kw)._nodes.height
@@ -624,3 +633,73 @@ def test_projection_does_not_cost_the_positive_derivation(attach, monkeypatch):
     off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach, chain=3, target_column="n")
     assert on == off
     assert min(heights["r2"]) < 3 and min(heights["r3"]) < 3, heights
+
+
+# --- review wave 5: a derivation needs a hint the join really ENFORCES (admitted key in the projected state and the oriented target) ------------
+
+
+def _key_graph(extra: Any = None, chain: int = 2) -> Any:
+    """Integer ids; src = 1..chain, dst = 2..chain+1, payload n = m = 2 (the public key.py witness shape)."""
+    edges: Dict[str, Any] = {"src": list(range(1, chain + 1)), "dst": list(range(2, chain + 2)), "n": [2] * chain, "m": [2] * chain, "edge_id": list(range(chain))}
+    edges.update(extra or {})
+    return graphistry.nodes(pl.DataFrame({"id": list(range(1, chain + 2))}), "id").edges(pl.DataFrame(edges), "src", "dst", edge="edge_id")
+
+
+@pytest.mark.parametrize("extra", [{}, {"src = r2.n": [True, True]}], ids=["plain", "residual-text-shadow-column"])
+@pytest.mark.parametrize("attach", [{"r1": []}, {}, None], ids=["source-projected-out", "nothing-kept", "unprojected"])
+def test_hint_on_a_projected_out_source_endpoint_is_not_an_enforced_key_so_nothing_is_derived(extra, attach, monkeypatch):
+    """The exact public key.py witness: r1.src is not in the projected state, the hint is only a residual, the join never enforces it."""
+    graph = _key_graph(extra)
+    off = _projected_rows(graph, "r1.src = 1", False, monkeypatch, attach, target_column="n", source_column="src")
+    on = _projected_rows(graph, "r1.src = 1", True, monkeypatch, attach, target_column="n", source_column="src")
+    assert on == off
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_projected_source_key_that_the_join_admits_still_derives(monkeypatch):
+    """Keeping r1.src in the state makes the hint an enforced key, so the literal reaches r2 before the join."""
+    graph = _key_graph()
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.src = 1", True, monkeypatch, {"r1": ["src"]}, target_column="n", source_column="src", heights=heights)
+    off = _projected_rows(graph, "r1.src = 1", False, monkeypatch, {"r1": ["src"]}, target_column="n", source_column="src")
+    assert on == off and min(heights["r2"]) < 2, heights
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+@pytest.mark.parametrize("attach, engaged", [({"r1": ["n"], "r2": ["src"]}, True), ({"r1": ["n"], "r2": []}, False), ({"r1": ["n"]}, True)], ids=["target-endpoint-kept", "target-endpoint-pruned", "target-unlisted-copies-all-endpoints"])
+def test_oriented_target_endpoint_key_derives_only_when_the_oriented_frame_carries_it(attach, engaged, monkeypatch):
+    """Hint r1.n = r2.src: the target key exists only if r2.src survives into the oriented edge frame."""
+    graph = _key_graph(chain=2)
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, attach, target_column="src", source_column="n", heights=heights)
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach, target_column="src", source_column="n")
+    assert on == off
+    assert (min(heights["r2"]) < 2) == engaged, (attach, heights)
+
+
+def test_target_payload_collision_with_the_right_column_name_declines(monkeypatch):
+    """Corrected target fixture: the hint targets m and the colliding payload column is named 'm = 2' (the generated r2.m = 2 text)."""
+    graph = _endpoint_graph("src", extra={"m = 2": [False, False]})
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, {"r1": ["n"]})
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, {"r1": ["n"]})
+    assert off == 2 and on == off
+
+
+@pytest.mark.parametrize("source_col, target_col, reaches_r3", [("n", "n", True), ("n", "m", False)], ids=["same-column", "renamed-stops-after-one-hop"])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_same_column_and_renamed_admitted_keys_still_derive(source_col, target_col, reaches_r3, monkeypatch):
+    graph = _call_graph({"m": [2, 1, 2]}, n_values=(2, 1, 2), chain=3)
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, {"r1": ["n"], "r2": ["n", "m"], "r3": ["n", "m"]}, chain=3, target_column=target_col, source_column=source_col, heights=heights)
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, {"r1": ["n"], "r2": ["n", "m"], "r3": ["n", "m"]}, chain=3, target_column=target_col, source_column=source_col)
+    assert on == off and min(heights["r2"]) < 3 and (min(heights["r3"]) < 3) == reaches_r3, heights
+
+
+def test_transitive_chain_stops_at_the_first_unadmitted_hint(monkeypatch):
+    """r1.n = r2.n is admitted, r2.n = r3.src is not (r2.n pruned from the state), so r3 must not be filtered even though r2 is."""
+    graph = _key_graph(chain=3)
+    heights: Dict[str, List[int]] = {}
+    attach = {"r1": ["n"], "r2": []}
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, attach, chain=3, target_column="n", source_column="n", heights=heights)
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach, chain=3, target_column="n", source_column="n")
+    assert on == off and min(heights["r3"]) == 3, heights
