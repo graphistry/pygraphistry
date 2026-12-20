@@ -1,6 +1,6 @@
 # GFQL Benchmarks
 
-For contributor changes, benchmark hot-path work with before-and-after measurements on the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to this performance suite.
+For contributor changes, benchmark hot-path work with before-and-after measurements on the changed case and unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to this performance suite.
 
 Manual-only scripts for local performance checks. A subset runs in CI on GFQL changes.
 
@@ -381,7 +381,7 @@ the result matches the scan oracle). Run on an idle box; GPU rows need
 
 ## Contributor before-and-after recipe
 
-A GFQL change that can affect performance or memory needs a before and after in its pull request: on the case you changed, and on two paths you did not change, so a gain in one place is not a regression in another. You need only this folder; the full benchmark suite lives outside the repository and maintainers run it for you.
+A GFQL change that can affect performance or memory needs a before and after in its pull request: on the case you changed, and on unaffected paths, so a gain in one place is not a regression in another. You need only this folder; the full benchmark suite lives outside the repository and maintainers run it for you.
 
 1. Pick the script that exercises the code you changed (each takes `--runs` and `--output`; `--help` lists the rest):
 
@@ -399,6 +399,6 @@ A GFQL change that can affect performance or memory needs a before and after in 
    git switch my-branch && python benchmarks/gfql/cypher_row_pipeline.py --runs 5 --output /tmp/after.md
    ```
 
-3. Do the same for two scripts or scenarios you did not touch: the regular path (the common case before your change existed) and an inactive path (a case where your new code is not supposed to run). A real change moves the first and leaves the other two within run-to-run noise.
+3. Do the same for unaffected scenarios, such as the regular path (the common case before your change existed) or an inactive path (a case where your new code is not supposed to run). Report any slowdown outside run-to-run noise.
 4. Paste into the pull request's Benchmark section: the command, the machine (CPU or GPU model), and one table per path with `before`, `after` and the ratio. Run each side at least three times and state the spread; a difference smaller than the spread is not a result.
-5. If the change helps one engine and you cannot run the others (no GPU), say so; maintainers cover them.
+5. For GPU-specific changes, run the affected GPU paths. For CPU work, list any untested engines and coordinate additional coverage with maintainers.

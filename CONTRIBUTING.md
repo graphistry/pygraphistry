@@ -35,6 +35,10 @@ errors reach the caller. Include a failing case and a successful control.
 
 ## Your first contribution
 
+Choose an issue you can reproduce and test. For a GPU-specific change, run a focused check on each affected GPU engine before requesting review. Report the device, Python and library versions, command, before and after results and skips. A CPU mock or a skipped GPU test alone cannot establish GPU behavior. If access falls through, keep the PR in draft and ask for help. CPU issues are a good starting point without GPU access.
+
+Use explicit exceptions for invalid public inputs and unsupported operations. Python removes `assert` under `-O`. Keep assertions in tests, and verify validation errors under `-O` when changing those checks.
+
 1. **Check for existing work, then pick an issue.** Before starting on a bug or feature, search open issues and open pull requests for the topic. If an issue already exists, read recent comments and linked/open PRs from the last ~7 days to see if someone is already actively working on it. Look for [`good-first-issue`](https://github.com/graphistry/pygraphistry/labels/good-first-issue), [`help wanted`](https://github.com/graphistry/pygraphistry/labels/help%20wanted) or [`ai-friendly`](https://github.com/graphistry/pygraphistry/labels/ai-friendly). Comment on the issue to note you are working on it (with your plan), so contributors can coordinate and avoid accidental duplicate PRs; picking up an older, stalled (~7+ days inactive), or incompletely handled item—or forking/opening an alternate PR when you disagree with an existing approach—is totally fine, just explain why on the issue or PR. For example: "I'm working on this. Plan: change X in `graphistry/...` and add a test in `graphistry/tests/...`." No issue for your idea? Open one first (the forms ask for what we need) and say what you plan to change. Issue old, or you cannot reproduce it on `develop`? Say so in the comment with the snippet you tried, and ask whether to close it or to add a regression test; a test-only pull request is welcome.
    Applying one of these contributor labels also posts the fixed contributor pointer with claim, documentation, PR-checklist and engine guidance.
 2. **Branch from `develop`.** The integration branch is `develop`, not `master`. Open your pull request against `develop`; GitHub pre-selects `master` as the base, so change it. Name the branch `fix/<issue>-<topic>`, `feat/<topic>`, `docs/<topic>` or `infra/<topic>`: `git fetch origin && git switch -c fix/614-short-topic origin/develop`. Working from a fork? Your `origin` is your own copy and its `develop` may be stale: sync the fork on GitHub first, or fetch the main repository instead: `git fetch https://github.com/graphistry/pygraphistry.git develop && git switch -c fix/614-short-topic FETCH_HEAD`.
@@ -51,14 +55,18 @@ GFQL runs on several dataframe engines. For a change under `graphistry/compute/`
 |---|---|---|
 | pandas | yes | `./bin/check-gfql.sh` |
 | Polars (CPU) | yes | `./bin/check-gfql.sh` (it runs `./bin/test-polars.sh`) |
-| cuDF | recommended | needs a GPU: `./bin/check-gfql.sh --cudf` |
-| polars-gpu | recommended | needs a GPU: `./bin/check-gfql.sh --polars-gpu` |
+| cuDF | required for affected GPU-specific work | needs a GPU: `./bin/check-gfql.sh --cudf` |
+| polars-gpu | required for affected GPU-specific work | needs a GPU: `./bin/check-gfql.sh --polars-gpu` |
 
-No GPU? A free Colab T4 runs the GPU engines: see [the GPU notebook path](https://github.com/graphistry/pygraphistry/blob/develop/docs/contributing/gfql-gpu-colab.md). If you cannot run the GPU engines, say so in the pull request; CI and maintainers cover them. New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
+[Google Colab and Kaggle](docs/contributing/gfql-gpu-colab.md) offer free GPUs subject to availability and quotas. Other providers are fine too. For CPU work with incidental GPU impact, disclose untested engines so maintainers can extend coverage. New tests should run on every engine the change can affect. Copy the pattern of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py` (`ALL_ENGINES`, `_require_engine`, `_frame`): it parametrizes over `pandas`, `polars`, `cudf` and `polars-gpu` and skips the GPU engines when they are not available.
 
 ### GFQL changes that can affect performance
 
-For a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch) or one that adds work per row or edge, include before-and-after measurements for the changed case and two unaffected paths. A rename, message, or test-only change does not need one (write "n/a" in the template). If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](https://github.com/graphistry/pygraphistry/blob/develop/benchmarks/gfql/README.md#contributor-before-and-after-recipe). For performance and memory issues requiring the full suite, open an issue; maintainers will run it.
+For a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch) or one that adds work per row or edge, include before-and-after measurements for the changed case and unaffected paths. A rename, message, or test-only change does not need one (write "n/a" in the template). If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](https://github.com/graphistry/pygraphistry/blob/develop/benchmarks/gfql/README.md#contributor-before-and-after-recipe). For performance and memory issues requiring the full suite, open an issue; maintainers will run it.
+
+### Graph algorithm plugins and conversions
+
+For changes that can affect performance, compare the public call before and after on a tiny graph and at increasing sizes you can run locally. Include unaffected controls. Report vertex and edge counts, setup and warm latency separately, repeated timings and spread, and memory where relevant. Include the fixture, commands, versions, actual backend and an independent output check. Exercise direct and GFQL CALL routes where affected. Identify extra reads, transfers or fallback outside timed runs. Maintainers use these cases for longer-term regression checks and larger runs.
 
 ### Pull request size
 

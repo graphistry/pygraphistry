@@ -207,9 +207,18 @@ git show origin/<base>:<file>
 ### Pygraphistry-specific review checks
 
 - Test coverage should mirror changed areas in `graphistry/tests/**`.
+- Use explicit exceptions for invalid public inputs and unsupported operations. Python removes `assert` under `-O`. Keep assertions in tests, and verify validation errors under `-O` when changing those checks. Flag new production assertions that enforce runtime contracts, perform required work or hide invalid user input. Distinguish optional debug invariants from required checks.
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+
+### Graph algorithm plugins and conversions
+
+- Trace the public call through conversion, scoring and result mapping. Include direct and GFQL CALL paths when affected. Check the actual backend, fallback and output engine. Use an independent tiny oracle to verify identity, cardinality and scores, including relevant parallel edges, loops, isolates and invalid inputs.
+- Minimize public validation. Prefer type guarantees and checks fused into existing work. Internal calls should do no repeated validation where the invariant already holds on the same data and bindings. Identify the proof and test replacement, rebinding or conversions that can invalidate it. An index may omit rows. Valid endpoints alone do not establish node uniqueness, membership or valid weights.
+- For changes that can affect cost, compare base and candidate on tiny warm calls and increasing graph sizes. Separate setup, conversion, algorithm and write-back where relevant. Look for extra scans, lazy collections, transfers, device synchronization, row multiplication and memory growth. Require an observable route check outside timed runs and unaffected controls. Investigate ordinary-path regressions beyond measured noise. For changes with no runtime impact, accept n/a with a brief reason.
+- For recurring risks, maintainers record a reproducible regression case, the baseline, expected output, route and measurement variability. For performance claims, require same-host A/A noise controls, A/B timings and peak memory. Keep timing gates out of unit tests. Do not require contributors to access private infrastructure.
+
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
@@ -246,9 +255,10 @@ python -m pytest -q [targeted_test]
 ./bin/typecheck.sh [changed_path_or_pkg]
 ```
 
+- For GPU-specific work, check contributor evidence on each affected GPU engine. For bug fixes, require a failing baseline and passing regression with device, versions, commands and skips. Distinguish a focused GPU run from a full suite. For CPU changes with incidental GPU impact, maintainers can extend coverage.
 - For GPU-affecting PRs, require GPU-path validation evidence:
   - Local GPU path: `cd docker && ./test-gpu-local.sh [targeted_test_or_path]`
-  - No local GPU available: run equivalent GPU validation on `dgx-spark` and record exact command + output artifact path in wave evidence.
+  - Authorized maintainers without a local GPU may use a shared runner under its lock and resource rules and record exact command + output artifact path in wave evidence.
 - For optional-engine tests, check the declared CI dependency environment as well as installed-engine
   integration; skip unavailable dependencies and explicitly exercise supported installed-engine cases.
 - For new, renamed, or moved Polars-gated test modules, verify explicit registration in
