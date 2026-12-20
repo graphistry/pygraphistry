@@ -3215,19 +3215,24 @@ def _same_path_polars_to_pandas(g: Plottable, chain_obj: Chain) -> Plottable:
         for ref in (clause.left, clause.right):
             if ref.alias in frame_of_alias:
                 compared[frame_of_alias[ref.alias]].add(ref.column)
+    # Collect lazy input once: the bounds check and the conversion then see the same rows.
+    if isinstance(g._nodes, pl.LazyFrame):
+        g = g.nodes(g._nodes.collect(), g._node)
+    if isinstance(g._edges, pl.LazyFrame):
+        g = g.edges(g._edges.collect(), g._source, g._destination)
+    # These integer types never exceed 2**53, so they need no bounds scan.
+    narrow = {pl.Int8, pl.Int16, pl.Int32, pl.UInt8, pl.UInt16, pl.UInt32}
     for kind, columns in compared.items():
         frame = g._nodes if kind == "nodes" else g._edges
-        if not columns or not is_polars_df(frame):
+        if not columns or not isinstance(frame, pl.DataFrame):
             continue
-        schema = frame.collect_schema()
-        ints = sorted(c for c in columns if c in schema and schema[c].is_integer())
+        ints = sorted(c for c in columns if c in frame.schema and frame.schema[c].is_integer() and frame.schema[c] not in narrow)
         if not ints:
             continue
-        # One aggregation over the compared integer columns only.
-        bounds = frame.lazy().select(
+        bounds = frame.select(
             [pl.col(c).min().alias(f"{c}__min") for c in ints]
             + [pl.col(c).max().alias(f"{c}__max") for c in ints]
-        ).collect().row(0, named=True)
+        ).row(0, named=True)
         for c in ints:
             lo, hi = bounds[f"{c}__min"], bounds[f"{c}__max"]
             if (lo is not None and lo < -_FLOAT64_EXACT_INT) or (hi is not None and hi > _FLOAT64_EXACT_INT):

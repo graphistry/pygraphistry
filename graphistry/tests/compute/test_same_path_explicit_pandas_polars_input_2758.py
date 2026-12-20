@@ -92,3 +92,30 @@ def test_auto_still_matches_explicit_pandas():
 def test_explicit_polars_still_declines_same_path_where():
     with pytest.raises(NotImplementedError, match="same-path"):
         _graph(IDS, [1, 2, 1]).gfql(CYPHER, engine="polars")
+
+
+def _counted_lazy(frame):
+    plugins = pytest.importorskip("polars.io.plugins")
+    count = {"reads": 0}
+
+    def source(with_columns, predicate, n_rows, batch_size):
+        count["reads"] += 1
+        out = frame if with_columns is None else frame.select(with_columns)
+        out = out if predicate is None else out.filter(predicate)
+        yield out if n_rows is None else out.head(n_rows)
+
+    return plugins.register_io_source(source, schema=frame.schema), count
+
+
+@pytest.mark.parametrize("v_dtype", [pl.Int64, pl.Int32, pl.Float64])
+def test_the_integer_guard_adds_no_read_of_lazy_input(v_dtype):
+    nodes = pl.DataFrame({"id": [1, 2, 3], "v": [1, 2, 3]}, schema={"id": pl.Int64, "v": v_dtype})
+    edges = pl.DataFrame({"src": [1, 2], "dst": [2, 3]})
+    lazy_nodes, node_reads = _counted_lazy(nodes)
+    lazy_edges, edge_reads = _counted_lazy(edges)
+    g = graphistry.nodes(lazy_nodes, "id").edges(lazy_edges, "src", "dst")
+    assert _cypher_pairs(g) == [(1, 2), (2, 3)]
+    # same reads as an uncompared float column: one read for the conversion beside the
+    # node dtype read Cypher compile already makes; the bounds check reads nothing more
+    assert (node_reads["reads"], edge_reads["reads"]) == (2, 1)
+
