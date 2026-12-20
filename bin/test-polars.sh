@@ -39,6 +39,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
     graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
     graphistry/tests/plugins/test_cpu_graph_substrate.py
+    # PageRank self-loop cases include a Polars frame; only this lane installs polars
+    graphistry/tests/plugins/test_networkx.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
     graphistry/tests/plugins/test_igraph.py
@@ -60,12 +62,14 @@ POLARS_TEST_FILES=(
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
     graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.

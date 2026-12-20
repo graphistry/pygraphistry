@@ -185,10 +185,7 @@ def test_compute_networkx_missing_dependency_names_published_distribution(monkey
 
 _PAGERANK_PARAMS = {"tol": 1e-12, "max_iter": 500}
 
-# Expected vectors match nx.pagerank(alpha=0.85, tol=1e-12, max_iter=500)
-# on the equivalent NetworkX graph (parallel edges collapse, as in nx.Graph).
 _PAGERANK_CASES = [
-    # (nodes, edges, directed, expected)
     ([0], [(0, 0)], False, {0: 1.0}),
     (
         [0, 1, 2],

@@ -140,20 +140,16 @@ def _networkx_pagerank_scores(
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
     if graph_nx.is_directed():
-        predecessors = {node: list(graph_nx.predecessors(node)) for node in nodes}
-        out_degrees = {node: graph_nx.out_degree(node) for node in nodes}
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
     else:
-        # An undirected self-loop adds two to degree() but one neighbor
-        # entry; NetworkX transitions split over neighbor entries, so the
-        # denominator is the distinct-neighbor count, not degree().
-        predecessors = {node: list(dict.fromkeys(graph_nx.neighbors(node))) for node in nodes}
-        out_degrees = {node: len(predecessors[node]) for node in nodes}
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
-        dangling_mass = alpha * sum(scores[node] for node in nodes if out_degrees[node] == 0) / node_count
+        dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
             node: ((1.0 - alpha) / node_count)
             + dangling_mass
-            + alpha * sum(scores[pred] / out_degrees[pred] for pred in predecessors[node] if out_degrees[pred] > 0)
+            + alpha * sum(scores[pred] / degree_fn(pred) for pred in predecessor_fn(node) if degree_fn(pred) > 0)
             for node in nodes
         }
         if sum(abs(next_scores[node] - scores[node]) for node in nodes) <= tol * node_count:
