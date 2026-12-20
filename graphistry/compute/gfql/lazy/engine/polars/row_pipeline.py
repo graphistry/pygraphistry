@@ -1639,6 +1639,115 @@ def _source_categorical_columns(g: Plottable, entity_kind: str) -> FrozenSet[str
     return base_graph._gfql_search_any_categorical_columns.get(entity_kind, frozenset())
 
 
+def _equality_literal_prefilters(
+    alias_prefilters: "Optional[AliasPrefilters]",
+) -> Dict[Tuple[str, str], str]:
+    """``{(alias, column): literal text}`` for each ``alias.column = <literal>`` expr prefilter.
+
+    Only the literal side may be identifier-free, so the text can be re-applied to another alias."""
+    from graphistry.compute.gfql.cypher.expression_text import render_expr_node
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, Identifier, PropertyAccessExpr, collect_identifiers, parse_expr,
+    )
+
+    literals: Dict[Tuple[str, str], str] = {}
+    for alias, specs in (alias_prefilters or {}).items():
+        for spec in specs:
+            text = spec.get("text")
+            if spec.get("kind") != "expr" or not isinstance(text, str):
+                continue
+            try:
+                parsed = parse_expr(text)
+            except Exception:  # an unparseable prefilter is simply not a propagation source
+                continue
+            if not isinstance(parsed, BinaryOp) or parsed.op != "=":
+                continue
+            for prop, lit in ((parsed.left, parsed.right), (parsed.right, parsed.left)):
+                if (
+                    isinstance(prop, PropertyAccessExpr) and isinstance(prop.value, Identifier)
+                    and prop.value.name == alias and not collect_identifiers(lit)
+                ):
+                    literals.setdefault((alias, prop.property), render_expr_node(lit))
+                    break
+    return literals
+
+
+def _edge_match_equality_literals(
+    alias: str,
+    edge_match: "Optional[Mapping[str, object]]",
+    schema: "Callable[[], Mapping[str, pl.DataType]]",
+) -> Dict[Tuple[str, str], str]:
+    """Scalar ``edge_match`` equalities (``WHERE r.c = 'x'`` lowers here) whose Python type matches the column dtype."""
+    import polars as pl
+    from graphistry.compute.gfql.cypher.expression_text import cypher_literal_expr_text
+
+    literals: Dict[Tuple[str, str], str] = {}
+    if not edge_match:
+        return literals
+    columns = schema()
+    for column, value in edge_match.items():
+        dtype = columns.get(column)
+        if dtype is None:
+            continue
+        if (
+            (isinstance(value, bool) and dtype == pl.Boolean)
+            or (isinstance(value, str) and dtype == pl.String)
+            or (isinstance(value, int) and not isinstance(value, bool) and dtype.is_integer())
+        ):
+            literals[(alias, column)] = cypher_literal_expr_text(value)
+    return literals
+
+
+def _equality_literal_dtype_ok(dtype: "pl.DataType") -> bool:
+    """Dtypes whose ``=`` against a literal is the same function on either side of an equal-dtype join."""
+    import polars as pl
+
+    return (
+        dtype == pl.Boolean or dtype in (pl.String, pl.Date, pl.Time)
+        or isinstance(dtype, pl.Datetime) or bool(dtype.is_integer())
+    )
+
+
+def _derive_equality_prefilters(
+    alias: str,
+    prior_aliases: Sequence[str],
+    edge_join_predicates: "Optional[EdgeJoinPredicates]",
+    literals: Dict[Tuple[str, str], str],
+    state_schema: "Callable[[], Mapping[str, pl.DataType]]",
+    edge_schema: "Callable[[], Mapping[str, pl.DataType]]",
+) -> List[Tuple[str, str]]:
+    """``(column, literal text)`` for ``alias`` implied by ``prior.p = <literal>`` and a mandatory ``prior.p = alias.c``.
+
+    The join already enforces the equality, so the derived filter only moves work earlier. It is derived only
+    when both columns have the same dtype in the allow-list, so one typed comparison serves both sides."""
+    derived: List[Tuple[str, str]] = []
+    if edge_join_predicates is None or not literals or not prior_aliases:
+        return derived
+    for prior in prior_aliases:
+        for spec in edge_join_predicates.get(f"{min(prior, alias)}|{max(prior, alias)}", []):
+            if spec["kind"] != "equi":
+                continue
+            if spec["right_alias"] == alias and spec["left_alias"] == prior:
+                prior_col, own_col = spec["left_column"], spec["right_column"]
+            elif spec["left_alias"] == alias and spec["right_alias"] == prior:
+                prior_col, own_col = spec["right_column"], spec["left_column"]
+            else:
+                continue
+            literal = literals.get((prior, prior_col))
+            if literal is None or (alias, own_col) in literals:
+                continue
+            prior_dtype = state_schema().get(f"{prior}.{prior_col}")
+            own_dtype = edge_schema().get(own_col)
+            if (
+                prior_dtype is None or own_dtype is None or prior_dtype != own_dtype
+                or not _equality_literal_dtype_ok(own_dtype)
+            ):
+                continue
+            derived.append((own_col, literal))
+            literals[(alias, own_col)] = literal
+    return derived
+
+
 def _apply_alias_prefilters_polars(
     frame: "PolarsFrameT",
     alias: Optional[str],
@@ -2957,6 +3066,7 @@ def binding_rows_polars(
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
         edge_aliases: List[str] = []
+        equality_literals = _equality_literal_prefilters(alias_prefilters)
         first_alias = first_op._name
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(first_alias))
@@ -3011,6 +3121,30 @@ def binding_rows_polars(
                     edges_f, edge_alias, alias_prefilters, reserved=(src, dst),
                     categorical_columns=_source_categorical_columns(g, "edges"),
                 )
+                # Equalities the join already enforces, hoisted onto this alias; declining one never changes results.
+                from graphistry.compute.exceptions import GFQLValidationError
+                from graphistry.compute.gfql.identifiers import render_cypher_identifier
+
+                _edge_f, _state = edges_f, state
+
+                def _own_edge_schema() -> "Dict[str, pl.DataType]":
+                    return dict(_edge_f.collect_schema())
+
+                def _own_state_schema() -> "Dict[str, pl.DataType]":
+                    return dict(_state.collect_schema())
+
+                equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, _own_edge_schema))
+                for own_col, literal in _derive_equality_prefilters(
+                    edge_alias, edge_aliases, edge_join_predicates, equality_literals, _own_state_schema, _own_edge_schema,
+                ):
+                    try:
+                        text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
+                        edges_f = _apply_alias_prefilters_polars(
+                            edges_f, edge_alias, {edge_alias: [{"kind": "expr", "text": text}]},
+                            reserved=(src, dst), categorical_columns=_source_categorical_columns(g, "edges"),
+                        )
+                    except (NotImplementedError, GFQLValidationError, ValueError):
+                        equality_literals.pop((edge_alias, own_col), None)
             if isinstance(edge_alias, str):
                 restore = shadow_restore_column(edge_alias)
                 shadowed = restore in _names(edges_f)

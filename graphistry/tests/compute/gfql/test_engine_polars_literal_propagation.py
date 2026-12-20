@@ -1,0 +1,347 @@
+"""Equality-literal propagation across relationship aliases (Polars CPU binding rows).
+
+``r1.d = <literal> AND r1.d = r2.d`` (mandatory, same scope) implies ``r2.d = <literal>``. Whether that is
+SAFE depends on runtime column dtypes, so the engagement pins measure the edge frame each alias carries into
+the binding join, and every case is checked against an oracle enumerated in plain Python.
+"""
+import datetime as dt
+import itertools
+from typing import Any, Dict, List, Tuple
+
+import pytest
+
+pl = pytest.importorskip("polars")
+import graphistry  # noqa: E402
+
+D1, D2, D3 = dt.date(2020, 3, 12), dt.date(2020, 3, 13), dt.date(2021, 1, 1)
+
+
+def _edges() -> Any:
+    rows = []
+    eid = 0
+    # Three same-day 3-hop paths per date, plus cross-date near misses and null dates.
+    for day, base in ((D1, 0), (D2, 100), (D3, 200)):
+        for hop in range(3):
+            rows.append((eid, base + hop, base + hop + 1, day, "T", 200 + 300 * hop, 300 + 300 * hop))
+            eid += 1
+            rows.append((eid, base + hop, base + hop + 1, day, "U", 200 + 300 * hop, 300 + 300 * hop))
+            eid += 1
+    rows.append((eid, 1, 2, None, "T", 500, 600))  # null date joined to the D1 path
+    eid += 1
+    rows.append((eid, 2, 3, D2, "T", 800, 900))  # wrong date on the D1 path
+    cols = list(zip(*rows))
+    names = ["edge_id", "src", "dst", "FlightDate", "Tail", "Dep", "Arr"]
+    frame = pl.DataFrame({n: list(c) for n, c in zip(names, cols)}, schema_overrides={"FlightDate": pl.Date})
+    return frame
+
+
+def _graph() -> Any:
+    edges = _edges()
+    ids = sorted(set(edges["src"].to_list()) | set(edges["dst"].to_list()))
+    return graphistry.nodes(pl.DataFrame({"id": ids}), "id").edges(edges, "src", "dst", edge="edge_id")
+
+
+def _oracle(date: Any, hops: int = 3, same_tail: bool = False) -> List[Tuple[int, ...]]:
+    rows = _edges().to_dicts()
+    paths: List[Tuple[Dict[str, Any], ...]] = [(r,) for r in rows if r["FlightDate"] == date]
+    for _ in range(hops - 1):
+        paths = [
+            p + (r,) for p in paths for r in rows
+            if r["src"] == p[-1]["dst"] and r["edge_id"] not in {q["edge_id"] for q in p}
+            and r["FlightDate"] is not None and r["FlightDate"] == p[0]["FlightDate"]
+            and (not same_tail or r["Tail"] == p[0]["Tail"])
+        ]
+    return sorted(tuple(r["edge_id"] for r in p) for p in paths)
+
+
+def _query(date: str, explicit: bool, same_tail: bool = False) -> str:
+    extra = f' AND r2.FlightDate = date("{date}") AND r3.FlightDate = date("{date}")' if explicit else ""
+    tail = " AND r1.Tail = r2.Tail AND r1.Tail = r3.Tail" if same_tail else ""
+    return (
+        "MATCH (a)-[r1]->(b)-[r2]->(c)-[r3]->(d) "
+        f'WHERE r1.FlightDate = date("{date}") AND r1.FlightDate = r2.FlightDate AND r1.FlightDate = r3.FlightDate'
+        f"{extra}{tail} "
+        "RETURN r1.edge_id AS e1, r2.edge_id AS e2, r3.edge_id AS e3 ORDER BY e1, e2, e3"
+    )
+
+
+def _run(query: str, monkeypatch: Any) -> Tuple[List[Tuple[int, ...]], Dict[str, List[int]]]:
+    """Execute and record, per edge alias, the height of the edge frame after alias prefilters."""
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            lazy = out if isinstance(out, pl.LazyFrame) else out.lazy()
+            heights.setdefault(alias, []).append(int(lazy.select(pl.len()).collect().item()))
+        return out
+
+    monkeypatch.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+    result = _graph().gfql(query, engine="polars")._nodes
+    return [tuple(r) for r in result.rows()], heights
+
+
+def test_explicit_redundant_literals_are_the_engaged_baseline(monkeypatch):
+    rows, heights = _run(_query("2020-03-12", explicit=True), monkeypatch)
+    assert rows == _oracle(D1)
+    total = _edges().height
+    assert [heights[a][-1] for a in ("r1", "r2", "r3")] == [_edges().filter(pl.col("FlightDate") == D1).height] * 3
+    assert heights["r1"][-1] < total
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_original_query_derives_the_same_per_alias_filters(monkeypatch):
+    """RED on 6597ea7f4: r2/r3 enter the join unfiltered even though r1.d = lit AND r1.d = r2.d = r3.d."""
+    rows, heights = _run(_query("2020-03-12", explicit=False), monkeypatch)
+    assert rows == _oracle(D1)
+    expected = _edges().filter(pl.col("FlightDate") == D1).height
+    assert [heights[a][-1] for a in ("r1", "r2", "r3")] == [expected] * 3, heights
+
+
+@pytest.mark.parametrize("date, day", [("2020-03-12", D1), ("2020-03-13", D2), ("2021-01-01", D3)])
+@pytest.mark.parametrize("same_tail", [False, True])
+def test_original_equals_explicit_equals_oracle(date, day, same_tail, monkeypatch):
+    original, _ = _run(_query(date, explicit=False, same_tail=same_tail), monkeypatch)
+    explicit, _ = _run(_query(date, explicit=True, same_tail=same_tail), monkeypatch)
+    assert original == explicit == _oracle(day, same_tail=same_tail)
+
+
+def test_contradictory_literals_stay_empty(monkeypatch):
+    query = (
+        "MATCH (a)-[r1]->(b)-[r2]->(c) "
+        'WHERE r1.FlightDate = date("2020-03-12") AND r2.FlightDate = date("2020-03-13") AND r1.FlightDate = r2.FlightDate '
+        "RETURN r1.edge_id AS e1, r2.edge_id AS e2"
+    )
+    rows, _ = _run(query, monkeypatch)
+    assert rows == []
+
+
+@pytest.mark.parametrize("where", [
+    # OR / NOT / non-equi never become mandatory join hints, so nothing may be derived.
+    '(r1.FlightDate = date("2020-03-12") OR r1.FlightDate = r2.FlightDate)',
+    'NOT (r1.FlightDate = r2.FlightDate) AND r1.FlightDate = date("2020-03-12")',
+    'r1.FlightDate = date("2020-03-12") AND r1.FlightDate <> r2.FlightDate',
+])
+def test_non_mandatory_equalities_do_not_filter_other_aliases(where, monkeypatch):
+    query = f"MATCH (a)-[r1]->(b)-[r2]->(c) WHERE {where} RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2"
+    rows, heights = _run(query, monkeypatch)
+    edges = _edges().to_dicts()
+    expected = sorted(
+        (x["edge_id"], y["edge_id"]) for x, y in itertools.product(edges, edges)
+        if x["dst"] == y["src"] and x["edge_id"] != y["edge_id"] and _where_holds(where, x, y)
+    )
+    assert rows == expected
+    assert heights.get("r2", [_edges().height])[-1] == _edges().height
+
+
+def _where_holds(where: str, x: Dict[str, Any], y: Dict[str, Any]) -> bool:
+    eq = x["FlightDate"] is not None and y["FlightDate"] is not None and x["FlightDate"] == y["FlightDate"]
+    ne = x["FlightDate"] is not None and y["FlightDate"] is not None and x["FlightDate"] != y["FlightDate"]
+    lit = x["FlightDate"] == D1
+    if where.startswith("(r1.FlightDate = date"):
+        return lit or eq
+    if where.startswith("NOT"):
+        # NOT over a null comparison is null, which WHERE rejects.
+        return lit and x["FlightDate"] is not None and y["FlightDate"] is not None and not eq
+    return lit and ne
+
+
+# --- differential cases: the derivation on vs the same query with derivation switched off -------------------
+
+
+def _wide_graph() -> Any:
+    """Edges carrying several equal-looking columns of different dtypes, so only dtype-safe ones may propagate."""
+    d = [D1, D1, D1, D2, D1, None]
+    frame = pl.DataFrame({
+        "edge_id": list(range(6)), "src": [0, 1, 2, 0, 1, 1], "dst": [1, 2, 3, 1, 2, 2],
+        "d": pl.Series(d, dtype=pl.Date),
+        "d_other": pl.Series(d, dtype=pl.Date),
+        "dt": pl.Series([None if x is None else dt.datetime(x.year, x.month, x.day) for x in d], dtype=pl.Datetime("us")),
+        "dt_ms": pl.Series([None if x is None else dt.datetime(x.year, x.month, x.day) for x in d], dtype=pl.Datetime("ms")),
+        "d_str": ["2020-03-12", "2020-03-12", "2020-03-12", "2020-03-13", "2020-3-12", None],
+        "t_utc": pl.Series([dt.datetime(2020, 3, 12, 8)] * 6, dtype=pl.Datetime("us", "UTC")),
+        "t_la": pl.Series([dt.datetime(2020, 3, 12, 1)] * 6, dtype=pl.Datetime("us", "America/Los_Angeles")),
+        "f": pl.Series([1.0, 1.0, -0.0, 0.0, float("nan"), None], dtype=pl.Float64),
+        "n": [1, 1, 1, 2, 1, None],
+        "s": ["T", "T", "U", "T", "T", None],
+    })
+    return graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(frame, "src", "dst", edge="edge_id")
+
+
+def _outcome(call: Any) -> Any:
+    try:
+        return [tuple(r) for r in call().rows()]
+    except Exception as exc:  # existing declines must be identical with and without derivation
+        return ("raises", type(exc).__name__)
+
+
+def _both(query: str, monkeypatch: Any, graph: Any = None) -> Tuple[Any, Any, Dict[str, List[int]]]:
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            lazy = out if isinstance(out, pl.LazyFrame) else out.lazy()
+            heights.setdefault(alias, []).append(int(lazy.select(pl.len()).collect().item()))
+        return out
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+        on = _outcome(lambda: (graph or _wide_graph()).gfql(query, engine="polars")._nodes)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])
+        off = _outcome(lambda: (graph or _wide_graph()).gfql(query, engine="polars")._nodes)
+    return on, off, heights
+
+
+def _run_on(graph: Any, query: str, monkeypatch: Any) -> Tuple[List[Any], Dict[str, List[int]]]:
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            lazy = out if isinstance(out, pl.LazyFrame) else out.lazy()
+            heights.setdefault(alias, []).append(int(lazy.select(pl.len()).collect().item()))
+        return out
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+        return [tuple(r) for r in graph.gfql(query, engine="polars")._nodes.rows()], heights
+
+
+def _q(where: str, optional: bool = False) -> str:
+    head = "OPTIONAL MATCH" if optional else "MATCH"
+    return f"{head} (a)-[r1]->(b)-[r2]->(c) WHERE {where} RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2"
+
+
+# (where, engages): engages=True means r2 must enter the join prefiltered, False means it must stay untouched.
+CASES = [
+    ('r1.d = date("2020-03-12") AND r1.d = r2.d', True),
+    ('r1.d = date("2020-03-12") AND r2.d = r1.d', True),                       # reversed operand
+    ('r2.d = r1.d AND date("2020-03-12") = r1.d', True),                       # literal on the left
+    ('r1.d = date("2020-03-12") AND r1.d = r2.d_other', True),                 # different column, same dtype
+    ('r1.dt = date("2020-03-12") AND r1.dt = r2.dt', True),                    # naive Datetime(us) vs date literal (Airlines)
+    # datetime() literal: the native binding path declines before any prefilter runs, so there is nothing to engage.
+    ('r1.dt = datetime("2020-03-12T00:00:00") AND r1.dt = r2.dt', None),
+    ('r1.dt = date("2020-03-12") AND r1.dt = r2.dt_ms', False),                # time-unit mismatch: dtype differs
+    ('r1.s = "T" AND r1.s = r2.s', True),                                      # string
+    ('r1.n = 1 AND r1.n = r2.n', True),                                        # integer
+    ('r1.d = date("2020-03-12") AND r1.d = r2.d_str', False),                  # Date vs String: dtype mismatch
+    ('r1.t_utc = datetime("2020-03-12T08:00:00Z") AND r1.t_utc = r2.t_la', False),  # tz mismatch
+    ('r1.f = 1.0 AND r1.f = r2.f', False),                                     # floats never propagate
+    ('toString(r1.d) = "2020-03-12" AND r1.d = r2.d', False),                  # cast is not property = literal
+    ('r1.d = date("2020-03-12") OR r1.d = r2.d', False),                       # OR is not mandatory
+    ('NOT (r1.d <> date("2020-03-12")) AND r1.d = r2.d', False),               # NOT is not recognised
+    ('r1.d = date("2020-03-12") AND r1.d <> r2.d', False),                     # non-equality
+    ('r1.d = date("2020-03-12") AND r2.d = date("2020-03-13") AND r1.d = r2.d', True),  # contradictory literals
+    ('r1.d = null AND r1.d = r2.d', None),                                     # null literal never matches; derive or not
+]
+
+
+@pytest.mark.parametrize("where, engages", CASES)
+def test_result_parity(where, engages, monkeypatch):
+    on, off, _ = _both(_q(where), monkeypatch)
+    assert on == off, (where, on, off)
+
+
+@pytest.mark.parametrize("where, engages", [c for c in CASES if c[1] is not None])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_engagement(where, engages, monkeypatch):
+    _, _, heights = _both(_q(where), monkeypatch)
+    total = _wide_graph()._edges.height
+    r2_height = heights["r2"][-1] if "r2" in heights else total
+    if engages:
+        assert r2_height < total, (where, heights)
+    else:
+        assert r2_height == total, (where, heights)
+
+
+def test_optional_match_keeps_null_extended_rows(monkeypatch):
+    # r1.d = 2020-03-13 matches one edge whose r2 candidates all have another date: the null-extended row must survive.
+    on, off, _ = _both(_q('r1.d = date("2020-03-13") AND r1.d = r2.d', optional=True), monkeypatch)
+    assert on == off
+    on, off, _ = _both(_q('r1.d = date("2020-03-12") AND r1.d = r2.d', optional=True), monkeypatch)
+    assert on == off
+
+
+_TRANSITIVE = (
+    "MATCH (a)-[r1]->(b)-[r2]->(c)-[r3]->(d) "
+    'WHERE r1.d = date("2020-03-12") AND r2.d = r1.d AND r3.d = r2.d '
+    "RETURN r1.edge_id AS e1, r2.edge_id AS e2, r3.edge_id AS e3 ORDER BY e1, e2, e3"
+)
+
+
+def test_transitive_chain_result_parity(monkeypatch):
+    on, off, _ = _both(_TRANSITIVE, monkeypatch)
+    assert on == off and isinstance(on, list)
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_transitive_chain_reaches_the_third_alias(monkeypatch):
+    _, _, heights = _both(_TRANSITIVE, monkeypatch)
+    total = _wide_graph()._edges.height
+    assert heights["r2"][-1] < total and heights["r3"][-1] < total
+
+
+def test_routes_off_disables_the_derivation_and_keeps_the_answer(monkeypatch):
+    """The derivation consumes the edge-where-pushdown join hints, so switching that route off must switch it off."""
+    from graphistry.compute.gfql.cypher.api import cypher_to_gfql
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    with routes_off(["edge-where-pushdown"]):
+        disabled = cypher_to_gfql(_query("2020-03-12", explicit=False))
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            lazy = out if isinstance(out, pl.LazyFrame) else out.lazy()
+            heights.setdefault(alias, []).append(int(lazy.select(pl.len()).collect().item()))
+        return out
+
+    monkeypatch.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+    rows = [tuple(r) for r in _graph().gfql(disabled, engine="polars")._nodes.rows()]
+    assert rows == _oracle(D1)
+    assert heights["r1"][-1] < _edges().height
+    assert heights["r2"][-1] == heights["r3"][-1] == _edges().height, heights
+
+
+def _awkward(column):
+    quoted = "`" + column.replace("`", "``") + "`"
+    frame = pl.DataFrame({
+        "edge_id": list(range(6)), "src": [0, 1, 2, 0, 1, 1], "dst": [1, 2, 3, 1, 2, 2],
+        column: pl.Series([D1, D1, D1, D2, D1, None], dtype=pl.Date),
+    })
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(frame, "src", "dst", edge="edge_id")
+    query = (
+        f'MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.{quoted} = date("2020-03-12") AND r1.{quoted} = r2.{quoted} '
+        "RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2"
+    )
+    return graph, query, frame.height
+
+
+@pytest.mark.parametrize("column", ["Flight Date", "a.b", "select", "weird`tick"])
+def test_awkward_column_names_result_parity(column, monkeypatch):
+    graph, query, _ = _awkward(column)
+    on, off, _ = _both(query, monkeypatch, graph)
+    assert on == off and isinstance(on, list) and on, (column, on, off)
+
+
+@pytest.mark.parametrize("column", ["Flight Date", "a.b", "select", "weird`tick"])
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_awkward_column_names_still_derive(column, monkeypatch):
+    graph, query, height = _awkward(column)
+    _, _, heights = _both(query, monkeypatch, graph)
+    assert heights["r2"][-1] < height, (column, heights)
