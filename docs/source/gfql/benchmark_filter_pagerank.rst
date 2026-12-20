@@ -14,7 +14,9 @@ GFQL turns minutes into seconds, and seconds into subseconds. On GPlus (30M edge
 the pipeline drops from :bench:`pagerank.gplus.neo4j_gds` on Neo4j + GDS to
 :bench:`pagerank.gplus.gfql_cpu` on CPU. On Twitter (2.4M edges) it drops from
 :bench:`pagerank.twitter.neo4j_gds` to :bench:`pagerank.twitter.gfql_cpu` on CPU, and
-to :bench:`pagerank.twitter.gfql_gpu` on GPU. Both systems select the same nodes.
+to :bench:`pagerank.twitter.gfql_gpu` on GPU. All three Twitter runs passed
+the selected-node agreement test. On GPlus, the GPU result fell below the threshold
+against GFQL CPU. See :ref:`pagerank-method` for the timing boundaries.
 
 .. list-table::
    :header-rows: 1
@@ -47,7 +49,9 @@ The pipeline
 
 A three-phase graph pipeline: filter, run PageRank, filter again. The query is
 standard Cypher extended with GFQL's graph pipeline syntax. Each ``GRAPH { }``
-block takes a graph in and passes a graph on.
+block takes a graph in and passes a graph on. The example illustrates the
+GPU pipeline with a supplied cutoff. The benchmark computes the cutoff
+from the PageRank scores before running the final filter.
 
 .. code-block:: python
 
@@ -71,22 +75,22 @@ block takes a graph in and passes a graph on.
            "degree_cutoff": degree_cutoff,
            "pagerank_cutoff": pagerank_cutoff,
        },
-       engine="cudf",  # or "pandas" with igraph backend
+       engine="cudf",
    )
 
 - ``GRAPH g1``: keep high-degree nodes and their neighbors.
 - ``GRAPH g2``: add PageRank scores to ``g1`` (igraph on CPU, cugraph on GPU).
 - Final ``GRAPH``: keep high-PageRank nodes and their neighbors.
 
-The query does not change between engines:
+The benchmark keeps the pipeline shape and changes the PageRank call
+with the engine.
 
-- **CPU**: ``engine="pandas"``, ``backend="igraph"``
-- **GPU**: ``engine="cudf"``, ``backend="cugraph"``
+- **CPU** uses ``engine="pandas"`` and ``graphistry.igraph.pagerank.write``.
+- **GPU** uses ``engine="cudf"`` and ``graphistry.cugraph.pagerank.write``.
 
 Intermediate graphs stay in Arrow, pandas, or cuDF memory in the same Python
-process. GFQL
-returns the same result on every engine or rejects the query before execution;
-see :doc:`engines`.
+process. PageRank scores near the cutoff can change which nodes survive
+the final filter. We compare the selected node IDs across runs.
 
 .. _neo4j-analog:
 
@@ -138,8 +142,13 @@ Method and limits
   CPU arm matches Neo4j at 0.9999; on GPlus the GFQL CPU arm selects exactly
   the reference run's set; the GPlus GPU arm is at 0.91 against CPU and is
   therefore diagnostic-only (see the caveats below).
-- **Timing**: warm runs after warm-up (2 warm-ups, 5 timed runs, median). The
-  GFQL arms were measured at the release commit named in the Measurement block; the Twitter Neo4j arm
+- **Timing**: GFQL uses two warm-ups followed by five timed runs and reports
+  the median. The timer covers the first filter, PageRank, cutoff calculation
+  and final filter. Initial graph loading and preparation are measured
+  separately. Extracting the final node IDs for verification happens outside
+  the timer. These times do not predict the latency of exporting a result
+  to a client.
+  The GFQL arms were measured at the release commit named in the Measurement block; the Twitter Neo4j arm
   is the 2026-07-28 measurement, and the GPlus Neo4j time comes from a later
   locked run of twelve position-balanced slots on one machine. The Measurement
   block below records every run.
