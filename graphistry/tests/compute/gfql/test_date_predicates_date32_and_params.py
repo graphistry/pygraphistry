@@ -4,7 +4,7 @@ Arrow ``date32``/``date64`` columns compared with a ``date(...)`` literal, and
 ``datetime64`` columns (what a Polars ``Date`` becomes under ``engine='pandas'``)
 compared with a Python ``date`` parameter, used to drop every matching edge.
 """
-from datetime import date
+from datetime import date, datetime, time
 import json
 
 import pandas as pd
@@ -115,3 +115,27 @@ def test_date_parameter_node_equality(kind, query):
     g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     out = g.gfql(query, engine="pandas", language="cypher", params={"d": DAY})._nodes
     assert out["i"].tolist() == [2]
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("values,param,expected", [
+    (DAYS, DAY, [2]),
+    (DAYS, datetime(2024, 1, 5), [2]),
+    ([time(1), time(2), time(3), None], time(2), [2]),
+    ([time(1), time(2, 0, 0, 5), time(3), None], time(2, 0, 0, 5), [2]),
+    ([1, 2, 3, None], DAY, []),
+    ([1, 2, 3, None], datetime(2024, 1, 5), []),
+    (["a", "b", "c", None], time(2), []),
+    ([None, None, None, None], DAY, []),
+])
+def test_temporal_parameter_equality_polars_engine(lazy, values, param, expected):
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pl.DataFrame({"src": [1, 2, 3, 4], "dst": [2, 3, 4, 1], "v": values})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    out = g.gfql(
+        "MATCH ()-[r]->() WHERE r.v = $p RETURN r.src AS s",
+        engine="polars", language="cypher", params={"p": param},
+    )._nodes
+    assert out["s"].to_list() == expected
