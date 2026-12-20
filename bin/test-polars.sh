@@ -60,12 +60,14 @@ POLARS_TEST_FILES=(
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
     graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
@@ -177,6 +179,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     # #2527 missing-binding checks raise ValueError (no assert) in the polars engine
     graphistry/tests/compute/gfql/lazy/engine/polars/test_runtime_binding_checks.py
+    # #2527 index guards: the polars LazyFrame cells raise TypeError only where polars is installed
+    graphistry/tests/compute/gfql/index/test_index_runtime_checks.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
