@@ -539,14 +539,14 @@ def _endpoint_graph(src_name: str, chain: int = 2, extra: Any = None) -> Any:
     return graphistry.nodes(pl.DataFrame({"id": ids[: min(2, chain + 1)] if chain < 2 else [True, False]}), "id").edges(pl.DataFrame(edges), src_name, "dst", edge="edge_id")
 
 
-def _projected_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, attach: Any, chain: int = 2, target_column: str = "m", source_column: str = "n", heights: Any = None) -> int:
+def _projected_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, attach: Any, chain: int = 2, target_column: str = "m", source_column: str = "n", heights: Any = None, hints: Any = None, node_names: Any = None) -> int:
     from graphistry.compute.ast import ASTCall, e_forward, n, serialize_binding_ops
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
 
     ops = [n(name="a")]
     for i in range(1, chain + 1):
-        ops += [e_forward(name=f"r{i}"), n(name=f"v{i}")]
-    hints = {f"r{i - 1}|r{i}": [dict(kind="equi", text=f"r{i - 1}.{source_column} = r{i}.{target_column}", left_alias=f"r{i - 1}", right_alias=f"r{i}", left_column=source_column, right_column=target_column)] for i in range(2, chain + 1)}
+        ops += [e_forward(name=f"r{i}"), n(name=(node_names or {}).get(i, f"v{i}"))]
+    hints = hints if hints is not None else {f"r{i - 1}|r{i}": [dict(kind="equi", text=f"r{i - 1}.{source_column} = r{i}.{target_column}", left_alias=f"r{i - 1}", right_alias=f"r{i}", left_column=source_column, right_column=target_column)] for i in range(2, chain + 1)}
     kw = dict(binding_ops=serialize_binding_ops(ops), alias_prefilters={"r1": [dict(kind="expr", text=source_text)]}, edge_join_predicates=hints)
     if attach is not None:
         kw["attach_prop_columns"] = attach
@@ -752,6 +752,121 @@ def test_derivation_declines_non_equi_other_pair_and_unsupported_literal_dtypes(
     hints = {"r1|r2": [dict(kind="residual", text="r1.k <> r2.k"), _equi("r3", "k", "r4", "k"), _equi("r1", "n", "r2", "n"), _equi("r1", "z", "r2", "z"), _equi("r1", "k", "r2", "k")]}
     admitted = frozenset({("r1.n", "r2.n"), ("r1.z", "r2.z"), ("r1.k", "r2.k")})
     literals = {("r1", "n"): "1", ("r1", "z"): "1", ("r1", "k"): "1"}
-    assert derive_equality_prefilters("r2", ["r1"], hints, literals, raw, lambda: admitted, {}) == [("k", "1")]  # float and mismatched-int dtypes decline, the int pair derives
-    assert derive_equality_prefilters("r2", ["r1"], None, {("r1", "k"): "1"}, raw, lambda: admitted, {}) == []
+    origins = {alias: (lambda alias=alias: {f"{alias}.{col}": col for col in raw[alias]()}) for alias in raw}
+    assert derive_equality_prefilters("r2", ["r1"], hints, literals, raw, lambda: admitted, origins, frozenset(), {}) == [("k", "1")]  # float and mismatched-int dtypes decline, the int pair derives
+    assert derive_equality_prefilters("r2", ["r1"], None, {("r1", "k"): "1"}, raw, lambda: admitted, origins, frozenset(), {}) == []
+    assert derive_equality_prefilters("r2", ["r1"], hints, {("r1", "k"): "1"}, raw, lambda: admitted, origins, frozenset({"r1.k"}), {}) == []  # a pattern alias reusing the name
+    wrong_origin = {**origins, "r1": lambda: {"r1.k": "other"}}
+    assert derive_equality_prefilters("r2", ["r1"], hints, {("r1", "k"): "1"}, raw, lambda: admitted, wrong_origin, frozenset(), {}) == []  # name not backed by the raw column
     assert lazy_schema(pl.DataFrame({"a": [1]}))() == {"a": pl.Int64} and lazy_schema(pl.LazyFrame({"a": ["x"]}))() == {"a": pl.String}
+
+
+# --- review wave 5 (B4): the qualified name a literal travels through must be the physical column the prefilter read, whatever renames or overwrites follow ---
+
+
+def _hint(left: str, lc: str, right: str, rc: str) -> Dict[str, List[Dict[str, Any]]]:
+    return {f"{left}|{right}": [_equi(left, lc, right, rc)]}
+
+
+def _shadow_graph(alias: str, chain: int = 2) -> Any:
+    """The alias marker overwrote the user's column named like the alias: the raw frame holds the marker column and the user's values in the shadow-restore column."""
+    from graphistry.compute.gfql.identifiers import shadow_restore_column
+
+    return _key_graph({alias: [1] * chain, shadow_restore_column(alias): [2] * chain}, chain=chain)
+
+
+@pytest.mark.parametrize("side", ["source", "target"])
+@pytest.mark.parametrize("attach", [None, {}], ids=["unprojected", "projected"])
+def test_shadow_restored_alias_column_is_not_the_physical_column_the_prefilter_read(side, attach, monkeypatch):
+    """Public shadow.py witness, both sides: the prefilter reads the raw column, the join reads the restored one, so no literal may cross."""
+    if side == "source":
+        graph, text, kw = _shadow_graph("r1"), "r1.r1 = 1", dict(source_column="r1", target_column="n")
+    else:
+        graph, text, kw = _shadow_graph("r2"), "r1.n = 2", dict(source_column="n", target_column="r2")
+    off = _projected_rows(graph, text, False, monkeypatch, attach, **kw)
+    on = _projected_rows(graph, text, True, monkeypatch, attach, **kw)
+    assert off == 1 and on == off
+
+
+def test_shadow_restore_on_an_unrelated_column_keeps_the_positive_derivation(monkeypatch):
+    """The restore column makes only alias.alias unsafe: a hint on an ordinary column of the same alias still derives."""
+    graph = _shadow_graph("r1", chain=3)
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, None, chain=3, target_column="n", source_column="n", heights=heights)
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, None, chain=3, target_column="n", source_column="n")
+    assert on == off and min(heights["r2"]) <= 3 and heights["r2"], heights
+
+
+@pytest.mark.parametrize("raw_only", [True, False], ids=["raw-column-no-restore", "raw-column-with-restore-elsewhere"])
+def test_raw_alias_named_column_without_a_restore_still_derives(raw_only, monkeypatch):
+    """A user column named like the alias but never overwritten (no restore column) keeps its raw origin, so the literal may travel."""
+    extra = {"r1": [1, 1]} if raw_only else {"r1": [1, 1], "__gfql_shadow_restore__r9__": [2, 2]}
+    graph = _key_graph(extra)
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.r1 = 1", True, monkeypatch, None, target_column="n", source_column="r1", heights=heights)
+    off = _projected_rows(graph, "r1.r1 = 1", False, monkeypatch, None, target_column="n", source_column="r1")
+    assert on == off and min(heights["r2"]) < 2, heights
+
+
+def test_shadow_restore_in_the_middle_of_a_chain_blocks_the_links_it_touches(monkeypatch):
+    """r2 is shadow-restored: r1 -> r2.r2 must not derive, and nothing may then flow r2 -> r3 from a literal that was never recorded."""
+    graph = _key_graph({"r2": [1, 1, 1], "__gfql_shadow_restore__r2__": [2, 2, 2]}, chain=3)
+    hints = {**_hint("r1", "n", "r2", "r2"), **_hint("r2", "r2", "r3", "n")}
+    heights: Dict[str, List[int]] = {}
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, None, chain=3, hints=hints)
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, None, chain=3, hints=hints, heights=heights)
+    assert on == off and min(heights["r2"]) == 3 and min(heights["r3"]) == 3, heights
+
+
+@pytest.mark.parametrize("alias_column", ["r1.n", "r1.src"])
+@pytest.mark.parametrize("position", [1, 2, 3], ids=["adjacent", "non-adjacent", "last"])
+def test_ordinary_node_alias_named_like_a_qualified_payload_never_lets_a_literal_cross(alias_column, position, monkeypatch):
+    """Public dotted.py witness: a node alias such as r1.n overwrites the qualified state column the join reads; pinned at adjacent, later and last positions."""
+    column = alias_column.split(".")[1]
+    graph = _key_graph({"n": [1, 1, 1], "m": [2, 2, 2]}, chain=3)
+    hints = _hint("r1", column, "r2", "m")
+    names = {position: alias_column}
+    text = f"{alias_column} = 1"
+    off = _projected_rows(graph, text, False, monkeypatch, None, chain=3, hints=hints, node_names=names)
+    on = _projected_rows(graph, text, True, monkeypatch, None, chain=3, hints=hints, node_names=names)
+    assert on == off
+
+
+def test_node_alias_named_like_the_target_qualified_name_blocks_the_transitive_link(monkeypatch):
+    """A later alias reusing r2.m would overwrite the value a third relationship joins on, so r2 -> r3 must not derive from it."""
+    graph = _key_graph({"m": [1, 1, 1]}, chain=3)
+    hints = {**_hint("r1", "n", "r2", "m"), **_hint("r2", "m", "r3", "n")}
+    heights: Dict[str, List[int]] = {}
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, None, chain=3, hints=hints, node_names={2: "r2.m"})
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, None, chain=3, hints=hints, node_names={2: "r2.m"}, heights=heights)
+    assert on == off and min(heights["r3"]) == 3, heights
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_alias_names_that_do_not_collide_keep_the_chain_derivation(monkeypatch):
+    graph = _call_graph({"m": [2, 1, 2]}, n_values=(2, 1, 2), chain=3)
+    heights: Dict[str, List[int]] = {}
+    names = {1: "r1x", 2: "r2x"}
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, None, chain=3, target_column="n", source_column="n", heights=heights, node_names=names)
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, None, chain=3, target_column="n", source_column="n", node_names=names)
+    assert on == off and min(heights["r2"]) < 3 and min(heights["r3"]) < 3, heights
+
+
+@pytest.mark.parametrize("position", [1, 2], ids=["alias-after-r1", "alias-after-r2"])
+def test_non_adjacent_hint_is_blocked_when_any_alias_in_between_overwrites_the_source_name(position, monkeypatch):
+    """The hint joins r1 to r3, two hops apart: a node alias named r1.n bound at either earlier node position overwrites the state column r3 joins against."""
+    graph = _key_graph({"n": [1, 1, 1], "m": [2, 2, 2]}, chain=3)
+    hints = _hint("r1", "n", "r3", "m")
+    off = _projected_rows(graph, "r1.n = 1", False, monkeypatch, None, chain=3, hints=hints, node_names={position: "r1.n"})
+    on = _projected_rows(graph, "r1.n = 1", True, monkeypatch, None, chain=3, hints=hints, node_names={position: "r1.n"})
+    assert on == off
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_non_adjacent_hint_without_a_colliding_alias_still_derives(monkeypatch):
+    graph = _key_graph({"n": [1, 2, 2], "m": [2, 2, 1]}, chain=3)
+    hints = _hint("r1", "n", "r3", "m")
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, "r1.n = 1", True, monkeypatch, None, chain=3, hints=hints, heights=heights)
+    off = _projected_rows(graph, "r1.n = 1", False, monkeypatch, None, chain=3, hints=hints)
+    assert on == off and min(heights["r3"]) < 3, heights

@@ -1672,6 +1672,38 @@ def _memoized(thunk: "Callable[[], _MemoT]") -> "Callable[[], _MemoT]":
     return value
 
 
+def _alias_payload_renames(names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str) -> Dict[str, str]:
+    """``raw payload column -> oriented qualified name``; the alias marker's shadow-restore column is the user's ``alias.alias``."""
+    restore = shadow_restore_column(edge_alias)
+    shadowed = restore in names
+    return {
+        col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
+        for col in names
+        if col not in (src, dst, ident_col) and not (shadowed and col == edge_alias)
+    }
+
+
+def _alias_column_origins(
+    names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> Dict[str, str]:
+    """``oriented qualified name -> raw edge column`` it is copied from, by the same renames the binding join applies.
+
+    An alias prefilter text reads the RAW column of that name, so a literal may travel only through a qualified name whose origin is that same raw column."""
+    origins = {target: col for col, target in _alias_payload_renames(names, edge_alias, src, dst, ident_col).items()}
+    for source_col, target in edge_alias_endpoint_plan(names, alias=edge_alias, src=src, dst=dst, attach_prop_columns=attach_prop_columns).values():
+        origins[target] = source_col
+    return origins
+
+
+def _origins_thunk(
+    frame: "PolarsFrameT", edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> "Callable[[], Mapping[str, str]]":
+    """Memoized ``_alias_column_origins`` bound to THIS alias's frame (a function scope, so later hops cannot rebind it)."""
+    return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
+
+
 def _orient_alias_edges(
     edges_f: "PolarsFrameT",
     edge_alias: Optional[str],
@@ -1688,13 +1720,7 @@ def _orient_alias_edges(
     import polars as pl
 
     if isinstance(edge_alias, str):
-        restore = shadow_restore_column(edge_alias)
-        shadowed = restore in edges_f.collect_schema().names()
-        payload_renames = {
-            col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
-            for col in edges_f.collect_schema().names()
-            if col not in (src, dst, ident_col) and not (shadowed and col == edge_alias)
-        }
+        payload_renames = _alias_payload_renames(edges_f.collect_schema().names(), edge_alias, src, dst, ident_col)
         endpoint_renames: Dict[str, str] = {}
         endpoint_plan = edge_alias_endpoint_plan(
             edges_f.collect_schema().names(),
@@ -3060,6 +3086,8 @@ def binding_rows_polars(
         edge_aliases: List[str] = []
         literal_sources: Dict[Tuple[str, str], str] = {}
         edge_schemas: Dict[str, Callable[[], Mapping[str, pl.DataType]]] = {}
+        edge_origins: Dict[str, Callable[[], Mapping[str, str]]] = {}
+        pattern_alias_names = frozenset(op._name for op in ops if isinstance(op._name, str))
         equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
@@ -3128,25 +3156,30 @@ def binding_rows_polars(
                 from graphistry.compute.exceptions import GFQLValidationError
                 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
-                edge_schemas[edge_alias] = _lazy_schema(edges_f)
+                hop_alias: str = edge_alias
+                hop_op: ASTEdge = edge_op
+                hop_src: str = src
+                hop_dst: str = dst
+                hop_edges = edges_f
+                edge_schemas[hop_alias] = _lazy_schema(hop_edges)
+                edge_origins[hop_alias] = _origins_thunk(hop_edges, hop_alias, hop_src, hop_dst, _ident_col, attach_prop_columns)
 
-                equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, edge_schemas[edge_alias]))
+                equality_literals.update(_edge_match_equality_literals(hop_alias, hop_op.edge_match, edge_schemas[hop_alias]))
                 # Filtering this alias's edges first would change the endpoints the forward HAS_<Label> probe sees.
-                _keeps_collision_domain = _has_label_destination_probe_col(edge_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
-                _probe_edges = edges_f
+                _keeps_collision_domain = _has_label_destination_probe_col(hop_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
 
                 def _admitted_keys() -> "FrozenSet[Tuple[str, str]]":
                     oriented_probe = _orient_alias_edges(
-                        _probe_edges.head(0), edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
+                        hop_edges.head(0), hop_alias, hop_op, sem, hop_src, hop_dst, _ident_col, attach_prop_columns,
                     )[1]
                     keys, _ = _admit_equi_keys(
-                        _spec_filters(), edge_alias, edge_aliases, dict(state.collect_schema()), dict(oriented_probe.collect_schema()),
+                        _spec_filters(), hop_alias, edge_aliases, dict(state.collect_schema()), dict(oriented_probe.collect_schema()),
                         (WALK_CURRENT_COL,), (WALK_FROM_COL,),
                     )
                     return frozenset(keys)
 
                 for own_col, literal in ([] if _keeps_collision_domain else _derive_equality_prefilters(
-                    edge_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, _memoized(_admitted_keys), literal_sources,
+                    hop_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, _memoized(_admitted_keys), edge_origins, pattern_alias_names, literal_sources,
                 )):
                     try:
                         text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"

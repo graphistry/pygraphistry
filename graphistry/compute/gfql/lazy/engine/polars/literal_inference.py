@@ -170,6 +170,8 @@ def derive_equality_prefilters(
     literals: Dict[Tuple[str, str], str],
     edge_schemas: "Mapping[str, Callable[[], Mapping[str, pl.DataType]]]",
     admitted_keys: "Callable[[], FrozenSet[Tuple[str, str]]]",
+    origins: "Mapping[str, Callable[[], Mapping[str, str]]]",
+    alias_names: "FrozenSet[str]",
     sources: "Optional[Mapping[Tuple[str, str], str]]" = None,
 ) -> List[Tuple[str, str]]:
     """``(column, literal text)`` for ``alias`` implied by ``prior.p = <literal>`` and a mandatory ``prior.p = alias.c``.
@@ -178,7 +180,7 @@ def derive_equality_prefilters(
     relationship alias's UNPRUNED edge schema (every payload and endpoint column the alias prefilter text is evaluated against), never the
     pruned binding state. A derivation happens only when the hint is one of ``admitted_keys`` (the join keys the binding join will really enforce for this
     alias, per ``admit_equi_keys``: a hint left as a residual, on a projected-out state column or on an endpoint the oriented frame does not carry, is declined),
-    both columns have the same allow-listed dtype and neither the EXACT original
+    both qualified names are the very raw columns the prefilter text reads (``origins``: a shadow-restored ``alias.alias`` is not) and no pattern alias reuses either name (a dotted node alias overwrites that state column), both columns have the same allow-listed dtype and neither the EXACT original
     source spec text nor the generated source/target comparison texts, exactly or ignoring whitespace, spell a qualified column of the
     alias they are evaluated on (the lowering reads such a text as that column). A declined alias records no literal, so no later alias derives from it."""
     from graphistry.compute.gfql.identifiers import render_cypher_identifier
@@ -206,7 +208,12 @@ def derive_equality_prefilters(
             literal = literals.get((prior, prior_col))
             if literal is None or (alias, own_col) in literals or prior not in edge_schemas or alias not in edge_schemas:
                 continue
-            if (f"{prior}.{prior_col}", f"{alias}.{own_col}") not in admitted_keys():
+            source_name, target_name = f"{prior}.{prior_col}", f"{alias}.{own_col}"
+            if (source_name, target_name) not in admitted_keys():
+                continue
+            if source_name in alias_names or target_name in alias_names:
+                continue
+            if origins[prior]().get(source_name) != prior_col or origins[alias]().get(target_name) != own_col:
                 continue
             prior_dtype = edge_schemas[prior]().get(prior_col)
             own_dtype = edge_schemas[alias]().get(own_col)
