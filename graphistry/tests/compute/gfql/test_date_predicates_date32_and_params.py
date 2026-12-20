@@ -47,6 +47,16 @@ def test_date_predicate_counts(kind, expr, params, op, expected):
     assert _count(kind, query, params) == expected
 
 
+@pytest.mark.parametrize("kind", ["date32", "date64", "polars", "polars-lazy"])
+@pytest.mark.parametrize("expr,params", [("date('2024-01-05')", None), ("$d", {"d": DAY})])
+@pytest.mark.parametrize("op,sources", [("=", [2]), ("<>", [1, 3]), ("<", [1])])
+def test_date_predicate_surviving_edges(kind, expr, params, op, sources):
+    query = f"MATCH ()-[r]->() WHERE r.date {op} {expr} RETURN r.src AS s, r.date AS d ORDER BY s"
+    out = _graph(kind).gfql(query, engine="pandas", language="cypher", params=params)._nodes
+    rows = [(int(s), pd.Timestamp(d)) for s, d in zip(out["s"], out["d"])]
+    assert rows == [(src, pd.Timestamp(DAYS[src - 1])) for src in sources]
+
+
 @pytest.mark.parametrize("kind", ["date32", "date64", "polars"])
 @pytest.mark.parametrize("expr,params", [("date('2024-01-05')", None), ("$d", {"d": DAY})])
 def test_date_equality_multi_hop(kind, expr, params):
@@ -72,7 +82,24 @@ def test_date_parameter_does_not_truncate_timestamps():
     })
     g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
     out = g.gfql(
-        "MATCH ()-[r]->() WHERE r.ts = $d RETURN count(*) AS n",
+        "MATCH ()-[r]->() WHERE r.ts = $d RETURN r.src AS s, r.ts AS ts ORDER BY s",
         engine="pandas", language="cypher", params={"d": DAY},
     )._nodes
-    assert out["n"].tolist() == [1]
+    assert out["s"].tolist() == [1]
+    assert out["ts"].tolist() == [pd.Timestamp("2024-01-05 00:00:00")]
+
+
+@pytest.mark.parametrize("kind", ["object", "date32", "date64", "polars"])
+@pytest.mark.parametrize("query", [
+    "MATCH (n) WHERE n.d = $d RETURN n.id AS i ORDER BY i",
+    "MATCH (n {d: $d}) RETURN n.id AS i ORDER BY i",
+])
+def test_date_parameter_node_equality(kind, query):
+    edges = _graph(kind)._edges
+    if kind == "polars":
+        nodes = pl.DataFrame({"id": [1, 2, 3, 4], "d": DAYS})
+    else:
+        nodes = pd.DataFrame({"id": [1, 2, 3, 4], "d": _graph(kind)._edges["date"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    out = g.gfql(query, engine="pandas", language="cypher", params={"d": DAY})._nodes
+    assert out["i"].tolist() == [2]

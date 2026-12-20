@@ -1,4 +1,5 @@
 from abc import abstractmethod
+from datetime import date
 import logging
 from typing import (
     Any, TYPE_CHECKING, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast
@@ -200,7 +201,7 @@ class ASTNode(ASTObject):
                     )
 
                 # Validate value is either ASTPredicate or json-serializable
-                if not (isinstance(value, ASTPredicate) or is_json_serializable(value)):
+                if not (isinstance(value, ASTPredicate) or type(value) is date or is_json_serializable(value)):
                     raise GFQLTypeError(
                         ErrorCode.E201,
                         "Filter values must be predicates or JSON-serializable",
@@ -523,7 +524,7 @@ class ASTEdge(ASTObject):
                             ErrorCode.E102, "Filter keys must be strings", field=f"{filter_name}.{key}", value=key
                         )
 
-                    if not (isinstance(value, ASTPredicate) or is_json_serializable(value)):
+                    if not (isinstance(value, ASTPredicate) or type(value) is date or is_json_serializable(value)):
                         raise GFQLTypeError(
                             ErrorCode.E201,
                             "Filter values must be predicates or JSON-serializable",
