@@ -123,7 +123,6 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         return frame
 
     from_frame, to_frame = _matching_frame(n_from), _matching_frame(n_to)
-    from_alias_ids = from_frame.get_column(ncol).drop_nulls().unique()
     if e1.source_node_match:
         from_frame = filter_by_dict_polars(from_frame, e1.source_node_match)
     if e1.destination_node_match:
@@ -138,7 +137,11 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         forward_match = src_from & dst_to
         reverse_match = dst_from & src_to
         edges = edges.filter(forward_match | reverse_match)
-        from_role_ids = from_alias_ids
+        # The first alias holds only the endpoint each edge is walked from, as for directed hops.
+        from_role_ids = pl.concat([
+            edges.filter(forward_match).get_column(scol),
+            edges.filter(reverse_match).get_column(dcol),
+        ]).drop_nulls().unique()
         to_role_ids = pl.concat([
             edges.filter(forward_match).get_column(dcol),
             edges.filter(reverse_match).get_column(scol),

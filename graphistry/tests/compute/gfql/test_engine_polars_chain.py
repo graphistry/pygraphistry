@@ -396,7 +396,7 @@ def test_polars_chain_adversarial_multihop_parity(cname):
 
 
 # ---- Adversarial UNDIRECTED-multi-edge parity (Stage 3: native single-hop undirected in
-# multi-edge chains; the seed-18 defect class — backward pass must thread BOTH endpoints) ----
+# multi-edge chains; the seed-18 defect class — intermediate node filters between undirected edges) ----
 UND_CHAINS = {
     # seed-18 class: >1 undirected edge + intermediate node filter (the original drop-a-node bug)
     "und-und-midfilter":  [n({"id": ["a"]}), e_undirected(), n({"kind": "y"}), e_undirected(), n()],
@@ -415,7 +415,7 @@ UND_CHAINS = {
     "und-hops2-midfilter": [n({"id": ["a"]}), e_undirected(hops=2), n({"kind": "z"}), e_undirected(), n()],
     "und-hops2-mixed":    [n({"id": ["a"]}), e_undirected(hops=2), n(), e_forward(), n()],
     # undirected SINGLE-hop + directed FIXED multi-hop (the recompute must not collide with the
-    # undirected both-endpoint backward override on the shared middle wavefront)
+    # undirected backward wavefront shared with the middle node step)
     "und-then-fwdhops2":  [n({"id": ["a"]}), e_undirected(), n(), e_forward(hops=2), n()],
     "fwdhops2-then-und":  [n({"id": ["a"]}), e_forward(hops=2), n(), e_undirected(), n()],
     "und-mid-fwdhops2":   [n({"id": ["a"]}), e_undirected(), n({"kind": "y"}), e_forward(hops=2), n({"kind": "z"})],

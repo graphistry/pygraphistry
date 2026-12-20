@@ -1278,8 +1278,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
             )
 
     edge_ops = [op for op in ops if isinstance(op, ASTEdge)]
-    # Undirected edges in multi-edge chains: NATIVE for single-hop (backward pass threads BOTH
-    # endpoints — see override below) and fixed-length multi-hop (generic backward hop +
+    # Undirected edges in multi-edge chains: NATIVE for single-hop (the backward hop threads only
+    # the endpoint each surviving edge is entered from) and fixed-length multi-hop (generic backward hop +
     # path-aware recompute, same as directed). decline (NIE): undirected carrying
     # include_zero_hop_seed / *_query (unverified combine semantics); undirected to_fixed_point
     # is NIE'd upstream by _is_native_multihop (needs components/2-core).
@@ -1377,17 +1377,6 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 _step_edges_with_source_columns(g, g_step, EID), src, dst, edge=EID)
         rev = _exec(op.reverse(), g_step_full, prev_wf, target_wf, intermediate_universe=_iu,
                     auto_hop_col=auto_hop_col)
-        # Undirected single-hop backward threading: the generic hop returns a ONE-SIDED
-        # (TO-side) wavefront; pandas' fast backward branch (chain.py:1090-1098) threads BOTH
-        # endpoints of surviving edges. One-sided drops an intermediate node reachable only as
-        # the frontier-side endpoint of a sibling edge, and the combine then drops its incident
-        # edge (fuzz seed-18: >1 undirected edge + intermediate node filters loses a node vs
-        # pandas). Edge set already matches (both orientations joined), so override ONLY the
-        # node frame — with FULL node columns so the next backward node step can still filter.
-        if (isinstance(op, ASTEdge) and op.direction == "undirected"
-                and op.is_simple_single_hop() and rev._edges is not None):
-            _both = endpoint_ids(rev._edges, src, dst, node_col).unique(subset=[node_col])
-            rev = rev.nodes(g._nodes.join(_both, on=node_col, how="semi"), node_col)
         g_rev.append(rev)
 
     steps: List[Tuple[ASTObject, Plottable]] = list(zip(ops, list(reversed(g_rev))))
