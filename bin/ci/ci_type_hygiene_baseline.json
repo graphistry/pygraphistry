@@ -495,7 +495,7 @@
       "graphistry/compute/gfql/index/array_bindings.py": 2,
       "graphistry/compute/gfql/index/bindings.py": 2,
       "graphistry/compute/gfql/index/or_bindings.py": 1,
-      "graphistry/compute/gfql/index/property_keys.py": 3,
+      "graphistry/compute/gfql/index/property_keys.py": 2,
       "graphistry/compute/gfql/index/traverse.py": 4,
       "graphistry/compute/gfql/ir/verifier.py": 1,
       "graphistry/compute/gfql/layout.py": 5,
