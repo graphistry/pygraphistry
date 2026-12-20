@@ -1,6 +1,8 @@
 """NetworkX write calls merge computed properties back into the graph on every engine."""
 
+import datetime
 from typing import Dict, List
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -9,6 +11,7 @@ import graphistry
 from graphistry.Engine import is_polars_df
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.procedures.common import (
+    _left_join_property_rows,
     merge_edge_property_rows,
     merge_node_property_columns,
     merge_node_property_rows,
@@ -329,23 +332,155 @@ def test_edge_write_call_on_polars_categorical_keys_matches_string_keys():
     assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
 
 
-@pytest.mark.parametrize("unsupported", ["enum", "date", "lazy"])
-def test_edge_write_call_on_polars_raises_for_unsupported_edge_frames(unsupported):
-    # these edge frames are not supported yet: the call must raise, never write wrong values
+@pytest.mark.parametrize("key_kind", ["enum", "date"])
+def test_edge_write_call_on_polars_enum_and_date_keys_match_pandas(key_kind):
     pytest.importorskip("networkx")
     pl = pytest.importorskip("polars")
-    nodes, edges = _key_shape_frames("datetime" if unsupported == "date" else "str")
-    nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
-    if unsupported == "enum":
-        letters = pl.Enum(list("abcd"))
-        nodes, edges = nodes.cast({"id": letters}), edges.cast({"src": letters, "dst": letters})
-    elif unsupported == "date":
-        nodes, edges = nodes.cast({"id": pl.Date}), edges.cast({"src": pl.Date, "dst": pl.Date})
-    else:
-        nodes, edges = nodes.lazy(), edges.lazy()
+    nodes_pdf, edges_pdf = _key_shape_frames("datetime" if key_kind == "date" else "str")
+    expected = graphistry.nodes(nodes_pdf, "id").edges(edges_pdf, "src", "dst").gfql(
+        _EDGE_SCORE_CALL, engine="pandas"
+    )
+    nodes, edges = pl.from_pandas(nodes_pdf), pl.from_pandas(edges_pdf)
+    expected_dtype = pl.Enum(list("abcd")) if key_kind == "enum" else pl.Date
+    nodes = nodes.cast({"id": expected_dtype})
+    edges = edges.cast({"src": expected_dtype, "dst": expected_dtype})
 
-    with pytest.raises((pl.exceptions.PolarsError, TypeError)):
-        graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+    result = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    assert is_polars_df(result._edges)
+    assert result._edges.schema["src"] == expected_dtype
+    assert result._edges.schema["dst"] == expected_dtype
+    assert result._edges["w"].to_list() == [0, 1, 2, 3]
+    assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
+
+
+def test_edge_write_call_on_polars_empty_enum_edges_preserves_dtype():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    nodes = pl.DataFrame({"id": pl.Series("id", ["a", "b"], dtype=letters)})
+    edges = pl.DataFrame(
+        {
+            "src": pl.Series("src", [], dtype=letters),
+            "dst": pl.Series("dst", [], dtype=letters),
+            "w": pl.Series("w", [], dtype=pl.Int64),
+        }
+    )
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    assert is_polars_df(result._edges)
+    assert result._edges.height == 0
+    assert result._edges.schema["src"] == letters
+    assert result._edges.schema["dst"] == letters
+
+
+def test_edge_write_call_on_polars_lazy_frames_matches_pandas():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    nodes, edges = _key_shape_frames("str")
+    expected = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="pandas")
+    lazy_edges = pl.from_pandas(edges).lazy()
+    result = graphistry.nodes(pl.from_pandas(nodes).lazy(), "id").edges(lazy_edges, "src", "dst").gfql(
+        _EDGE_SCORE_CALL, engine="polars"
+    )
+
+    assert isinstance(result._edges, pl.DataFrame)
+    assert result._edges.columns == ["src", "dst", "w", "score"]
+    assert result._edges["w"].to_list() == [0, 1, 2, 3]
+    assert result._edges["score"].to_list() == pytest.approx(expected._edges["score"].tolist())
+    assert lazy_edges.collect_schema().names() == ["src", "dst", "w"]
+
+
+def _write_path_edges(path, rows) -> None:
+    path.write_text("src,dst,payload\n" + "".join(f"{s},{d},{p}\n" for s, d, p in rows))
+
+
+_PATH_ROWS = [(1, 2, 10), (2, 3, 20), (3, 4, 30)]
+_CHANGED_ROWS = [(1, 3, 99), (2, 3, 20), (3, 4, 30)]
+
+
+def _pandas_scored_rows(rows) -> List[Dict[str, float]]:
+    edges = pd.DataFrame(rows, columns=["src", "dst", "payload"])
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    out = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(_EDGE_SCORE_CALL, engine="pandas")
+    return out._edges.to_dict("records")
+
+
+def _assert_same_scored_edges(actual, expected) -> None:
+    assert [{k: v for k, v in r.items() if k != "score"} for r in actual] == [
+        {k: v for k, v in r.items() if k != "score"} for r in expected
+    ]
+    assert [r["score"] for r in actual] == pytest.approx([r["score"] for r in expected])
+
+
+@pytest.mark.parametrize("lazy_nodes", [False, True])
+def test_edge_write_call_scores_and_writes_back_one_read_of_lazy_edges(tmp_path, monkeypatch, lazy_nodes):
+    nx = pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    expected = _pandas_scored_rows(_PATH_ROWS)
+    csv = tmp_path / "edges.csv"
+    _write_path_edges(csv, _PATH_ROWS)
+    real_scores = nx.edge_betweenness_centrality
+
+    def score_then_change_source(*args, **kwargs):
+        scores = real_scores(*args, **kwargs)
+        _write_path_edges(csv, _CHANGED_ROWS)
+        return scores
+
+    monkeypatch.setattr(nx, "edge_betweenness_centrality", score_then_change_source)
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4]})
+    lazy_edges = pl.scan_csv(csv)
+    g = graphistry.nodes(nodes.lazy() if lazy_nodes else nodes, "id").edges(lazy_edges, "src", "dst")
+    result = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    _assert_same_scored_edges(result._edges.to_dicts(), expected)
+    assert isinstance(g._edges, pl.LazyFrame)
+
+
+def test_edge_write_call_on_stable_lazy_edges_matches_eager_and_rereads_on_next_call(tmp_path):
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    csv = tmp_path / "edges.csv"
+    _write_path_edges(csv, _PATH_ROWS)
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3, 4]}), "id").edges(pl.scan_csv(csv), "src", "dst")
+
+    first = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+    _write_path_edges(csv, _CHANGED_ROWS)
+    second = g.gfql(_EDGE_SCORE_CALL, engine="polars")
+
+    _assert_same_scored_edges(first._edges.to_dicts(), _pandas_scored_rows(_PATH_ROWS))
+    _assert_same_scored_edges(second._edges.to_dicts(), _pandas_scored_rows(_CHANGED_ROWS))
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # Collision: both fractional sources truncate to node 1.
+        pd.DataFrame({"source": [1.1, 1.9], "destination": [2, 2], "score": [0.25, 0.75]}),
+        # Single false match: 1.5 truncates onto edge 1 -> 2.
+        pd.DataFrame({"source": [1.5], "destination": [2], "score": [0.5]}),
+        # Destination-side mismatch.
+        pd.DataFrame({"source": [1], "destination": [2.5], "score": [0.5]}),
+    ],
+)
+def test_merge_edge_property_rows_rejects_incompatible_endpoint_keys(rows):
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_edge_write_call_on_polars_rejects_fractional_procedure_keys():
+    pytest.importorskip("networkx")
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    rows = pd.DataFrame({"source": [1.1, 1.9], "destination": [2, 2], "score": [0.25, 0.75]})
+    with patch(
+        "graphistry.compute.gfql.cypher.procedures.networkx.networkx_edge_rows",
+        return_value=rows,
+    ), pytest.raises(pl.exceptions.SchemaError):
+        graph.gfql(_EDGE_SCORE_CALL, engine="polars")
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf"])
@@ -366,3 +501,206 @@ def test_edge_write_call_keeps_one_row_per_parallel_edge_on_engine(engine):
     rows = sorted(_records(result._edges, engine), key=lambda row: row["w"])
     assert [row["w"] for row in rows] == [0, 1, 2, 3]
     assert rows[0]["score"] == rows[1]["score"]
+
+
+def _date_edges(left_dtype):
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame(
+        {
+            "src": pl.Series("src", [datetime.date(2026, 1, 1)], dtype=left_dtype),
+            "dst": pl.Series("dst", [datetime.date(2026, 1, 2)], dtype=left_dtype),
+        }
+    )
+    return graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "src", "dst")
+
+
+@pytest.mark.parametrize(
+    ("timestamps", "aligns"),
+    [
+        ((datetime.datetime(2026, 1, 1), datetime.datetime(2026, 1, 2)), True),
+        ((datetime.datetime(2026, 1, 1, 12), datetime.datetime(2026, 1, 2)), False),
+    ],
+)
+def test_merge_edge_property_rows_aligns_only_midnight_datetime_to_date(timestamps, aligns):
+    pl = pytest.importorskip("polars")
+    graph = _date_edges(pl.Date)
+    rows = pd.DataFrame(
+        {"source": [timestamps[0]], "destination": [timestamps[1]], "score": [0.5]}
+    )
+
+    if aligns:
+        result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+        assert result._edges["score"].to_list() == [0.5]
+    else:
+        with pytest.raises(pl.exceptions.SchemaError):
+            merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_merge_edge_property_rows_rejects_out_of_range_date_source_for_datetime_edges():
+    # Reviewer case: the Date -> Datetime(ns) cast of 2500-01-01 overflow-wraps
+    # to the 1915 edge timestamp on Polars 1.29/1.30, wrongly attaching the score.
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame({"s": [-1721518473709551616], "d": [2]}).cast({"s": pl.Datetime("ns")})
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "s", "d")
+    rows = pd.DataFrame({"source": [datetime.date(2500, 1, 1)], "destination": [2], "score": [0.75]})
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+@pytest.mark.parametrize("rows", [
+    # Destination-side out-of-range Date against Datetime endpoints.
+    pd.DataFrame({"source": [pd.Timestamp("2020-01-01")], "destination": [datetime.date(2500, 1, 1)], "score": [0.75]}),
+    # In-range Date widening is rejected too: only Datetime -> Date is aligned.
+    pd.DataFrame({"source": [datetime.date(2020, 1, 1)], "destination": [datetime.date(2020, 1, 2)], "score": [0.75]}),
+])
+def test_merge_edge_property_rows_rejects_date_keys_for_datetime_edges(rows):
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame(
+        {
+            "s": pl.Series("s", [datetime.datetime(2020, 1, 1)], dtype=pl.Datetime("ns")),
+            "d": pl.Series("d", [datetime.datetime(2020, 1, 2)], dtype=pl.Datetime("ns")),
+        }
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "s", "d")
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_merge_edge_property_rows_aligns_categorical_to_enum():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(
+        pl.DataFrame({"src": pl.Series(["a"], dtype=letters), "dst": pl.Series(["b"], dtype=letters)}),
+        "src",
+        "dst",
+    )
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(["a"]),
+            "destination": pd.Categorical(["b"]),
+            "score": [0.5],
+        }
+    )
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges["score"].to_list() == [0.5]
+
+
+@pytest.mark.parametrize(
+    ("sources", "destinations"),
+    [
+        (["z"], ["b"]),
+        (["a"], ["z"]),
+    ],
+)
+def test_merge_edge_property_rows_rejects_categorical_outside_enum(sources, destinations):
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(
+        pl.DataFrame({"src": pl.Series(["a"], dtype=letters), "dst": pl.Series(["b"], dtype=letters)}),
+        "src",
+        "dst",
+    )
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(sources),
+            "destination": pd.Categorical(destinations),
+            "score": [0.5],
+        }
+    )
+
+    with pytest.raises(pl.exceptions.SchemaError):
+        merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+
+def test_merge_edge_property_rows_categorical_enum_preserves_nulls_unused_categories_and_parallel_order():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abcd"))
+    edges = pl.DataFrame(
+        {
+            "eid": [2, 0, 1],
+            "src": pl.Series(["b", "a", "a"], dtype=letters),
+            "dst": pl.Series(["c", "b", "b"], dtype=letters),
+        }
+    )
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
+    rows = pd.DataFrame(
+        {
+            "source": pd.Categorical(["a", None, "b"], categories=list("abcz")),
+            "destination": pd.Categorical(["b", "c", "c"], categories=list("abcz")),
+            "score": [0.25, 0.99, 0.75],
+        }
+    )
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges.schema["src"] == letters
+    assert result._edges.schema["dst"] == letters
+    assert result._edges["eid"].to_list() == [2, 0, 1]
+    assert result._edges["score"].to_list() == [0.75, 0.25, 0.25]
+
+
+def test_merge_edge_property_rows_wide_matching_int_keys_preserves_columns_and_order():
+    pl = pytest.importorskip("polars")
+    extra_cols = {f"c{i}": [i + r for r in range(4)] for i in range(200)}
+    edges = pl.DataFrame({"eid": [3, 1, 2, 0], "src": [1, 2, 3, 4], "dst": [2, 3, 4, 5], **extra_cols})
+    graph = graphistry.edges(edges, "src", "dst")
+    rows = pd.DataFrame({"source": [3, 1, 4], "destination": [4, 2, 5], "score": [0.3, 0.1, 0.4]})
+
+    result = merge_edge_property_rows(graph, rows, source_value_col="score", output_value_col="score")
+
+    assert result._edges.height == 4
+    assert result._edges.width == 204
+    assert result._edges["eid"].to_list() == [3, 1, 2, 0]
+    assert result._edges["score"].to_list() == [0.1, None, 0.3, 0.4]
+    assert result._edges["c199"].to_list() == [199, 200, 201, 202]
+
+
+def test_left_join_property_rows_aligns_valid_and_rejects_unknown_categorical_enum():
+    pl = pytest.importorskip("polars")
+    letters = pl.Enum(list("abc"))
+    base = pl.DataFrame({"id": pl.Series(["b", "a"], dtype=letters), "keep": [10, 20]})
+    valid_rows = pd.DataFrame({"id": pd.Categorical(["a", "b"]), "score": [0.1, 0.2]})
+
+    result = _left_join_property_rows(base, valid_rows, on="id")
+
+    assert is_polars_df(result)
+    assert result.schema["id"] == letters
+    assert result["id"].to_list() == ["b", "a"]
+    assert result["keep"].to_list() == [10, 20]
+    assert result["score"].to_list() == [0.2, 0.1]
+
+    invalid_rows = pd.DataFrame({"id": pd.Categorical(["z"]), "score": [0.9]})
+    with pytest.raises(pl.exceptions.SchemaError):
+        _left_join_property_rows(base, invalid_rows, on="id")
+
+
+def test_edge_write_uses_one_snapshot_for_scoring_and_merge(monkeypatch):
+    from types import SimpleNamespace
+
+    from graphistry.compute.gfql.cypher.procedures import networkx as nx_proc
+
+    original = pd.DataFrame({"src": [1], "dst": [3], "payload": [99]})
+    snapshot = pd.DataFrame({"src": [1, 1], "dst": [2, 2], "payload": [10, 20]})
+    graph = graphistry.edges(original, "src", "dst")
+    reads = []
+
+    def collect(edges):
+        reads.append(edges)
+        return snapshot
+
+    def score(g, _call):
+        assert g._edges is snapshot
+        return pd.DataFrame({"source": [1], "destination": [2], "score": [0.25]})
+
+    monkeypatch.setattr(nx_proc, "ensure_eager_df", collect, raising=False)
+    monkeypatch.setattr(nx_proc, "networkx_edge_rows", score)
+    call = SimpleNamespace(row_kind="edge", call_params={"out_col": "score"})
+    result = nx_proc.execute_networkx_graph_call(graph, call)
+
+    assert len(reads) == 1 and reads[0] is original
+    assert graph._edges is original
+    pd.testing.assert_frame_equal(result._edges, snapshot.assign(score=0.25))

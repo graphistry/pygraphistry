@@ -18,6 +18,16 @@ Keep plans compact (roughly 6 KB per role); archive history and link detailed ex
 
 The worker proceeds through its plan autonomously. A step might take 1–3 minutes and 1–10 model/tool interactions; these are examples, not quotas. Planner guidance supplies refutable reasons for plan changes. Questions, notable evidence, or required gates trigger deeper planner involvement; ordinary steps do not.
 
+## Full queue
+
+The planner’s `plan.md` is the source of truth for the entire work queue. The worker has read access to ready, active, blocked, deferred and review-pending items, including work beyond the latest message. Keep a compact ordered index in the plan and link detailed evidence. A replacement must be able to recover the priorities and decisions without private conversation history.
+
+- **Planner** records each item before dispatch with a stable ID, outcome, owner, priority, status, authorized scope, acceptance evidence and stop conditions. Record dependencies, who can unblock them and the resume trigger. Include independent alternatives. Reference the item IDs in messages. Reconcile replies, decisions and newly discovered work into the plan at every check.
+- **Worker** confirms the queue path and next ready ID on pickup. Record discoveries in the worker plan and report them for reconciliation. Start in-scope follow-ups immediately. Flag low capacity early enough for the planner to replenish the queue while work continues.
+- **Both** respect current controls, explicit pauses, ownership and approval gates. Visibility alone grants no authority. Before waiting, check the entire queue for authorized work independent of the blocked resource or decision. Several tasks needing the same occupied runner provide no fallback.
+
+For example, if the latest message names a GPU run and the runner is busy, a worker authorized for the broader validation effort can start a ready CPU oracle from the plan. A pending release approval stays with its owner.
+
 ## Before waiting
 
 At startup and each task boundary, read new instructions and match replies to individual queue items. A reply covers only the items it names. Resume unfinished work even if the latest assignment has a reply. Start the highest-priority ready step in the same turn. Respect pauses, completion and ownership. Select follow-ons only within delegated scope.

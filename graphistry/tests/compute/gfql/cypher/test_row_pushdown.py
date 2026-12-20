@@ -203,3 +203,46 @@ def test_pass_is_noop_on_plain_chain():
     from graphistry.compute.chain import Chain
     ch = Chain([ASTCall("rows", {"table": "nodes"}), ASTCall("limit", {"value": 10})])
     assert apply_row_prefilter_pushdown(ch) is ch
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+def test_cross_edge_join_predicate_hint_and_route_off(monkeypatch):
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    query = ("MATCH (a)-[r1]->(n)-[r2]->(b) "
+             "WHERE r1.k = r2.k AND r1.date = r2.date AND r1.x < r2.x "
+             "WITH n.id AS nid, count(DISTINCT r1.k) AS cnt "
+             "RETURN nid, cnt")
+    pushed = cypher_to_gfql(query)
+    rows_op = next(op for op in pushed.chain if isinstance(op, ASTCall) and op.function == "rows")
+    hints = rows_op.params["edge_join_predicates"]
+    assert set(hints) == {"r1|r2"}
+    kinds = [spec["kind"] for spec in hints["r1|r2"]]
+    assert kinds == ["equi", "equi", "expr"]
+    assert all(spec["left_alias"] == "r1" and spec["right_alias"] == "r2" for spec in hints["r1|r2"] if spec["kind"] == "equi")
+    reversed_query = (
+        "MATCH (a)-[r1]->(n)-[r2]->(b) WHERE r2.k = r1.k "
+        "WITH n.id AS nid, count(DISTINCT r1.k) AS cnt RETURN nid, cnt"
+    )
+    reversed_pushed = cypher_to_gfql(reversed_query)
+    reversed_rows = next(op for op in reversed_pushed.chain if isinstance(op, ASTCall) and op.function == "rows")
+    reversed_hints = reversed_rows.params["edge_join_predicates"]["r1|r2"]
+    assert len(reversed_hints) == 1 and reversed_hints[0]["kind"] == "equi"
+    assert reversed_hints[0]["left_alias"] == "r2" and reversed_hints[0]["right_alias"] == "r1"
+    assert [spec["text"] for spec in hints["r1|r2"]] == [
+        "r1.k = r2.k", "r1.date = r2.date", "r1.x < r2.x",
+    ]
+    with routes_off(["edge-where-pushdown"]):
+        unpushed = cypher_to_gfql(query)
+    rows_op = next(op for op in unpushed.chain if isinstance(op, ASTCall) and op.function == "rows")
+    assert "edge_join_predicates" not in rows_op.params
+
+
+def test_cross_edge_or_and_not_are_not_join_hints():
+    query = ("MATCH (a)-[r1]->(n)-[r2]->(b) "
+             "WHERE (r1.k = r2.k OR r1.x < r2.x) AND NOT (r1.k = r2.k) "
+             "WITH n.id AS nid, count(DISTINCT r1.k) AS cnt "
+             "RETURN nid, cnt")
+    pushed = cypher_to_gfql(query)
+    rows_op = next(op for op in pushed.chain if isinstance(op, ASTCall) and op.function == "rows")
+    assert "edge_join_predicates" not in rows_op.params
