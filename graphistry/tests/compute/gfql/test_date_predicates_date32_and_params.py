@@ -5,11 +5,13 @@ Arrow ``date32``/``date64`` columns compared with a ``date(...)`` literal, and
 compared with a Python ``date`` parameter, used to drop every matching edge.
 """
 from datetime import date
+import json
 
 import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.cypher import cypher_to_gfql
 
 pa = pytest.importorskip("pyarrow")
 pl = pytest.importorskip("polars")
@@ -75,18 +77,28 @@ def test_arrow_date_column_to_column_equality(kind):
     assert out["n"].tolist() == [1]
 
 
-def test_date_parameter_does_not_truncate_timestamps():
+@pytest.mark.parametrize("op,sources", [("=", [1, 2]), ("<>", [3])])
+def test_date_parameter_compares_timestamps_by_calendar_day(op, sources):
     edges = pd.DataFrame({
-        "src": [1, 2], "dst": [2, 3],
-        "ts": pd.to_datetime(["2024-01-05 00:00:00", "2024-01-05 10:00:00"]),
+        "src": [1, 2, 3], "dst": [2, 3, 1],
+        "ts": pd.to_datetime(["2024-01-05 00:00:00", "2024-01-05 10:00:00", "2024-01-06 00:00:00"]),
     })
     g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "src", "dst")
     out = g.gfql(
-        "MATCH ()-[r]->() WHERE r.ts = $d RETURN r.src AS s, r.ts AS ts ORDER BY s",
+        f"MATCH ()-[r]->() WHERE r.ts {op} $d RETURN r.src AS s, r.ts AS ts ORDER BY s",
         engine="pandas", language="cypher", params={"d": DAY},
     )._nodes
-    assert out["s"].tolist() == [1]
-    assert out["ts"].tolist() == [pd.Timestamp("2024-01-05 00:00:00")]
+    assert out["s"].tolist() == sources
+    assert out["ts"].tolist() == [edges["ts"].iloc[src - 1] for src in sources]
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH ()-[r]->() WHERE r.date = $d RETURN r.src AS s",
+    "MATCH (n {d: $d}) RETURN n.id AS i",
+])
+def test_date_parameter_equality_serializes(query):
+    wire = json.dumps(cypher_to_gfql(query, params={"d": DAY}).to_json())
+    assert '"type": "EQ"' in wire and '"type": "date"' in wire
 
 
 @pytest.mark.parametrize("kind", ["object", "date32", "date64", "polars"])

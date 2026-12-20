@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date, time
 import math
 import re
 from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
@@ -3910,7 +3911,7 @@ def _predicate_value(op: str, value: Any) -> Any:
         if op == "!=":
             return notna()
     if op == "==":
-        return never_match() if value is None else value
+        return never_match() if value is None else eq(value) if isinstance(value, (date, time)) else value
     if op == "!=":
         return ne(value)
     if op == "<":
