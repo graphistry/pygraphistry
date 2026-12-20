@@ -6,7 +6,7 @@ frames, so a declined derivation can never change an answer. Declines are conser
 ambiguity of the original or generated comparison text, collisions the caller names)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 if TYPE_CHECKING:
     import polars as pl
@@ -98,30 +98,47 @@ def _names_a_column(texts: "Iterable[str]", squashed_columns: "FrozenSet[str]") 
     return any(_squash(text) in squashed_columns for text in texts)
 
 
+def lazy_schema(frame: "Union[pl.DataFrame, pl.LazyFrame]") -> "Callable[[], Mapping[str, pl.DataType]]":
+    """Schema thunk: read once on first use, so aliases that never take part in a derivation cost no schema work."""
+    import polars as pl
+
+    cache: "List[Mapping[str, pl.DataType]]" = []
+
+    def schema() -> "Mapping[str, pl.DataType]":
+        if not cache:
+            cache.append(dict(frame.collect_schema()) if isinstance(frame, pl.LazyFrame) else dict(frame.schema))
+        return cache[0]
+
+    return schema
+
+
 def derive_equality_prefilters(
     alias: str,
     prior_aliases: Sequence[str],
     edge_join_predicates: "Optional[EdgeJoinPredicates]",
     literals: Dict[Tuple[str, str], str],
-    state_schema: "Callable[[], Mapping[str, pl.DataType]]",
-    edge_schema: "Callable[[], Mapping[str, pl.DataType]]",
+    edge_schemas: "Mapping[str, Callable[[], Mapping[str, pl.DataType]]]",
     sources: "Optional[Mapping[Tuple[str, str], str]]" = None,
 ) -> List[Tuple[str, str]]:
     """``(column, literal text)`` for ``alias`` implied by ``prior.p = <literal>`` and a mandatory ``prior.p = alias.c``.
 
-    The join already enforces the equality, so the derived filter only moves work earlier. It is derived only
-    when both columns have the same dtype in the allow-list, so one typed comparison serves both sides, and only when
-    neither the original source spec nor the generated texts could be read as a verbatim column (no propagation then,
-    transitively either: a declined alias records no literal)."""
+    The join already enforces the equality, so the derived filter only moves work earlier. ``edge_schemas`` holds each processed
+    relationship alias's UNPRUNED edge schema (every payload and endpoint column the alias prefilter text is evaluated against), never the
+    pruned binding state. A derivation happens only when both columns have the same allow-listed dtype and neither the EXACT original
+    source spec text nor the generated source/target comparison texts, exactly or ignoring whitespace, spell a qualified column of the
+    alias they are evaluated on (the lowering reads such a text as that column). A declined alias records no literal, so no later alias derives from it."""
     from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
     derived: List[Tuple[str, str]] = []
     if edge_join_predicates is None or not literals or not prior_aliases:
         return derived
-    state_types = state_schema()
-    edge_types = edge_schema()
-    state_columns = frozenset(_squash(name) for name in state_types)
-    edge_columns = frozenset(_squash(f"{alias}.{name}") for name in edge_types)
+    qualified: Dict[str, FrozenSet[str]] = {}
+
+    def columns_of(owner: str) -> FrozenSet[str]:
+        if owner not in qualified:
+            qualified[owner] = frozenset(_squash(f"{owner}.{name}") for name in edge_schemas[owner]())
+        return qualified[owner]
+
     for prior in prior_aliases:
         for spec in edge_join_predicates.get(f"{min(prior, alias)}|{max(prior, alias)}", []):
             if spec["kind"] != "equi":
@@ -133,10 +150,10 @@ def derive_equality_prefilters(
             else:
                 continue
             literal = literals.get((prior, prior_col))
-            if literal is None or (alias, own_col) in literals:
+            if literal is None or (alias, own_col) in literals or prior not in edge_schemas or alias not in edge_schemas:
                 continue
-            prior_dtype = state_types.get(f"{prior}.{prior_col}")
-            own_dtype = edge_types.get(own_col)
+            prior_dtype = edge_schemas[prior]().get(prior_col)
+            own_dtype = edge_schemas[alias]().get(own_col)
             if (
                 prior_dtype is None or own_dtype is None or prior_dtype != own_dtype
                 or not equality_literal_dtype_ok(own_dtype)
@@ -148,9 +165,9 @@ def derive_equality_prefilters(
             target_texts = [f"{alias}.{own_col} = {literal}",
                             f"{render_cypher_identifier(alias)}.{render_cypher_identifier(own_col)} = {literal}"]
             if (
-                (original is not None and _names_a_column([original], state_columns))
-                or _names_a_column(source_texts, state_columns)
-                or _names_a_column(target_texts, edge_columns | state_columns)
+                (original is not None and _names_a_column([original], columns_of(prior)))
+                or _names_a_column(source_texts, columns_of(prior))
+                or _names_a_column(target_texts, columns_of(alias))
             ):
                 continue
             derived.append((own_col, literal))

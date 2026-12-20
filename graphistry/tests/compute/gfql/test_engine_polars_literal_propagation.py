@@ -454,7 +454,7 @@ def _call_graph(columns: Dict[str, Any], n_values: Any = (2, 2), chain: int = 2)
     return graphistry.nodes(pl.DataFrame({"id": list(range(count + 1))}), "id").edges(pl.DataFrame(edges), "src", "dst", edge="edge_id")
 
 
-def _call_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, chain: int = 2, column: str = "n") -> Tuple[int, Dict[str, List[int]]]:
+def _call_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, chain: int = 2, column: str = "n", attach: Any = None) -> Tuple[int, Dict[str, List[int]]]:
     """The public rows(binding_ops=...) interface with an explicit equi hint, exactly as the review counterexample builds it."""
     from graphistry.compute.ast import ASTCall, e_forward, n, rows, serialize_binding_ops
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
@@ -468,6 +468,8 @@ def _call_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, cha
         hints[key] = [dict(kind="equi", text=f"r{i - 1}.{column} = r{i}.{column}", left_alias=f"r{i - 1}", right_alias=f"r{i}",
                            left_column=column, right_column=column)]
     kw = dict(binding_ops=serialize_binding_ops(ops), alias_prefilters={"r1": [dict(kind="expr", text=source_text)]}, edge_join_predicates=hints)
+    if attach is not None:
+        kw["attach_prop_columns"] = attach  # the state keeps only these columns, so a pruned column must still be seen at the source
     heights: Dict[str, List[int]] = {}
     original = row_pipeline._apply_alias_prefilters_polars
 
@@ -524,3 +526,101 @@ def test_unambiguous_sources_still_engage_the_derivation_including_a_genuinely_e
     on, heights = _call_rows(graph, source_text, True, monkeypatch, chain=3, column=column)
     assert on == off
     assert heights["r2"][-1] < 3 and heights["r3"][-1] < 3, heights  # positive route: later aliases were filtered before the join
+
+
+# --- review wave 4: the ambiguity is ruled out at the SOURCE, against the unpruned edge schema, whatever the state later keeps ---------------------
+
+
+def _endpoint_graph(src_name: str, chain: int = 2, extra: Any = None) -> Any:
+    """Boolean node ids and an endpoint column named ``src_name`` (the public projected counterexample, generalized to a longer chain)."""
+    ids = [not i % 2 for i in range(chain + 1)]
+    edges: Dict[str, Any] = {src_name: ids[:chain], "dst": ids[1:], "n": [2] * chain, "m": [2] * chain, "edge_id": list(range(chain))}
+    edges.update(extra or {})
+    return graphistry.nodes(pl.DataFrame({"id": ids[: min(2, chain + 1)] if chain < 2 else [True, False]}), "id").edges(pl.DataFrame(edges), src_name, "dst", edge="edge_id")
+
+
+def _projected_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, attach: Any, chain: int = 2, target_column: str = "m") -> int:
+    from graphistry.compute.ast import ASTCall, e_forward, n, serialize_binding_ops
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    ops = [n(name="a")]
+    for i in range(1, chain + 1):
+        ops += [e_forward(name=f"r{i}"), n(name=f"v{i}")]
+    hints = {f"r{i - 1}|r{i}": [dict(kind="equi", text=f"r{i - 1}.n = r{i}.{target_column}", left_alias=f"r{i - 1}", right_alias=f"r{i}", left_column="n", right_column=target_column)] for i in range(2, chain + 1)}
+    kw = dict(binding_ops=serialize_binding_ops(ops), alias_prefilters={"r1": [dict(kind="expr", text=source_text)]}, edge_join_predicates=hints)
+    if attach is not None:
+        kw["attach_prop_columns"] = attach
+    with monkeypatch.context() as scoped:
+        if not derive:
+            scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])
+        direct = row_pipeline.binding_rows_polars(graph, **kw)._nodes.height
+        public = graph.gfql([_rows_call(kw)], engine="polars")._nodes.height
+    assert direct == public
+    return direct
+
+
+def _rows_call(kw: Dict[str, Any]) -> Any:
+    from graphistry.compute.ast import ASTCall
+
+    return ASTCall("rows", params=dict(table="nodes", **kw))
+
+
+@pytest.mark.parametrize("source_text, endpoint", [
+    ("r1.n=1", "n=1"),                  # the exact public witness: the endpoint column IS the qualified name of the spec
+    ("r1.n = 1", "n = 1"), ("r1.n =1", "n =1"), ("r1.n= 1", "n= 1"),
+    ("r1.`n`=1", "`n`=1"),              # a genuinely escaped column NAME (backticks are part of it)
+])
+@pytest.mark.parametrize("attach", [{"r1": ["n"]}, {}, None], ids=["projected", "pruned-all", "unprojected"])
+def test_endpoint_column_spelled_like_the_source_spec_is_seen_at_the_source_whatever_the_state_keeps(source_text, endpoint, attach, monkeypatch):
+    graph = _endpoint_graph(endpoint)
+    off = _projected_rows(graph, source_text, False, monkeypatch, attach)
+    on = _projected_rows(graph, source_text, True, monkeypatch, attach)
+    assert off == 1 and on == off
+
+
+@pytest.mark.parametrize("attach", [{"r1": ["n"]}, {"r1": ["n"], "r2": []}, None], ids=["projected", "pruned-target", "unprojected"])
+def test_payload_column_spelled_like_the_source_spec_is_seen_when_pruned_from_the_state(attach, monkeypatch):
+    graph = _endpoint_graph("s", extra={"n=1": [True, False]})
+    off = _projected_rows(graph, "r1.n=1", False, monkeypatch, attach)
+    on = _projected_rows(graph, "r1.n=1", True, monkeypatch, attach)
+    assert off == 1 and on == off
+
+
+@pytest.mark.parametrize("attach", [{"r1": ["n"], "r2": ["n"]}, None], ids=["projected", "unprojected"])
+def test_target_payload_column_spelled_like_the_generated_text_is_seen_when_pruned(attach, monkeypatch):
+    graph = _endpoint_graph("s", extra={"n = 2": [True, False]})
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach)
+    on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, attach)
+    assert on == off
+
+
+def test_transitive_chain_declines_every_later_alias_when_the_source_endpoint_is_ambiguous(monkeypatch):
+    graph = _endpoint_graph("n=1", chain=3)
+    for attach in ({"r1": ["n"]}, None):
+        off = _projected_rows(graph, "r1.n=1", False, monkeypatch, attach, chain=3)
+        on = _projected_rows(graph, "r1.n=1", True, monkeypatch, attach, chain=3)
+        assert off > 0 and on == off
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+@pytest.mark.parametrize("attach", [{"r1": ["n"], "r2": ["n"], "r3": ["n"]}, {"r1": ["n"]}, None], ids=["projected", "partly-projected", "unprojected"])
+def test_projection_does_not_cost_the_positive_derivation(attach, monkeypatch):
+    """Nothing is ambiguous: the date-style literal still reaches r2 and r3 before the join even when the state keeps almost no columns."""
+    graph = _call_graph({"m=1": [True, True, True]}, n_values=(2, 1, 2), chain=3)
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            heights.setdefault(alias, []).append(int((out if isinstance(out, pl.LazyFrame) else out.lazy()).select(pl.len()).collect().item()))
+        return out
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+        on = _projected_rows(graph, "r1.n = 2", True, monkeypatch, attach, chain=3, target_column="n")
+    off = _projected_rows(graph, "r1.n = 2", False, monkeypatch, attach, chain=3, target_column="n")
+    assert on == off
+    assert min(heights["r2"]) < 3 and min(heights["r3"]) < 3, heights

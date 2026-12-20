@@ -65,6 +65,7 @@ from .literal_inference import (
     derive_equality_prefilters as _derive_equality_prefilters,
     edge_match_equality_literals as _edge_match_equality_literals,
     equality_literal_prefilters as _equality_literal_prefilters,
+    lazy_schema as _lazy_schema,
 )
 from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
@@ -2975,6 +2976,7 @@ def binding_rows_polars(
         node_aliases: List[str] = []
         edge_aliases: List[str] = []
         literal_sources: Dict[Tuple[str, str], str] = {}
+        edge_schemas: Dict[str, Callable[[], Mapping[str, pl.DataType]]] = {}
         equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
@@ -3034,20 +3036,13 @@ def binding_rows_polars(
                 from graphistry.compute.exceptions import GFQLValidationError
                 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
-                _edge_f, _state = edges_f, state
+                edge_schemas[edge_alias] = _lazy_schema(edges_f)
 
-                def _own_edge_schema() -> "Dict[str, pl.DataType]":
-                    return dict(_edge_f.collect_schema())
-
-                def _own_state_schema() -> "Dict[str, pl.DataType]":
-                    return dict(_state.collect_schema())
-
-                equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, _own_edge_schema))
+                equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, edge_schemas[edge_alias]))
                 # Filtering this alias's edges first would change the endpoints the forward HAS_<Label> probe sees.
                 _keeps_collision_domain = _has_label_destination_probe_col(edge_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
                 for own_col, literal in ([] if _keeps_collision_domain else _derive_equality_prefilters(
-                    edge_alias, edge_aliases, edge_join_predicates, equality_literals, _own_state_schema, _own_edge_schema,
-                    literal_sources,
+                    edge_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, literal_sources,
                 )):
                     try:
                         text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
