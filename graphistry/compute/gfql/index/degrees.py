@@ -92,17 +92,15 @@ def adjacency_membership_keys(
         oi = _valid_adjacency(registry, EDGE_OUT_ADJ, edges_df, cols, engine)
         if oi is None:
             return None
+        if direction == "forward":
+            return oi.keys_sorted
     if direction in ("reverse", "undirected"):
         ii = _valid_adjacency(registry, EDGE_IN_ADJ, edges_df, cols, engine)
         if ii is None:
             return None
-    if direction == "forward":
-        assert oi is not None
-        return oi.keys_sorted
-    if direction == "reverse":
-        assert ii is not None
-        return ii.keys_sorted
+        if direction == "reverse":
+            return ii.keys_sorted
+    if oi is None or ii is None:  # pragma: no cover - every direction above returned or bound both
+        raise RuntimeError(f"degree keys: unsupported direction {direction!r}")
     xp, _ = array_namespace(engine)
-    assert oi is not None
-    assert ii is not None
     return union1d(oi.keys_sorted, ii.keys_sorted, xp)

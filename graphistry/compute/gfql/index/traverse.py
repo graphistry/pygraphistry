@@ -322,9 +322,11 @@ def _node_match_allowed_ids(
     answer (empty sorted array), NOT a decline."""
     from .engine_arrays import array_namespace, col_to_array, sorted_unique, take_rows
 
-    if not is_simple_equality_node_match(node_match) or node_col is None or g._nodes is None:
+    if (
+        not is_simple_equality_node_match(node_match) or not isinstance(node_match, dict)
+        or node_col is None or g._nodes is None
+    ):
         return None
-    assert isinstance(node_match, dict)
     xp, _backend = array_namespace(engine)
     (column, value), = node_match.items()
     if not isinstance(value, (str, int)):  # bool is an int subclass; guards exotic literals

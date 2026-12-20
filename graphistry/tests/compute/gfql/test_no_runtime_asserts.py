@@ -23,6 +23,12 @@ NO_ASSERT_FILES = [
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/admission.py",
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/hotpaths.py",
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/point_rows.py",
+    "graphistry/compute/gfql/index/api.py",
+    "graphistry/compute/gfql/index/array_bindings.py",
+    "graphistry/compute/gfql/index/bindings.py",
+    "graphistry/compute/gfql/index/degrees.py",
+    "graphistry/compute/gfql/index/property_keys.py",
+    "graphistry/compute/gfql/index/traverse.py",
 ]
 
 
