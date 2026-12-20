@@ -1278,11 +1278,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
             )
 
     edge_ops = [op for op in ops if isinstance(op, ASTEdge)]
-    # Undirected edges in multi-edge chains: NATIVE for single-hop (the backward hop threads only
-    # the endpoint each surviving edge is entered from) and fixed-length multi-hop (generic backward hop +
-    # path-aware recompute, same as directed). decline (NIE): undirected carrying
-    # include_zero_hop_seed / *_query (unverified combine semantics); undirected to_fixed_point
-    # is NIE'd upstream by _is_native_multihop (needs components/2-core).
+    # Undirected multi-edge chains decline (NIE) zero-hop seeds and *_query matchers: their combine semantics are unverified.
     if len(edge_ops) > 1:
         _undirected = [op for op in edge_ops if op.direction == "undirected"]
         _undirected_unsupported = any(

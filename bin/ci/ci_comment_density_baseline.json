@@ -56,7 +56,7 @@
       "graphistry/compute/gfql/ir/query_graph.py": 10,
       "graphistry/compute/gfql/ir/verifier.py": 3,
       "graphistry/compute/gfql/lazy/__init__.py": 4,
-      "graphistry/compute/gfql/lazy/engine/polars/chain.py": 44,
+      "graphistry/compute/gfql/lazy/engine/polars/chain.py": 42,
       "graphistry/compute/gfql/lazy/engine/polars/degrees.py": 3,
       "graphistry/compute/gfql/lazy/engine/polars/dtypes.py": 3,
       "graphistry/compute/gfql/lazy/engine/polars/hop_eager.py": 18,
