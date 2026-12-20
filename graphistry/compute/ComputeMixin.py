@@ -857,6 +857,12 @@ class ComputeMixin(Plottable):
         engine: EngineAbstractType = 'auto', analyze: Literal[True],
     ) -> 'GfqlExplainReport': ...
 
+    @overload
+    def gfql_explain(
+        self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
+        engine: EngineAbstractType = 'auto', analyze: bool,
+    ) -> Union['GfqlPlan', 'GfqlExplainReport']: ...
+
     def gfql_explain(
         self, query: 'GFQLQuery', *, index_policy: 'IndexPolicy' = 'use',
         engine: EngineAbstractType = 'auto', analyze: bool = False,
@@ -876,8 +882,12 @@ class ComputeMixin(Plottable):
     ) -> Tuple[Union[Plottable, pd.DataFrame], 'GfqlExplainReport']:
         """Run the query once and return its result and index decisions.
 
-        Query errors propagate as they do for ``gfql``. The report describes
-        this run only. It does not measure elapsed time.
+        Query errors propagate with a best-effort ``gfql_partial_profile``
+        attribute containing decisions recorded before failure. The report describes
+        this run only. It records access decisions and optimization attempts.
+        A fast-path step uses ``served`` to indicate success. Only physical
+        access decisions carry ``path``. Steps do not correspond one-to-one
+        to logical operations. The report does not measure elapsed time.
         """
         from graphistry.compute.gfql.index.explain import gfql_profile
         return gfql_profile(self, query, index_policy=index_policy, engine=engine)

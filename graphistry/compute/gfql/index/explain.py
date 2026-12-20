@@ -33,6 +33,19 @@ class GfqlExplainReport(TypedDict):
     error: Optional[str]
 
 
+class GfqlPartialStep(TypedDict):
+    op: Optional[str]
+    decision_code: Optional[IndexDecisionCode]
+
+
+class GfqlPartialProfile(TypedDict):
+    """Best-effort diagnostics on a failed query, without a result or exception object."""
+    engine: str
+    index_policy: IndexPolicy
+    error_type: str
+    steps: List[GfqlPartialStep]
+
+
 class GfqlPlan(TypedDict):
     executed: Literal[False]
     engine: str
@@ -132,7 +145,20 @@ def gfql_profile(
     result, report = _run(g, query, index_policy, engine, capture_error=False)
     if result is None:
         raise RuntimeError("GFQL returned no result while profiling")
+    report["steps"] = _profile_steps(report["steps"])
     return result, report
+
+
+def _profile_steps(steps: List[IndexTraceStep]) -> List[IndexTraceStep]:
+    # Legacy analysis calls every served optimization an index, even without index access.
+    events: List[IndexTraceStep] = []
+    for step in steps:
+        if step.get("op") == "fast_path":
+            step = step.copy()
+            step.pop("path", None)
+            step.pop("decision_code", None)
+        events.append(step)
+    return events
 
 
 def _run(
@@ -148,6 +174,17 @@ def _run(
             error = None
         except Exception as ex:
             if not capture_error:
+                try:
+                    partial = GfqlPartialProfile(
+                        engine=eng.value, index_policy=resolved_policy,
+                        error_type=type(ex).__name__,
+                        steps=[GfqlPartialStep(op=s.get("op"), decision_code=s.get("decision_code"))
+                               for s in _profile_steps(steps)],
+                    )
+                    setattr(ex, "gfql_partial_profile", partial)
+                except Exception:
+                    # A second allocation failure or a read-only exception must not mask the cause.
+                    pass
                 raise
             result = None
             error = f"{type(ex).__name__}: {ex}"

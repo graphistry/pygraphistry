@@ -536,15 +536,46 @@ It runs the query each time you call it. It cannot inspect a previous run.
    assert sorted(result._nodes["p.id"].tolist()) == [1, 2]
    assert report["used_index"]
 
-Here, ``used_index`` means at least one step used an index.
-Read ``steps`` to see which steps did. The report does not measure elapsed time.
+Here, ``used_index`` means a step reported an index decision. A shortcut can
+still fall back to a scan. The trace alone cannot prove which rows it read.
+The profile lists decisions made during this run. A single logical operation
+can trigger several decisions. For example, the engine can try a shortcut,
+decline it and then use an index. Use ``step.get("path") == "index"`` to
+identify reported index decisions. For a step with ``op == "fast_path"``, check ``served``
+to see if the shortcut ran. These steps omit ``path`` and ``decision_code``.
+
+The profile does not include a full execution plan or elapsed times.
+Do not pair its steps with logical operations by position. Both inspection
+methods run locally. Calling ``gfql_remote_shape`` executes a query on the
+server and returns row and column counts.
+
+If the query fails, Python raises the original exception. You can inspect
+the decisions recorded before the failure without running the query again.
+
+.. code-block:: python
+
+   try:
+       result, report = g_indexed.gfql_profile(query)
+   except Exception as exc:
+       partial = getattr(exc, "gfql_partial_profile", None)
+       if partial:
+           last = partial["steps"][-1] if partial["steps"] else {}
+           print(partial["error_type"], last.get("op"), last.get("decision_code"))
+       raise
+
+Full traces can contain query values. Avoid logging raw steps.
+The last recorded decision can narrow down where to investigate. It does
+not identify which operation failed. The list can be empty. Setup errors,
+exhausted memory or a terminated process can leave no report.
 
 .. warning::
 
    Earlier versions ran the query when you called ``gfql_explain(query)``, despite the Python docstring.
    To get the old report, call ``gfql_explain(query, analyze=True)``.
    This runs the query, discards the result and records query errors in ``report["error"]``.
-   Use ``gfql_profile`` if you want query errors to raise exceptions.
+   The legacy report also labels successful shortcuts as index paths.
+   Check ``op`` before interpreting a legacy step. Use ``gfql_profile``
+   for separate shortcut and index decisions and to raise query errors.
 
 The report lists available indexes in ``resident_indexes``.
 Use ``decision_reason`` for the explanation and ``decision_code`` in programs and tests.

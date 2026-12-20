@@ -67,7 +67,24 @@ def test_profile_reports_actual_index_use(graph):
     indexed = g.gfql_index_all(engine=engine)
     _, report = indexed.gfql_profile(QUERY, engine=engine, index_policy="force")
     assert report["used_index"] and report["decision_code"] == "index_selected"
-    assert any(step.get("path") == "index" for step in report["steps"])
+    assert any(step.get("op") != "fast_path" and step.get("path") == "index" for step in report["steps"])
+
+
+def test_profile_distinguishes_shortcuts_from_index_access(graph):
+    g, engine = graph
+    query = "MATCH (a)-[e]->(b) RETURN b.id AS target"
+    with patch.object(g, "gfql", wraps=g.gfql) as run:
+        result, report = g.gfql_profile(query, engine=engine)
+        run.assert_called_once()
+    ids = result._nodes["target"]
+    assert sorted(ids.to_arrow().to_pylist() if engine == "cudf" else list(ids)) == list(range(1, 128))
+    assert not report["used_index"]
+    shortcuts = [s for s in report["steps"] if s.get("op") == "fast_path"]
+    assert any(s["served"] for s in shortcuts)
+    assert all("path" not in s and "decision_code" not in s for s in shortcuts)
+
+    legacy = g.gfql_explain(query, analyze=True, engine=engine)
+    assert any(s.get("path") == "index" and s.get("op") == "fast_path" for s in legacy["steps"])
 
 
 def test_explain_index_statements_and_bindings_do_not_execute():
@@ -97,3 +114,40 @@ def test_explain_does_not_collect_lazy_inputs():
         collect.assert_not_called()
     assert plan["engine"] == "polars"
     assert plan["operations"][0][:3] == ["node", "forward", "node"]
+
+
+def test_partial_profile_preserves_failure_and_last_observed_decision():
+    import json
+    from graphistry.compute.gfql.index.api import _get_trace_steps
+
+    g = graphistry.edges(pd.DataFrame({"s": [0], "d": [1]}), "s", "d")
+    failure = MemoryError("sensitive query text")
+
+    def fail(*args, **kwargs):
+        _get_trace_steps().append({"op": "fast_path", "served": True, "path": "index", "type_value": "private"})
+        raise failure
+
+    with index_trace() as outer, patch.object(g, "gfql", side_effect=fail) as run:
+        with pytest.raises(MemoryError) as caught:
+            g.gfql_profile(QUERY, engine="pandas")
+        assert caught.value is failure
+        run.assert_called_once()
+        assert _get_trace_steps() is outer and outer == []
+    assert json.loads(json.dumps(failure.gfql_partial_profile)) == {
+        "engine": "pandas", "index_policy": "use", "error_type": "MemoryError",
+        "steps": [{"op": "fast_path", "decision_code": None}],
+    }
+
+
+def test_partial_profile_never_masks_read_only_error():
+    class ReadOnlyError(Exception):
+        def __setattr__(self, name, value):
+            if name == "gfql_partial_profile":
+                raise AttributeError(name)
+            super().__setattr__(name, value)
+
+    g = graphistry.edges(pd.DataFrame({"s": [0], "d": [1]}), "s", "d")
+    failure = ReadOnlyError()
+    with patch.object(g, "gfql", side_effect=failure), pytest.raises(ReadOnlyError) as caught:
+        g.gfql_profile(QUERY)
+    assert caught.value is failure
