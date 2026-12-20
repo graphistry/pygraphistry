@@ -62,8 +62,8 @@ def _operations(query: GFQLQuery) -> List[List[str]]:
     """Show chain operations without reading graph rows or deciding physical access."""
     from graphistry.compute.ast import ASTLet
     from graphistry.compute.gfql_validate import _coerce_non_string_query
-    from ..cypher.lowering import CompiledCypherUnionQuery, compile_cypher_query
-    from ..cypher.parser import parse_cypher
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherUnionQuery, compile_cypher_query
+    from graphistry.compute.gfql.cypher.parser import parse_cypher
     from .cypher_ddl import looks_like_index_ddl, parse_index_ddl, split_leading_index_ddl
     from .wire import ShowIndexes, index_op_from_json, is_index_op, is_index_op_json
 
