@@ -1,6 +1,10 @@
 """Explicit relationship-type adjacency must preserve canonical GFQL results."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Literal, TypedDict
+
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -8,7 +12,8 @@ import graphistry
 from graphistry.Engine import Engine
 from graphistry.compute.ast import e_forward, e_undirected, n, rows
 from graphistry.compute.gfql.index import get_registry, with_index_policy
-from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
+from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ, AdjacencyIndex
+from graphistry.compute.gfql.index.types import AdjacencyIndexKind
 from graphistry.compute.gfql.index.traverse import _indices_for_direction
 
 
@@ -238,6 +243,232 @@ def test_mixed_typed_untyped_two_hop_keeps_int64_edge_positions() -> None:
     _assert_same_graph(indexed, expected)
 
 
+def _to_engine_frame(df: pd.DataFrame, engine: str):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    if engine in ("polars", "polars-gpu"):
+        pl = pytest.importorskip("polars")
+        return pl.from_pandas(df)
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        return cudf.from_pandas(df)
+    return df
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_gfql_index_all_preserves_typed_adjacencies_on_unchanged_graph(engine: str) -> None:
+    """Ordinary gfql_index_all() builds standard indexes and preserves valid
+    optional typed K indexes in both directions (#2734)."""
+    nodes = _to_engine_frame(pd.DataFrame({"id": [1, 2, 3, 4]}), engine)
+    edges = _to_engine_frame(
+        pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "kind": ["K", "X", "K"]}),
+        engine,
+    )
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", engine, type_column="kind", type_values=["K"])
+    rebuilt = g.gfql_index_all(engine=engine)
+
+    registry = get_registry(rebuilt)
+    assert ("kind", "K", EDGE_OUT_ADJ) in registry.typed_adjacencies
+    assert ("kind", "K", EDGE_IN_ADJ) in registry.typed_adjacencies
+
+    eng = Engine(engine)
+    fwd = _indices_for_direction(registry, "forward", rebuilt._edges, ("src", "dst"), eng, {"kind": "K"})
+    rev = _indices_for_direction(registry, "reverse", rebuilt._edges, ("src", "dst"), eng, {"kind": "K"})
+    assert fwd is not None and fwd[0] is registry.typed_adjacencies[("kind", "K", EDGE_OUT_ADJ)]
+    assert rev is not None and rev[0] is registry.typed_adjacencies[("kind", "K", EDGE_IN_ADJ)]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_replacement_edge_frame_does_not_reuse_stale_typed_adjacencies(engine: str) -> None:
+    """Binding a replacement frame invalidates stale typed indexes automatically (#2734)."""
+    nodes = _to_engine_frame(pd.DataFrame({"id": [1, 2, 3, 4]}), engine)
+    edges = _to_engine_frame(
+        pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "kind": ["K", "X", "K"]}),
+        engine,
+    )
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", engine, type_column="kind", type_values=["K"])
+
+    replacement_edges = _to_engine_frame(
+        pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "kind": ["K", "K", "K"]}),
+        engine,
+    )
+    replaced = g.edges(replacement_edges, "src", "dst")
+    eng = Engine(engine)
+    assert _indices_for_direction(get_registry(replaced), "forward", replaced._edges, ("src", "dst"), eng, {"kind": "K"}) is None
+    assert _indices_for_direction(get_registry(replaced), "reverse", replaced._edges, ("src", "dst"), eng, {"kind": "K"}) is None
+
+    for direction, seed_id, expected_ids in (
+        ("forward", 2, [3]),
+        ("reverse", 3, [2]),
+    ):
+        seed = _to_engine_frame(pd.DataFrame({"id": [seed_id]}), engine)
+        scan = with_index_policy(replaced, "off").hop(
+            nodes=seed,
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine=engine,
+        )
+        forced = with_index_policy(replaced, "force").hop(
+            nodes=seed,
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine=engine,
+        )
+        assert _pandas(scan._nodes)["id"].tolist() == expected_ids
+        assert _pandas(forced._nodes)["id"].tolist() == expected_ids
+
+
+def test_drop_index_and_gfql_index_all_recovers_after_inplace_membership_edit() -> None:
+    """Explicit recovery via drop_index().gfql_index_all() drops stale typed
+    sidecars after in-place membership edits, isolates the original registry,
+    and allows rebuilding and selecting requested typed indexes afterward (#2734)."""
+    edges = pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "kind": ["K", "X", "K"]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    orig_typed = dict(get_registry(g).typed_adjacencies)
+    assert len(orig_typed) == 2
+
+    # Mutate type membership in place, then recover explicitly.
+    edges["kind"] = ["K", "K", "K"]
+    rebuilt = g.drop_index().gfql_index_all(engine="pandas")
+
+    # Original registry must remain isolated and untouched.
+    assert get_registry(g).typed_adjacencies == orig_typed
+    assert get_registry(rebuilt).typed_adjacencies == {}
+
+    # Both forward and reverse hops must match independent expected IDs and scan.
+    for direction, seed_id, expected_ids in (
+        ("forward", 2, [3]),
+        ("reverse", 3, [2]),
+    ):
+        scan = with_index_policy(rebuilt, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(rebuilt, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+
+    # Requesting optional typed indexes afterward must select and use the new sidecars.
+    retyped = rebuilt.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    retyped_reg = get_registry(retyped)
+    assert len(retyped_reg.typed_adjacencies) == 2
+    fwd = _indices_for_direction(retyped_reg, "forward", retyped._edges, ("src", "dst"), Engine.PANDAS, {"kind": "K"})
+    rev = _indices_for_direction(retyped_reg, "reverse", retyped._edges, ("src", "dst"), Engine.PANDAS, {"kind": "K"})
+    assert fwd is not None and fwd[0] is retyped_reg.typed_adjacencies[("kind", "K", EDGE_OUT_ADJ)]
+    assert rev is not None and rev[0] is retyped_reg.typed_adjacencies[("kind", "K", EDGE_IN_ADJ)]
+    for direction, seed_id, expected_ids in (
+        ("forward", 2, [3]),
+        ("reverse", 3, [2]),
+    ):
+        scan = with_index_policy(retyped, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(retyped, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+
+
+def test_drop_index_and_gfql_index_all_recovers_after_inplace_endpoint_edit() -> None:
+    """Explicit recovery via drop_index().gfql_index_all() drops stale typed
+    sidecars after in-place src/dst edits, isolates the original registry,
+    and allows rebuilding and selecting requested typed indexes afterward (#2734)."""
+    edges = pd.DataFrame({"src": [1, 2], "dst": [2, 3], "kind": ["K", "K"]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    g = g.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    orig_typed = dict(get_registry(g).typed_adjacencies)
+    assert len(orig_typed) == 2
+
+    edges["dst"] = [4, 3]
+    rebuilt = g.drop_index().gfql_index_all(engine="pandas")
+    assert get_registry(g).typed_adjacencies == orig_typed
+    assert get_registry(rebuilt).typed_adjacencies == {}
+
+    for direction, seed_id, expected_ids in (
+        ("forward", 1, [4]),
+        ("reverse", 4, [1]),
+    ):
+        scan = with_index_policy(rebuilt, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(rebuilt, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+
+    retyped = rebuilt.gfql_index_edges("both", "pandas", type_column="kind", type_values=["K"])
+    retyped_reg = get_registry(retyped)
+    assert len(retyped_reg.typed_adjacencies) == 2
+    fwd = _indices_for_direction(retyped_reg, "forward", retyped._edges, ("src", "dst"), Engine.PANDAS, {"kind": "K"})
+    rev = _indices_for_direction(retyped_reg, "reverse", retyped._edges, ("src", "dst"), Engine.PANDAS, {"kind": "K"})
+    assert fwd is not None and fwd[0] is retyped_reg.typed_adjacencies[("kind", "K", EDGE_OUT_ADJ)]
+    assert rev is not None and rev[0] is retyped_reg.typed_adjacencies[("kind", "K", EDGE_IN_ADJ)]
+    for direction, seed_id, expected_ids in (
+        ("forward", 1, [4]),
+        ("reverse", 4, [1]),
+    ):
+        scan = with_index_policy(retyped, "off").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        forced = with_index_policy(retyped, "force").hop(
+            nodes=pd.DataFrame({"id": [seed_id]}),
+            direction=direction,
+            hops=1,
+            edge_match={"kind": "K"},
+            return_as_wave_front=True,
+            engine="pandas",
+        )
+        assert scan._nodes["id"].tolist() == expected_ids
+        assert forced._nodes["id"].tolist() == expected_ids
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
 @pytest.mark.parametrize("direction, expected", [("forward", [4]), ("reverse", [2])])
 def test_typed_adjacency_swapped_endpoints(engine: str, direction: str, expected: list[int]) -> None:
@@ -267,3 +498,101 @@ def test_typed_adjacency_migrates_both_directions(engine: str) -> None:
     for kind in (EDGE_OUT_ADJ, EDGE_IN_ADJ):
         assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "src", "dst", Engine(engine)) is not None
         assert registry.get_typed_adjacency_valid("type", "K", kind, derived, "dst", "src", Engine(engine)) is None
+
+
+_DIRECTIONS: tuple[tuple[AdjacencyIndexKind, Literal["src", "dst"]], ...] = (
+    (EDGE_OUT_ADJ, "src"),
+    (EDGE_IN_ADJ, "dst"),
+)
+
+
+class _EdgeRecord(TypedDict):
+    src: float  # NaN for the null endpoint
+    dst: float
+    type: str
+    eid: int
+
+
+def _skewed_edges(shuffle: bool) -> pd.DataFrame:
+    """Hub-heavy typed edges with interleaved types, duplicates and a null endpoint."""
+    src = [0] * 12 + [1, 1, 2, 2, 3, None, 4, 4, 5, 6]
+    dst = list(range(10, 22)) + [0, 0, 0, 2, 9, 7, 3, 3, 1, None]
+    types = (["K", "T", "X"] * 4) + ["K", "K", "T", "K", "X", "K", "T", "T", "K", "T"]
+    # Duplicate endpoints: (1, 0, K) twice and (4, 3, T) twice.
+    edges = pd.DataFrame({"src": src, "dst": dst, "type": types})
+    edges["eid"] = [100 + i for i in range(len(edges))]
+    edges = edges.sort_values(["type", "src"], kind="stable", ignore_index=True)  # grouped by type
+    if shuffle:
+        order = np.random.default_rng(2748).permutation(len(edges))
+        edges = edges.iloc[order].reset_index(drop=True)
+    # Descending, nonconsecutive labels: a label-for-position mixup cannot pass.
+    edges.index = pd.Index([1000 - 7 * i for i in range(len(edges))])
+    return edges
+
+
+def _oracle(records: Sequence[_EdgeRecord], type_value: str, key: Literal["src", "dst"]) -> dict[float, list[int]]:
+    """{key value: sorted original row positions} for live edges of one type."""
+    groups: dict[float, list[int]] = {}
+    for position, record in enumerate(records):
+        if record["type"] != type_value or np.isnan(record["src"]) or np.isnan(record["dst"]):
+            continue
+        groups.setdefault(record[key], []).append(position)
+    return {k: sorted(v) for k, v in groups.items()}
+
+
+def _assert_csr_matches(index: AdjacencyIndex, expected: dict[float, list[int]]) -> None:
+    """Check the raw CSR arrays, then compare them with the oracle in both directions."""
+    keys = np.asarray(index.keys_sorted)
+    offsets = np.asarray(index.group_offsets)
+    positions = np.asarray(index.row_positions)
+    assert keys.ndim == offsets.ndim == positions.ndim == 1
+    assert offsets.dtype.kind in "iu" and positions.dtype.kind in "iu", (offsets.dtype, positions.dtype)
+    assert np.all(np.diff(keys) > 0), "keys must be strictly increasing (no duplicates)"
+    assert len(offsets) == len(keys) + 1
+    assert offsets[0] == 0 and offsets[-1] == len(positions)
+    assert np.all(np.diff(offsets) > 0), "every key owns a nonempty group"
+    # Oracle -> CSR: same key set in the same order, nothing extra or missing.
+    expected_keys = sorted(expected)
+    np.testing.assert_array_equal(keys, np.asarray(expected_keys, dtype=keys.dtype))
+    # CSR -> oracle: each group holds exactly that key's rows (ties may be in any order).
+    for i, key in enumerate(expected_keys):
+        assert sorted(positions[offsets[i]:offsets[i + 1]].tolist()) == expected[key], key
+    assert len(positions) == sum(len(rows) for rows in expected.values())
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shuffle", [False, True], ids=["grouped", "shuffled"])
+def test_typed_csr_keeps_original_rows_on_skewed_input(engine: str, shuffle: bool) -> None:
+    """Typed CSR groups must point at original edge row positions, not filtered-subset rows or labels."""
+    source = _skewed_edges(shuffle)
+    records: list[_EdgeRecord] = [
+        {"src": float(r["src"]), "dst": float(r["dst"]), "type": str(r["type"]), "eid": int(r["eid"])}
+        for r in source.to_dict("records")
+    ]
+    edges = source
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        edges = pl.from_pandas(source)
+    before = _pandas(edges).copy()
+    graph = graphistry.bind(node="id", source="src", destination="dst").edges(edges)
+
+    indexed = graph.gfql_index_edges(type_column="type", type_values=["K", "T"], engine=engine)
+    registry = get_registry(indexed)
+
+    for type_value in ("K", "T"):
+        for kind, key in _DIRECTIONS:
+            index = registry.typed_adjacencies[("type", type_value, kind)]
+            _assert_csr_matches(index, _oracle(records, type_value, key))
+    # The duplicate (1, 0, K) pair keeps both distinct edge ids.
+    out_k = registry.typed_adjacencies[("type", "K", EDGE_OUT_ADJ)]
+    keys, offsets = np.asarray(out_k.keys_sorted), np.asarray(out_k.group_offsets)
+    i = int(np.searchsorted(keys, 1.0))
+    rows = np.asarray(out_k.row_positions)[offsets[i]:offsets[i + 1]]
+    assert sorted(source["eid"].to_numpy()[rows].tolist()) == sorted(
+        source.loc[(source["src"] == 1) & (source["type"] == "K"), "eid"]
+    )
+    assert sum(len(v) for v in _oracle(records, "K", "src").values()) == 8
+    assert len(_oracle(records, "K", "src")[1.0]) == 2
+
+    pd.testing.assert_frame_equal(_pandas(edges), before)
+    pd.testing.assert_frame_equal(source, _skewed_edges(shuffle))

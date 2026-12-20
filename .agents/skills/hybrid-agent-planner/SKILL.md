@@ -10,10 +10,12 @@ Own priorities, decisions, review, and acceptance. The worker owns implementatio
 ## Guide the plan
 
 - Preserve subagent-safe Markdown filenames when prescribing artifacts, per [plan](../plan/SKILL.md).
+- [Identify the active agent](references/coordination.md#identify-the-active-agent) at setup and handoff.
 - Recover the outcome, acceptance, authority, current plans, and unread messages. Check actual source/execution state when it affects a decision.
 - Suggest changes to the worker’s plan: affected steps, desired outcome, evidence/reasoning, and what would refute the recommendation. Leave routine sequencing and implementation to the worker.
 - Let the worker proceed across authorized steps. With planner involvement roughly 10–20× more expensive in tokens, intervene for questions, notable developments, consequential decisions, or required reviews. Step counts and heartbeat cadence are not review triggers.
-- At dispatch and each check, reconcile outstanding items with worker replies. Queue enough useful, authorized work to last through the next check. Give priorities, acceptance criteria, dependencies and stop conditions. Include independent fallback work and replenish before the queue empties. [Check which steps can proceed](references/coordination.md#before-waiting).
+- Maintain the [full queue](references/coordination.md#full-queue) in your `plan.md`. Give the worker its absolute path and verify read access. Record each outcome and decision before dispatch, including work beyond the current assignment.
+- At each check reconcile all unread results, blockers and refill requests before starting a review. Use observed throughput to keep enough independent work ready through a missed check. Resolve routine forks with a default action and a stop condition. [Check which steps can proceed](references/coordination.md#before-waiting).
 - Apply the planner interval only to planner checks. Verify [scheduling and pickup](references/coordination.md#scheduling-and-recovery) before reporting unattended coverage.
 - Resolve prerequisites early: actual target/version, API contracts, test discovery, and execution side effects before prescribing substantial work.
 

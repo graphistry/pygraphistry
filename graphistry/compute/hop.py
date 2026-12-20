@@ -286,6 +286,7 @@ def hop(self: Plottable,
     # in-engine, so the index fingerprint (keyed on the live edge frame) still matches.
     from graphistry.compute.gfql.index import get_index_policy, get_registry, maybe_index_hop
     from graphistry.compute.gfql.index.types import HopDirection
+    _index_checked = False
     _idx_policy = get_index_policy(self)
     if (not get_registry(self).is_empty()) or _idx_policy in ("auto", "force"):
         _idx_nodes = df_to_engine(nodes, engine_concrete) if nodes is not None else None
@@ -304,6 +305,7 @@ def hop(self: Plottable,
         )
         if _indexed is not None:
             return _indexed
+        _index_checked = _idx_nodes is nodes
 
     if engine_concrete in POLARS_ENGINES:
         # Lazy engine first; it returns None for shapes it does not cover -> eager hop.
@@ -322,7 +324,7 @@ def hop(self: Plottable,
         from graphistry.compute.gfql.lazy.engine.polars.hop import hop_lazy_or_eager
         _tgt = ExecutionTarget.GPU if engine_concrete == Engine.POLARS_GPU else ExecutionTarget.CPU
         with target_mode(_tgt):
-            return hop_lazy_or_eager(self, nodes, hops, **_hop_kwargs)
+            return hop_lazy_or_eager(self, nodes, hops, _index_checked=_index_checked, **_hop_kwargs)
 
     def _combine_first_no_warn(target, fill):
         """Avoid pandas concat warning when combine_first sees empty inputs."""
