@@ -142,6 +142,33 @@ class TestGfqlRemoteCsvFidelity:
         assert mock_post.called
         assert out is not None
 
+    @pytest.mark.parametrize('method', ['gfql_remote_shape', 'chain_remote_shape'])
+    @pytest.mark.parametrize('args', [{'iterator': True}, {'chunksize': 1}])
+    @patch('graphistry.compute.chain_remote.requests.post')
+    def test_gfql_remote_shape_csv_rejects_iterator_import_args(self, mock_post, method, args):
+        from graphistry.compute.exceptions import ErrorCode, GFQLRemoteError
+
+        mock_post.return_value = mock_response(build_table('csv'))
+        with pytest.raises(GFQLRemoteError) as excinfo:
+            getattr(bound_graph(), method)(
+                [n()], format='csv', api_token='t', df_import_args={**FAITHFUL_ARGS, **args}
+            )
+        assert excinfo.value.code == ErrorCode.E403
+        assert next(iter(args)) in str(excinfo.value)
+        assert mock_post.call_count == 0
+
+    @pytest.mark.parametrize('method', ['gfql_remote_shape', 'chain_remote_shape'])
+    @patch('graphistry.compute.chain_remote.requests.post')
+    def test_gfql_remote_shape_csv_serves_with_iterator_disabled(self, mock_post, method):
+        mock_post.return_value = mock_response(build_table('csv'))
+        out = getattr(bound_graph(), method)(
+            [n()], format='csv', api_token='t',
+            df_import_args={**FAITHFUL_ARGS, 'iterator': False, 'chunksize': None},
+        )
+        assert mock_post.call_count == 1
+        assert isinstance(out, pd.DataFrame)
+        assert list(out['id']) == ['007', '08', 'NA']
+
     @patch('graphistry.compute.chain_remote.requests.post')
     def test_gfql_remote_csv_warns_and_serves_when_import_args_govern_nothing(self, mock_post):
         mock_post.return_value = mock_response(build_zip('csv'))
