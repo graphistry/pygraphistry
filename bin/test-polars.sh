@@ -66,6 +66,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
