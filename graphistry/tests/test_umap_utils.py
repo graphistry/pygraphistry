@@ -137,3 +137,32 @@ def test_umap_learn_path_returns_pandas():
         }
     )
     pd.testing.assert_frame_equal(df, expected)
+
+
+def test_umap_does_not_memoize_interrupted_run(monkeypatch):
+    # https://github.com/graphistry/pygraphistry/issues/538
+    import pytest
+    from graphistry.utils.lazy_import import lazy_umap_import
+
+    has_umap, _, _ = lazy_umap_import()
+    if not has_umap:
+        pytest.skip("requires umap-learn")
+
+    import graphistry
+
+    ndf = pd.DataFrame(
+        {"id": list(range(20)), "a": [float(i) for i in range(20)], "b": [float(i % 7) for i in range(20)]}
+    )
+    g = graphistry.nodes(ndf, "id")
+
+    def interrupted_fit_transform(self, *args, **kwargs):
+        raise KeyboardInterrupt()
+
+    with monkeypatch.context() as m:
+        m.setattr(umap_utils.UMAPMixin, "_umap_fit_transform", interrupted_fit_transform)
+        with pytest.raises(KeyboardInterrupt):
+            g.umap(feature_engine="none", engine="umap_learn", n_neighbors=5)
+
+    g2 = g.umap(feature_engine="none", engine="umap_learn", n_neighbors=5)
+    assert g2._xy is not None
+    assert len(g2._xy) == 20

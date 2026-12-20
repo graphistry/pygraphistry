@@ -429,6 +429,11 @@ def create_index(
     O(E log E) once, amortized over later seeded queries.
     """
     from dataclasses import replace
+    if kind == NODE_ID and g._nodes is not None and g._node is None:
+        raise ValueError(
+            "Cannot build a 'node_id' index: the node table has no node id binding. "
+            "Bind the id column first, e.g. g.nodes(df, 'id')."
+        )
     eng = resolve_index_engine(engine, g)
     # Build over frames already in the target engine so the index arrays land on
     # the right backend (cupy for cudf, numpy otherwise). No-op when already in-engine.
@@ -454,7 +459,8 @@ def create_index(
     if kind == NODE_ID:
         g2 = g.materialize_nodes() if g._nodes is None else g
         node_col = g2._node
-        assert node_col is not None and g2._nodes is not None
+        if node_col is None or g2._nodes is None:  # pragma: no cover - checked above; materialize_nodes binds both
+            raise RuntimeError("gfql_index: node id index needs a node table and node id binding")
         _check_column(column, node_col, kind)
         node_idx = build_node_id_index(g2._nodes, node_col, eng)
         if node_idx is None:
@@ -596,11 +602,14 @@ def show_indexes(
     rows: List[Dict[str, object]] = []
     for kind in registry.kinds():
         idx = registry.get(kind)
-        assert idx is not None  # iterating registry.kinds() -> present
+        if idx is None:  # pragma: no cover - iterating registry.kinds() -> present
+            raise RuntimeError(f"show_indexes: registry lists {kind!r} but holds no index for it")
         if kind in ADJ_KINDS:
-            assert g._source is not None and g._destination is not None
             adj = cast(AdjacencyIndex, idx)
-            valid = registry.get_valid(kind, g._edges, (g._source, g._destination), adj.engine) is not None
+            valid = (
+                g._edges is not None and g._source is not None and g._destination is not None
+                and registry.get_valid(kind, g._edges, (g._source, g._destination), adj.engine) is not None
+            )
             n_keys, n_rows = adj.n_keys, adj.n_edges
         else:  # NODE_ID
             node_idx = cast(NodeIdIndex, idx)
@@ -766,11 +775,13 @@ def gfql_index_edges(
         g = gfql_index_edges(g, direction=direction, engine=eng.value)
         registry = get_registry(g)
         edges = g._edges
-        assert edges is not None
+        if edges is None:  # pragma: no cover - gfql_index_edges keeps the edge table
+            raise RuntimeError("typed adjacency: edge table missing after building adjacency indexes")
         base_adj = {}
         for kind in kinds:
             found = registry.get_valid(kind, edges, (src, dst), eng)
-            assert isinstance(found, AdjacencyIndex)
+            if not isinstance(found, AdjacencyIndex):  # pragma: no cover - just built for this engine
+                raise RuntimeError(f"typed adjacency: {kind!r} index missing right after building it")
             base_adj[kind] = found
     for value in dict.fromkeys(values):
         need = {
@@ -785,10 +796,12 @@ def gfql_index_edges(
             base_adj.get(EDGE_OUT_ADJ), base_adj.get(EDGE_IN_ADJ),
         )
         if EDGE_OUT_ADJ in need:
-            assert typed_out is not None
+            if typed_out is None:  # pragma: no cover - built whenever the base out-index is given
+                raise RuntimeError(f"typed adjacency: no out-index built for {typed_column}={value!r}")
             registry = registry.with_typed_adjacency(typed_column, value, typed_out)
         if EDGE_IN_ADJ in need:
-            assert typed_in is not None
+            if typed_in is None:  # pragma: no cover - built whenever the base in-index is given
+                raise RuntimeError(f"typed adjacency: no in-index built for {typed_column}={value!r}")
             registry = registry.with_typed_adjacency(typed_column, value, typed_in)
     return _attach(g, registry)
 
@@ -1241,7 +1254,7 @@ def _hop_is_index_coverable(
     return True
 
 
-def _ensure_indexes(
+def _ensure_hop_adjacencies(
     g: Plottable,
     registry: GfqlIndexRegistry,
     direction: HopDirection,
@@ -1250,12 +1263,11 @@ def _ensure_indexes(
     nodes: DataFrameT,
     src: str,
     dst: str,
-    node_col: str,
-) -> GfqlIndexRegistry:
-    """auto/force: build the indexes this seeded hop needs (opt-in pay-as-you-go).
+) -> Tuple[GfqlIndexRegistry, bool]:
+    """Return the adjacency registry and whether this hop may build a node index.
 
-    force => always build missing; auto => build only when the query looks
-    selective (frontier small vs E), else leave registry as-is (scan).
+    A broad auto frontier may still use resident indexes even when it cannot
+    build new ones. Force always permits construction.
     """
     needed: List[AdjacencyIndexKind] = []
     if direction in ("forward", "undirected"):
@@ -1267,9 +1279,9 @@ def _ensure_indexes(
             E = int(g._edges.shape[0])
             F = int(nodes.shape[0])
             if not (F <= max(1024, 0.001 * E)):
-                return registry  # not selective enough to amortize a build
+                return registry, False  # not selective enough to amortize a build
         except (AttributeError, TypeError, ValueError):
-            return registry
+            return registry, False
     for kind in needed:
         if registry.get_valid(kind, g._edges, (src, dst), engine) is None:
             if kind == EDGE_OUT_ADJ:
@@ -1277,11 +1289,7 @@ def _ensure_indexes(
             else:
                 idx = build_adjacency_index(g._edges, kind, dst, src, g._edge, engine, (src, dst))
             registry = registry.with_index(kind, idx)
-    if registry.get_valid(NODE_ID, g._nodes, (node_col,), engine) is None:
-        node_idx = build_node_id_index(g._nodes, node_col, engine)
-        if node_idx is not None:  # None => non-unique ids; skip (scan materialization)
-            registry = registry.with_index(NODE_ID, node_idx)
-    return registry
+    return registry, True
 
 
 def _node_segment_trace_state(
@@ -1294,9 +1302,8 @@ def _node_segment_trace_state(
     if node_match is None:
         return "not_present"
     from .traverse import is_simple_equality_node_match
-    if not is_simple_equality_node_match(node_match):
+    if not is_simple_equality_node_match(node_match) or not isinstance(node_match, dict):
         return "unsupported"
-    assert isinstance(node_match, dict)
     column, value = next(iter(node_match.items()))
     if not isinstance(value, (str, int)) or node_col is None or g._nodes is None:
         return "unsupported"
@@ -1379,15 +1386,19 @@ def maybe_index_hop(
         return_as_wave_front=return_as_wave_front,
     ):
         return _bail("query not index-coverable", "not_index_coverable")
-    assert nodes is not None
+    if nodes is None:  # pragma: no cover - _hop_is_index_coverable declines nodes=None
+        raise RuntimeError("indexed hop: seed nodes missing after the coverage check")
 
     node_col = g._node
     src, dst = g._source, g._destination
     if node_col is None or src is None or dst is None or g._edges is None or g._nodes is None:
         return _bail("graph missing node/edge columns", "missing_graph_columns")
 
+    may_build_node = False
     if resolved_policy in ("auto", "force"):
-        registry = _ensure_indexes(g, registry, direction, engine, resolved_policy, nodes, src, dst, node_col)
+        registry, may_build_node = _ensure_hop_adjacencies(
+            g, registry, direction, engine, resolved_policy, nodes, src, dst
+        )
     if registry.is_empty():
         return _bail("no index available (build declined)", "index_build_declined")
 
@@ -1420,6 +1431,12 @@ def maybe_index_hop(
                 )
         except (AttributeError, TypeError, ValueError):
             pass
+
+    # Only adjacency keys enter the cost gate. A scan needs no node index.
+    if may_build_node and registry.get_valid(NODE_ID, g._nodes, (node_col,), engine) is None:
+        node_idx = build_node_id_index(g._nodes, node_col, engine)
+        if node_idx is not None:  # None => non-unique ids; skip (scan materialization)
+            registry = registry.with_index(NODE_ID, node_idx)
 
     # Honor max_hops: the scan resolves the hop count as ``max_hops or hops``
     # (compute/hop.py); the index must run the SAME number of accumulating hops.
