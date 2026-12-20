@@ -254,11 +254,12 @@ def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Option
 def _missing_endpoint_mask(series: SeriesT) -> Optional[SeriesT]:
     """Null or NaN per row, or None for a pandas numpy int/bool column, which can hold neither."""
     dtype = series.dtype
-    if isinstance(series, pd.Series) and isinstance(dtype, np.dtype) and dtype.kind in "iub":
+    numpy_backed = isinstance(series, pd.Series) and isinstance(dtype, np.dtype)
+    if numpy_backed and dtype.kind in "iub":
         return None
     mask = series.isna()
-    if dtype.kind == "f":
-        # cuDF and pandas nullable floats keep NaN apart from null
+    if dtype.kind == "f" and not numpy_backed:
+        # cuDF and pandas nullable floats keep NaN apart from null; numpy-backed pandas isna already covers NaN
         mask = mask | (series != series).fillna(False)
     return mask
 
