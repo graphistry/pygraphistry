@@ -1,11 +1,151 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional, Set
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Mapping, Optional, Sequence, Set, Tuple
+
+import pandas as pd
 
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import (
+    CypherQuery,
+    ExpressionText,
+    LimitClause,
+    MatchClause,
+    ReturnClause,
+    ReturnItem,
+)
+from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
+from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
 from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_identifiers, parse_expr
+
+if TYPE_CHECKING:
+    from graphistry.compute.chain import Chain
+
+
+@dataclass(frozen=True)
+class RequiredBindingsExistencePlan:
+    """Backend-native existence check for the required MATCH bindings.
+
+    ``chain`` is the required clauses compiled alone as
+    ``RETURN 1 AS n LIMIT 1``: it yields a row iff the required MATCH
+    (including its WHERE) produced an incoming binding for an OPTIONAL
+    MATCH to null-extend. ``base_chains`` is the fallback when that
+    shape does not compile on its own: one chain per required pattern,
+    each of which must yield a row. Either way the check runs through
+    the normal chain execution on the query's engine -- no node
+    columns are materialized into Python.
+    """
+
+    chain: Optional["Chain"] = None
+    base_chains: Tuple["Chain", ...] = ()
+
+
+def required_match_aliases(
+    query: CypherQuery,
+    clause_aliases: Callable[[MatchClause], Set[str]],
+) -> Set[str]:
+    """Aliases bound by non-optional MATCH clauses (the incoming
+    bindings an OPTIONAL MATCH null-extends on a miss)."""
+    out: Set[str] = set()
+    for clause in query.matches:
+        if not clause.optional:
+            out.update(clause_aliases(clause))
+    return out
+
+
+def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuery]:
+    """The required MATCH clauses alone, as an existence query.
+
+    Returns None when there is no required clause: the single incoming
+    empty row always null-extends, so no check is needed.
+    """
+    required = tuple(clause for clause in query.matches if not clause.optional)
+    if not required:
+        return None
+    span = query.return_.span
+    return replace(
+        query,
+        matches=required,
+        where=required[-1].where,
+        call=None,
+        unwinds=(),
+        with_stages=(),
+        row_sequence=(),
+        reentry_matches=(),
+        reentry_wheres=(),
+        reentry_unwinds=(),
+        order_by=None,
+        skip=None,
+        limit=LimitClause(value=1, span=span),
+        return_=ReturnClause(
+            items=(
+                ReturnItem(
+                    expression=ExpressionText(text="1", span=span),
+                    alias="n",
+                    span=span,
+                ),
+            ),
+            distinct=False,
+            kind="return",
+            span=span,
+        ),
+    )
+
+
+def shortest_path_empty_result_seed_df(
+    *,
+    specs: Mapping[str, _ShortestPathAliasSpec],
+    alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
+) -> pd.DataFrame:
+    row: Dict[str, Any] = {}
+    for spec in specs.values():
+        row[spec.hop_column] = pd.NA
+        if spec.end_alias is not None:
+            row[f"{spec.end_alias}.{spec.hop_column}"] = pd.NA
+    for alias, target in alias_targets.items():
+        if not isinstance(target, ASTNode):
+            continue
+        if target.filter_dict is None:
+            continue
+        # Optional-only aliases null-extend: their pattern literals must not leak into the row.
+        for key, value in target.filter_dict.items():
+            row[f"{alias}.{key}"] = value if alias in required_aliases else pd.NA
+    return pd.DataFrame([row])
+
+
+def shortest_path_empty_result_row_for_row_steps(
+    *,
+    row_steps: Sequence[ASTObject],
+    specs: Mapping[str, _ShortestPathAliasSpec],
+    alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
+    graph_factory: Callable[[pd.DataFrame], Any],  # hygiene-ok: explicit-any -- synthetic row-graph stand-in from lowering
+) -> Optional[Dict[str, Any]]:  # hygiene-ok: explicit-any -- heterogeneous projected row values
+    from graphistry.compute.gfql.row.pipeline import execute_row_pipeline_call
+
+    seed_df = shortest_path_empty_result_seed_df(
+        specs=specs,
+        alias_targets=alias_targets,
+        required_aliases=required_aliases,
+    )
+    graph: Any = graph_factory(seed_df)
+    start_idx = 0
+    if (
+        row_steps
+        and isinstance(row_steps[0], ASTCall)
+        and row_steps[0].function == "rows"
+        and "binding_ops" in row_steps[0].params
+    ):
+        start_idx = 1
+    for step in row_steps[start_idx:]:
+        if not isinstance(step, ASTCall):
+            return None
+        graph = execute_row_pipeline_call(graph, step.function, step.params)
+    if graph._nodes is None or len(graph._nodes) == 0:
+        return None
+    return graph._nodes.iloc[0].to_dict()
 
 
 def _expr_mentions_alias(expr_text: str, aliases: Set[str]) -> bool:

@@ -1558,3 +1558,71 @@ def test_2764_optional_shortest_path_optional_only_aliases_null_extend() -> None
     assert rows[0]["dst"] is None or pd.isna(rows[0]["dst"])
     assert rows[0]["dist"] is None
     assert rows[0]["missing"] is True
+
+
+def test_2764_optional_shortest_path_multiple_bindings_some_with_path() -> None:
+    # Four incoming bindings; only a=3 (3->4) and a=4 (self) reach b=4.
+    # Independent expected rows: every incoming binding is preserved
+    # exactly once, pathless ones null-extended.
+    rows = _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        f"{_2764_RETURN} ORDER BY src"
+    )
+    assert rows == [
+        {"src": 1, "dst": 4, "dist": None, "missing": True},
+        {"src": 2, "dst": 4, "dist": None, "missing": True},
+        {"src": 3, "dst": 4, "dist": 1, "missing": False},
+        {"src": 4, "dst": 4, "dist": 0, "missing": False},
+    ]
+
+
+def test_2764_optional_shortest_path_repeated_bindings_keep_multiplicity() -> None:
+    # Projecting only dst/dist/missing makes the four incoming bindings
+    # repeat as identical output rows; multiplicity must be preserved,
+    # not deduplicated or collapsed to the synthesized single row.
+    rows = _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        "RETURN b.id AS dst, length(p) AS dist, p IS NULL AS missing"
+    )
+    assert sorted(rows, key=lambda r: (r["dist"] is not None, r["dist"])) == [
+        {"dst": 4, "dist": None, "missing": True},
+        {"dst": 4, "dist": None, "missing": True},
+        {"dst": 4, "dist": 0, "missing": False},
+        {"dst": 4, "dist": 1, "missing": False},
+    ]
+
+
+def test_2764_optional_shortest_path_schema_and_nulls() -> None:
+    out = _mk_2764_graph().gfql(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}",
+        engine="pandas",
+    )._nodes
+    assert list(out.columns) == ["src", "dst", "dist", "missing"]
+    assert out.to_dict(orient="records") == [
+        {"src": 1, "dst": 4, "dist": None, "missing": True}
+    ]
+    # Empty required MATCH: zero rows, same output schema.
+    empty = _mk_2764_graph().gfql(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}",
+        engine="pandas",
+    )._nodes
+    assert list(empty.columns) == ["src", "dst", "dist", "missing"]
+    assert len(empty) == 0
+
+
+def test_2764_optional_shortest_path_where_eliminates_endpoint() -> None:
+    # b=4 exists, but the required WHERE eliminates that endpoint
+    # binding, so there is no incoming row to null-extend.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 4}) WHERE b.id <> 4 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+    # WHERE on the source side eliminating every a binding.
+    assert _run_2764(
+        "MATCH (a:Node), (b:Node {id: 4}) WHERE a.id > 4 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
