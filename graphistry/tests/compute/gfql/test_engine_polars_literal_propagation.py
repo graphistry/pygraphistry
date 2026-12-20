@@ -343,12 +343,21 @@ def test_awkward_column_names_result_parity(column, monkeypatch):
     assert on == off and isinstance(on, list) and on, (column, on, off)
 
 
-@pytest.mark.parametrize("column", ["Flight Date", "a.b", "select", "weird`tick"])
+@pytest.mark.parametrize("column", ["select", "Flight_Date2"])
 @pytest.mark.route_engaged("edge-where-pushdown")
-def test_awkward_column_names_still_derive(column, monkeypatch):
+def test_simple_identifier_column_names_still_derive(column, monkeypatch):
+    """A reserved-looking but simple identifier is still eligible."""
     graph, query, height = _awkward(column)
     _, _, heights = _both(query, monkeypatch, graph)
     assert heights["r2"][-1] < height, (column, heights)
+
+
+@pytest.mark.parametrize("column", ["Flight Date", "a.b", "weird`tick"])
+def test_non_simple_column_names_keep_the_original_plan(column, monkeypatch):
+    """Spaces, dots and backticks are not simple property identifiers: the link declines (negative engagement) and the answer is unchanged."""
+    graph, query, height = _awkward(column)
+    on, off, heights = _both(query, monkeypatch, graph)
+    assert on == off and on and heights["r2"][-1] == height, (column, heights)
 
 
 # --- review wave 1: B1 (HAS_<Label> collision domain), B2 (verbatim-column ambiguity), I1 (independent OPTIONAL rows) --------------------------
@@ -516,16 +525,16 @@ def test_transitive_chain_with_an_ambiguous_source_declines_every_derivation(mon
     assert all(h == 3 for h in heights.get("r2", [3])) and all(h == 3 for h in heights.get("r3", [3]))  # nothing was filtered early
 
 
+@pytest.mark.parametrize("column, source_text, engaged", [("n", "r1.n = 2", True), ("n x", "r1.`n x` = 2", False)], ids=["simple-property", "escaped-property-declines"])
 @pytest.mark.route_engaged("edge-where-pushdown")
-@pytest.mark.parametrize("column, source_text", [("n", "r1.n = 2"), ("n x", "r1.`n x` = 2")])
-def test_unambiguous_sources_still_engage_the_derivation_including_a_genuinely_escaped_column(column, source_text, monkeypatch):
+def test_simple_properties_engage_and_an_escaped_property_keeps_the_original_plan(column, source_text, engaged, monkeypatch):
     graph = _call_graph({"m=1": [True, True, True]}, n_values=(2, 1, 2), chain=3) if column == "n" else \
         graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
             pl.DataFrame({"src": [0, 1, 2], "dst": [1, 2, 3], "n x": [2, 1, 2], "edge_id": [0, 1, 2]}), "src", "dst", edge="edge_id")
     off, _ = _call_rows(graph, source_text, False, monkeypatch, chain=3, column=column)
     on, heights = _call_rows(graph, source_text, True, monkeypatch, chain=3, column=column)
     assert on == off
-    assert heights["r2"][-1] < 3 and heights["r3"][-1] < 3, heights  # positive route: later aliases were filtered before the join
+    assert (heights["r2"][-1] < 3 and heights["r3"][-1] < 3) == engaged, heights  # engaged: later aliases filtered before the join; declined: untouched plan
 
 
 # --- review wave 4: the ambiguity is ruled out at the SOURCE, against the unpruned edge schema, whatever the state later keeps ---------------------
@@ -870,3 +879,65 @@ def test_non_adjacent_hint_without_a_colliding_alias_still_derives(monkeypatch):
     on = _projected_rows(graph, "r1.n = 1", True, monkeypatch, None, chain=3, hints=hints, heights=heights)
     off = _projected_rows(graph, "r1.n = 1", False, monkeypatch, None, chain=3, hints=hints)
     assert on == off and min(heights["r3"]) < 3, heights
+
+
+# --- L1-64: one positive eligibility rule (simple, unique pattern names and simple property identifiers); everything else keeps the original plan ----------
+
+
+def _names_case(names: Dict[int, str], monkeypatch: Any, alias_text: str = "r1.n = 2") -> Tuple[int, int, Dict[str, List[int]]]:
+    graph = _call_graph({"m": [2, 1, 2]}, n_values=(2, 1, 2), chain=3)
+    heights: Dict[str, List[int]] = {}
+    on = _projected_rows(graph, alias_text, True, monkeypatch, None, chain=3, target_column="n", source_column="n", heights=heights, node_names=names)
+    off = _projected_rows(graph, alias_text, False, monkeypatch, None, chain=3, target_column="n", source_column="n", node_names=names)
+    return on, off, heights
+
+
+@pytest.mark.parametrize("bad", ["__gfql_hidden_edge_r1", "__cypher_x", "r1.n", "has space", "with`tick", "_lead", "9lead", ""], ids=lambda v: repr(v))
+def test_internal_dotted_and_non_simple_node_names_decline_the_whole_pattern(bad, monkeypatch):
+    on, off, heights = _names_case({1: bad}, monkeypatch)
+    assert on == off and min(heights["r2"]) == 3 and min(heights["r3"]) == 3, heights
+
+
+@pytest.mark.parametrize("names", [{1: "same", 2: "same"}, {1: "r2"}], ids=["two-nodes", "node-equals-relationship"])
+def test_duplicate_binding_names_never_reach_the_propagation(names, monkeypatch):
+    """The row-binding validator already rejects duplicate aliases with a typed error (nothing runs); the helper's own duplicate decline is pinned in the pure helper test below."""
+    from graphistry.compute.exceptions import GFQLValidationError
+
+    with pytest.raises(GFQLValidationError):
+        _names_case(names, monkeypatch)
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+@pytest.mark.parametrize("names", [{}, {1: "mid"}, {1: "x1", 2: "x2"}, {2: "Mixed_Case9"}], ids=["anonymous-style-defaults", "one-named", "two-named", "mixed-case"])
+def test_simple_unique_names_keep_the_chain_derivation(names, monkeypatch):
+    on, off, heights = _names_case(names, monkeypatch)
+    assert on == off and min(heights["r2"]) < 3 and min(heights["r3"]) < 3, heights
+
+
+def test_marker_collision_witness_returns_the_original_rows(monkeypatch):
+    """Public marker.py: an edge alias spelled like the generated presence column plus a dotted edge alias; the plan stays untouched and the rows equal the OFF rows."""
+    from graphistry.compute.ast import ASTCall, e_forward, n, serialize_binding_ops
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    a, b, c = "__gfql_hidden_edge_r1", "r1.n", "r3"
+    graph = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3, 4], "n": [11, 12, 13, 14]}), "id").edges(
+        pl.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 4], "n": pl.Series([2] * 3, dtype=pl.UInt32), "m": pl.Series([1] * 3, dtype=pl.UInt32)}), "src", "dst")
+    ops = [n(name="r1"), e_forward(name=a), n(name="v1"), e_forward(name=b), n(name="v2"), e_forward(name=c), n(name="v3")]
+    params = dict(table="nodes", binding_ops=serialize_binding_ops(ops), alias_prefilters={a: [dict(kind="expr", text=f"{a}.n = 2")]},
+                  edge_join_predicates={f"{a}|{c}": [dict(kind="equi", text=f"{a}.n = r3.m", left_alias=a, left_column="n", right_alias=c, right_column="m")]})
+    results = []
+    for derive in (False, True):
+        with monkeypatch.context() as scoped:
+            if not derive:
+                scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *args, **kwargs: [])
+            frame = graph.gfql([ASTCall("rows", params=params), ASTCall("with_", params=dict(items=[("__cypher_agg__x", "r1.n")]))], engine="polars")._nodes
+            results.append(frame.to_dict(as_series=False))
+    assert results[0] == results[1] == {"__cypher_agg__x": [11]}
+
+
+def test_eligibility_helpers_are_pure_and_total():
+    from graphistry.compute.gfql.lazy.engine.polars.literal_inference import is_simple_name, simple_unique_binding_names
+
+    assert [is_simple_name(x) for x in ("a", "Z9_", "r1", "a.b", "_a", "__a", "1a", "a b", "")] == [True, True, True, False, False, False, False, False, False]
+    assert simple_unique_binding_names([None, "r1", None, "n", "r2"]) and simple_unique_binding_names([])
+    assert not simple_unique_binding_names(["a", "a"]) and not simple_unique_binding_names(["a", "b.c"]) and not simple_unique_binding_names([None, "__x"])

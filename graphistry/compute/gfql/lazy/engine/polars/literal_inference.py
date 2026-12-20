@@ -6,7 +6,8 @@ frames, so a declined derivation can never change an answer. Declines are conser
 ambiguity of the original or generated comparison text, collisions the caller names)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+import re
+from typing import TYPE_CHECKING, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 if TYPE_CHECKING:
     import polars as pl
@@ -98,6 +99,28 @@ def _names_a_column(texts: "Iterable[str]", squashed_columns: "FrozenSet[str]") 
     return any(_squash(text) in squashed_columns for text in texts)
 
 
+_SIMPLE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
+def is_simple_name(name: str) -> bool:
+    """A plain identifier: starts with a letter, then letters, digits or underscores (no dots, spaces, backticks or leading underscores, so never a generated name)."""
+    return _SIMPLE_NAME.fullmatch(name) is not None
+
+
+def simple_unique_binding_names(names: Iterable[Optional[str]]) -> bool:
+    """True when every named pattern binding is a simple identifier and no name repeats; anonymous (None) bindings are ignored.
+
+    The only positive eligibility rule of the propagation: any dotted, internal, duplicate or unprovable name declines the whole pattern."""
+    seen: Set[str] = set()
+    for name in names:
+        if name is None:
+            continue
+        if not isinstance(name, str) or not is_simple_name(name) or name in seen:
+            return False
+        seen.add(name)
+    return True
+
+
 def admit_equi_keys(
     specs: "Sequence[EdgeJoinPredicateSpec]",
     edge_alias: str,
@@ -178,7 +201,7 @@ def derive_equality_prefilters(
 
     The join already enforces the equality, so the derived filter only moves work earlier. ``edge_schemas`` holds each processed
     relationship alias's UNPRUNED edge schema (every payload and endpoint column the alias prefilter text is evaluated against), never the
-    pruned binding state. A derivation happens only when the hint is one of ``admitted_keys`` (the join keys the binding join will really enforce for this
+    pruned binding state. A derivation happens only for simple identifiers on both aliases and both properties (``is_simple_name``) and when the hint is one of ``admitted_keys`` (the join keys the binding join will really enforce for this
     alias, per ``admit_equi_keys``: a hint left as a residual, on a projected-out state column or on an endpoint the oriented frame does not carry, is declined),
     both qualified names are the very raw columns the prefilter text reads (``origins``: a shadow-restored ``alias.alias`` is not) and no pattern alias reuses either name (a dotted node alias overwrites that state column), both columns have the same allow-listed dtype and neither the EXACT original
     source spec text nor the generated source/target comparison texts, exactly or ignoring whitespace, spell a qualified column of the
@@ -207,6 +230,8 @@ def derive_equality_prefilters(
                 continue
             literal = literals.get((prior, prior_col))
             if literal is None or (alias, own_col) in literals or prior not in edge_schemas or alias not in edge_schemas:
+                continue
+            if not all(map(is_simple_name, (prior, prior_col, alias, own_col))):
                 continue
             source_name, target_name = f"{prior}.{prior_col}", f"{alias}.{own_col}"
             if (source_name, target_name) not in admitted_keys():

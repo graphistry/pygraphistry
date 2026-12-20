@@ -65,6 +65,7 @@ from .dtypes import (
 from .literal_inference import (
     admit_equi_keys as _admit_equi_keys,
     derive_equality_prefilters as _derive_equality_prefilters,
+    simple_unique_binding_names as _simple_unique_binding_names,
     edge_match_equality_literals as _edge_match_equality_literals,
     equality_literal_prefilters as _equality_literal_prefilters,
     lazy_schema as _lazy_schema,
@@ -3088,6 +3089,7 @@ def binding_rows_polars(
         edge_schemas: Dict[str, Callable[[], Mapping[str, pl.DataType]]] = {}
         edge_origins: Dict[str, Callable[[], Mapping[str, str]]] = {}
         pattern_alias_names = frozenset(op._name for op in ops if isinstance(op._name, str))
+        propagation_eligible = _simple_unique_binding_names(op._name for op in ops)
         equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
@@ -3178,7 +3180,7 @@ def binding_rows_polars(
                     )
                     return frozenset(keys)
 
-                for own_col, literal in ([] if _keeps_collision_domain else _derive_equality_prefilters(
+                for own_col, literal in ([] if _keeps_collision_domain or not propagation_eligible else _derive_equality_prefilters(
                     hop_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, _memoized(_admitted_keys), edge_origins, pattern_alias_names, literal_sources,
                 )):
                     try:
