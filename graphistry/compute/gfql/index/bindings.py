@@ -385,8 +385,7 @@ def _orient_edges(
         else:
             renames = {}
 
-        # Keep projected edge properties in their original dtype. Only normalize
-        # join keys that would otherwise round distinct IDs through float64.
+        # Projected endpoint properties must retain their original dtype.
         for endpoint in (src, dst):
             dtype = work[endpoint].dtype
             if dtype.kind not in "iu" or dtype.kind == node_keys.dtype.kind:
@@ -645,8 +644,7 @@ def _try_indexed_connected_bindings_state(
 
             import numpy as np
 
-            # Array inference can round a Python list containing both int64 and uint64.
-            # Slice the sorted IDs to the key domain before casting, so misses never wrap.
+            # Mixed signed and unsigned IDs can round through float64 during array inference.
             key_dtype = node_index.keys_sorted.dtype
             bounds = np.iinfo(key_dtype)
             lo = bisect_left(seed_members, int(bounds.min))
@@ -661,8 +659,7 @@ def _try_indexed_connected_bindings_state(
             seed_ids = xp.asarray([first_filter[node_id]])
         seed_rows = xp.sort(lookup_node_rows(node_index, seed_ids, xp))
         first_nodes = take_rows(nodes, seed_rows, engine)
-        # A second isin on the original Python integers can overflow in cuDF.
-        # The exact node lookup has already enforced membership.
+        # Reapplying membership to the original Python integers can overflow in cuDF.
         residual = first_filter if seed_members is None else {
             col: value for col, value in first_filter.items() if col != node_id
         }
