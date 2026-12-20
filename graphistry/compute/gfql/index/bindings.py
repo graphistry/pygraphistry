@@ -34,6 +34,7 @@ from graphistry.compute.dataframe.join import (
 from .cost import cost_gate_frac
 from .engine_arrays import array_namespace, col_to_array, sorted_unique, take_rows
 from .lookup import (
+    _align_query,
     lookup_degree,
     lookup_edge_rows,
     lookup_node_rows,
@@ -322,6 +323,8 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    node_keys: ArrayLike,
+    xp: ArrayNamespace,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
@@ -380,6 +383,20 @@ def _orient_edges(
                 work = work.assign(**endpoint_copies)
         else:
             renames = {}
+
+        # Keep projected edge properties in their original dtype. Only normalize
+        # join keys that would otherwise round distinct IDs through float64.
+        for endpoint in (src, dst):
+            dtype = work[endpoint].dtype
+            if dtype.kind not in "iu" or dtype.kind == node_keys.dtype.kind:
+                continue
+            edge_dtype = f"{dtype.kind}{dtype.itemsize}"
+            if xp.promote_types(edge_dtype, node_keys.dtype).kind != "f":
+                continue
+            values = col_to_array(work, endpoint, engine)
+            aligned, _, valid = _align_query(values, node_keys, xp)
+            if valid is not None:
+                work = work.assign(**{endpoint: aligned})[valid]
 
         def one(from_col: str, to_col: str, orient: int) -> DataFrameT:
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
@@ -731,6 +748,8 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            node_keys=node_index.keys_sorted,
+            xp=xp,
             attach_prop_columns=attach_prop_columns,
         )
 
