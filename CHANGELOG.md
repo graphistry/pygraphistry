@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL indexes over Polars LazyFrames** (#2785): `create_index(..., engine="polars")` on a LazyFrame now raises `GfqlIndexNotImplementedError` with a hint to `.collect()` first, instead of `TypeError` or `AttributeError`. `gfql_index_edges()` raises the same error for lazy edges, `gfql_index_node_props()` for lazy nodes, and `gfql_index_all()` for either. `engine="auto"` is unchanged and builds a pandas index. Example: `g.nodes(nodes.collect(), "id").create_index("node_prop", column="v", engine="polars")`.
+
 ### Performance
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.

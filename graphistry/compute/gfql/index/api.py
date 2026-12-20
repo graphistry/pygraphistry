@@ -371,6 +371,19 @@ def _is_eager_polars(df: Optional[DataFrameT]) -> bool:
     return df is not None and is_polars_df(df) and not is_lazy(df)
 
 
+def _reject_lazy_frame(g: Plottable, kind: IndexKind) -> None:
+    """Raise before any schema resolution or data access when the frame ``kind``
+    would index is a LazyFrame: an index stores row positions of an eager frame."""
+    node_kind = kind in (NODE_ID, NODE_PROP)
+    # Unbound nodes get materialized from the edges, so the edges decide then.
+    frame = g._nodes if node_kind and g._nodes is not None else g._edges
+    if frame is not None and is_polars_df(frame) and not _is_eager_polars(frame):
+        raise GfqlIndexNotImplementedError(
+            f"Cannot build a {kind!r} index over a polars LazyFrame. Call .collect() "
+            f"on the frame and re-bind it, or use engine='auto' to build a pandas index."
+        )
+
+
 def resolve_index_engine(engine: EngineAbstractType, g: Plottable) -> Engine:
     """Engine for index build/validation/usability: NARROWS modern AUTO to what
     an index build can serve -- both frames present and EAGER polars; anything
@@ -435,6 +448,8 @@ def create_index(
     from graphistry.compute.ComputeMixin import _coerce_input_formats
     g = _coerce_input_formats(g, eng)
     registry = get_registry(g)
+    if kind in ALL_KINDS:
+        _reject_lazy_frame(g, kind)
 
     if kind in ADJ_KINDS:
         src, dst = g._source, g._destination
@@ -838,6 +853,11 @@ def gfql_index_node_props(g: Plottable, columns: Sequence[str],
     a missing column, an unknown kind, or any unexpected failure propagates.
     ``create_index(NODE_PROP, column=...)`` still raises for everything, since the
     caller asked for that column specifically."""
+    if columns:
+        # Outside the loop: a lazy input must be reported, not skipped per column.
+        eng = resolve_index_engine(engine, g)
+        if eng == Engine.POLARS:
+            _reject_lazy_frame(g, NODE_PROP)
     for column in columns:
         try:
             g = create_index(g, NODE_PROP, column=column, engine=engine)
@@ -1111,6 +1131,9 @@ def gfql_index_all(g: Plottable,
     ``g = g.drop_index().gfql_index_all()`` and request optional typed indexes
     again if needed.
     """
+    # A lazy node frame would otherwise be skipped as unindexable, then fail below.
+    if resolve_index_engine(engine, g) == Engine.POLARS:
+        _reject_lazy_frame(g, NODE_ID)
     g = gfql_index_edges(g, "both", engine=engine)
     try:
         g = create_index(g, NODE_ID, engine=engine)
