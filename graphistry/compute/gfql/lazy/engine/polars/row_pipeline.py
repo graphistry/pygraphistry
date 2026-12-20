@@ -17,14 +17,14 @@ import inspect
 import operator
 import re
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTObject
+    from graphistry.compute.ast import ASTEdge, ASTObject
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
 
@@ -60,6 +60,11 @@ from .dtypes import (
     is_numeric as _dtype_is_numeric,
     is_stringlike as _dtype_is_stringlike,
     is_unsigned as _dtype_is_unsigned,
+)
+from .literal_inference import (
+    derive_equality_prefilters as _derive_equality_prefilters,
+    edge_match_equality_literals as _edge_match_equality_literals,
+    equality_literal_prefilters as _equality_literal_prefilters,
 )
 from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
@@ -1639,144 +1644,16 @@ def _source_categorical_columns(g: Plottable, entity_kind: str) -> FrozenSet[str
     return base_graph._gfql_search_any_categorical_columns.get(entity_kind, frozenset())
 
 
-def _equality_literal_prefilters(
-    alias_prefilters: "Optional[AliasPrefilters]",
-) -> Dict[Tuple[str, str], str]:
-    """``{(alias, column): literal text}`` for each ``alias.column = <literal>`` expr prefilter.
+def _has_label_destination_probe_col(edge_op: "ASTEdge", next_op: "ASTObject", node_columns: Collection[str], is_multihop: bool) -> Optional[str]:
+    """Label column when this hop narrows an unlabeled forward ``HAS_<Label>`` destination by the endpoints its edges reach, else None."""
+    from graphistry.compute.ast import ASTNode
+    from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
-    Only the literal side may be identifier-free, so the text can be re-applied to another alias."""
-    from graphistry.compute.gfql.cypher.expression_text import render_expr_node
-    from graphistry.compute.gfql.expr_parser import (
-        BinaryOp, Identifier, PropertyAccessExpr, collect_identifiers, parse_expr,
-    )
-
-    literals: Dict[Tuple[str, str], str] = {}
-    for alias, specs in (alias_prefilters or {}).items():
-        for spec in specs:
-            text = spec.get("text")
-            if spec.get("kind") != "expr" or not isinstance(text, str):
-                continue
-            try:
-                parsed = parse_expr(text)
-            except Exception:  # an unparseable prefilter is simply not a propagation source
-                continue
-            if not isinstance(parsed, BinaryOp) or parsed.op != "=":
-                continue
-            for prop, lit in ((parsed.left, parsed.right), (parsed.right, parsed.left)):
-                if (
-                    isinstance(prop, PropertyAccessExpr) and isinstance(prop.value, Identifier)
-                    and prop.value.name == alias and not collect_identifiers(lit)
-                ):
-                    literals.setdefault((alias, prop.property), render_expr_node(lit))
-                    break
-    return literals
-
-
-def _edge_match_equality_literals(
-    alias: str,
-    edge_match: "Optional[Mapping[str, object]]",
-    schema: "Callable[[], Mapping[str, pl.DataType]]",
-) -> Dict[Tuple[str, str], str]:
-    """Scalar ``edge_match`` equalities (``WHERE r.c = 'x'`` lowers here) whose Python type matches the column dtype."""
-    import polars as pl
-    from graphistry.compute.gfql.cypher.expression_text import cypher_literal_expr_text
-
-    literals: Dict[Tuple[str, str], str] = {}
-    if not edge_match:
-        return literals
-    columns = schema()
-    for column, value in edge_match.items():
-        dtype = columns.get(column)
-        if dtype is None:
-            continue
-        if (
-            (isinstance(value, bool) and dtype == pl.Boolean)
-            or (isinstance(value, str) and dtype == pl.String)
-            or (isinstance(value, int) and not isinstance(value, bool) and dtype.is_integer())
-        ):
-            literals[(alias, column)] = cypher_literal_expr_text(value)
-    return literals
-
-
-def _equality_literal_dtype_ok(dtype: "pl.DataType") -> bool:
-    """Dtypes whose ``=`` against a literal is the same function on either side of an equal-dtype join."""
-    import polars as pl
-
-    return (
-        dtype == pl.Boolean or dtype in (pl.String, pl.Date, pl.Time)
-        or isinstance(dtype, pl.Datetime) or bool(dtype.is_integer())
-    )
-
-
-def _comparison_text_is_ambiguous(
-    alias: str,
-    own_col: str,
-    prior: str,
-    prior_col: str,
-    literal: str,
-    state_schema: "Callable[[], Mapping[str, pl.DataType]]",
-    edge_schema: "Callable[[], Mapping[str, pl.DataType]]",
-) -> bool:
-    """True when the generated comparison text could also name a verbatim column.
-
-    Alias prefilters evaluate ``alias.col = <literal>`` against a view whose columns are qualified ``alias.<name>``, so a raw
-    column called ``col = <literal>`` on the target (or the source alias) makes the text a column reference, not a comparison."""
-    from graphistry.compute.gfql.identifiers import render_cypher_identifier
-
-    target_texts = {
-        f"{alias}.{own_col} = {literal}",
-        f"{render_cypher_identifier(alias)}.{render_cypher_identifier(own_col)} = {literal}",
-    }
-    source_texts = {
-        f"{prior}.{prior_col} = {literal}",
-        f"{render_cypher_identifier(prior)}.{render_cypher_identifier(prior_col)} = {literal}",
-    }
-    if target_texts & {f"{alias}.{column}" for column in edge_schema()}:
-        return True
-    state_names = set(state_schema())
-    return bool(source_texts & state_names) or bool(target_texts & state_names)
-
-
-def _derive_equality_prefilters(
-    alias: str,
-    prior_aliases: Sequence[str],
-    edge_join_predicates: "Optional[EdgeJoinPredicates]",
-    literals: Dict[Tuple[str, str], str],
-    state_schema: "Callable[[], Mapping[str, pl.DataType]]",
-    edge_schema: "Callable[[], Mapping[str, pl.DataType]]",
-) -> List[Tuple[str, str]]:
-    """``(column, literal text)`` for ``alias`` implied by ``prior.p = <literal>`` and a mandatory ``prior.p = alias.c``.
-
-    The join already enforces the equality, so the derived filter only moves work earlier. It is derived only
-    when both columns have the same dtype in the allow-list, so one typed comparison serves both sides."""
-    derived: List[Tuple[str, str]] = []
-    if edge_join_predicates is None or not literals or not prior_aliases:
-        return derived
-    for prior in prior_aliases:
-        for spec in edge_join_predicates.get(f"{min(prior, alias)}|{max(prior, alias)}", []):
-            if spec["kind"] != "equi":
-                continue
-            if spec["right_alias"] == alias and spec["left_alias"] == prior:
-                prior_col, own_col = spec["left_column"], spec["right_column"]
-            elif spec["left_alias"] == alias and spec["right_alias"] == prior:
-                prior_col, own_col = spec["right_column"], spec["left_column"]
-            else:
-                continue
-            literal = literals.get((prior, prior_col))
-            if literal is None or (alias, own_col) in literals:
-                continue
-            prior_dtype = state_schema().get(f"{prior}.{prior_col}")
-            own_dtype = edge_schema().get(own_col)
-            if (
-                prior_dtype is None or own_dtype is None or prior_dtype != own_dtype
-                or not _equality_literal_dtype_ok(own_dtype)
-            ):
-                continue
-            if _comparison_text_is_ambiguous(alias, own_col, prior, prior_col, literal, state_schema, edge_schema):
-                continue
-            derived.append((own_col, literal))
-            literals[(alias, own_col)] = literal
-    return derived
+    if is_multihop or edge_op.direction != "forward" or not isinstance(next_op, ASTNode):
+        return None
+    if RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict):
+        return None
+    return RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, node_columns)
 
 
 def _apply_alias_prefilters_polars(
@@ -3097,7 +2974,8 @@ def binding_rows_polars(
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
         edge_aliases: List[str] = []
-        equality_literals = _equality_literal_prefilters(alias_prefilters)
+        literal_sources: Dict[Tuple[str, str], str] = {}
+        equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(first_alias))
@@ -3165,17 +3043,11 @@ def binding_rows_polars(
                     return dict(_state.collect_schema())
 
                 equality_literals.update(_edge_match_equality_literals(edge_alias, edge_op.edge_match, _own_edge_schema))
-                _dest_op = ops[edge_idx + 1]
-                # Forward HAS_<Label> disambiguation probes the endpoints this alias's edges reach, so filtering them first changes its answer.
-                _keeps_collision_domain = (
-                    isinstance(_dest_op, ASTNode)
-                    and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, nodes.columns) is not None
-                    and not sem.is_multihop
-                    and edge_op.direction == "forward"
-                    and not RowPipelineMixin._gfql_node_filter_has_label(_dest_op.filter_dict)
-                )
+                # Filtering this alias's edges first would change the endpoints the forward HAS_<Label> probe sees.
+                _keeps_collision_domain = _has_label_destination_probe_col(edge_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
                 for own_col, literal in ([] if _keeps_collision_domain else _derive_equality_prefilters(
                     edge_alias, edge_aliases, edge_join_predicates, equality_literals, _own_state_schema, _own_edge_schema,
+                    literal_sources,
                 )):
                     try:
                         text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
@@ -3240,13 +3112,8 @@ def binding_rows_polars(
             if not isinstance(next_op, ASTNode):
                 return None
             candidate_nodes = nodes_lf
-            dis_label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, nodes.columns)
-            if (
-                dis_label_col is not None
-                and not sem.is_multihop
-                and edge_op.direction == "forward"
-                and not RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict)
-            ):
+            dis_label_col = _has_label_destination_probe_col(edge_op, next_op, nodes.columns, sem.is_multihop)
+            if dis_label_col is not None:
                 # Only collisions among reached nodes trigger HAS_<Label> narrowing.
                 # Probe before destination predicates, matching the eager binding walk.
                 reached = state.select(WALK_CURRENT_COL).join(

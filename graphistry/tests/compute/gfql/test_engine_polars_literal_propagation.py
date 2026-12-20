@@ -267,14 +267,14 @@ def test_engagement(where, engages, monkeypatch):
 
 def test_optional_match_keeps_null_extended_rows(monkeypatch):
     # Independent expectations, never exception tuples: both outcomes must be row lists equal to the enumerated oracle.
-    no_match, _, _ = _both(_q('r1.d = date("2020-03-13") AND r1.d = r2.d', optional=True), monkeypatch)
+    no_match, no_match_off, _ = _both(_q('r1.d = date("2020-03-13") AND r1.d = r2.d', optional=True), monkeypatch)
     matched, matched_off, _ = _both(_q('r1.d = date("2020-03-12") AND r1.d = r2.d', optional=True), monkeypatch)
     assert isinstance(no_match, list) and isinstance(matched, list), (no_match, matched)
     d1 = [(r["edge_id"], r2["edge_id"]) for r in _wide_graph()._edges.to_dicts() for r2 in _wide_graph()._edges.to_dicts()
           if r["d"] == D1 and r2["d"] == D1 and r["dst"] == r2["src"] and r["edge_id"] != r2["edge_id"]]
     assert sorted(matched) == sorted(d1) and matched == matched_off
     # r1.d = 2020-03-13 matches one edge whose r2 candidates have another date; the engine returns no row on every route.
-    assert no_match == []
+    assert no_match == [] and no_match_off == []
 
 
 _TRANSITIVE = (
@@ -364,23 +364,13 @@ def _hand_graph(extra_cols: Any = None, dup_node: bool = True, foo_on_two: bool 
     return graphistry.nodes(nodes, "id").edges(pl.DataFrame(edges), "src", "dst", edge="edge_id")
 
 
-def _rows(graph: Any, query: str, engine: str, monkeypatch: Any = None, derive: bool = True) -> List[Tuple[Any, ...]]:
+def _rows(graph: Any, query: str, monkeypatch: Any, derive: bool = True) -> List[Tuple[Any, ...]]:
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
 
-    if engine == "polars":
-        with (monkeypatch.context() if monkeypatch is not None else _null_context()) as scoped:
-            if not derive:
-                scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])  # undone when the context exits
-            return [tuple(r) for r in graph.gfql(query, engine="polars")._nodes.rows()]
-    return [tuple(r) for r in graph.gfql(query, engine=engine)._nodes.itertuples(index=False, name=None)]
-
-
-class _null_context:
-    def __enter__(self) -> "_null_context":
-        return self
-
-    def __exit__(self, *a: Any) -> None:
-        return None
+    with monkeypatch.context() as scoped:
+        if not derive:
+            scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])  # undone when the context exits
+        return [tuple(r) for r in graph.gfql(query, engine="polars")._nodes.rows()]
 
 
 def _hq(rel2: str = ":HAS_FOO", dst: str = "c", eq: str = "r1.n = r2.n", direction: str = "forward") -> str:
@@ -391,7 +381,7 @@ def _hq(rel2: str = ":HAS_FOO", dst: str = "c", eq: str = "r1.n = r2.n", directi
 def _ref(graph: Any, query: str) -> List[Tuple[Any, ...]]:
     """Independent reference: the PANDAS engine (separate implementation, no derivation)."""
     g = graphistry.nodes(graph._nodes.to_pandas(), "id").edges(graph._edges.to_pandas(), "src", "dst", edge="edge_id")
-    return _rows(g, query, "pandas")
+    return [tuple(r) for r in g.gfql(query, engine="pandas")._nodes.itertuples(index=False, name=None)]
 
 
 @pytest.mark.parametrize("label", ["dup_declined", "unique", "explicit_label", "eq_declaration_order"])
@@ -400,8 +390,8 @@ def test_has_label_collision_domain_is_unchanged_by_the_derivation(label, monkey
     graph = _hand_graph(dup_node=label != "unique", foo_on_two=label == "explicit_label")
     query = {"dup_declined": _hq(), "unique": _hq(), "explicit_label": _hq(dst="c:Foo"), "eq_declaration_order": _hq(eq="r2.n = r1.n")}[label]
     expected = _ref(graph, query)
-    assert _rows(graph, query, "polars", monkeypatch, derive=False) == expected
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+    assert _rows(graph, query, monkeypatch, derive=False) == expected
+    assert _rows(graph, query, monkeypatch, derive=True) == expected
     if label == "dup_declined":
         assert expected == []  # the colliding reached node 3 narrows the unlabeled destination 2 away on every route
 
@@ -410,7 +400,7 @@ def test_reverse_has_label_hop_keeps_the_derivation_engaged_and_correct(monkeypa
     graph = _hand_graph()
     query = ("MATCH (a)-[r1]->(b)<-[r2:HAS_FOO]-(c) WHERE r1.n = 1 AND r1.n = r2.n RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2")
     expected = _ref(graph, query)
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+    assert _rows(graph, query, monkeypatch, derive=True) == expected
 
 
 @pytest.mark.parametrize("raw_column, values", [("n = 1", [False, False, False]), ("n = 1", [1, 0, 0]), ("n = 1", ["x", "y", "z"])])
@@ -420,20 +410,20 @@ def test_a_raw_column_named_like_the_generated_comparison_is_not_read_as_that_co
     query = _hq(rel2="")
     expected = _ref(graph, query)
     assert expected == [(0, 1)]
-    assert _rows(graph, query, "polars", monkeypatch, derive=False) == expected
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == expected
+    assert _rows(graph, query, monkeypatch, derive=False) == expected
+    assert _rows(graph, query, monkeypatch, derive=True) == expected
 
 
 def test_source_alias_raw_column_collision_also_declines(monkeypatch):
     graph = _hand_graph(extra_cols={"n = 1": [True, False, False]}, dup_node=False)
     query = ("MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.n = 1 AND r2.n = r1.n RETURN r1.edge_id AS e1, r2.edge_id AS e2 ORDER BY e1, e2")
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query)
+    assert _rows(graph, query, monkeypatch, derive=True) == _ref(graph, query)
 
 
 def test_escaped_column_names_with_the_generated_text_shape_decline(monkeypatch):
     graph = _hand_graph(extra_cols={"`n` = 1": [False, False, False]}, dup_node=False)
     query = _hq(rel2="")
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query)
+    assert _rows(graph, query, monkeypatch, derive=True) == _ref(graph, query)
 
 
 @pytest.mark.route_engaged("edge-where-pushdown")
@@ -450,4 +440,87 @@ def test_transitive_chain_with_an_ambiguous_middle_alias_keeps_the_answer(monkey
     graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3, 4]}), "id").edges(edges, "src", "dst", edge="edge_id")
     query = ("MATCH (a)-[r1]->(b)-[r2]->(c)-[r3]->(d) WHERE r1.n = 1 AND r2.n = r1.n AND r3.n = r2.n "
              "RETURN r1.edge_id AS e1, r2.edge_id AS e2, r3.edge_id AS e3 ORDER BY e1, e2, e3")
-    assert _rows(graph, query, "polars", monkeypatch, derive=True) == _ref(graph, query) == [(0, 1, 2)]
+    assert _rows(graph, query, monkeypatch, derive=True) == _ref(graph, query) == [(0, 1, 2)]
+
+
+# --- review wave 2: B2 source side - the ORIGINAL spec text read as a verbatim qualified column --------------------------------------------------
+
+
+def _call_graph(columns: Dict[str, Any], n_values: Any = (2, 2), chain: int = 2) -> Any:
+    count = chain
+    edges: Dict[str, Any] = {"src": list(range(count)), "dst": list(range(1, count + 1)), "n": list(n_values) + [2] * (count - len(n_values)),
+                             "edge_id": list(range(count))}
+    edges.update({name: values[:count] for name, values in columns.items()})
+    return graphistry.nodes(pl.DataFrame({"id": list(range(count + 1))}), "id").edges(pl.DataFrame(edges), "src", "dst", edge="edge_id")
+
+
+def _call_rows(graph: Any, source_text: str, derive: bool, monkeypatch: Any, chain: int = 2, column: str = "n") -> Tuple[int, Dict[str, List[int]]]:
+    """The public rows(binding_ops=...) interface with an explicit equi hint, exactly as the review counterexample builds it."""
+    from graphistry.compute.ast import ASTCall, e_forward, n, rows, serialize_binding_ops
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    ops = [n(name="a")]
+    for i in range(1, chain + 1):
+        ops += [e_forward(name=f"r{i}"), n(name=f"v{i}")]
+    hints: Dict[str, Any] = {}
+    for i in range(2, chain + 1):
+        key = f"r{i - 1}|r{i}"
+        hints[key] = [dict(kind="equi", text=f"r{i - 1}.{column} = r{i}.{column}", left_alias=f"r{i - 1}", right_alias=f"r{i}",
+                           left_column=column, right_column=column)]
+    kw = dict(binding_ops=serialize_binding_ops(ops), alias_prefilters={"r1": [dict(kind="expr", text=source_text)]}, edge_join_predicates=hints)
+    heights: Dict[str, List[int]] = {}
+    original = row_pipeline._apply_alias_prefilters_polars
+
+    def spy(frame: Any, alias: Any, alias_prefilters: Any, **kwargs: Any) -> Any:
+        out = original(frame, alias, alias_prefilters, **kwargs)
+        if isinstance(alias, str) and alias.startswith("r"):
+            lazy = out if isinstance(out, pl.LazyFrame) else out.lazy()
+            heights.setdefault(alias, []).append(int(lazy.select(pl.len()).collect().item()))
+        return out
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(row_pipeline, "_apply_alias_prefilters_polars", spy)
+        if not derive:
+            scoped.setattr(row_pipeline, "_derive_equality_prefilters", lambda *a, **k: [])
+        result = graph.gfql([ASTCall("rows", params=dict(table="nodes", **kw))], engine="polars")._nodes
+    return result.height, heights
+
+
+def test_review_counterexample_original_source_text_naming_a_boolean_column(monkeypatch):
+    """Exact public counterexample: r1.n=1 spelled WITHOUT spaces equals the qualified column 'r1.n=1', so it is that boolean column (both edges kept)."""
+    graph = _call_graph({"n=1": [True, True]})
+    off, _ = _call_rows(graph, "r1.n=1", False, monkeypatch)
+    on, _ = _call_rows(graph, "r1.n=1", True, monkeypatch)
+    assert off == 1 and on == off
+
+
+@pytest.mark.parametrize("source_text, column, expected", [
+    ("r1.n=1", "n=1", 1), ("r1.n = 1", "n = 1", 1), ("r1.n =1", "n =1", 1), ("r1.n= 1", "n= 1", 1),
+    ("r1.`n`=1", "`n`=1", 1),            # genuine column whose NAME contains backticks
+    ("r1.n=1", "n = 1", 0), ("r1.n = 1", "n=1", 0),   # normalized / whitespace variants: not verbatim for the lowering, declined conservatively
+])
+def test_source_text_variants_never_change_the_answer(source_text, column, expected, monkeypatch):
+    graph = _call_graph({column: [True, True]})
+    off, _ = _call_rows(graph, source_text, False, monkeypatch)
+    on, _ = _call_rows(graph, source_text, True, monkeypatch)
+    assert off == expected and on == off
+
+
+def test_transitive_chain_with_an_ambiguous_source_declines_every_derivation(monkeypatch):
+    graph = _call_graph({"n=1": [True, True, True]}, n_values=(2, 2, 2), chain=3)
+    off, _ = _call_rows(graph, "r1.n=1", False, monkeypatch, chain=3)
+    on, heights = _call_rows(graph, "r1.n=1", True, monkeypatch, chain=3)
+    assert off == 1 and on == off
+    assert all(h == 3 for h in heights.get("r2", [3])) and all(h == 3 for h in heights.get("r3", [3]))  # nothing was filtered early
+
+
+@pytest.mark.route_engaged("edge-where-pushdown")
+@pytest.mark.parametrize("column, source_text", [("n", "r1.n = 2"), ("n x", "r1.`n x` = 2")])
+def test_unambiguous_sources_still_engage_the_derivation_including_a_genuinely_escaped_column(column, source_text, monkeypatch):
+    graph = _call_graph({"m=1": [True, True, True]}, n_values=(2, 1, 2), chain=3) if column == "n" else \
+        graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
+            pl.DataFrame({"src": [0, 1, 2], "dst": [1, 2, 3], "n x": [2, 1, 2], "edge_id": [0, 1, 2]}), "src", "dst", edge="edge_id")
+    off, _ = _call_rows(graph, source_text, False, monkeypatch, chain=3, column=column)
+    on, heights = _call_rows(graph, source_text, True, monkeypatch, chain=3, column=column)
+    assert on == off
+    assert heights["r2"][-1] < 3 and heights["r3"][-1] < 3, heights  # positive route: later aliases were filtered before the join
