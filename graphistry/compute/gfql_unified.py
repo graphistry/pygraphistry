@@ -3,13 +3,14 @@
 
 from collections import OrderedDict
 from dataclasses import replace
+import os
 import re
 import threading
 import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -26,7 +27,7 @@ from .gfql.policy import (
     QueryType,
     expand_policy
 )
-from graphistry.compute.gfql.identifiers import cypher_pipeline, TRAIL_ARM_EDGE_ALIAS_PREFIX
+from graphistry.compute.gfql.identifiers import cypher_pipeline, shadow_restore_column, TRAIL_ARM_EDGE_ALIAS_PREFIX
 from graphistry.compute.gfql.same_path_types import (
     EDGE_IDENTITY_COLUMN,
     NODE_IDENTITY_COLUMN,
@@ -36,7 +37,7 @@ from graphistry.compute.gfql.same_path_types import (
 )
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
-from graphistry.compute.gfql.cypher.ast import CypherParams
+from graphistry.compute.gfql.cypher.ast import CypherParams, CypherScalar
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
@@ -70,6 +71,7 @@ from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedu
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
+    graph_edge_endpoint_columns,
     is_polars_projection_ids,
     entity_projection_meta_entry as _entity_projection_meta_entry,
 )
@@ -89,7 +91,11 @@ from graphistry.compute.gfql.ir.compilation import PhysicalPlan, PlanContext
 from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
-from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter, is_row_pipeline_call
+from graphistry.compute.gfql.row.pipeline import (
+    _RowPipelineAdapter,
+    is_row_pipeline_call,
+)
+from graphistry.compute.gfql.row.order_helpers import assemble_optional_gather
 from graphistry.compute.gfql.search_any import search_any_mask
 from graphistry.compute.typing import DataFrameT, FilterDict, SeriesT, NodeDtypes
 from graphistry.compute.util.generate_safe_column_name import (
@@ -103,6 +109,36 @@ from graphistry.compute.gfql.strictness import StrictInput, StrictLevel
 from graphistry.otel import otel_traced, otel_detail_enabled
 
 logger = setup_logger(__name__)
+
+
+def _gfql_cudf_optional_match_gather(
+    joined: DataFrameT,
+    optional_rows: DataFrameT,
+    optional_columns: Sequence[str],
+    join_columns: Sequence[str],
+) -> DataFrameT:
+    """Restore cuDF optional order by sorting narrow libcudf join maps."""
+    import cudf  # pragma: no cover - cuDF-only; exercised on GPU lanes
+    import cupy  # pragma: no cover - cuDF-only; exercised on GPU lanes
+
+    from graphistry.compute.gfql.cudf_compat import (  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        cudf_left_join_sorted_positions,
+    )
+
+    left_positions, right_positions = cudf_left_join_sorted_positions(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        joined[list(join_columns)], optional_rows[list(join_columns)]
+    )
+    return assemble_optional_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+        joined,
+        optional_rows,
+        optional_columns,
+        join_columns,
+        left_positions,
+        right_positions,
+        where=cupy.where,
+        logical_or=cupy.logical_or,
+        concat=cudf.concat,
+    )
 
 
 def _is_duplicate_carried_rows_reentry_error(exc: GFQLValidationError) -> bool:
@@ -179,15 +215,51 @@ def _empty_reentry_output_frame(
     return df_cons(concrete_engine)(data)
 
 
+def _node_filter_matches_any_node(
+    nodes_df: Optional[DataFrameT],
+    filter_dict: Mapping[str, CypherScalar],
+) -> bool:
+    if nodes_df is None or len(nodes_df) == 0:
+        return False
+    columns = list(nodes_df.columns)
+    if any(key not in columns for key in filter_dict):
+        return False
+    column_values = [series_to_pylist(nodes_df[key]) for key in filter_dict]
+    expected = list(filter_dict.values())
+    for row_values in zip(*column_values):
+        if all(value == want for value, want in zip(row_values, expected)):
+            return True
+    return False
+
+
 def _apply_empty_result_row(
     result: Plottable,
     *,
     engine: Union[EngineAbstract, str],
     empty_result_row: Mapping[str, Any],
+    required_node_filters: Sequence[Mapping[str, CypherScalar]] = (),
+    guard_chain: Optional[Chain] = None,
+    base_graph: Optional[Plottable] = None,
+    policy: Optional[PolicyDict] = None,
+    context: Optional[ExecutionContext] = None,
 ) -> Plottable:
     rows_df = result._nodes
     if rows_df is not None and len(rows_df) > 0:
         return result
+    if guard_chain is not None and base_graph is not None and context is not None:
+        # Only null-extend when the required MATCH produced an incoming binding.
+        guard_result = _chain_dispatch(base_graph, guard_chain, engine, policy, context)
+        guard_rows = guard_result._nodes
+        if guard_rows is None or len(guard_rows) == 0:
+            return result
+    if required_node_filters:
+        # A required node filter matching nothing means no incoming row to null-extend.
+        base_nodes = base_graph._nodes if base_graph is not None else None
+        if not all(
+            _node_filter_matches_any_node(base_nodes, filter_dict)
+            for filter_dict in required_node_filters
+        ):
+            return result
     concrete_engine = resolve_engine(cast(Any, engine), result)
     df_ctor = df_cons(concrete_engine)
     out = result.bind()
@@ -361,8 +433,13 @@ def _semi_join_prune_arm_rows_to_base_keys(
         from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
         if len(join_cols) == 1:
             # polars-stub gap: ``is_polars_df`` cannot narrow the eager-or-lazy union.
-            return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))  # type: ignore[index,arg-type]
-        return opt_rows_df.join(joined.select(join_cols).unique(), on=join_cols, how="inner")
+            return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))
+        return opt_rows_df.join(
+            joined.select(join_cols).unique(maintain_order=True),
+            on=join_cols,
+            how="inner",
+            maintain_order="left",
+        )
     if len(join_cols) == 1:
         return opt_rows_df[opt_rows_df[join_cols[0]].isin(joined[join_cols[0]])]
     return opt_rows_df.merge(joined[join_cols].drop_duplicates(), on=join_cols, how="inner")
@@ -406,7 +483,7 @@ def _synthesize_bare_alias_from_prefixed_column(
     if polars:
         import polars as pl
     else:
-        pl = None  # type: ignore[assignment]
+        pl = None
     for alias in opt_only_aliases:
         if alias in joined.columns:
             continue
@@ -455,7 +532,7 @@ def _apply_connected_optional_match(
        accumulated result on shared node aliases.
     3. Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     """
-    from graphistry.compute.ast import ASTCall, serialize_binding_ops
+    from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, serialize_binding_ops
 
     if base_graph._edges is None:
         base_graph = _bind_empty_edges_like_node_ids(base_graph)
@@ -672,10 +749,20 @@ def _apply_connected_optional_match(
             ]
 
         if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
+            is_cudf_optional_match = resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF
             opt_only_cols = [c for c in opt_rows_df.columns if c not in joined.columns or c in join_cols]
             opt_rows_df = _semi_join_prune_arm_rows_to_base_keys(opt_rows_df, joined, join_cols)
             if is_polars_df(joined):
-                joined = joined.join(opt_rows_df.select(opt_only_cols), on=join_cols, how="left")
+                joined = joined.join(
+                    opt_rows_df.select(opt_only_cols),
+                    on=join_cols,
+                    how="left",
+                    maintain_order="left_right",
+                )
+            elif is_cudf_optional_match:
+                joined = _gfql_cudf_optional_match_gather(  # pragma: no cover - cuDF-only; exercised on GPU lanes
+                    joined, opt_rows_df, opt_only_cols, join_cols
+                )
             else:
                 joined = joined.merge(opt_rows_df[opt_only_cols], on=join_cols, how="left")
         else:
@@ -684,11 +771,22 @@ def _apply_connected_optional_match(
         joined = _synthesize_bare_alias_from_prefixed_column(joined, arm.opt_only_aliases)
 
     # Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
-    joined_plottable = base_graph.bind()
+    joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
     joined_plottable._nodes = joined
     joined_plottable._edges = df_ctor()
+    binding_ops = [*plan.base_chain.chain]
+    for arm in plan.arms:
+        binding_ops.extend(arm.chain.chain)
+    joined_plottable._gfql_rows_node_aliases = {
+        op._name for op in binding_ops
+        if isinstance(op, ASTNode) and isinstance(op._name, str)
+    }
+    joined_plottable._gfql_rows_edge_aliases = {
+        op._name for op in binding_ops
+        if isinstance(op, ASTEdge) and isinstance(op._name, str)
+    }
 
-    return _chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context)
+    return clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
 
 
 
@@ -702,6 +800,24 @@ from .gfql_fast_paths import (
     _execute_single_hop_grouped_aggregate_fast_path,
     _execute_two_hop_count_fast_path,
 )
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped import (
+    try_execute_single_node_grouped_aggregate,
+)
+
+
+def _execute_single_node_grouped_fast_path(
+    base_graph: Plottable,
+    compiled_query: CompiledCypherQuery,
+    physical_plan: PhysicalPlan,
+    *,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    start_nodes: Optional[DataFrameT],
+) -> Optional[Plottable]:
+    return try_execute_single_node_grouped_aggregate(
+        base_graph, compiled_query, physical_plan,
+        engine=engine, policy=policy, start_nodes=start_nodes,
+    )
 
 def _filter_dicts_provably_disjoint(first: Optional[FilterDict], second: Optional[FilterDict]) -> bool:
     if not first or not second:
@@ -1003,6 +1119,8 @@ def _apply_connected_match_join(
 
 
 def _graph_residual_eval_frame(df: DataFrameT, alias: str) -> DataFrameT:
+    if alias in df.columns:  # the marker goes over a user column of that name: keep its values
+        df = df.assign(**{shadow_restore_column(alias): df[alias]})
     return cast(DataFrameT, df.assign(**{alias: True}))
 
 
@@ -1192,13 +1310,14 @@ def _execute_query_with_graph_context(
         target_graph = base_graph
     # Strip graph context from the compiled query and execute normally
     plain_query = replace(compiled, graph_bindings=(), use_ref=None)
-    return _execute_compiled_query(
-        target_graph,
-        compiled_query=plain_query,
-        engine=engine,
-        policy=policy,
-        context=context,
-    )
+    with cypher_pipeline():
+        return _execute_compiled_query(
+            target_graph,
+            compiled_query=plain_query,
+            engine=engine,
+            policy=policy,
+            context=context,
+        )
 
 
 def _polars_union_dtype_is_numeric(dtype: Any) -> bool:  # hygiene-ok: explicit-any -- polars DataType, imported lazily
@@ -1608,13 +1727,66 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_typed_hop", "seeded_node_lookup"]
+            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
+            "seeded_lazy_converging",
+            "seeded_typed_hop", "seeded_node_lookup",
+            "single_node_grouped_aggregate"]
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
+
+        if (
+            policy is None
+            and start_nodes is None
+            and base_graph._nodes is not None
+            and base_graph._edges is not None
+            and len(compiled_query.chain.chain) >= 4
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging import (
+                try_execute_seeded_converging_two_hop,
+            )
+
+            if is_polars_df(base_graph._nodes) and is_polars_df(base_graph._edges):
+                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
+                    try_execute_seeded_lazy_two_hop,
+                )
+
+                fast_two_hop = _try_fast(
+                    "seeded_lazy_two_hop",
+                    lambda: try_execute_seeded_lazy_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_two_hop is not None:
+                    return fast_two_hop
+
+                fast_converging = _try_fast(
+                    "seeded_lazy_converging",
+                    lambda: try_execute_seeded_converging_two_hop(
+                        base_graph, compiled_query, physical_plan,
+                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                    ),
+                )
+                if fast_converging is not None:
+                    return fast_converging
+        fast_single_node_grouped = _try_fast(
+            "single_node_grouped_aggregate",
+            lambda: _execute_single_node_grouped_fast_path(
+                base_graph, compiled_query, physical_plan,
+                engine=engine, policy=policy, start_nodes=start_nodes,
+            ),
+        )
+        if fast_single_node_grouped is not None:
+            return fast_single_node_grouped
 
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
@@ -1772,6 +1944,11 @@ def _execute_compiled_query_chain_non_union(
             result,
             engine=engine,
             empty_result_row=compiled_query.empty_result_row,
+            required_node_filters=compiled_query.empty_result_row_required_node_filters,
+            guard_chain=compiled_query.empty_result_row_guard_chain,
+            base_graph=base_graph,
+            policy=policy,
+            context=context,
         )
     if compiled_query.result_projection is not None:
         row_guard_needs_single_column_entity_text = (
@@ -1782,6 +1959,7 @@ def _execute_compiled_query_chain_non_union(
             compiled_query.result_projection,
             structured=not row_guard_needs_single_column_entity_text,
             source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
     if compiled_query.optional_projection_row_guard is not None:
         expected_rows = 1
@@ -1819,6 +1997,7 @@ def _execute_compiled_query_chain_non_union(
             ),
             compiled_query.optional_null_fill.alignment_projection,
             structured=False,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
         result = _apply_optional_null_fill(
             result,
@@ -2037,12 +2216,18 @@ def _execute_compiled_query_with_reentry_impl(
                             compiled_query.optional_projection_row_guard is None
                         ),
                         source_node_id=base_graph._node,
+                        edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
                     )
                 if compiled_query.empty_result_row is not None:
                     combined_result = _apply_empty_result_row(
                         combined_result,
                         engine=engine,
                         empty_result_row=compiled_query.empty_result_row,
+                        required_node_filters=compiled_query.empty_result_row_required_node_filters,
+                        guard_chain=compiled_query.empty_result_row_guard_chain,
+                        base_graph=base_graph,
+                        policy=policy,
+                        context=context,
                     )
                 return combined_result
             compiled_base_graph, start_nodes = _compiled_query_freeform_reentry_state(
@@ -2121,6 +2306,11 @@ def _execute_compiled_query_with_reentry_impl(
                 empty_result,
                 engine=engine,
                 empty_result_row=compiled_query.empty_result_row,
+                required_node_filters=compiled_query.empty_result_row_required_node_filters,
+                guard_chain=compiled_query.empty_result_row_guard_chain,
+                base_graph=base_graph,
+                policy=policy,
+                context=context,
             )
         return empty_result
     result = _execute_compiled_query(
@@ -2137,7 +2327,7 @@ def _execute_compiled_query_with_reentry_impl(
     if compiled_query.optional_reentry and compiled_query.start_nodes_query is not None:
         result = _apply_optional_reentry_null_fill(
             result,
-            prefix_result=prefix_result,  # type: ignore[possibly-undefined]
+            prefix_result=prefix_result,  # pyright: ignore[reportPossiblyUnboundVariable]
             engine=engine,
             empty_result_row=compiled_query.empty_result_row,
             reentry_plan=compiled_query.reentry_plan,
@@ -2146,6 +2336,23 @@ def _execute_compiled_query_with_reentry_impl(
         )
 
     return result
+
+
+def _split_match_rows_base(graph: Plottable, matched: Plottable) -> Plottable:
+    """The original nodes and edges that some match uses: one row per edge, where the split listing repeats an edge per step."""
+    node_col, src, dst, edge_id = graph._node, graph._source, graph._destination, graph._edge
+    nodes, edges, matched_nodes, matched_edges = graph._nodes, graph._edges, matched._nodes, matched._edges
+    if nodes is None or edges is None or matched_nodes is None or matched_edges is None or node_col is None or src is None or dst is None:
+        return graph
+    if edge_id is not None and edge_id in edges.columns and edge_id in matched_edges.columns:
+        used = edges[edge_id].isin(matched_edges[edge_id])
+    else:
+        position = generate_safe_column_name("edge_position", edges, prefix="__gfql_", suffix="__")
+        positions = edges[[src, dst]].assign(**{position: range(len(edges))})
+        used = positions[position].isin(
+            positions.merge(matched_edges[[src, dst]].drop_duplicates(), on=[src, dst], how="inner")[position]
+        )
+    return graph.nodes(nodes[nodes[node_col].isin(matched_nodes[node_col])]).edges(edges[used])
 
 
 def _materialize_split_alias_columns(
@@ -2172,6 +2379,11 @@ def _materialize_split_alias_columns(
             df = result._edges
             result_id_col = result._edge
             frame_id_col = executor._edge_column
+        # an edge in two roles has one row per step; a user column named like the alias can't mark them
+        marker = executor.step_markers.get(alias) if binding.kind == "edge" else None
+        step_rows = (
+            df[marker].notna() if df is not None and marker is not None and marker in df.columns else None
+        )
         if (
             df is None
             or result_id_col is None
@@ -2179,8 +2391,12 @@ def _materialize_split_alias_columns(
             or result_id_col not in df.columns
             or frame_id_col not in frame.columns
         ):
+            if step_rows is not None:
+                edge_updates[alias] = step_rows
             continue
         mask = df[result_id_col].isin(frame[frame_id_col])
+        if step_rows is not None:
+            mask = mask & step_rows
         if binding.kind == "node":
             node_updates[alias] = mask
         else:
@@ -2188,8 +2404,12 @@ def _materialize_split_alias_columns(
 
     if node_updates and result._nodes is not None:
         result._nodes = result._nodes.assign(**node_updates)
-    if edge_updates and result._edges is not None:
-        result._edges = result._edges.assign(**edge_updates)
+    markers = [c for c in executor.step_markers.values() if result._edges is not None and c in result._edges.columns]
+    if (edge_updates or markers) and result._edges is not None:
+        edges = result._edges.assign(**edge_updates) if edge_updates else result._edges
+        if markers:
+            edges = edges.drop(columns=markers)
+        result._edges = edges
     return result
 
 
@@ -2281,6 +2501,9 @@ def _compile_cache_value_key(value: Any) -> Optional[Any]:
     if isinstance(value, int):
         return ("int", value)
     if isinstance(value, float):
+        # Python aliases signed zeros as keys although compiled literals can preserve their sign.
+        if value == 0.0:
+            return ("float", value.hex())
         return ("float", value)
     if isinstance(value, str):
         return ("str", value)
@@ -2638,7 +2861,7 @@ def _auto_cudf_polars_gpu_route(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
 ) -> Plottable:
     """The routed attempt for AUTO on a cudf-frame graph, as ONE seam: recurse with the
     engine pinned to the lazy polars engine's GPU target (cudf frames cross to polars via
@@ -2664,7 +2887,7 @@ def gfql(self: Plottable,
          language: Optional[Literal["cypher", "gremlin"]] = None,
          params: Optional[CypherParams] = None,
          validate: bool = False,
-         shortest_path_backend: str = "auto",
+         shortest_path_backend: ShortestPathBackend = "auto",
          strict: StrictInput = None) -> Plottable:
     """
     Execute a GFQL query - either a chain or a DAG
@@ -2714,7 +2937,7 @@ def _gfql_with_strictness(
     language: Optional[Literal["cypher", "gremlin"]],
     params: Optional[CypherParams],
     validate: bool,
-    shortest_path_backend: str,
+    shortest_path_backend: ShortestPathBackend,
     strict: StrictLevel,
 ) -> Plottable:
     if _policied_auto_serves_via_pandas_until_the_polars_route_emits_hooks(engine, policy, self):
@@ -2915,10 +3138,10 @@ def _gfql_with_strictness(
                 params=params,
             )
             if isinstance(compiled_query, CompiledCypherGraphQuery):
-                return _execute_graph_query(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                return _execute_graph_query(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
             if isinstance(compiled_query, CompiledCypherQuery):
                 if compiled_query.graph_bindings or compiled_query.use_ref:
-                    return _execute_query_with_graph_context(self, compiled_query, engine=engine, policy=expanded_policy, context=context)
+                    return _execute_query_with_graph_context(dispatch_self, compiled_query, engine=engine, policy=expanded_policy, context=context)
                 query = compiled_query.chain
 
         if isinstance(query, dict) and query.get("type") == "Let":
@@ -2956,7 +3179,7 @@ def _gfql_with_strictness(
         try:
             if compiled_query is not None and not isinstance(query, Chain):
                 logger.debug('GFQL executing compiled string program')
-                return _execute_compiled_query(
+                return _execute_compiled_query_with_reentry(
                     self,
                     compiled_query=compiled_query,
                     engine=engine,
@@ -3079,8 +3302,14 @@ def _chain_dispatch(
                 include_paths=False,
             )
             executor = DFSamePathExecutor(inputs)
+            executor.step_markers = {
+                alias: generate_safe_column_name(f"step_{alias}", g._edges, prefix="__gfql_", suffix="__")
+                for alias, binding in inputs.alias_bindings.items()
+                if binding.kind == "edge"
+            }
             matched = _materialize_split_alias_columns(executor.run(), executor)
-            return chain_impl(matched, row_suffix, engine, policy=policy, context=context)
+            matched = attach_row_exec_context(matched, rows_base_graph=_split_match_rows_base(g, matched))
+            return clear_row_exec_context(chain_impl(matched, row_suffix, engine, policy=policy, context=context))
         validate_chain_schema(g, chain_obj.chain, collect_all=False)
         inputs = build_same_path_inputs(
             g,

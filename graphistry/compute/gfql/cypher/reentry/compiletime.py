@@ -932,6 +932,12 @@ def _compile_bounded_reentry_query(
                     # Clear empty_result_row when optional_reentry is set — the
                     # reentry null-fill handles missing rows instead.
                     empty_result_row=None if is_optional else target.empty_result_row,
+                    empty_result_row_required_node_filters=(
+                        () if is_optional else target.empty_result_row_required_node_filters
+                    ),
+                    empty_result_row_guard_chain=(
+                        None if is_optional else target.empty_result_row_guard_chain
+                    ),
                     optional_null_fill=target.optional_null_fill,
                     optional_projection_row_guard=target.optional_projection_row_guard,
                 )
