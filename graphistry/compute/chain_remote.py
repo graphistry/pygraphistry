@@ -381,8 +381,8 @@ def chain_remote_generic(
 
     # deserialize based on output_type & format
 
-    # Library was resolved pre-request; reuse it so the two cannot drift.
-    if frame_lib == "cudf":
+    # Shape metadata always returns pandas, even for cuDF graphs.
+    if frame_lib == "cudf" and output_type != "shape":
         import cudf
         df_cons = cudf.DataFrame
         read_csv = cudf.read_csv
