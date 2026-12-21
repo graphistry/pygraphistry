@@ -16,6 +16,7 @@ from graphistry.compute.predicates.comparison import (
     Between as ComparisonBetween,
     ComparisonPredicate,
 )
+from graphistry.compute.ast_temporal import DateTimeValue, DateValue, TimeValue
 from graphistry.compute.predicates.logical import AllOf
 from graphistry.compute.predicates.numeric import (
     Between as NumericBetween,
@@ -357,6 +358,12 @@ def _cmp_expr(
     ):
         _raise_numeric_temporal_mismatch(col, dtype, val)
 
+    # A temporal value never equals a number, string or all-null cell.
+    if op is operator.eq and isinstance(val, (DateValue, TimeValue, DateTimeValue)):
+        import polars as pl
+        if _dtype_numeric(dtype) or _dtype_stringlike(dtype) or dtype == pl.Null:
+            return pl.lit(False)
+
     # DateTimeValue lowering (typed datetime instants, incl. tz-aware values and the
     # explicit-epoch UTC contract): compare naive-UTC instants on both sides, matching
     # pandas _prepare_temporal_series semantics exactly — a naive column is read as
@@ -367,6 +374,9 @@ def _cmp_expr(
     # resolution) cannot be represented exactly -> decline (NIE), never round.
     if type(val).__name__ == "DateTimeValue":
         import polars as pl
+        if dtype == pl.Date and op is operator.eq:
+            # as pandas: a date cell is the instant at its midnight
+            col_expr, dtype = col_expr.cast(pl.Datetime("us")), pl.Datetime("us")
         if isinstance(dtype, pl.Datetime) and op in _CMP_OPS:
             ts = val.as_pandas_value()  # type: ignore[union-attr]
             count = _utc_timestamp_count(ts, dtype.time_unit)
@@ -397,7 +407,14 @@ def _cmp_expr(
         ):
             if op in _CMP_OPS:
                 return op(col_expr.dt.date(), pl.lit(d))
+        if dtype == pl.Date and op in _CMP_OPS:
+            return op(col_expr, pl.lit(d))
         # naive-Datetime parity unprovable here -> fall through to the decline below.
+
+    if isinstance(val, TimeValue):
+        import polars as pl
+        if dtype == pl.Time and op in _CMP_OPS:
+            return op(col_expr, pl.lit(val.as_pandas_value()))
 
     # decline (NIE): remaining temporal values (datetime/time/TemporalValue etc.) have no SAFE
     # polars-literal comparison — returning `col > TemporalValue` would be a non-None broken expr
