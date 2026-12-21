@@ -33,6 +33,7 @@ from graphistry.compute.dataframe.join import (
 from .cost import cost_gate_frac
 from .engine_arrays import array_namespace, col_to_array, sorted_unique, take_rows
 from .lookup import (
+    _align_query,
     lookup_degree,
     lookup_edge_rows,
     lookup_node_rows,
@@ -91,11 +92,12 @@ def _plain_scalar_filter(value: Any) -> bool:
 def _membership_seed_ids(value: object) -> Optional[List[int]]:
     """The integral ids a membership filter on the node-id column names, else None."""
     from graphistry.compute.filter_by_dict import _is_membership_filter_value
+    from graphistry.compute.predicates.ASTPredicate import ASTPredicate
     from graphistry.compute.predicates.is_in import IsIn
 
-    if isinstance(value, IsIn):
+    if type(value) is IsIn:  # A subclass can enforce conditions beyond membership.
         options = list(value.options)
-    elif _is_membership_filter_value(value) and not isinstance(value, dict):
+    elif not isinstance(value, ASTPredicate) and _is_membership_filter_value(value):
         options = list(value)  # type: ignore[call-overload]  # _is_membership_filter_value admits only iterables
     else:
         return None
@@ -321,6 +323,8 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    node_keys: ArrayLike,
+    xp: ArrayNamespace,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
@@ -379,6 +383,19 @@ def _orient_edges(
                 work = work.assign(**endpoint_copies)
         else:
             renames = {}
+
+        # Projected endpoint properties must retain their original dtype.
+        for endpoint in (src, dst):
+            dtype = work[endpoint].dtype
+            if dtype.kind not in "iu" or dtype.kind == node_keys.dtype.kind:
+                continue
+            edge_dtype = f"{dtype.kind}{dtype.itemsize}"
+            if xp.promote_types(edge_dtype, node_keys.dtype).kind != "f":
+                continue
+            values = col_to_array(work, endpoint, engine)
+            aligned, _, valid = _align_query(values, node_keys, xp)
+            if valid is not None:
+                work = work.assign(**{endpoint: aligned})[valid]
 
         def one(from_col: str, to_col: str, orient: int) -> DataFrameT:
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
@@ -625,7 +642,16 @@ def _try_indexed_connected_bindings_state(
     elif node_id in first_filter:
         seed_members = _membership_seed_ids(first_filter[node_id])
         if seed_members is not None:
-            seed_ids = xp.asarray(seed_members)
+            from bisect import bisect_left, bisect_right
+
+            import numpy as np
+
+            # Mixed signed and unsigned IDs can round through float64 during array inference.
+            key_dtype = node_index.keys_sorted.dtype
+            bounds = np.iinfo(key_dtype)
+            lo = bisect_left(seed_members, int(bounds.min))
+            hi = bisect_right(seed_members, int(bounds.max))
+            seed_ids = xp.asarray(seed_members[lo:hi], dtype=key_dtype)
         elif (
             not isinstance(first_filter[node_id], Integral)
             or isinstance(first_filter[node_id], bool)
@@ -635,7 +661,12 @@ def _try_indexed_connected_bindings_state(
             seed_ids = xp.asarray([first_filter[node_id]])
         seed_rows = xp.sort(lookup_node_rows(node_index, seed_ids, xp))
         first_nodes = take_rows(nodes, seed_rows, engine)
-        first_nodes = _filter_frame(first_nodes, first_filter, engine)
+        # Reapplying membership to the original Python integers can overflow in cuDF.
+        residual = first_filter if seed_members is None else {
+            col: value for col, value in first_filter.items() if col != node_id
+        }
+        if residual:
+            first_nodes = _filter_frame(first_nodes, residual, engine)
     else:
         seed_declines: Optional[List[str]] = [] if decline_reasons is not None else None
         prop_rows = _seed_rows_via_property_index(
@@ -741,6 +772,8 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            node_keys=node_index.keys_sorted,
+            xp=xp,
             attach_prop_columns=attach_prop_columns,
         )
 

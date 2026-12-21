@@ -47,7 +47,6 @@
       "graphistry/compute/gfql/index/cost.py": 1,
       "graphistry/compute/gfql/index/engine_arrays.py": 1,
       "graphistry/compute/gfql/index/explain.py": 1,
-      "graphistry/compute/gfql/index/lookup.py": 1,
       "graphistry/compute/gfql/index/registry.py": 4,
       "graphistry/compute/gfql/index/traverse.py": 13,
       "graphistry/compute/gfql/index/types.py": 3,
