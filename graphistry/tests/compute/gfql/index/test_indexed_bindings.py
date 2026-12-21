@@ -1253,3 +1253,62 @@ def test_connected_bindings_trace_reports_per_hop_thresholds():
         assert detail["key_threshold"] == 0.04 * detail["n_keys"]
         assert detail["gather_threshold"] == 0.06 * detail["n_edges"]
     assert cost_gate_frac(Engine.POLARS) == 0.02
+
+
+@pytest.mark.route_engaged("indexed-kernel")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "fanout, fraction, expected_gathers, served",
+    [((3, 1), "0.02", 0, False), ((1, 3), "0.02", 1, False),
+     ((11, 11), "0.15", 2, False), ((1, 1), "0.02", 2, True)],
+)
+def test_trace_never_replays_a_declined_path(
+    engine: str, fanout: Tuple[int, int], fraction: str, expected_gathers: int,
+    served: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decline at either gather or the join gate. 11 x 11 paths exceed 120 edges."""
+    import graphistry.compute.gfql.index.bindings as bindings
+    from graphistry.compute.gfql.index import index_trace, with_index_policy
+
+    monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC", fraction)
+    monkeypatch.delenv(f"GFQL_INDEX_COST_GATE_FRAC_{engine.upper()}", raising=False)
+    nodes = pd.DataFrame({"id": range(100)})
+    src = [*range(2, 100), *([0] * fanout[0]), *([1] * fanout[1])]
+    edges = pd.DataFrame({"src": src, "dst": [(i + 1) % 100 for i in src]})
+    g = _graph_from_frames(engine, nodes, edges)
+    ops = [n({"id": 0}, name="a"), e_forward(), n(name="b"), e_forward(), n(name="c")]
+    gather = bindings.lookup_edge_rows
+    calls = 0
+
+    def guarded_gather(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        assert calls <= expected_gathers, "diagnostics replayed the rejected path"
+        return gather(*args, **kwargs)
+
+    monkeypatch.setattr(bindings, "lookup_edge_rows", guarded_gather)
+    with index_trace() as trace:
+        state = bindings.try_indexed_connected_bindings_state(
+            with_index_policy(g, "use"), ops, engine=ENGINE_ENUM[engine],
+        )
+    assert calls == expected_gathers
+    assert (state is not None) == served
+    reasons = [s["reason"] for s in trace if s.get("seam") == "connected_bindings"]
+    assert reasons == ["served" if served else "cost_frontier"]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_traced_cost_fallback_preserves_parallel_paths(
+    engine: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC", "0.02")
+    nodes = pd.DataFrame({"id": range(100)})
+    edges = pd.DataFrame({"src": [*range(100), 1, 1], "dst": [*range(1, 100), 0, 5, 5]})
+    g = _graph_from_frames(engine, nodes, edges)
+    result, _ = _trace_run(
+        g,
+        "MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id AS target ORDER BY target",
+        engine,
+        index_policy="use",
+    )
+    assert _to_pandas(result._nodes)["target"].tolist() == [2, 5, 5]

@@ -24,7 +24,6 @@ from .api import (
     _trace_active,
     get_index_policy,
     get_registry,
-    with_index_policy,
 )
 from graphistry.compute.dataframe.join import (
     plan_path_ordered_expand_join,
@@ -473,6 +472,7 @@ def _try_indexed_connected_bindings_state(
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    decline_reasons: Optional[List[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
     from graphistry.compute.ast import ASTEdge, ASTNode
@@ -705,10 +705,14 @@ def _try_indexed_connected_bindings_state(
                 })
         if policy != "force":
             if int(frontier.shape[0]) >= threshold:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
             if gather_estimate is None:  # pragma: no cover - computed above whenever policy != "force"
                 raise RuntimeError("indexed bindings: gather estimate missing for the cost gate")
             if gather_estimate >= gather_frac * n_edges:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
 
         row_parts = [
@@ -770,6 +774,8 @@ def _try_indexed_connected_bindings_state(
         if trace_active and admission_details:
             admission_details[-1]["estimated_rows"] = estimated_rows
         if policy != "force" and estimated_rows > 0 and estimated_rows >= n_edges:
+            if decline_reasons is not None:
+                decline_reasons.append("cost_frontier")
             return None
         state = expansion.expand()
         if enforce_unique_edges:
@@ -835,19 +841,6 @@ def _connected_decline_reason(
         if not _integer_index(valid):
             return "unsupported_dtype"
 
-    if get_index_policy(base_graph) != "force":
-        # Was cost the ONLY thing in the way? Re-run the real gate with the cost
-        # checks disabled rather than re-deriving them here: a second copy of the
-        # thresholds drifts, and on engines with a tighter gate it mislabelled
-        # structurally-unsupported shapes as "cost_frontier". Trace-only path.
-        if _try_indexed_connected_bindings_state(
-            with_index_policy(base_graph, "force"),
-            ops,
-            engine=engine,
-            start_nodes=start_nodes,
-            alias_prefilters=alias_prefilters,
-        ) is not None:
-            return "cost_frontier"
     return "unsupported_shape"
 
 
@@ -874,30 +867,23 @@ def try_indexed_connected_bindings_state(
         and node_id is not None
         and str(node_id) in first_filter
     )
+    # Preserve the actual gate decision. A forced retry can materialize the path we just declined.
+    decline_reasons: Optional[List[str]] = [] if _trace_active() else None
     result = _try_indexed_connected_bindings_state(
         base_graph,
         ops,
         engine=engine,
         start_nodes=start_nodes,
         alias_prefilters=alias_prefilters,
+        decline_reasons=decline_reasons,
         attach_prop_columns=attach_prop_columns,
     )
     if result is None:
-        # Classifying WHY we declined re-validates index fingerprints and can even
-        # filter the seed frame — diagnostic work whose only consumer is the trace.
-        # Compute it strictly inside a trace context (api._trace_active contract:
-        # diagnostic enrichment costs the hot path nothing).
-        reason = (
-            _connected_decline_reason(
-                base_graph,
-                ops,
-                engine=engine,
-                start_nodes=start_nodes,
-                alias_prefilters=alias_prefilters,
+        reason = "not_traced"
+        if decline_reasons is not None:
+            reason = decline_reasons[0] if decline_reasons else _connected_decline_reason(
+                base_graph, ops, engine=engine, start_nodes=start_nodes, alias_prefilters=alias_prefilters,
             )
-            if _trace_active()
-            else "not_traced"
-        )
         _record_indexed_traversal(
             seam="connected_bindings",
             engine=engine,
