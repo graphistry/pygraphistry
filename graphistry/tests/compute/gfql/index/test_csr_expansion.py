@@ -53,3 +53,20 @@ def test_both_lookup_callers(xp):
     assert matched.tolist() == [8, 0, 1, 0]
     assert rows.tolist() == [1, 2, 0, 3, 2]
     assert csr_gather_rows(index, probes, xp).tolist() == [1, 2, 0, 3, 2]
+
+
+@pytest.mark.parametrize("widths", [[], [1], [4, 1, 3], [1, 2, 1, 5]])
+def test_jump_arithmetic_against_group_slices(widths):
+    """Exercise the GPU algorithm on CPU CI using unsigned CSR offsets."""
+    groups = []
+    for width in widths:
+        start = sum(map(len, groups))
+        groups.append(list(range(start, start + width)))
+    # Probe every group backwards, then repeat the first group.
+    probes = list(reversed(groups)) + groups[:1]
+    starts = np.array([group[0] for group in probes], dtype=np.uint32)
+    counts = np.array(list(map(len, probes)), dtype=np.uint32)
+    expected = [row for group in probes for row in group]
+    positions = lookup._expand_ranges_cupy(starts, counts, len(expected), np)
+    assert positions.dtype == np.int64
+    assert positions.tolist() == expected
