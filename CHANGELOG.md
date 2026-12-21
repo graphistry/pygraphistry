@@ -60,9 +60,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Python 3.8** (#2524, #2530): Python 3.8 reached end of life in October 2024. PyGraphistry still installs and is tested on Python 3.8 in this release, but support will be removed in a future release. Upgrade to a newer Python version.
 
-### Changed
+### Breaking
 
-- **Breaking change to GFQL query diagnostics.** Earlier versions executed queries such as `MATCH (a)-[e]->(b) RETURN b` inside `g.gfql_explain(q)` despite its docstring. It now returns logical operations without running the query. Replace calls that need the old execution report with `g.gfql_explain(q, analyze=True)`. Use `result, report = g.gfql_profile(q)` to run once and keep both outputs.
+- **GFQL query diagnostics.** Earlier versions executed queries such as `MATCH (a)-[e]->(b) RETURN b` inside `g.gfql_explain(q)` despite its docstring. It now returns logical operations without running the query. Replace calls that need the old execution report with `g.gfql_explain(q, analyze=True)`. Use `result, report = g.gfql_profile(q)` to run once and keep both outputs.
+
+### Changed
 
 - **GFQL `gfql_index_all()` immutability and explicit recovery guidance** (#2734): documented that ordinary `gfql_index_all()` builds standard indexes without content comparisons while preserving valid optional indexes (such as typed adjacency sidecars), binding a replacement frame invalidates stale indexes automatically, and in-place edits on a bound frame require explicit recovery via `g = g.drop_index().gfql_index_all()` (followed by requesting optional typed indexes again if needed). Added regression tests for unchanged preservation, replacement-frame invalidation, and explicit recovery after in-place membership and endpoint edits.
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
