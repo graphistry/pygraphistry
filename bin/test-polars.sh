@@ -21,6 +21,7 @@ python -m pytest --version
 # `graphistry/tests/compute/gfql/test_polars_lane_completeness.py` parses this array and
 # fails if any module-level polars-gated test file is absent from it (or listed but gone).
 POLARS_TEST_FILES=(
+    graphistry/tests/test_dot_export.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
@@ -32,7 +33,11 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
+    graphistry/tests/compute/gfql/index/test_single_index_decision.py
+    graphistry/tests/compute/gfql/index/test_paired_dispatch.py
     graphistry/tests/compute/gfql/index/test_sorted_csr_build_ownership.py
+    graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
+    graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
     graphistry/tests/plugins/test_cpu_graph_substrate.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
@@ -55,12 +60,15 @@ POLARS_TEST_FILES=(
     # polars single-alias lowering memo can only execute where polars is installed
     graphistry/tests/compute/gfql/test_clear_caches_covers_every_cache.py
     graphistry/tests/compute/gfql/test_engine_polars_hop.py
+    graphistry/tests/compute/gfql/test_polars_gpu_off_engine_calls.py
     graphistry/tests/compute/gfql/test_parquet_hop.py
     graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
     graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
+    graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
+    graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
     # so module-level gate scans cannot discover that this file needs the Polars lane.
     graphistry/tests/compute/gfql/test_issue_2601_merge_dtypes.py
@@ -79,6 +87,8 @@ POLARS_TEST_FILES=(
     # native polars aggregate guard and the raw-polars-exception wrap are exercised
     graphistry/tests/compute/gfql/test_aggregate_type_contract.py
     graphistry/tests/compute/gfql/test_engine_polars_conformance_matrix.py
+    graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
+    graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
     graphistry/tests/compute/gfql/test_polars_compat.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
@@ -169,6 +179,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     # #2527 missing-binding checks raise ValueError (no assert) in the polars engine
     graphistry/tests/compute/gfql/lazy/engine/polars/test_runtime_binding_checks.py
+    # #2527 index guards: the polars LazyFrame cells raise TypeError only where polars is installed
+    graphistry/tests/compute/gfql/index/test_index_runtime_checks.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_point_rows.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_hotpaths.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_plain_single_hop.py
@@ -217,6 +229,7 @@ POLARS_TEST_FILES=(
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
     graphistry/tests/compute/gfql/cypher/test_issue_2681_polars_with_aggregate.py
+    graphistry/tests/compute/gfql/cypher/test_endpoint_property_alias_2687.py
     graphistry/tests/compute/gfql/cypher/test_single_alias_where_2019.py
     graphistry/tests/compute/gfql/cypher/test_in_null_three_valued_2123.py
     graphistry/tests/compute/gfql/cypher/test_projected_literal_named_like_column_2346.py

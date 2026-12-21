@@ -632,7 +632,7 @@ def _cypher_aggregate_edge_aliases(calls: Sequence[ASTObject]) -> Set[str]:
 
 
 def _validate_polars_post_match_calls(
-    calls: Sequence[ASTObject], edge_aliases: Set[str], endpoint_columns: Set[str]
+    calls: Sequence[ASTObject], edge_aliases: Set[str]
 ) -> None:
     """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
     for op in calls:
@@ -649,18 +649,11 @@ def _validate_polars_post_match_calls(
             )
         if op.function != "with_":
             continue
-        from .row_pipeline import polars_endpoint_property, preflight_polars_with_items
+        from .row_pipeline import preflight_polars_with_items
         items = op.params.get("items")
         if not isinstance(items, list):
             raise NotImplementedError(
                 "polars engine does not yet natively support this cypher WITH expression"
-            )
-        endpoint = polars_endpoint_property(items, edge_aliases, endpoint_columns)
-        if endpoint is not None:
-            raise NotImplementedError(
-                f"polars engine does not support relationship property access to configured "
-                f"endpoint column {endpoint!r}; use the bound node ID (for example, "
-                f"a.id) for endpoint grouping"
             )
         has_ungrouped_relationship_count = (
             any(
@@ -717,10 +710,24 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         # (`attach_prop_aliases`, `alias_prefilters`) reach the binding_ops builder.
         prev_params = calls[0].params
         attach_prop_columns = prev_params.get("attach_prop_columns")
-        if attach_prop_columns is None and base_graph._nodes is not None:
-            attach_prop_columns = select_attach_prop_columns(
+        node_attach_prop_columns = (
+            select_attach_prop_columns(
                 middle, calls, list(base_graph._nodes.columns), base_graph._node,
             )
+            if base_graph._nodes is not None
+            else None
+        )
+        if node_attach_prop_columns is not None:
+            if attach_prop_columns is None:
+                attach_prop_columns = node_attach_prop_columns
+            else:
+                edge_aliases = {
+                    op._name
+                    for op in middle
+                    if isinstance(op, ASTEdge) and isinstance(op._name, str)
+                }
+                if not any(alias not in edge_aliases for alias in attach_prop_columns):
+                    attach_prop_columns = {**attach_prop_columns, **node_attach_prop_columns}
         calls = [rows_fn(
             binding_ops=serialize_binding_ops(middle),
             alias_prefilters=prev_params.get("alias_prefilters"),
@@ -879,6 +886,7 @@ def _try_native_row_op(
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
+                edge_join_predicates=op.params.get("edge_join_predicates"),
             )
             if bindings_result is not None:
                 return bindings_result
@@ -980,12 +988,9 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
                 and isinstance(binding_op.get("name"), str)
             ):
                 edge_aliases.add(binding_op["name"])
-    endpoint_columns = {
-        endpoint for endpoint in (self._source, self._destination) if isinstance(endpoint, str)
-    }
     if has_call and has_traversal:
         _, _, early_suffix = _get_boundary_calls(ops)
-        _validate_polars_post_match_calls(early_suffix, edge_aliases, endpoint_columns)
+        _validate_polars_post_match_calls(early_suffix, edge_aliases)
     elif has_call:
         binding_rows_index = next(
             (index for index, op in enumerate(ops)
@@ -995,7 +1000,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
         )
         if binding_rows_index is not None:
             _validate_polars_post_match_calls(
-                ops[binding_rows_index + 1:], edge_aliases, endpoint_columns
+                ops[binding_rows_index + 1:], edge_aliases
             )
 
     needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
@@ -1177,7 +1182,12 @@ def _try_indexed_middle_polars(
 
     from graphistry.compute.gfql.index.bindings import try_indexed_connected_bindings_state
 
-    return try_indexed_connected_bindings_state(g, middle, engine=_active_polars_engine()), True
+    return try_indexed_connected_bindings_state(
+        g,
+        middle,
+        engine=_active_polars_engine(),
+        attach_prop_columns=call.params.get("attach_prop_columns"),
+    ), True
 
 
 def _active_polars_engine() -> "Engine":
