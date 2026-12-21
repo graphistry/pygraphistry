@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import pandas as pd
 
@@ -13,6 +13,7 @@ from graphistry.compute.gfql.cypher.ast import (
     ExpressionText,
     LimitClause,
     MatchClause,
+    PathPatternKind,
     PropertyRef,
     ReturnClause,
     ReturnItem,
@@ -117,6 +118,13 @@ def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuer
             span=wheres[-1].span,
             expr_tree=expr_tree,
         )
+    pattern_kinds_list: List[PathPatternKind] = []
+    for clause in required:
+        if len(clause.pattern_alias_kinds) == len(clause.patterns):
+            pattern_kinds_list.extend(clause.pattern_alias_kinds)
+        else:
+            pattern_kinds_list.extend(["pattern"] * len(clause.patterns))
+    pattern_kinds: Tuple[PathPatternKind, ...] = tuple(pattern_kinds_list)
     merged = MatchClause(
         patterns=tuple(p for clause in required for p in clause.patterns),
         span=required[-1].span,
@@ -131,15 +139,7 @@ def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuer
             )
         ),
         where=merged_where,
-        pattern_alias_kinds=tuple(
-            kind
-            for clause in required
-            for kind in (
-                clause.pattern_alias_kinds
-                if len(clause.pattern_alias_kinds) == len(clause.patterns)
-                else ("pattern",) * len(clause.patterns)
-            )
-        ),
+        pattern_alias_kinds=pattern_kinds,
     )
     span = query.return_.span
     return replace(
