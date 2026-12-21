@@ -755,6 +755,74 @@ def test_get_degrees_index_policy_off(graph, engine):
     assert _degcols(_degrees(gi, engine)) == _degcols(_degrees(g, engine))
 
 
+_DEG_B = 2**53
+# Deliberately unsorted node order; covers parallel edges, a self-loop, a real
+# zero key and isolated nodes.
+_DEG_NODE_IDS = [_DEG_B + 2, 0, _DEG_B, _DEG_B + 3, _DEG_B + 1]
+_DEG_EDGE_PAIRS = [
+    (_DEG_B + 1, _DEG_B + 2),
+    (_DEG_B + 1, _DEG_B + 2),  # parallel edge
+    (_DEG_B + 2, _DEG_B + 2),  # self-loop: one in + one out
+    (0, _DEG_B + 1),
+    (_DEG_B + 1, 0),
+]
+# Hand-counted (degree_in, degree_out) for every node, in _DEG_NODE_IDS order.
+_DEG_EXPECTED = {
+    _DEG_B + 2: (3, 1),
+    0: (1, 1),
+    _DEG_B: (0, 0),
+    _DEG_B + 3: (0, 0),
+    _DEG_B + 1: (1, 3),
+}
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("node_dtype,edge_dtype,out_of_range", [
+    ("uint64", "int64", 2**64 - 1),  # unsigned probes, signed keys
+    ("int64", "uint64", -1),         # signed probes, unsigned keys
+    ("int64", "int64", -1),          # same-type control
+    ("uint64", "uint64", 2**64 - 1),  # same-type control
+])
+def test_get_degrees_index_exact_mixed_integer_ids(
+    monkeypatch, engine, node_dtype, edge_dtype, out_of_range
+):
+    if engine == "polars":
+        pytest.importorskip("polars")
+    node_values = _DEG_NODE_IDS + [out_of_range]
+    nodes = pd.DataFrame({"id": pd.Series(node_values, dtype=node_dtype)})
+    edges = pd.DataFrame({
+        "s": pd.Series([s for s, _ in _DEG_EDGE_PAIRS], dtype=edge_dtype),
+        "d": pd.Series([d for _, d in _DEG_EDGE_PAIRS], dtype=edge_dtype),
+    })
+
+    import graphistry.compute.gfql.index.degrees as index_degrees
+    served = []
+    orig = index_degrees._degree_for_nodes
+
+    def wrapped(adj_index, node_ids, xp):
+        served.append(adj_index.kind)
+        return orig(adj_index, node_ids, xp)
+
+    monkeypatch.setattr(index_degrees, "_degree_for_nodes", wrapped)
+    g = _to_engine_frames(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    out = _degrees(g.gfql_index_all(engine=engine), engine)
+
+    # Both adjacency indexes served the bulk lookup, independent of result parity.
+    assert served == ["edge_out_adj", "edge_in_adj"]
+
+    nn = out._nodes
+    nn = nn.to_pandas() if hasattr(nn, "to_pandas") else nn
+    got = list(zip(
+        nn["id"].tolist(), nn["degree_in"].tolist(),
+        nn["degree_out"].tolist(), nn["degree"].tolist(),
+    ))
+    expected = []
+    for nid in node_values:
+        din, dout = _DEG_EXPECTED.get(nid, (0, 0))
+        expected.append((nid, din, dout, din + dout))
+    assert got == expected
+
+
 # --- EXISTS { (n)--() } prune-isolated via #3 membership (polars fast path) ---
 
 @pytest.mark.parametrize("engine", [e for e in ENGINES if e in ("polars", "polars-gpu")])

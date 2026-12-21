@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **Indexed `get_degrees` with mixed signed and unsigned node IDs** (#2800): the bulk degree lookup now aligns integer probes exactly instead of promoting them to `float64`, so an isolated node above `2**53` no longer inherits a neighbor's degree, and out-of-range IDs no longer match the key `0`. Same-type IDs are unchanged.
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs

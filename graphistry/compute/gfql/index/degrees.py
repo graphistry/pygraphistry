@@ -29,6 +29,28 @@ def _valid_adjacency(
     return idx if isinstance(idx, AdjacencyIndex) else None
 
 
+def _exact_probe(
+    values: ArrayLike, keys: ArrayLike, xp: ArrayNamespace
+) -> Tuple[ArrayLike, ArrayLike, Optional[ArrayLike]]:
+    """``(values, keys, in_range)`` ready for searchsorted plus an equality check.
+
+    Mixed signed/unsigned integers promote to float64, which merges adjacent ids
+    above 2**53. Mask the values the key dtype cannot represent, then cast the rest
+    to it exactly; callers must also require ``in_range`` on a match.
+    """
+    if values.dtype == keys.dtype:
+        return values, keys, None
+    common = xp.promote_types(values.dtype, keys.dtype)
+    if common.kind != "f" or values.dtype.kind not in "iu" or keys.dtype.kind not in "iu":
+        return values.astype(common), keys.astype(common), None
+    if values.dtype.kind == "u":
+        in_range = values <= values.dtype.type((1 << (8 * keys.dtype.itemsize - 1)) - 1)
+    else:
+        in_range = values > -1
+    safe = xp.where(in_range, values, values.dtype.type(0))
+    return safe.astype(keys.dtype), keys, in_range
+
+
 def _degree_for_nodes(adj_index: AdjacencyIndex, node_ids: ArrayLike, xp: ArrayNamespace) -> ArrayLike:
     """Per-node degree via searchsorted into the CSR keys (0 for isolated nodes)."""
     keys = adj_index.keys_sorted
@@ -38,15 +60,12 @@ def _degree_for_nodes(adj_index: AdjacencyIndex, node_ids: ArrayLike, xp: ArrayN
     if U == 0:
         return xp.zeros(n, dtype=xp.int64)
     key_deg = (offs[1:] - offs[:-1]).astype(xp.int64)         # degree per unique key
-    # dtype-safe searchsorted (promote, never narrow — mirrors lookup.py)
-    f = node_ids
-    if f.dtype != keys.dtype:
-        common = xp.promote_types(f.dtype, keys.dtype)
-        f = f.astype(common)
-        keys = keys.astype(common)
+    f, keys, in_range = _exact_probe(node_ids, keys, xp)
     pos = xp.searchsorted(keys, f)
     pos_c = xp.where(pos < U, pos, U - 1)
     hit = keys[pos_c] == f
+    if in_range is not None:
+        hit = hit & in_range
     return xp.where(hit, key_deg[pos_c], xp.zeros(n, dtype=xp.int64))
 
 
