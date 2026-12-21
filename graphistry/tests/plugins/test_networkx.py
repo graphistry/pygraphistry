@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.procedures.networkx import (
     NETWORKX_PROCEDURES,
     _networkx_pagerank_scores as _gfql_pagerank_scores,
@@ -166,6 +167,62 @@ def test_compute_networkx_edge_scores_follow_position_on_an_unordered_index():
     assert out_edges["payload"].tolist() == edges["payload"].tolist()
     scores = nx.edge_betweenness_centrality(_graph_of(expected, True))
     assert out_edges["score"].tolist() == [scores[(s, d)] for s, d in zip(expected["s"], expected["d"])]
+
+
+_WRITE_BACKS = {
+    "api": lambda g, alg, out_col: g.compute_networkx(alg, out_col=out_col),
+    "call": lambda g, alg, out_col: g.gfql(
+        f"CALL graphistry.nx.{alg}.write({'' if out_col is None else f'{{out_col: {out_col!r}}}'})"
+    ),
+}
+
+
+def _framed(df: pd.DataFrame, engine: str):
+    return pytest.importorskip("polars").from_pandas(df) if engine == "polars" else df
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("write_back", sorted(_WRITE_BACKS))
+@pytest.mark.parametrize(
+    "alg,node,src,dst,edge_id,out_col,role",
+    [
+        ("edge_betweenness_centrality", "id", "s", "d", "eid", "s", "edge source"),
+        ("edge_betweenness_centrality", "id", "s", "d", "eid", "d", "edge destination"),
+        ("edge_betweenness_centrality", "id", "s", "d", "eid", "eid", "edge ID"),
+        ("edge_betweenness_centrality", "id", "edge_betweenness_centrality", "d", None, None, "edge source"),
+        ("edge_betweenness_centrality", "id", "s", "edge_betweenness_centrality", None, None, "edge destination"),
+        ("edge_betweenness_centrality", "id", "s", "d", "edge_betweenness_centrality", None, "edge ID"),
+        ("pagerank", "id", "s", "d", "eid", "id", "node ID"),
+        ("pagerank", "pagerank", "s", "d", "eid", None, "node ID"),
+        ("hits", "authorities", "s", "d", "eid", None, "node ID"),
+    ],
+)
+def test_networkx_write_back_refuses_to_overwrite_a_bound_column(
+    engine, write_back, alg, node, src, dst, edge_id, out_col, role
+):
+    nodes = _framed(pd.DataFrame({node: [1, 2, 3]}), engine)
+    edges = _framed(pd.DataFrame({src: [1, 2], dst: [2, 3], edge_id or "eid": [7, 8]}), engine)
+    g = graphistry.nodes(nodes, node).edges(edges, src, dst, edge_id)
+
+    with pytest.raises((ValueError, GFQLValidationError), match=f"would overwrite the bound {role} column"):
+        _WRITE_BACKS[write_back](g, alg, out_col)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("write_back", sorted(_WRITE_BACKS))
+@pytest.mark.parametrize("out_col", ["score", "eid"])
+def test_networkx_edge_write_back_replaces_an_ordinary_column(engine, write_back, out_col):
+    edges = pd.concat([_PARALLEL_EDGES, _REVERSE_EDGE], ignore_index=True).assign(score=-1.0)
+    frame = edges.copy()
+    frame.index = [10, 3, 3, 7, 0, 3, 42]
+    g = graphistry.nodes(_framed(pd.DataFrame({"id": [1, 2, 3, 4]}), engine), "id").edges(_framed(frame, engine), "s", "d")
+
+    out_edges = _WRITE_BACKS[write_back](g, "edge_betweenness_centrality", out_col)._edges
+
+    kept = [col for col in edges.columns if col != out_col]
+    assert {col: out_edges[col].to_list() for col in kept} == edges[kept].to_dict("list")
+    scores = nx.edge_betweenness_centrality(_graph_of(edges, True))
+    assert out_edges[out_col].to_list() == [scores[(s, d)] for s, d in zip(edges["s"], edges["d"])]
 
 
 def _graph_of(edges: pd.DataFrame, directed: bool):

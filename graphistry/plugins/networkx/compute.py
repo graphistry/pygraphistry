@@ -8,7 +8,7 @@ from graphistry.Engine import safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.compute.typing import DataFrameT
-from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
+from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 
 NetworkXResultKind = Literal["node", "edge", "graph"]
@@ -412,7 +412,7 @@ def compute_networkx(
 
     :param alg: Explicitly supported NetworkX algorithm name.
     :type alg: str
-    :param out_col: Optional output column name for single-column node/edge algorithms.
+    :param out_col: Optional output column name for single-column node/edge algorithms. Replaces an existing column of that name, but raises ``ValueError`` for a bound node ID, source, destination or edge ID column.
     :type out_col: Optional[str]
     :param params: Keyword parameters forwarded to the selected NetworkX algorithm.
     :type params: Optional[Mapping[str, Any]]
@@ -447,6 +447,10 @@ def compute_networkx(
     graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
     value_columns = _normalized_value_columns(alg, out_col)
+    if result_kind != "graph":
+        error = structural_output_error(graph_with_nodes, result_kind, value_columns)
+        if error is not None:
+            raise ValueError(f"compute_networkx({alg!r}) {error}")
 
     if result_kind == "node":
         rows_df = _networkx_node_rows(
