@@ -723,6 +723,43 @@ def _degcols(g_res):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_dtype", ["uint64", "int64"])
+@pytest.mark.parametrize("edge_dtype", ["int64", "uint64"])
+def test_get_degrees_exact_integer_ids(engine, node_dtype, edge_dtype, monkeypatch):
+    import graphistry.compute.gfql.index.degrees as index_degrees
+    from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
+
+    x = 2**53
+    # The last probe is outside the endpoint type for mixed signedness.
+    ids = [x + 2, 0, x, x + 1, 2**63 if node_dtype == "uint64" else -1]
+    nodes = pd.DataFrame({"id": pd.Series(ids, dtype=node_dtype)})
+    edges = pd.DataFrame({
+        "src": pd.Series([x + 1, x + 1, x + 1, 0], dtype=edge_dtype),
+        "dst": pd.Series([x + 2, x + 2, x + 1, 0], dtype=edge_dtype),
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    indexed = _to_engine_frames(g, engine).gfql_index_all(engine=engine)
+
+    served = set()
+    original = index_degrees._degree_for_nodes
+
+    def record(index, node_ids, xp):
+        result = original(index, node_ids, xp)
+        served.add(index.kind)
+        return result
+
+    monkeypatch.setattr(index_degrees, "_degree_for_nodes", record)
+    out = _degrees(indexed, engine)._nodes
+    assert served == {EDGE_IN_ADJ, EDGE_OUT_ADJ}
+    if engine != "pandas":
+        out = out.to_pandas()
+    assert out["id"].tolist() == ids
+    assert out["degree_in"].tolist() == [2, 1, 0, 1, 0]
+    assert out["degree_out"].tolist() == [0, 1, 0, 3, 0]
+    assert out["degree"].tolist() == [2, 2, 0, 4, 0]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_get_degrees_index_parity(graph, engine):
     g = _to_engine_frames(graph, engine)
     base = _degcols(_degrees(g, engine))                       # group_by scan path
