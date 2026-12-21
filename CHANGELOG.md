@@ -68,8 +68,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - **GFQL `polars-gpu` off-engine graph calls** (#2691): `df_to_engine` now calls `df.to_arrow(preserve_index=False)` when converting cuDF frames back to Polars, preventing off-engine calls such as `prune_self_edges`, `filter_edges_by_dict`, `drop_nodes`, and `hop` from materializing a non-default cuDF index as an extra `index` column on node or edge frames. For example, `g.gfql([n(), e_forward(), n(), call("prune_self_edges")], engine="polars-gpu")` now returns only the edge columns of `g` (a real property named `index` is kept), with no extra cuDF index column.
-- Indexed GFQL queries now distinguish large integer IDs such as `2**53` and `2**53 + 1` when a lookup mixes signed and unsigned integers.
 - `tree_layout()` now raises a clear `ValueError` for disconnected graphs with edges, including graphs with isolated nodes (#1962).
+- Indexed GFQL queries now distinguish large integer IDs such as `2**53` and `2**53 + 1` when a lookup mixes signed and unsigned integers.
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 
 - GFQL typed adjacency (#2732) now respects swapped endpoints. For example, `g.bind(source="dst", destination="src").hop(nodes=seed, direction="forward", hops=1, edge_match={"type": "K"}, return_as_wave_front=True)` follows incoming K edges from the original graph.
