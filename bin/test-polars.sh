@@ -39,6 +39,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
     graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
     graphistry/tests/plugins/test_cpu_graph_substrate.py
+    # PageRank self-loop cases include a Polars frame; only this lane installs polars
+    graphistry/tests/plugins/test_networkx.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
     graphistry/tests/plugins/test_igraph.py
