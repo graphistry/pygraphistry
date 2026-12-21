@@ -129,6 +129,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         to_frame = filter_by_dict_polars(to_frame, e1.destination_node_match)
     from_ids = from_frame.get_column(ncol).drop_nulls().unique()
     to_ids = from_ids if from_frame is to_frame else to_frame.get_column(ncol).drop_nulls().unique()
+    needs_roles = any(alias is not None and alias != ncol for alias in (n0._name, n2._name))
+    oriented_pairs = None
     if e1.direction == "undirected":
         forward_match = is_in_ids(pl.col(scol), from_ids) & is_in_ids(pl.col(dcol), to_ids)
         if from_frame is to_frame:
@@ -136,6 +138,9 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         else:
             reverse_match = is_in_ids(pl.col(dcol), from_ids) & is_in_ids(pl.col(scol), to_ids)
             edges = edges.filter(forward_match | reverse_match)
+            if needs_roles:
+                pairs = edges.select([scol, dcol] if scol != dcol else [scol])
+                oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
         edges = edges.filter(is_in_ids(pl.col(from_col), from_ids) & is_in_ids(pl.col(to_col), to_ids))
@@ -143,20 +148,16 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
     nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints)).unique(
         subset=[ncol], maintain_order=True)
-    if any(alias is not None and alias != ncol for alias in (n0._name, n2._name)):
-        # With identical endpoint constraints both orientations are valid on every retained edge.
-        if e1.direction == "undirected" and from_frame is not to_frame:
-            role_pairs = edges.select([scol, dcol] if scol != dcol else [scol])
-            forward_edges = role_pairs.filter(forward_match)
-            reverse_edges = role_pairs.filter(reverse_match)
+    if needs_roles:
         for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
             if alias is None or alias == ncol:
                 continue
             if e1.direction != "undirected":
                 role_ids = edges.get_column(opposite if e1.direction == "reverse" else col).unique()
-            elif from_frame is to_frame:
+            elif oriented_pairs is None:
                 role_ids = endpoints
             else:
+                forward_edges, reverse_edges = oriented_pairs
                 role_ids = pl.concat([
                     forward_edges.get_column(col), reverse_edges.get_column(opposite),
                 ]).unique()
