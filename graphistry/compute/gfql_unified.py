@@ -578,9 +578,7 @@ def _apply_connected_optional_match(
             seed_ids = seed_col.drop_nulls().unique().to_list()
         else:
             seed_ids = seed_col.dropna().drop_duplicates().tolist()
-        # Empty seed_ids (empty base / all-null shared alias) still prunes: an
-        # id-membership filter over [] binds no arm rows, so the arm dispatch
-        # keeps its schema without materializing the full arm (#2765).
+        # seed_ids may be []: membership over [] binds no arm rows.
         pruned_first = ASTNode(
             filter_dict={**filter_dict, node_col: seed_ids},
             name=first_alias,
@@ -684,8 +682,26 @@ def _apply_connected_optional_match(
             list(opt_binding_chain) + [ASTCall("rows", {"binding_ops": opt_binding_ops})] + opt_post_ops,
             where=arm.chain.where,
         )
+        arm_graph = base_graph
+        shared_key_all_null = False
+        for alias in arm.shared_node_aliases:
+            key_col = f"{alias}.{node_col}"
+            if key_col in joined.columns and len(joined) > 0:
+                if is_polars_df(joined):
+                    shared_key_all_null = joined[key_col].null_count() == len(joined)
+                else:
+                    shared_key_all_null = bool(joined[key_col].isna().all())
+                if shared_key_all_null:
+                    break
+        if len(joined) == 0 or shared_key_all_null:
+            # No required row can match: zero-row frames yield the arm schema only.
+            arm_graph = base_graph.bind()
+            if arm_graph._nodes is not None:
+                arm_graph._nodes = arm_graph._nodes[:0]
+            if arm_graph._edges is not None:
+                arm_graph._edges = arm_graph._edges[:0]
         opt_rows_result = _chain_dispatch(
-            base_graph,
+            arm_graph,
             opt_with_rows,
             engine,
             policy,
