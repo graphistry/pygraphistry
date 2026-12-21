@@ -159,6 +159,7 @@ from graphistry.compute.gfql.cypher.shortest_path_aliases import (
     _match_pattern_alias_kinds,
     _shortest_path_alias_specs,
 )
+from graphistry.compute.gfql.cypher.optional_aggregate_guards import aggregate_shape_needs_null_extension_this_lowering_lacks
 from graphistry.compute.gfql.cypher.shortest_path_guards import (
     reject_shortest_path_alias_references_after_follow_on_match,
 )
@@ -2044,28 +2045,6 @@ def _aggregate_spec_from_function_call(
         span_line=span_line,
         span_column=span_column,
     )
-
-
-def _aggregate_shape_needs_null_extension_this_lowering_lacks(
-    item_aggregate_specs: Sequence[Optional["_AggregateSpec"]],
-    item_post_aggregate_plans: Sequence[Optional[Tuple[List["_AggregateSpec"], "_PostAggregateExprPlan"]]],
-) -> bool:
-    """Grouped shapes (their group rows vanish) or ``count(*)`` (the null row itself counts)."""
-    has_group_keys = any(
-        spec is None and plan_entry is None
-        for spec, plan_entry in zip(item_aggregate_specs, item_post_aggregate_plans)
-    )
-    all_aggregate_specs = [spec for spec in item_aggregate_specs if spec is not None] + [
-        inner_spec
-        for plan_entry in item_post_aggregate_plans
-        if plan_entry is not None
-        for inner_spec in plan_entry[0]
-    ]
-    has_count_star = any(
-        spec.func == "count" and spec.expr_text is None and not spec.distinct
-        for spec in all_aggregate_specs
-    )
-    return has_group_keys or has_count_star
 
 
 def _post_aggregate_expr_plan(
@@ -9789,9 +9768,10 @@ def compile_cypher_query(
             plan_entry is not None for plan_entry in item_post_aggregate_plans
         )
         if has_aggregates and any(m.optional for m in query.matches[1:]):
-            if _aggregate_shape_needs_null_extension_this_lowering_lacks(
+            if aggregate_shape_needs_null_extension_this_lowering_lacks(
                 item_aggregate_specs,
                 item_post_aggregate_plans,
+                query=query,
             ):
                 raise _unsupported(
                     "Cypher aggregates over MATCH ... OPTIONAL MATCH are not yet supported for this optional-arm shape in the local compiler (this lowering has no null-extension and would drop unmatched rows)",
