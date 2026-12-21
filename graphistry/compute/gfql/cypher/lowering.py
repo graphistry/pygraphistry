@@ -75,9 +75,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
-    aggregate_identity_value,
-    apply_ungrouped_aggregate_identity,
-    identity_row_after_paging,
+    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
