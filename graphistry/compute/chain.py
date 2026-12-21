@@ -46,6 +46,11 @@ def _filter_edges_by_endpoint(
     return edges_df[endpoint_isin(edges_df[edge_col], nodes_df[node_id], engine)]
 
 
+def _has_endpoint_matcher(op: ASTEdge) -> bool:
+    return any(m is not None for m in (
+        op.source_node_match, op.destination_node_match, op.source_node_query, op.destination_node_query))
+
+
 def _stable_node_rows_for_merge(
     frame: DataFrameT, node_id: str, kind: Literal['nodes', 'edges'], engine: Engine
 ) -> DataFrameT:
@@ -278,7 +283,12 @@ def combine_steps(
                     continue
 
                 prev_nodes = label_steps[idx - 1][1]._nodes if label_steps and idx > 0 else g._nodes
-                next_nodes = label_steps[idx + 1][1]._nodes if label_steps and idx + 1 < len(label_steps) else None
+                # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+                next_nodes = (
+                    label_steps[idx + 1][1]._nodes
+                    if label_steps and idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+                    else None
+                )
                 direction = op.direction if isinstance(op, ASTEdge) else 'forward'
 
                 if direction == 'undirected' and prev_nodes is not None and next_nodes is not None and node_id:
@@ -295,6 +305,9 @@ def combine_steps(
                     fwd_mask = edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(next_ids)
                     rev_mask = edges_df[dst_col].isin(prev_ids) & edges_df[src_col].isin(next_ids)
                     edges_df = edges_df[fwd_mask | rev_mask]
+                elif direction == 'undirected' and prev_nodes is not None and node_id:
+                    prev_ids = prev_nodes[node_id]
+                    edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
                 else:
                     prev_col, next_col = (dst_col, src_col) if direction == 'reverse' else (src_col, dst_col)
                     edges_df = _filter_edges_by_endpoint(edges_df, prev_nodes, node_id, prev_col)
@@ -1493,6 +1506,8 @@ def _chain_impl(
                 use_fast_backward = (
                     isinstance(op, ASTEdge)
                     and op.is_simple_single_hop()
+                    # An undirected endpoint matcher holds only in the walked orientation, which the reverse hop checks
+                    and not (op.direction == 'undirected' and _has_endpoint_matcher(op))
                     and g_step._edges is not None
                     and len(g_step._edges) > 0
                     and g._node is not None
@@ -1511,30 +1526,32 @@ def _chain_impl(
                     prev_ids = prev_wavefront_nodes[node_id] if prev_wavefront_nodes is not None else None
                     target_ids = target_wave_front_nodes[node_id] if target_wave_front_nodes is not None else None
 
+                    undirected_entry_ids = None
                     if is_undirected:
-                        if prev_ids is not None and target_ids is not None:
-                            prev_ids = endpoint_membership_domain(prev_ids, engine)
-                            target_ids = endpoint_membership_domain(target_ids, engine)
-                            mask = ((edges_df[src_col].isin(prev_ids) & edges_df[dst_col].isin(target_ids))
-                                    | (edges_df[src_col].isin(target_ids) & edges_df[dst_col].isin(prev_ids)))
-                            edges_df = edges_df[mask]
-                        elif prev_ids is not None:
-                            prev_ids = endpoint_membership_domain(prev_ids, engine)
-                            edges_df = edges_df[edges_df[src_col].isin(prev_ids) | edges_df[dst_col].isin(prev_ids)]
-                        elif target_ids is not None:
-                            target_ids = endpoint_membership_domain(target_ids, engine)
-                            edges_df = edges_df[edges_df[src_col].isin(target_ids) | edges_df[dst_col].isin(target_ids)]
+                        # Only the endpoint a surviving edge is entered from may bound the earlier step
+                        prev_dom = endpoint_membership_domain(prev_ids, engine) if prev_ids is not None else None
+                        target_dom = endpoint_membership_domain(target_ids, engine) if target_ids is not None else None
+                        src_to_dst = edges_df[src_col].notna()
+                        dst_to_src = edges_df[dst_col].notna()
+                        if prev_dom is not None:
+                            src_to_dst = src_to_dst & edges_df[dst_col].isin(prev_dom)
+                            dst_to_src = dst_to_src & edges_df[src_col].isin(prev_dom)
+                        if target_dom is not None:
+                            src_to_dst = src_to_dst & edges_df[src_col].isin(target_dom)
+                            dst_to_src = dst_to_src & edges_df[dst_col].isin(target_dom)
+                        undirected_entry_ids = df_concat(engine_concrete)([
+                            edges_df.loc[src_to_dst, [src_col]].rename(columns={src_col: node_id}),
+                            edges_df.loc[dst_to_src, [dst_col]].rename(columns={dst_col: node_id})
+                        ]).drop_duplicates()
+                        edges_df = edges_df[src_to_dst | dst_to_src]
                     else:
                         next_col, prev_col = (src_col, dst_col) if op.direction == 'reverse' else (dst_col, src_col)
                         edges_df = _filter_edges_by_endpoint(edges_df, prev_wavefront_nodes, node_id, next_col)
                         edges_df = _filter_edges_by_endpoint(edges_df, target_wave_front_nodes, node_id, prev_col)
 
                     if len(edges_df) > 0:
-                        if is_undirected:
-                            target_node_ids = df_concat(engine_concrete)([
-                                edges_df[[src_col]].rename(columns={src_col: node_id}),
-                                edges_df[[dst_col]].rename(columns={dst_col: node_id})
-                            ]).drop_duplicates()
+                        if undirected_entry_ids is not None:
+                            target_node_ids = undirected_entry_ids
                         else:
                             target_col = dst_col if op.direction == 'reverse' else src_col
                             target_node_ids = edges_df[[target_col]].rename(columns={target_col: node_id}).drop_duplicates()
