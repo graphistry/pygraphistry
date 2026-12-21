@@ -113,7 +113,7 @@ def test_intermediate_index_matches_scan_and_serves_later_hop(engine, form, enga
         monkeypatch.setattr(traverse, "lookup_edge_rows", tracked_lookup)
         monkeypatch.setattr(bindings, "lookup_edge_rows", tracked_lookup)
         monkeypatch.setattr(lookup, "lookup_edge_rows", tracked_lookup)
-        report = g.gfql_explain(query, engine=engine, index_policy="use")
+        report = g.gfql_explain(query, analyze=True, engine=engine, index_policy="use")
         assert report["error"] is None and report["used_index"]
         assert any(step.get("decision_code") == "index_selected" for step in report["steps"])
         assert any(count > 0 for count in gathered)
@@ -133,7 +133,7 @@ def test_dropping_intermediate_adjacency_returns_scan_rows(engine, form):
     assert len(actual._nodes) > 0
     assert_same_nodes(actual._nodes, expected._nodes, engine, form)
     assert_same_edges(actual._edges, expected._edges, engine)
-    assert not g.gfql_explain(query, engine=engine, index_policy="use")["used_index"]
+    assert not g.gfql_explain(query, analyze=True, engine=engine, index_policy="use")["used_index"]
 
 
 @pytest.mark.parametrize("form", ["wire", "call", "cypher"])
@@ -299,5 +299,5 @@ def test_two_later_refs_reuse_intermediate_indexes(engine, monkeypatch):
     result = g.gfql(query, engine=engine, index_policy="use")
     assert len(result._nodes) > 0
     assert builds == ["edge_out_adj", "node_id"]
-    report = g.gfql_explain(query, engine=engine, index_policy="use")
+    report = g.gfql_explain(query, analyze=True, engine=engine, index_policy="use")
     assert sum(step.get("decision_code") == "index_selected" for step in report["steps"]) >= 2

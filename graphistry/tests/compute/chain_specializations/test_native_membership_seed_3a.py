@@ -40,7 +40,7 @@ def _graph(engine="pandas"):
 
 
 def _explain(g, ops, engine, policy):
-    d = g.gfql_explain(ops, engine=engine, index_policy=policy)
+    d = g.gfql_explain(ops, analyze=True, engine=engine, index_policy=policy)
     d = d if isinstance(d, dict) else d.__dict__
     return d.get("used_index"), d.get("decision_code"), [s.get("seam") for s in (d.get("steps") or [])]
 

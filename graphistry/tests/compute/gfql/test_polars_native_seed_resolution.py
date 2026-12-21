@@ -81,7 +81,7 @@ _NAMED_TYPED_HOP = [n({"id": 104}, name="m"), e_forward({"type": "T"}, name="e")
 def test_native_seeded_hop_is_served_from_the_index_and_traced():
     from graphistry.compute.gfql.index import index_trace
     g = _graph()
-    report = g.gfql_explain(_NAMED_TYPED_HOP, index_policy="use", engine="polars")
+    report = g.gfql_explain(_NAMED_TYPED_HOP, analyze=True, index_policy="use", engine="polars")
     assert report["used_index"] is True, report
     assert [(s["seam"], s["path"]) for s in report["steps"]] == [("native_seeded_hop", "index")]
     with index_trace() as steps:
@@ -95,7 +95,7 @@ def test_native_seeded_hop_declines_without_a_usable_index(policy, monkeypatch):
     served = _spy_served(monkeypatch)
     fast = g.gfql(_NAMED_TYPED_HOP, engine="polars", index_policy=policy)
     assert served == [False]
-    report = g.gfql_explain(_NAMED_TYPED_HOP, index_policy=policy, engine="polars")
+    report = g.gfql_explain(_NAMED_TYPED_HOP, analyze=True, index_policy=policy, engine="polars")
     assert report["used_index"] is False, report
     monkeypatch.setattr(chain_polars, "_try_seeded_chain_polars", lambda *args: None)
     full = g.gfql(_NAMED_TYPED_HOP, engine="polars", index_policy=policy)

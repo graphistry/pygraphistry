@@ -56,7 +56,7 @@ def test_cypher_spelling_builds_and_serves_in_one_call(engine):
     fused = ("CREATE GFQL INDEX IF NOT EXISTS FOR edge_out_adj; CREATE GFQL INDEX seeds IF NOT EXISTS FOR node_id; "
              + SEEDED_HOP)
     two_step = g.gfql("CREATE GFQL INDEX FOR edge_out_adj").gfql("CREATE GFQL INDEX FOR node_id")
-    expected = two_step.gfql_explain(SEEDED_HOP, engine=engine)
-    report = g.gfql_explain(fused, engine=engine)
+    expected = two_step.gfql_explain(SEEDED_HOP, analyze=True, engine=engine)
+    report = g.gfql_explain(fused, analyze=True, engine=engine)
     assert report["used_index"] is True and _served(report) == _served(expected)
     assert _dst(g.gfql(fused, engine=engine)) == _dst(two_step.gfql(SEEDED_HOP, engine=engine))

@@ -53,7 +53,7 @@ def _node_keys(graph, engine):
 def test_node_only_lookup_served_by_the_property_index_is_explained(engine, check_engagement):
     g = _graph(engine)
     if check_engagement:
-        report = g.gfql_explain(NODE_ONLY, index_policy="use", engine=engine)
+        report = g.gfql_explain(NODE_ONLY, analyze=True, index_policy="use", engine=engine)
         assert report["used_index"] is True, report
         assert [(s["seam"], s["reason"], s["hops"]) for s in report["steps"]] == [("native_seed_lookup", "property_index", 0)]
     out = g.gfql(NODE_ONLY, engine=engine, index_policy="use")
@@ -65,7 +65,7 @@ def test_node_only_lookup_served_by_the_property_index_is_explained(engine, chec
 def test_seeded_typed_hop_served_by_the_resident_indexes_is_explained(engine, check_engagement):
     g = _graph(engine)
     if check_engagement:
-        report = g.gfql_explain(NAMED_HOP, index_policy="use", engine=engine)
+        report = g.gfql_explain(NAMED_HOP, analyze=True, index_policy="use", engine=engine)
         assert report["used_index"] is True, report
         assert [s["seam"] for s in report["steps"] if s["path"] == "index"] == ["native_seeded_hop"]
     with index_trace() as steps:
@@ -80,7 +80,7 @@ def test_seeded_typed_hop_served_by_the_resident_indexes_is_explained(engine, ch
 @pytest.mark.parametrize("ops", [NODE_ONLY, NAMED_HOP], ids=["node-only", "named-hop"])
 def test_policy_off_records_no_engagement_and_keeps_the_answer(engine, ops):
     g = _graph(engine)
-    report = g.gfql_explain(ops, index_policy="off", engine=engine)
+    report = g.gfql_explain(ops, analyze=True, index_policy="off", engine=engine)
     assert report["used_index"] is False
     assert report["decision_code"] == "policy_off"
     assert [s for s in report["steps"] if s["path"] == "index"] == []
@@ -93,6 +93,6 @@ def test_policy_off_records_no_engagement_and_keeps_the_answer(engine, ops):
 @pytest.mark.parametrize("ops", [NODE_ONLY, NAMED_HOP], ids=["node-only", "named-hop"])
 def test_no_resident_index_records_no_engagement(engine, ops):
     g = _graph(engine, indexed=False)
-    report = g.gfql_explain(ops, index_policy="use", engine=engine)
+    report = g.gfql_explain(ops, analyze=True, index_policy="use", engine=engine)
     assert report["used_index"] is False, report
     assert [s for s in report["steps"] if s["path"] == "index"] == []

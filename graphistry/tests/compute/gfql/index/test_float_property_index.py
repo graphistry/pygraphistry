@@ -120,7 +120,7 @@ def test_float_cypher_query_rows_and_receipt(engine, check_engagement):
     scan = base.gfql(query, engine=engine)._nodes
     assert_same_frame(actual, scan, engine)
     if check_engagement:
-        assert indexed.gfql_explain(query, engine=engine)["used_index"]
+        assert indexed.gfql_explain(query, analyze=True, engine=engine)["used_index"]
 
 
 @pytest.mark.parametrize("predicate", [0.1, [0.1], float("nan"), IsIn([float("nan")]), [float("nan"), 0.1]])

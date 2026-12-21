@@ -204,7 +204,7 @@ def test_schema_errors_match_the_general_path(engine, filters):
 @pytest.mark.parametrize("shape", ["single", "tail"])
 def test_index_trace_reports_the_point_route(engine, shape):
     g = graph(engine)
-    report = g.gfql_explain(point_ops(shape), engine=engine)
+    report = g.gfql_explain(point_ops(shape), analyze=True, engine=engine)
     assert report["used_index"]
     assert any(step.get("seam") == "point_rows" for step in report["steps"])
 

@@ -78,7 +78,7 @@ def test_row_values_series_carries_the_table_index(engine):
 @pytest.mark.route_engaged("index-hop", "indexed-kernel")
 def test_forced_policy_takes_the_index_on_the_gappy_graph():
     _, g = _gappy_graph()
-    report = g.gfql_explain("MATCH (a)-[e]->(b) WHERE NOT (b.id IN [3, 5, 10]) RETURN b.id AS id",
+    report = g.gfql_explain("MATCH (a)-[e]->(b) WHERE NOT (b.id IN [3, 5, 10]) RETURN b.id AS id", analyze=True,
                             engine="pandas", index_policy="force")
     assert report["used_index"] is True
 

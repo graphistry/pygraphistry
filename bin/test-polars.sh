@@ -282,6 +282,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_nullable_property_index.py
     graphistry/tests/compute/gfql/index/test_typed_property_index.py
     graphistry/tests/compute/gfql/index/test_float_property_index.py
+    graphistry/tests/compute/gfql/index/test_explain_profile.py
     graphistry/tests/compute/gfql/index/test_explain_property_coverage.py
     graphistry/tests/compute/gfql/index/test_intermediate_graph_indexes.py
     graphistry/tests/compute/gfql/index/test_cross_alias_or_index.py

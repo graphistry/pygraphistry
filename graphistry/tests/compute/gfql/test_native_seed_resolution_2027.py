@@ -200,7 +200,7 @@ def test_policy_off_keeps_parity_and_uses_no_index(engine, shape):
     full = _run_policy(g, ops, engine, False, "off")
     _same_values(fast._nodes, full._nodes)
     _same_values(fast._edges, full._edges)
-    report = g.gfql_explain(ops, engine=engine, index_policy="off")
+    report = g.gfql_explain(ops, analyze=True, engine=engine, index_policy="off")
     assert report["used_index"] is False and report["decision_code"] == "policy_off", report
 
 
@@ -215,7 +215,7 @@ def test_stale_indexes_keep_parity_and_are_not_used(engine, shape):
     full, _ = _run(stale, ops, engine, False)
     _same_values(fast._nodes, full._nodes)
     _same_values(fast._edges, full._edges)
-    assert stale.gfql_explain(ops, engine=engine, index_policy="use")["used_index"] is False
+    assert stale.gfql_explain(ops, analyze=True, engine=engine, index_policy="use")["used_index"] is False
 
 
 _NON_SCALAR_SEEDS = [

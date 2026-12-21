@@ -36,7 +36,7 @@ def test_uncovered_property_predicates_report_stable_reason_and_preserve_rows(en
     scan = base.gfql(query, engine=engine, index_policy="off")._nodes
     for policy in ["use", "force"]:
         assert_same_frame(indexed.gfql(query, engine=engine, index_policy=policy)._nodes, scan, engine)
-        report = indexed.gfql_explain(query, engine=engine, index_policy=policy)
+        report = indexed.gfql_explain(query, analyze=True, engine=engine, index_policy=policy)
         assert report["error"] is None
         assert not report["used_index"]
         if check_receipt:
@@ -45,7 +45,7 @@ def test_uncovered_property_predicates_report_stable_reason_and_preserve_rows(en
             assert decline and all(s["decision_code"] == "not_index_coverable" for s in decline)
             assert all(s["index_kind"] == "node_prop" and s["column"] == "value" for s in decline)
             assert all("est_result_rows" not in s for s in decline)
-    assert indexed.gfql_explain(query, engine=engine, index_policy="off")["decision_code"] == "policy_off"
+    assert indexed.gfql_explain(query, analyze=True, engine=engine, index_policy="off")["decision_code"] == "policy_off"
 
 
 @pytest.mark.parametrize("check_receipt", [False, pytest.param(True, marks=pytest.mark.route_engaged("native-fast", "polars-single-node", "polars-plain", "cypher-fast"))])
@@ -54,7 +54,7 @@ def test_structurally_uncovered_predicate_is_independent_of_index_residency(engi
     g = graph(engine)
     if resident:
         g = g.create_index("node_prop", column="value", engine=engine)
-    report = g.gfql_explain([n({"value": gt(7)})], engine=engine)
+    report = g.gfql_explain([n({"value": gt(7)})], analyze=True, engine=engine)
     assert report["error"] is None and not report["used_index"]
     assert_same_frame(g.gfql([n({"value": gt(7)})], engine=engine)._nodes, g.gfql([n({"value": gt(7)})], engine=engine, index_policy="off")._nodes, engine)
     if check_receipt:
@@ -65,7 +65,7 @@ def test_structurally_uncovered_predicate_is_independent_of_index_residency(engi
 def test_covered_predicate_with_uncovered_residual_still_reports_real_gather(engine, check_receipt):
     g = graph(engine).create_index("node_prop", column="value", engine=engine)
     query = "MATCH (a) WHERE a.value = 7 AND a.group > 0 RETURN a.id AS id"
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     if check_receipt:
         assert report["used_index"] and report["decision_code"] == "index_selected"
     assert [r["id"] for r in frame_records(g.gfql(query, engine=engine)._nodes)] == [7]
@@ -85,7 +85,7 @@ def test_property_scan_cost_identifies_actual_costed_index(engine):
 @pytest.mark.parametrize("check_receipt", [False, pytest.param(True, marks=pytest.mark.route_engaged("index-hop"))])
 def test_adjacency_scan_cost_identifies_actual_costed_index(engine, check_receipt):
     g = graph(engine).create_index("edge_out_adj", engine=engine).create_index("node_id", engine=engine)
-    report = g.gfql_explain("MATCH (a)-[e {txn: 7}]->(b) RETURN a, b", engine=engine)
+    report = g.gfql_explain("MATCH (a)-[e {txn: 7}]->(b) RETURN a, b", analyze=True, engine=engine)
     query = "MATCH (a)-[e {txn: 7}]->(b) RETURN a, b"
     assert_same_frame(g.gfql(query, engine=engine)._nodes, g.gfql(query, engine=engine, index_policy="off")._nodes, engine)
     if check_receipt:
@@ -117,7 +117,7 @@ def test_indexable_boolean_storage_uses_property_index(engine, cypher, check_rec
     scan = g.gfql(query, engine=engine, index_policy="off")._nodes
     assert len(scan) == 1
     for policy in ["use", "force"]:
-        report = g.gfql_explain(query, engine=engine, index_policy=policy)
+        report = g.gfql_explain(query, analyze=True, engine=engine, index_policy=policy)
         assert report["error"] is None and report["used_index"]
         assert_same_frame(g.gfql(query, engine=engine, index_policy=policy)._nodes, scan, engine)
         if check_receipt:
@@ -126,7 +126,7 @@ def test_indexable_boolean_storage_uses_property_index(engine, cypher, check_rec
             assert len(owners) == 1
             assert owners[0]["path"] == "index" and owners[0]["decision_code"] == "index_selected"
             assert owners[0].get("column") in (None, "active")
-    assert g.gfql_explain(query, engine=engine, index_policy="off")["decision_code"] == "policy_off"
+    assert g.gfql_explain(query, analyze=True, engine=engine, index_policy="off")["decision_code"] == "policy_off"
     assert g._nodes is nodes
 
 @pytest.mark.parametrize("storage", ["binary", "date", "mixed"])
@@ -174,7 +174,7 @@ def test_supported_missing_or_stale_indexes_do_not_report_unsupported_storage(en
         rebound = df_to_engine(pd.DataFrame({"id": np.arange(400), "value": np.arange(400), "group": np.arange(400) % 2}), Engine(engine))
         g = g.nodes(rebound, "id")
     query = "MATCH (a {value: 7}) RETURN a.id AS id" if cypher else [n({"value": 7})]
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None and not report["used_index"]
     assert [r["id"] for r in frame_records(g.gfql(query, engine=engine)._nodes)] == [7]
     if check_receipt:
@@ -206,7 +206,7 @@ def test_supported_conjunct_prevents_false_unsupported_storage_reason(engine, re
     if resident:
         g = g.create_index("node_prop", column="value", engine=engine)
     query = [n({"value": 7, "active": False})]
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None
     assert [r["id"] for r in frame_records(g.gfql(query, engine=engine)._nodes)] == [7]
     if check_receipt:
@@ -233,7 +233,7 @@ def test_resident_encoding_decline_is_explained_without_inventing_a_cost(engine,
     g = graph(engine).create_index("node_prop", column="value", engine=engine)
     query = "MATCH (a {value: 7.0}) RETURN a.id AS id" if cypher else [n({"value": 7.0})]
     for policy in ["use", "force"]:
-        report = g.gfql_explain(query, engine=engine, index_policy=policy)
+        report = g.gfql_explain(query, analyze=True, engine=engine, index_policy=policy)
         assert report["error"] is None and not report["used_index"]
         actual = g.gfql(query, engine=engine, index_policy=policy)._nodes
         assert len(actual) == 1
@@ -265,7 +265,7 @@ def test_alternate_node_id_kind_prevents_false_unsupported_verdict(engine, resid
     if resident_node_id:
         g = g.create_index("node_id", engine=engine)
     query = [n({"id": 7.0})]
-    report = g.gfql_explain(query, engine=engine)
+    report = g.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None
     actual = g.gfql(query, engine=engine)._nodes
     assert len(actual) == 1
@@ -292,14 +292,14 @@ def test_null_membership_capability_gap_does_not_require_resident_index(engine, 
         for policy in ["use", "force"]:
             with pytest.raises(type(error)):
                 g.gfql(query, engine=engine, index_policy=policy)
-        report = g.gfql_explain(query, engine=engine)
+        report = g.gfql_explain(query, analyze=True, engine=engine)
         assert report["error"] is not None and not report["used_index"]
     else:
         for policy in ["use", "force"]:
             actual = g.gfql(query, engine=engine, index_policy=policy)._nodes
             assert 7 in [r["id"] for r in frame_records(actual)]
             assert_same_frame(actual, scan, engine)
-        report = g.gfql_explain(query, engine=engine)
+        report = g.gfql_explain(query, analyze=True, engine=engine)
         assert report["error"] is None and not report["used_index"]
     if check_receipt:
         assert report["decision_code"] == "not_index_coverable"
@@ -334,7 +334,7 @@ def test_shared_polars_gpu_sidecar_decline_matches_real_lookup_validity(cypher, 
         actual = g.gfql(query, engine="polars", index_policy=policy)._nodes
         assert len(actual) == 1
         assert_same_frame(actual, g.gfql(query, engine="polars", index_policy="off")._nodes, "polars")
-        report = g.gfql_explain(query, engine="polars", index_policy=policy)
+        report = g.gfql_explain(query, analyze=True, engine="polars", index_policy=policy)
         assert report["error"] is None and not report["used_index"]
         if check_receipt:
             assert report["decision_code"] == ("index_path_unavailable" if stale else "not_index_coverable")

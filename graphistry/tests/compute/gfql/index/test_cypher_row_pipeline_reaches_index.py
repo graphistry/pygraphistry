@@ -42,7 +42,7 @@ def test_a_multi_seed_cypher_hop_is_served_by_the_resident_index(ids: List[Any],
     g, edges = _graph(ids)
     seeds = [ids[i] for i in (5, 77, 1234, 2999)]
     query = f"MATCH (a)-[e]->(b) WHERE a.id IN {seeds!r} RETURN b"
-    report = g.gfql_explain(query)
+    report = g.gfql_explain(query, analyze=True)
     assert report["used_index"] is True
     if route == "kernel":
         assert _served(report) == ["connected_bindings"] and _hop_steps(report) == []
@@ -59,7 +59,7 @@ def test_an_edge_frame_the_index_was_not_built_over_still_scans() -> None:
     permuted = edges.sort_values("src").reset_index(drop=True)
     rebound = g.edges(permuted, "src", "dst")
     query = "MATCH (a)-[e]->(b) WHERE a.id IN [5, 77, 1234] RETURN b"
-    report = rebound.gfql_explain(query)
+    report = rebound.gfql_explain(query, analyze=True)
     assert report["used_index"] is False
     assert _hop_steps(report) == ["scan"]
     assert sorted(rebound.gfql(query)._nodes["b.id"].tolist()) == sorted(g.gfql(query)._nodes["b.id"].tolist())

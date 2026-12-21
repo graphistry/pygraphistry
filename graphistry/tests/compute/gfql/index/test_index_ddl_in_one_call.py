@@ -72,10 +72,10 @@ def test_wire_ops_at_the_front_of_a_chain_build_and_serve(engine: str, with_edge
     _require(engine)
     g = _graph(engine, with_edge_id)
     two_step = g.gfql(TWO_INDEXES[0], engine=engine).gfql(TWO_INDEXES[1], engine=engine)
-    expected = _served(two_step.gfql_explain(SEEDED_HOP, engine=engine))
-    assert expected and two_step.gfql_explain(SEEDED_HOP, engine=engine)["used_index"] is True
+    expected = _served(two_step.gfql_explain(SEEDED_HOP, analyze=True, engine=engine))
+    assert expected and two_step.gfql_explain(SEEDED_HOP, analyze=True, engine=engine)["used_index"] is True
     fused = TWO_INDEXES + SEEDED_HOP
-    report = g.gfql_explain(fused, engine=engine)
+    report = g.gfql_explain(fused, analyze=True, engine=engine)
     assert report["used_index"] is True and _served(report) == expected
     assert _dst(g.gfql(fused, engine=engine)) == _dst(two_step.gfql(SEEDED_HOP, engine=engine)) == [1, 2]
 
@@ -118,7 +118,7 @@ def test_a_let_binding_may_be_the_indexed_graph() -> None:
     assert _dst(g.gfql(dag)) == [1, 2]
     single = let({"b": CreateIndex("edge_out_adj"), "q": ref("b", SEEDED_HOP)})
     assert _dst(g.gfql(single)) == [1, 2]
-    assert g.gfql_explain(let({"b": TWO_INDEXES, "q": ref("b", SEEDED_HOP)}))["used_index"] is True
+    assert g.gfql_explain(let({"b": TWO_INDEXES, "q": ref("b", SEEDED_HOP)}), analyze=True)["used_index"] is True
 
 
 @pytest.mark.route_engaged("native-fast", "index-hop", "indexed-kernel", "cypher-fast")
@@ -126,11 +126,11 @@ def test_leading_ddl_statements_in_one_string_build_then_run_the_rest() -> None:
     g = _graph()
     query = "CREATE GFQL INDEX FOR edge_out_adj; CREATE GFQL INDEX FOR node_id; MATCH (m {id: 0})-[e]->(p) RETURN p"
     two_step = g.gfql("CREATE GFQL INDEX FOR edge_out_adj").gfql("CREATE GFQL INDEX FOR node_id")
-    assert _served(g.gfql_explain(query)) == _served(two_step.gfql_explain("MATCH (m {id: 0})-[e]->(p) RETURN p"))
-    assert g.gfql_explain(query)["used_index"] is True
+    assert _served(g.gfql_explain(query, analyze=True)) == _served(two_step.gfql_explain("MATCH (m {id: 0})-[e]->(p) RETURN p", analyze=True))
+    assert g.gfql_explain(query, analyze=True)["used_index"] is True
     assert sorted(g.gfql(query)._nodes["p.id"].tolist()) == [1, 2]
     multi = "CREATE GFQL INDEX FOR edge_out_adj; CREATE GFQL INDEX FOR node_id; MATCH (m)-[e]->(p) WHERE m.id IN [0, 1] RETURN p"
-    assert g.gfql_explain(multi)["used_index"] is True
+    assert g.gfql_explain(multi, analyze=True)["used_index"] is True
     assert sorted(g.gfql(multi)._nodes["p.id"].tolist()) == [1, 2, 2, 3]
 
 

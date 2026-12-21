@@ -161,7 +161,7 @@ def test_string_business_key_query_parity_and_engagement(engine, dtype, query, e
     scan = frame_records(indexed.gfql(query, engine=engine, index_policy="off")._nodes)
     assert actual == scan
     assert [r["id"] for r in actual] == expected
-    report = indexed.gfql_explain(query, engine=engine)
+    report = indexed.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None
     if check_engagement:
         assert report["used_index"]
@@ -375,7 +375,7 @@ def test_native_business_key_lookup_preserves_consumer_trace(engine, check_engag
     actual = indexed.gfql(query, engine=engine)._nodes
     assert [r["id"] for r in frame_records(actual)] == [7, 9]
     assert frame_records(actual) == frame_records(indexed.gfql(query, engine=engine, index_policy="off")._nodes)
-    report = indexed.gfql_explain(query, engine=engine)
+    report = indexed.gfql_explain(query, analyze=True, engine=engine)
     assert report["error"] is None
     if not check_engagement:
         return

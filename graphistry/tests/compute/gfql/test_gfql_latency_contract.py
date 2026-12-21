@@ -135,7 +135,7 @@ def _interleaved_best_ms(a: Callable[[], Any], b: Callable[[], Any], warm: int =
 
 
 def _served(g: Any, query: str, engine: str) -> bool:
-    steps = g.gfql_explain(query, engine=engine).get("steps", [])
+    steps = g.gfql_explain(query, analyze=True, engine=engine).get("steps", [])
     return any(s.get("op") == "fast_path" and s.get("served") is True for s in steps)
 
 
