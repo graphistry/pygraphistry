@@ -95,6 +95,13 @@ class MatchClause:
     pattern_alias_kinds: Tuple[PathPatternKind, ...] = ()
 
     @property
+    def resolved_pattern_alias_kinds(self) -> Tuple[PathPatternKind, ...]:
+        if len(self.pattern_alias_kinds) == len(self.patterns):
+            return self.pattern_alias_kinds
+        default: PathPatternKind = "pattern"
+        return tuple(default for _ in self.patterns)
+
+    @property
     def pattern(self) -> Tuple[PatternElement, ...]:
         if len(self.patterns) != 1:
             raise ValueError("MATCH clause contains multiple patterns; use .patterns instead of .pattern")

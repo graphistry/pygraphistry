@@ -156,7 +156,6 @@ from graphistry.compute.gfql.expr_const_fold import fold_constants
 from graphistry.compute.gfql.cypher.shortest_path_aliases import (
     _ShortestPathAliasSpec,
     _is_variable_length_relationship_pattern,
-    _match_pattern_alias_kinds,
     _shortest_path_alias_specs,
 )
 from graphistry.compute.gfql.cypher.shortest_path_guards import (
@@ -2523,7 +2522,7 @@ def _match_relationship_count(clause: MatchClause) -> int:
 def _binds_one_route_per_pair_undirected(clause: MatchClause) -> bool:
     """Undirected unbounded arm under shortestPath/allShortestPaths, whose one-route-per-
     endpoint-pair cardinality binding rows cannot reproduce. Plain ``-[*]-`` is not one."""
-    kinds = _match_pattern_alias_kinds(clause)
+    kinds = clause.resolved_pattern_alias_kinds
     for index, pattern in enumerate(clause.patterns):
         if index < len(kinds) and kinds[index] == "pattern":
             continue
@@ -3374,7 +3373,7 @@ def _query_has_shortest_path_patterns(query: CypherQuery) -> bool:
     return any(
         kind == "shortestPath"
         for clause in query.matches + query.reentry_matches
-        for kind in _match_pattern_alias_kinds(clause)
+        for kind in clause.resolved_pattern_alias_kinds
     )
 
 
@@ -3418,7 +3417,7 @@ def _connected_join_alias_targets(
             clause,
             patterns=(pattern,),
             pattern_aliases=(None,),
-            pattern_alias_kinds=(_match_pattern_alias_kinds(clause)[idx],),
+            pattern_alias_kinds=(clause.resolved_pattern_alias_kinds[idx],),
         )
         ops, _ = _lower_match_clause_with_alias_equalities(single_clause, params=params)
         for alias, target in _alias_target(ops).items():
@@ -3506,7 +3505,7 @@ def _binding_row_aliases_for_match(
     *,
     alias_targets: Mapping[str, ASTObject],
 ) -> Set[str]:
-    if clause is not None and any(kind == "shortestPath" for kind in _match_pattern_alias_kinds(clause)):
+    if clause is not None and any(kind == "shortestPath" for kind in clause.resolved_pattern_alias_kinds):
         return {
             alias
             for alias, target in alias_targets.items()
@@ -3771,7 +3770,7 @@ def _apply_seed_node_bindings(
         span=clause.span,
         optional=clause.optional,
         pattern_aliases=clause.pattern_aliases[-1:] if clause.pattern_aliases else (),
-        pattern_alias_kinds=_match_pattern_alias_kinds(clause)[-1:] if clause.patterns else (),
+        pattern_alias_kinds=clause.resolved_pattern_alias_kinds[-1:] if clause.patterns else (),
     )
 
 
@@ -3807,7 +3806,7 @@ def _merge_non_optional_match_clauses(matches: Sequence[MatchClause]) -> MatchCl
             merged_aliases.extend(clause.pattern_aliases)
         else:
             merged_aliases.extend([None] * len(clause.patterns))
-        merged_alias_kinds.extend(_match_pattern_alias_kinds(clause))
+        merged_alias_kinds.extend(clause.resolved_pattern_alias_kinds)
     return MatchClause(
         patterns=tuple(merged_patterns),
         span=matches[-1].span,
@@ -6209,7 +6208,7 @@ def _named_path_aliases(query: CypherQuery, *, variable_length_only: bool = Fals
     out: Set[str] = set()
     for clause in query.matches + query.reentry_matches:
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
-        pattern_kinds = _match_pattern_alias_kinds(clause)
+        pattern_kinds = clause.resolved_pattern_alias_kinds
         for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
             if alias is None or kind != "pattern":
                 continue
@@ -6251,7 +6250,7 @@ def _empty_result_row_guard(
 def _shortest_path_relationship_hop_columns(clause: MatchClause) -> Dict[Tuple[int, int, int, int, int, int], str]:
     out: Dict[Tuple[int, int, int, int, int, int], str] = {}
     pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
-    pattern_kinds = _match_pattern_alias_kinds(clause)
+    pattern_kinds = clause.resolved_pattern_alias_kinds
     for alias, pattern, kind in zip(pattern_aliases, clause.patterns, pattern_kinds):
         if alias is None or kind != "shortestPath":
             continue
@@ -8728,7 +8727,7 @@ def _compile_connected_match_join(
             optional=clause.optional,
             span=clause.span,
             pattern_aliases=(None,),
-            pattern_alias_kinds=(_match_pattern_alias_kinds(clause)[idx],),
+            pattern_alias_kinds=(clause.resolved_pattern_alias_kinds[idx],),
         )
         ops, duplicate_alias_where = _lower_match_clause_with_alias_equalities(single_clause, params=params)
         alias_targets = _alias_target(ops)

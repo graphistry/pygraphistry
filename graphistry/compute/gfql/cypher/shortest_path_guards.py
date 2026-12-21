@@ -13,7 +13,6 @@ from graphistry.compute.gfql.cypher.ast import (
     ExpressionText,
     LimitClause,
     MatchClause,
-    PathPatternKind,
     PropertyRef,
     ReturnClause,
     ReturnItem,
@@ -118,13 +117,9 @@ def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuer
             span=wheres[-1].span,
             expr_tree=expr_tree,
         )
-    pattern_kinds_list: List[PathPatternKind] = []
-    for clause in required:
-        if len(clause.pattern_alias_kinds) == len(clause.patterns):
-            pattern_kinds_list.extend(clause.pattern_alias_kinds)
-        else:
-            pattern_kinds_list.extend(["pattern"] * len(clause.patterns))
-    pattern_kinds: Tuple[PathPatternKind, ...] = tuple(pattern_kinds_list)
+    pattern_kinds = tuple(
+        kind for clause in required for kind in clause.resolved_pattern_alias_kinds
+    )
     merged = MatchClause(
         patterns=tuple(p for clause in required for p in clause.patterns),
         span=required[-1].span,
@@ -250,7 +245,7 @@ def reject_shortest_path_alias_references_after_follow_on_match(
     alias_match_index: Dict[str, int] = {}
     for match_index, clause in enumerate(query.matches):
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
-        pattern_kinds = clause.pattern_alias_kinds or tuple("pattern" for _ in clause.patterns)
+        pattern_kinds = clause.resolved_pattern_alias_kinds
         for alias, kind in zip(pattern_aliases, pattern_kinds):
             if alias is not None and kind == "shortestPath":
                 alias_match_index[alias] = match_index

@@ -217,7 +217,6 @@
       "graphistry/compute/gfql/cypher/reentry/execution.py": 24,
       "graphistry/compute/gfql/cypher/reentry/lowering_support.py": 1,
       "graphistry/compute/gfql/cypher/result_postprocess.py": 30,
-      "graphistry/compute/gfql/cypher/shortest_path_aliases.py": 1,
       "graphistry/compute/gfql/expr_parser.py": 47,
       "graphistry/compute/gfql/frontends/cypher/binder.py": 9,
       "graphistry/compute/gfql/index/api.py": 21,
