@@ -227,17 +227,19 @@ def _apply_empty_result_row(
     context: Optional[ExecutionContext] = None,
 ) -> Plottable:
     rows_df = result._nodes
+    if guard is not None and base_graph is not None and context is not None:
+        # Guard applies to synthesized rows too, not just null-extension.
+        guard_rows = _chain_dispatch(
+            base_graph, guard.chain, engine, policy, context
+        )._nodes
+        if guard_rows is None or len(guard_rows) == 0:
+            if rows_df is None or len(rows_df) == 0:
+                return result
+            out = result.bind()
+            out._nodes = _slice_rows(rows_df, 0, 0)
+            return out
     if rows_df is not None and len(rows_df) > 0:
         return result
-    if guard is not None and base_graph is not None and context is not None:
-        # Null-extend only if required bindings exist (backend-native check).
-        guard_chains = (guard.chain,) if guard.chain is not None else guard.base_chains
-        for guard_chain in guard_chains:
-            guard_rows = _chain_dispatch(
-                base_graph, guard_chain, engine, policy, context
-            )._nodes
-            if guard_rows is None or len(guard_rows) == 0:
-                return result
     concrete_engine = resolve_engine(cast(Any, engine), result)
     df_ctor = df_cons(concrete_engine)
     out = result.bind()

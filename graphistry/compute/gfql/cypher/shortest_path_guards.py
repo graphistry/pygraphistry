@@ -8,12 +8,16 @@ import pandas as pd
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
 from graphistry.compute.gfql.cypher.ast import (
+    BooleanExpr,
     CypherQuery,
     ExpressionText,
     LimitClause,
     MatchClause,
+    PropertyRef,
     ReturnClause,
     ReturnItem,
+    WhereClause,
+    WherePatternPredicate,
 )
 from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
 from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
@@ -27,18 +31,15 @@ if TYPE_CHECKING:
 class RequiredBindingsExistencePlan:
     """Backend-native existence check for the required MATCH bindings.
 
-    ``chain`` is the required clauses compiled alone as
+    ``chain`` is the full required input compiled alone as
     ``RETURN 1 AS n LIMIT 1``: it yields a row iff the required MATCH
-    (including its WHERE) produced an incoming binding for an OPTIONAL
-    MATCH to null-extend. ``base_chains`` is the fallback when that
-    shape does not compile on its own: one chain per required pattern,
-    each of which must yield a row. Either way the check runs through
-    the normal chain execution on the query's engine -- no node
-    columns are materialized into Python.
+    clauses together (including every WHERE, correlated filters
+    included) produced an incoming binding for an OPTIONAL MATCH to
+    null-extend. The check runs through normal chain execution on the
+    query's engine -- no node columns are materialized into Python.
     """
 
-    chain: Optional["Chain"] = None
-    base_chains: Tuple["Chain", ...] = ()
+    chain: "Chain"
 
 
 def required_match_aliases(
@@ -63,11 +64,88 @@ def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuer
     required = tuple(clause for clause in query.matches if not clause.optional)
     if not required:
         return None
+    # One merged clause: separate clauses lose correlated filters.
+    wheres = [clause.where for clause in required if clause.where is not None]
+    # Optional-clause WHERE over required aliases only is required input.
+    required_aliases = {
+        element.variable
+        for clause in required
+        for pattern in clause.patterns
+        for element in pattern
+        if element.variable is not None
+    }
+    for clause in query.matches:
+        if not clause.optional or clause.where is None:
+            continue
+        refs: Set[str] = set()
+        for predicate in clause.where.predicates:
+            if isinstance(predicate, WherePatternPredicate):
+                refs.update(
+                    element.variable
+                    for element in predicate.pattern
+                    if element.variable is not None
+                )
+            else:
+                refs.add(predicate.left.alias)
+                if isinstance(predicate.right, PropertyRef):
+                    refs.add(predicate.right.alias)
+        if clause.where.expr_tree is not None:
+            try:
+                refs.update(
+                    identifier.split(".")[0]
+                    for identifier in collect_identifiers(
+                        parse_expr(boolean_expr_to_text(clause.where.expr_tree))
+                    )
+                )
+            except GFQLExprParseError:
+                refs.add("")
+        if refs <= required_aliases:
+            wheres.append(clause.where)
+    merged_where: Optional[WhereClause] = None
+    if wheres:
+        expr_tree: Optional[BooleanExpr] = None
+        for where in wheres:
+            if where.expr_tree is None:
+                continue
+            expr_tree = (
+                where.expr_tree
+                if expr_tree is None
+                else BooleanExpr(op="and", span=where.span, left=expr_tree, right=where.expr_tree)
+            )
+        merged_where = WhereClause(
+            predicates=tuple(p for where in wheres for p in where.predicates),
+            span=wheres[-1].span,
+            expr_tree=expr_tree,
+        )
+    merged = MatchClause(
+        patterns=tuple(p for clause in required for p in clause.patterns),
+        span=required[-1].span,
+        optional=False,
+        pattern_aliases=tuple(
+            alias
+            for clause in required
+            for alias in (
+                clause.pattern_aliases
+                if len(clause.pattern_aliases) == len(clause.patterns)
+                else (None,) * len(clause.patterns)
+            )
+        ),
+        where=merged_where,
+        pattern_alias_kinds=tuple(
+            kind
+            for clause in required
+            for kind in (
+                clause.pattern_alias_kinds
+                if len(clause.pattern_alias_kinds) == len(clause.patterns)
+                else ("pattern",) * len(clause.patterns)
+            )
+        ),
+    )
     span = query.return_.span
     return replace(
         query,
-        matches=required,
-        where=required[-1].where,
+        matches=(merged,),
+        where=merged_where,
         call=None,
         unwinds=(),
         with_stages=(),

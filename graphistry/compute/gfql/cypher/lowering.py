@@ -6237,23 +6237,15 @@ def _empty_result_row_guard(
     params: Optional[CypherParams],
 ) -> Optional[RequiredBindingsExistencePlan]:
     """Existence plan for the required bindings, or None if unneeded.
-    Falls back to per-pattern base chains when the existence query
-    does not compile on its own."""
+    Compile errors propagate: a per-clause check would lose correlated
+    filters, so there is no fallback."""
     guard_query = required_bindings_existence_query(query)
     if guard_query is None:
         return None
-    try:
-        compiled = compile_cypher_query(guard_query, params=params)
-    except Exception:
-        compiled = None
-    if isinstance(compiled, CompiledCypherQuery):
-        return RequiredBindingsExistencePlan(chain=compiled.chain)
-    base_chains = tuple(
-        Chain(lower_match_clause(clause, params=params))
-        for clause in query.matches
-        if not clause.optional
-    )
-    return RequiredBindingsExistencePlan(base_chains=base_chains) if base_chains else None
+    compiled = compile_cypher_query(guard_query, params=params)
+    if not isinstance(compiled, CompiledCypherQuery):
+        raise TypeError("required-bindings existence query must compile as a Cypher query")
+    return RequiredBindingsExistencePlan(chain=compiled.chain)
 
 
 def _shortest_path_relationship_hop_columns(clause: MatchClause) -> Dict[Tuple[int, int, int, int, int, int], str]:

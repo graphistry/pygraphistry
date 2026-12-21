@@ -1630,8 +1630,7 @@ def test_2764_optional_shortest_path_where_eliminates_endpoint() -> None:
 
 def test_2764_existence_plan_units() -> None:
     """Guard-plan branches the query-level cases cannot reach: no required
-    MATCH needs no check, and a required MATCH that does not compile alone
-    falls back to one base chain per required clause."""
+    MATCH needs no check; a required MATCH compiles to one existence chain."""
     from graphistry.compute.gfql.cypher import lowering
     from graphistry.compute.gfql.cypher.shortest_path_guards import (
         required_bindings_existence_query,
@@ -1650,10 +1649,51 @@ def test_2764_existence_plan_units() -> None:
         "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
     )
     plan = lowering._empty_result_row_guard(required, params=None)
-    assert plan is not None and plan.chain is not None and plan.base_chains == ()
+    assert plan is not None and plan.chain is not None
 
 
-def test_2764_existence_plan_fallback_base_chains(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "required",
+    [
+        "MATCH (a:Node {{id: {src}}}), (b:Node {{id: {dst}}}) WHERE {where}",
+        "MATCH (a:Node {{id: {src}}}) MATCH (b:Node {{id: {dst}}}) WHERE {where}",
+    ],
+    ids=["comma", "two-match"],
+)
+@pytest.mark.parametrize(
+    "src,dst,where,expected",
+    [
+        (1, 2, "a.id < b.id", [{"src": 1, "dst": 2, "dist": 1, "missing": False}]),
+        (1, 4, "a.id < b.id", [{"src": 1, "dst": 4, "dist": None, "missing": True}]),
+        (1, 99, "a.id < b.id", []),
+        # Correlated WHERE admits no pair although both endpoints exist.
+        (1, 4, "a.id > b.id", []),
+    ],
+    ids=["connected", "disconnected", "missing", "correlated-false"],
+)
+def test_2764_two_match_correlated_where_table(required, src, dst, where, expected) -> None:
+    assert _run_2764(
+        required.format(src=src, dst=dst, where=where)
+        + f" OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == expected
+
+
+def test_2764_correlated_where_other_spellings() -> None:
+    # WHERE on each required MATCH, and WHERE after the OPTIONAL MATCH
+    # referencing only required aliases: no incoming binding survives.
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}) WHERE a.id > 4 "
+        "MATCH (b:Node {id: 4}) WHERE b.id > 1 "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    ) == []
+    assert _run_2764(
+        "MATCH (a:Node {id: 1}) MATCH (b:Node {id: 4}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
+        f"WHERE a.id > b.id {_2764_RETURN}"
+    ) == []
+
+
+def test_2764_existence_plan_compile_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphistry.compute.gfql.cypher import lowering
 
     def _boom(*args: Any, **kwargs: Any) -> Any:
@@ -1664,8 +1704,8 @@ def test_2764_existence_plan_fallback_base_chains(monkeypatch: pytest.MonkeyPatc
         "MATCH (a:Node {id: 1}) MATCH (b:Node {id: 99}) "
         "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
     )
-    plan = lowering._empty_result_row_guard(required, params=None)
-    assert plan is not None and plan.chain is None and len(plan.base_chains) == 2
+    with pytest.raises(RuntimeError, match="does not compile alone"):
+        lowering._empty_result_row_guard(required, params=None)
 
 
 def test_2764_empty_result_seed_and_row_steps_units() -> None:
