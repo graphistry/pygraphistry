@@ -8,8 +8,14 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.gfql.cypher.procedures.networkx import NETWORKX_PROCEDURES
+from graphistry.compute.gfql.cypher.procedures.networkx import (
+    NETWORKX_PROCEDURES,
+    _networkx_pagerank_scores as _gfql_pagerank_scores,
+)
 from graphistry.plugins.networkx import compute_algs
+from graphistry.plugins.networkx.compute import (
+    _networkx_pagerank_scores as _plugin_pagerank_scores,
+)
 
 
 nx = pytest.importorskip("networkx")
@@ -238,3 +244,85 @@ def test_compute_networkx_missing_dependency_names_published_distribution(monkey
 
     assert "install graphistry[networkx]" in str(excinfo.value)
     assert "pygraphistry[" not in str(excinfo.value)
+
+
+_PAGERANK_PARAMS = {"tol": 1e-12, "max_iter": 500}
+
+_PAGERANK_CASES = [
+    ([0], [(0, 0)], False, {0: 1.0}),
+    (
+        [0, 1, 2],
+        [(0, 0), (0, 1)],
+        False,
+        {0: 0.6038351693182216, 1: 0.32639738882131336, 2: 0.06976744186046513},
+    ),
+    (
+        [0, 1, 2, 3],
+        [(0, 0), (0, 1), (2, 3)],
+        False,
+        {0: 0.32456140350824214, 1: 0.17543859649175797, 2: 0.25, 3: 0.25},
+    ),
+    (
+        [0, 1, 2],
+        [(0, 0), (0, 0), (0, 1), (0, 1)],
+        False,
+        {0: 0.6038351693182216, 1: 0.32639738882131336, 2: 0.06976744186046513},
+    ),
+    (
+        [0, 1, 2],
+        [(0, 0), (0, 1)],
+        True,
+        {0: 0.3883495145630345, 1: 0.3883495145630345, 2: 0.22330097087393064},
+    ),
+    (
+        [0, 1, 2],
+        [(0, 1), (1, 2)],
+        False,
+        {0: 0.2567567567564252, 1: 0.4864864864871495, 2: 0.2567567567564252},
+    ),
+]
+
+
+@pytest.mark.parametrize("nodes,edges,directed,expected", _PAGERANK_CASES)
+def test_compute_networkx_pagerank_undirected_self_loops(nodes, edges, directed, expected):
+    g = graphistry.nodes(pd.DataFrame({"id": nodes}), "id").edges(
+        pd.DataFrame({"s": [s for s, _ in edges], "d": [d for _, d in edges]}), "s", "d"
+    )
+
+    values = _node_values(
+        g.compute_networkx("pagerank", out_col="pr", directed=directed, params=_PAGERANK_PARAMS),
+        "pr",
+    )
+
+    assert values.keys() == expected.keys()
+    for node, score in expected.items():
+        assert values[node] == pytest.approx(score, abs=1e-9)
+    assert sum(values.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_compute_networkx_pagerank_self_loop_ranking_polars():
+    pl = pytest.importorskip("polars")
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
+        pl.DataFrame({"s": [0, 0, 2], "d": [0, 1, 3]}), "s", "d"
+    )
+
+    g2 = g.compute_networkx("pagerank", out_col="pr", directed=False, params=_PAGERANK_PARAMS)
+    values = dict(zip(g2._nodes["id"].to_list(), g2._nodes["pr"].to_list()))
+
+    assert values[0] == pytest.approx(0.32456140350824214, abs=1e-9)
+    assert values[0] > values[2] == pytest.approx(0.25, abs=1e-9)
+    assert sum(values.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("scores_fn", [_plugin_pagerank_scores, _gfql_pagerank_scores])
+def test_networkx_pagerank_scores_undirected_self_loop(scores_fn):
+    graph = nx.Graph()
+    graph.add_nodes_from([0, 1, 2, 3])
+    graph.add_edges_from([(0, 0), (0, 1), (2, 3)])
+
+    values = scores_fn(graph, **_PAGERANK_PARAMS)
+
+    assert values[0] == pytest.approx(0.32456140350824214, abs=1e-9)
+    assert values[1] == pytest.approx(0.17543859649175797, abs=1e-9)
+    assert values[2] == pytest.approx(0.25, abs=1e-9)
+    assert sum(values.values()) == pytest.approx(1.0, abs=1e-9)
