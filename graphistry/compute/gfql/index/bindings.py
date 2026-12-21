@@ -431,6 +431,7 @@ def _seed_rows_via_property_index(
     *,
     policy: str,
     record_decision: bool = False,
+    cost_declines: Optional[List[str]] = None,
 ) -> Optional[Any]:
     """Node row positions for the most selective indexed scalar seed predicate.
 
@@ -460,6 +461,7 @@ def _seed_rows_via_property_index(
                 return None  # Canonical cuDF isin infers signed Python-literal arrays.
     return property_candidate_positions_from_registry(
         registry, "nodes", nodes, seed_filter, engine, policy, record_decision=record_decision,
+        cost_declines=cost_declines,
     )
 
 
@@ -635,8 +637,10 @@ def _try_indexed_connected_bindings_state(
         first_nodes = take_rows(nodes, seed_rows, engine)
         first_nodes = _filter_frame(first_nodes, first_filter, engine)
     else:
+        seed_declines: Optional[List[str]] = [] if decline_reasons is not None else None
         prop_rows = _seed_rows_via_property_index(
             registry, nodes, first_filter, engine, xp, policy=get_index_policy(base_graph),
+            cost_declines=seed_declines,
         )
         if prop_rows is not None:
             # Secondary index hit: gather the candidates, then let the UNCHANGED
@@ -647,6 +651,8 @@ def _try_indexed_connected_bindings_state(
         else:
             hop_count = (len(ops) - 1) // 2
             if int(nodes.shape[0]) >= hop_count * int(edges.shape[0]):
+                if decline_reasons is not None and seed_declines:
+                    decline_reasons.extend(seed_declines)
                 return None
             first_nodes = _filter_frame(nodes, first_filter, engine)
 
@@ -807,7 +813,7 @@ def _connected_decline_reason(
     alias_prefilters: Optional[Any],
 ) -> str:
     """Classify a completed safe decline without changing canonical behavior."""
-    from graphistry.compute.ast import ASTEdge, ASTNode
+    from graphistry.compute.ast import ASTEdge
 
     if engine not in (Engine.PANDAS, Engine.CUDF, Engine.POLARS):
         return "unsupported_engine"
@@ -867,7 +873,6 @@ def try_indexed_connected_bindings_state(
         and node_id is not None
         and str(node_id) in first_filter
     )
-    # Preserve the actual gate decision. A forced retry can materialize the path we just declined.
     decline_reasons: Optional[List[str]] = [] if _trace_active() else None
     result = _try_indexed_connected_bindings_state(
         base_graph,

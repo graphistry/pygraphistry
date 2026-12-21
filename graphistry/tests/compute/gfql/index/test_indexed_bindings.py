@@ -1268,6 +1268,8 @@ def test_trace_never_replays_a_declined_path(
 ) -> None:
     """Decline at either gather or the join gate. 11 x 11 paths exceed 120 edges."""
     import graphistry.compute.gfql.index.bindings as bindings
+    from graphistry.compute.gfql.index.registry import AdjacencyIndex
+    from graphistry.compute.gfql.index.types import ArrayLike, ArrayNamespace
     from graphistry.compute.gfql.index import index_trace, with_index_policy
 
     monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC", fraction)
@@ -1280,11 +1282,13 @@ def test_trace_never_replays_a_declined_path(
     gather = bindings.lookup_edge_rows
     calls = 0
 
-    def guarded_gather(*args: Any, **kwargs: Any) -> Any:
+    def guarded_gather(
+        index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamespace,
+    ) -> Tuple[ArrayLike, ArrayLike]:
         nonlocal calls
         calls += 1
         assert calls <= expected_gathers, "diagnostics replayed the rejected path"
-        return gather(*args, **kwargs)
+        return gather(index, frontier, xp)
 
     monkeypatch.setattr(bindings, "lookup_edge_rows", guarded_gather)
     with index_trace() as trace:
@@ -1302,6 +1306,7 @@ def test_traced_cost_fallback_preserves_parallel_paths(
     engine: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC", "0.02")
+    monkeypatch.delenv(f"GFQL_INDEX_COST_GATE_FRAC_{engine.upper()}", raising=False)
     nodes = pd.DataFrame({"id": range(100)})
     edges = pd.DataFrame({"src": [*range(100), 1, 1], "dst": [*range(1, 100), 0, 5, 5]})
     g = _graph_from_frames(engine, nodes, edges)
@@ -1312,3 +1317,29 @@ def test_traced_cost_fallback_preserves_parallel_paths(
         index_policy="use",
     )
     assert _to_pandas(result._nodes)["target"].tolist() == [2, 5, 5]
+
+
+@pytest.mark.route_engaged("indexed-kernel")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("indexed", [False, True])
+def test_property_seed_cost_decline_requires_a_usable_index(
+    engine: str, indexed: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from graphistry.compute.gfql.index import index_trace, with_index_policy
+    from graphistry.compute.gfql.index.bindings import try_indexed_connected_bindings_state
+
+    monkeypatch.setenv("GFQL_INDEX_COST_GATE_FRAC", "0.02")
+    monkeypatch.delenv(f"GFQL_INDEX_COST_GATE_FRAC_{engine.upper()}", raising=False)
+    nodes = pd.DataFrame({"id": range(100), "grp": [1] * 100})
+    edges = pd.DataFrame({"src": range(50), "dst": range(1, 51)})
+    g = _graph_from_frames(engine, nodes, edges)
+    if indexed:
+        g = g.gfql_index_node_props(["grp"], engine=engine)
+    ops = [n({"grp": 1}, name="a"), e_forward(), n(name="b")]
+    with index_trace() as trace:
+        state = try_indexed_connected_bindings_state(
+            with_index_policy(g, "use"), ops, engine=ENGINE_ENUM[engine],
+        )
+    assert state is None
+    reasons = [s["reason"] for s in trace if s.get("seam") == "connected_bindings"]
+    assert reasons == ["cost_frontier" if indexed else "unsupported_shape"]
