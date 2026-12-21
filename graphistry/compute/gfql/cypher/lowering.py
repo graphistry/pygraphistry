@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date, time
 import math
 import re
 from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union, cast
@@ -74,9 +75,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
-    aggregate_identity_value,
-    apply_ungrouped_aggregate_identity,
-    identity_row_after_paging,
+    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
@@ -3917,7 +3916,9 @@ def _predicate_value(op: str, value: Any) -> Any:
         if op == "!=":
             return notna()
     if op == "==":
-        return never_match() if value is None else value
+        if isinstance(value, pd.Timestamp) and value.nanosecond:
+            raise ValueError("Timestamp equality requires microsecond precision or coarser")
+        return never_match() if value is None else eq(value) if isinstance(value, date) or (isinstance(value, time) and value.tzinfo is None) else value
     if op == "!=":
         return ne(value)
     if op == "<":

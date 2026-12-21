@@ -1626,3 +1626,104 @@ def test_2764_optional_shortest_path_where_eliminates_endpoint() -> None:
         "MATCH (a:Node), (b:Node {id: 4}) WHERE a.id > 4 "
         f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
     ) == []
+
+
+def test_2764_existence_plan_units() -> None:
+    """Guard-plan branches the query-level cases cannot reach: no required
+    MATCH needs no check, and a required MATCH that does not compile alone
+    falls back to one base chain per required clause."""
+    from graphistry.compute.gfql.cypher import lowering
+    from graphistry.compute.gfql.cypher.shortest_path_guards import (
+        required_bindings_existence_query,
+        required_match_aliases,
+    )
+
+    optional_only = parse_cypher(
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN length(p) AS dist"
+    )
+    assert required_bindings_existence_query(optional_only) is None
+    assert required_match_aliases(optional_only, lowering._match_clause_aliases) == set()
+    assert lowering._empty_result_row_guard(optional_only, params=None) is None
+
+    required = parse_cypher(
+        "MATCH (a:Node {id: 1}), (b:Node {id: 99}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
+    )
+    plan = lowering._empty_result_row_guard(required, params=None)
+    assert plan is not None and plan.chain is not None and plan.base_chains == ()
+
+
+def test_2764_existence_plan_fallback_base_chains(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.cypher import lowering
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("existence query does not compile alone")
+
+    monkeypatch.setattr(lowering, "compile_cypher_query", _boom)
+    required = parse_cypher(
+        "MATCH (a:Node {id: 1}) MATCH (b:Node {id: 99}) "
+        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src"
+    )
+    plan = lowering._empty_result_row_guard(required, params=None)
+    assert plan is not None and plan.chain is None and len(plan.base_chains) == 2
+
+
+def test_2764_empty_result_seed_and_row_steps_units() -> None:
+    """Seed-row construction: required literals stay, optional-only literals
+    null-extend, non-node and filterless targets contribute nothing."""
+    from types import SimpleNamespace
+
+    from graphistry.compute.ast import ASTCall, ASTEdgeForward, ASTNode
+    from graphistry.compute.gfql.cypher.lowering import _SyntheticRowGraph
+    from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
+    from graphistry.compute.gfql.cypher.shortest_path_guards import (
+        shortest_path_empty_result_row_for_row_steps,
+        shortest_path_empty_result_seed_df,
+    )
+
+    spec = _ShortestPathAliasSpec(
+        alias="p", hop_column="__hop", pattern=(), start_alias="a", end_alias="b"
+    )
+    alias_targets = {
+        "a": ASTNode({"id": 1}, name="a"),
+        "b": ASTNode({"id": 99}, name="b"),
+        "c": ASTNode(name="c"),
+        "r": ASTEdgeForward(),
+    }
+    seed = shortest_path_empty_result_seed_df(
+        specs={"p": spec}, alias_targets=alias_targets, required_aliases={"a"}
+    )
+    assert seed.to_dict(orient="records") == [
+        {"__hop": None, "b.__hop": None, "a.id": 1, "b.id": None}
+    ]
+    row = shortest_path_empty_result_row_for_row_steps(
+        row_steps=[
+            ASTCall("rows", {"binding_ops": []}),
+            ASTCall("select", {"items": [("src", "a.id")]}),
+        ],
+        specs={"p": spec},
+        alias_targets=alias_targets,
+        required_aliases={"a"},
+        graph_factory=_SyntheticRowGraph,
+    )
+    assert row == {"src": 1}
+    assert (
+        shortest_path_empty_result_row_for_row_steps(
+            row_steps=[ASTNode(name="a")],
+            specs={},
+            alias_targets={},
+            required_aliases=set(),
+            graph_factory=_SyntheticRowGraph,
+        )
+        is None
+    )
+    assert (
+        shortest_path_empty_result_row_for_row_steps(
+            row_steps=[],
+            specs={},
+            alias_targets={},
+            required_aliases=set(),
+            graph_factory=lambda df: SimpleNamespace(_nodes=pd.DataFrame()),
+        )
+        is None
+    )
