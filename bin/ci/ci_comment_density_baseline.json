@@ -158,7 +158,7 @@
       "graphistry/compute/gfql/index/degrees.py": 2,
       "graphistry/compute/gfql/index/engine_arrays.py": 5,
       "graphistry/compute/gfql/index/explain.py": 1,
-      "graphistry/compute/gfql/index/lookup.py": 3,
+      "graphistry/compute/gfql/index/lookup.py": 2,
       "graphistry/compute/gfql/index/registry.py": 5,
       "graphistry/compute/gfql/lazy/__init__.py": 7,
       "graphistry/compute/gfql/lazy/engine/polars/degrees.py": 1,

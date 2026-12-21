@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple
 
+from graphistry.Engine import is_cupy_array
+
 from .registry import AdjacencyIndex, NodeIdIndex, NodePropIndex
 from .types import ArrayLike, ArrayNamespace
 
@@ -47,7 +49,7 @@ def lookup_edge_rows(index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamesp
       pos   = searchsorted(keys, frontier)         # candidate group per seed
       hit   = keys[pos] == frontier                # membership verify
       [start,end) = group_offsets[pos], [pos+1]    # CSR slice per hit
-      flat  = expand each [start,end) range        # cumsum/arange/repeat trick
+      flat  = expand each [start,end) range        # ordered CSR offsets
       rows  = row_positions[flat]
     """
     keys = index.keys_sorted
@@ -89,14 +91,29 @@ def lookup_edge_rows(index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamesp
 
 
 
-def _expand_ranges(start: ArrayLike, counts: ArrayLike, total: int, xp: ArrayNamespace) -> ArrayLike:
-    """Vectorized [start, start+count) range concat WITHOUT np.repeat (cupy's
-    ``repeat`` rejects array ``repeats``). Builds a per-output segment id via a
-    boundary-marker cumsum, then gathers start/offset by segment.
+def _expand_ranges_cupy(start: ArrayLike, counts: ArrayLike, total: int, xp: ArrayNamespace) -> ArrayLike:
+    """Concatenate nonempty CSR ranges in probe order, including repeated groups.
 
-    Precondition: every count >= 1 (CSR groups always have >=1 edge), so group
-    start offsets are strictly increasing and the boundary markers don't collide.
+    Interior positions advance by one. At each range boundary, jump from the
+    previous range's last position to the next start. A prefix sum then gives
+    all row offsets without a segment array or per-row offset gathers.
     """
+    steps = xp.ones(total, dtype=xp.int64)
+    if total == 0:
+        return steps
+    steps[:1] = start[:1]
+    if int(start.shape[0]) > 1:
+        starts = start if start.dtype == xp.int64 else start.astype(xp.int64)
+        sizes = counts if counts.dtype == xp.int64 else counts.astype(xp.int64)
+        steps[xp.cumsum(sizes[:-1])] = starts[1:] - starts[:-1] - sizes[:-1] + 1
+    return xp.cumsum(steps)
+
+
+def _expand_ranges(start: ArrayLike, counts: ArrayLike, total: int, xp: ArrayNamespace) -> ArrayLike:
+    """Concatenate CSR ranges. Each group has at least one row."""
+    if is_cupy_array(start):
+        return _expand_ranges_cupy(start, counts, total, xp)
+
     out_off = xp.cumsum(counts) - counts          # output start of each group
     seg = xp.zeros(total, dtype=xp.int64)
     if int(out_off.shape[0]) > 1:
