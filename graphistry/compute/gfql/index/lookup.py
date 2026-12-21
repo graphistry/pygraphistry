@@ -12,6 +12,30 @@ from .registry import AdjacencyIndex, NodeIdIndex, NodePropIndex
 from .types import ArrayLike, ArrayNamespace
 
 
+def _align_query(
+    values: ArrayLike, keys: ArrayLike, xp: ArrayNamespace
+) -> Tuple[ArrayLike, ArrayLike, Optional[ArrayLike]]:
+    """``(values, keys, in_range)`` ready for searchsorted plus an equality check.
+
+    Same dtype: unchanged. Otherwise both sides widen to a common dtype (never narrow the query: an
+    int64 id cast to int32 keys wraps and false-matches), except uint64 against a signed width,
+    whose common dtype is float64 and would merge ids beyond 2**53. There the queries the key dtype
+    cannot represent are masked out, the rest are cast to the key dtype (exact) and ``in_range``
+    marks them; the keys are not converted and the caller reports the original query ids.
+    """
+    if values.dtype == keys.dtype:
+        return values, keys, None
+    common = xp.promote_types(values.dtype, keys.dtype)
+    if common.kind != "f" or values.dtype.kind not in "iu" or keys.dtype.kind not in "iu":
+        return values.astype(common), keys.astype(common), None
+    if values.dtype.kind == "u":
+        in_range = values <= values.dtype.type((1 << (8 * keys.dtype.itemsize - 1)) - 1)
+    else:
+        in_range = values > -1
+    safe = xp.where(in_range, values, values.dtype.type(0))
+    return safe.astype(keys.dtype), keys, in_range
+
+
 def lookup_edge_rows(index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, ArrayLike]:
     """frontier (backend array of seed ids, deduped) -> (edge_rows, matched_ids).
 
@@ -32,17 +56,11 @@ def lookup_edge_rows(index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamesp
     if U == 0 or int(frontier.shape[0]) == 0:
         return empty, frontier[:0]
 
-    f = frontier
-    if f.dtype != keys.dtype:
-        # Promote BOTH sides to a common dtype — never narrow the query to the key
-        # dtype (an int64 id cast to int32 keys wraps and false-matches). Widening a
-        # sorted int array preserves order, so searchsorted stays valid.
-        common = xp.promote_types(f.dtype, keys.dtype)
-        f = f.astype(common)
-        keys = keys.astype(common)
+    # Widening a sorted int array preserves order, so searchsorted stays valid.
+    f, keys, in_range = _align_query(frontier, keys, xp)
 
     # A singleton frontier expands one CSR bucket; retain independent result buffers.
-    if index.backend == "cupy" and int(f.shape[0]) == 1:
+    if in_range is None and index.backend == "cupy" and int(f.shape[0]) == 1:
         positions = _csr_hit_positions(keys, f, xp)
         if int(positions.shape[0]) == 0:
             return empty, f[:0]
@@ -52,7 +70,9 @@ def lookup_edge_rows(index: AdjacencyIndex, frontier: ArrayLike, xp: ArrayNamesp
     pos = xp.searchsorted(keys, f)
     pos_clipped = xp.where(pos < U, pos, U - 1)
     hit = keys[pos_clipped] == f
-    matched_ids = f[hit]
+    if in_range is not None:
+        hit = hit & in_range
+    matched_ids = (f if in_range is None else frontier)[hit]
     pos_hit = pos_clipped[hit]
     if int(pos_hit.shape[0]) == 0:
         return empty, matched_ids
@@ -93,14 +113,12 @@ def lookup_node_rows(index: NodeIdIndex, ids: ArrayLike, xp: ArrayNamespace) -> 
     U = int(keys.shape[0])
     if U == 0 or int(ids.shape[0]) == 0:
         return index.row_positions[:0]
-    f = ids
-    if f.dtype != keys.dtype:
-        common = xp.promote_types(f.dtype, keys.dtype)  # promote, never narrow
-        f = f.astype(common)
-        keys = keys.astype(common)
+    f, keys, in_range = _align_query(ids, keys, xp)
     pos = xp.searchsorted(keys, f)
     pos_clipped = xp.where(pos < U, pos, U - 1)
     hit = keys[pos_clipped] == f
+    if in_range is not None:
+        hit = hit & in_range
     return index.row_positions[pos_clipped[hit]]
 
 
@@ -114,10 +132,11 @@ def _csr_hit_positions(keys: ArrayLike, values: ArrayLike, xp: ArrayNamespace) -
     U = int(keys.shape[0])
     if U == 0 or int(values.shape[0]) == 0:
         return xp.zeros(0, dtype=xp.int64)
-    if values.dtype != keys.dtype:
-        common = xp.promote_types(values.dtype, keys.dtype)
-        values = values.astype(common)
-        keys = keys.astype(common)
+    values, keys, in_range = _align_query(values, keys, xp)
+    if in_range is not None:
+        positions = xp.searchsorted(keys, values)
+        clipped = xp.where(positions < U, positions, U - 1)
+        return clipped[in_range & (keys[clipped] == values)]
     import numpy as np
     if isinstance(keys, np.ndarray) and isinstance(values, np.ndarray) and values.size == 1:
         value = values[0]
