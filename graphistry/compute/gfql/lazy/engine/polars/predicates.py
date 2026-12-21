@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import operator
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TypeVar, Union
 from graphistry.compute.predicates.comparison import (
     Between as ComparisonBetween,
     ComparisonPredicate,
@@ -229,10 +229,44 @@ def _raise_object_predicate_error(
     )
 
 
+def _native_temporal_members(col: str, values: Iterable[CmpValue], dtype: "pl.DataType") -> List[CmpValue]:
+    """Members of a Date, Time or Duration column as the Python values Polars compares it with."""
+    import datetime as _dt
+    import numpy as np
+    import pandas as pd
+    import polars as pl
+    from graphistry.compute.ast_temporal import TemporalValue
+
+    native: Tuple[type, ...] = (
+        (_dt.date,) if dtype == pl.Date else (_dt.time,) if dtype == pl.Time else (_dt.timedelta, np.timedelta64)
+    )
+    members: List[CmpValue] = []
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, str):
+            parsed = _parse_temporal_filter_scalar(value, dtype)
+            if parsed is None:
+                _raise_temporal_str_mismatch(col, dtype, value)
+            value = parsed
+        elif isinstance(value, TemporalValue):
+            value = value.as_pandas_value()
+        if dtype == pl.Date and isinstance(value, _dt.datetime):
+            # As in _cmp_expr, a date cell is the instant at its midnight.
+            ts = pd.Timestamp(value)
+            if ts.tzinfo is not None or ts != ts.normalize():
+                continue
+            value = ts.date()
+        if not isinstance(value, native):
+            _raise_temporal_member_mismatch(col, dtype, value)
+        members.append(value)
+    return members
+
+
 def _temporal_membership_expr(
     col: str, values: List[object], dtype: "Optional[pl.DataType]",
 ) -> "pl.Expr":
-    """Coerce temporal members of a Polars datetime column with the pandas contract."""
+    """Coerce the temporal members of a membership filter with the pandas contract."""
     import datetime as _dt
     import pandas as pd
     import polars as pl
@@ -240,7 +274,12 @@ def _temporal_membership_expr(
     from graphistry.compute.filter_by_dict import _coerce_temporal_filter_scalar
 
     if not isinstance(dtype, pl.Datetime):
-        return is_in_values(pl.col(col), values, dtype)
+        if dtype is not None and _dtype_is_temporal(dtype):
+            native = _native_temporal_members(col, values, dtype)
+        else:
+            # As in _cmp_expr, a temporal value never equals a number, string or null cell.
+            native = [value for value in values if not isinstance(value, TemporalValue)]
+        return is_in_values(pl.col(col), native, dtype) if native else pl.lit(False)
     if dtype.time_zone is None:
         pandas_dtype = pd.api.types.pandas_dtype(f"datetime64[{dtype.time_unit}]")
     else:

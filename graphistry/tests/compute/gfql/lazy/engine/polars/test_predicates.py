@@ -8,14 +8,18 @@ pl = pytest.importorskip("polars")
 from polars.testing import assert_frame_equal
 import graphistry
 from graphistry.Engine import Engine
+from graphistry.compute.ast import n
+from graphistry.compute.ast_temporal import DateTimeValue, DateValue, TimeValue
 from graphistry.compute.chain_fast_paths import _verify_scalar_filters_on_hit
 from graphistry.compute.exceptions import GFQLSchemaError
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql.lazy.engine.polars.predicates import (
     _filter_singleton_equalities, _filter_small_equalities, filter_by_dict_polars, filter_expr_by_dict_polars,
 )
+from graphistry.compute.predicates.is_in import is_in
 from graphistry.compute.predicates.numeric import gt
 from graphistry.compute.predicates.str import contains
+from graphistry.tests.compute.gfql.test_endpoint_closure_matrix import _require_engine
 
 
 def oracle(frame, filters):
@@ -296,6 +300,61 @@ def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target, mon
             with pytest.raises(pl.exceptions.InvalidOperationError):
                 filter_by_dict_polars(frame, {"time": "invalid-temporal"})
     assert_frame_equal(frame, original)
+
+
+DAYS = [datetime.date(2024, 1, 1), datetime.date(2024, 1, 2), None]
+TIMES = [datetime.time(9), datetime.time(14, 30), None]
+SPANS = [datetime.timedelta(days=1), datetime.timedelta(hours=1), None]
+
+
+@pytest.mark.parametrize("as_filter", [list, is_in])
+@pytest.mark.parametrize("cells,options,expected", [
+    (DAYS, ["2024-01-01"], [0]),
+    (DAYS, [DateValue("2024-01-01"), None], [0]),
+    (DAYS, [datetime.date(2024, 1, 2), datetime.date(2024, 1, 1)], [0, 1]),
+    (DAYS, [datetime.datetime(2024, 1, 1), datetime.datetime(2024, 1, 2, 12)], [0]),
+    (DAYS, [DateTimeValue("2024-01-01T12:00:00")], []),
+    (TIMES, ["14:30:00"], [1]),
+    (TIMES, [TimeValue("14:30:00"), datetime.time(9)], [0, 1]),
+    (SPANS, ["1 day"], [0]),
+])
+def test_membership_on_date_time_and_duration_columns(as_filter, cells, options, expected):
+    frame = pl.DataFrame({"order": range(3), "v": cells})
+    assert oracle(frame, {"v": as_filter(options)}).get_column("order").to_list() == expected
+
+
+@pytest.mark.parametrize("cells,options", [
+    (DAYS, ["not-a-date"]), (DAYS, [TimeValue("14:30:00")]), (DAYS, [20240101]),
+    (TIMES, ["not-a-time"]), (TIMES, [DateValue("2024-01-01")]), (SPANS, ["not-a-duration"]),
+])
+def test_membership_with_an_incomparable_temporal_option_is_a_schema_error(cells, options):
+    with pytest.raises(GFQLSchemaError, match='column "v"'):
+        oracle(pl.DataFrame({"v": cells}), {"v": options})
+
+
+@pytest.mark.parametrize("cells", [[1, 2], [0.5, 2.0], ["a", "b"], [None, None]])
+def test_temporal_option_matches_no_number_string_or_null(cells):
+    frame = pl.DataFrame({"v": cells})
+    assert oracle(frame, {"v": [DateValue("2024-01-01")]}).is_empty()
+    assert_frame_equal(oracle(frame, {"v": [DateValue("2024-01-01"), cells[1]]}), oracle(frame, {"v": [cells[1]]}))
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+@pytest.mark.parametrize("column,options,expected", [
+    ("d", ["2024-01-01"], [0]), ("d", DAYS[:2], [0, 1]), ("d", [datetime.datetime(2024, 1, 2, 12)], []),
+    ("t", ["14:30:00"], [1]), ("s", ["1 day"], [0]),
+])
+def test_temporal_membership_on_every_polars_engine(engine, column, options, expected):
+    _require_engine(engine)
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "d": DAYS, "t": TIMES, "s": SPANS}), "id")
+    assert g.gfql([n({column: is_in(options)})], engine=engine)._nodes["id"].to_list() == expected
+
+
+@pytest.mark.parametrize("options", [["2024-01-01"], DAYS[:2], [datetime.datetime(2024, 1, 2, 12)]])
+def test_date_membership_agrees_with_the_pandas_engine(options):
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "d": DAYS}), "id")
+    polars, pandas = (g.gfql([n({"d": is_in(options)})], engine=e)._nodes["id"] for e in ("polars", "pandas"))
+    assert polars.to_list() == pandas.tolist()
 
 
 @pytest.mark.parametrize("frame,filters", [
