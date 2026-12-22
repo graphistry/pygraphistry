@@ -10,7 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -226,7 +226,8 @@ def _required_bindings_exist(
     nodes = base_graph._nodes
     if guard.independent_nodes and policy is None and (type(nodes) is pd.DataFrame or _is_cudf_frame(nodes)):
         native = resolve_engine(EngineAbstract.AUTO, nodes)
-        if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(cast(EngineAbstractType, engine), base_graph):
+        abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
+        if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(abstract_engine, base_graph):
             from graphistry.compute.filter_by_dict import filter_mask_by_dict
 
             # Avoid building the Cartesian product just to test whether it is empty.
