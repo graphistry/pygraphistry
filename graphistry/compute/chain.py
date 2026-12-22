@@ -9,7 +9,7 @@ from graphistry.compute.ASTSerializable import ASTSerializable
 from graphistry.Engine import safe_merge
 from graphistry.util import setup_logger
 from graphistry.utils.json import JSONVal
-from .ast import ASTObject, ASTNode, ASTEdge, ASTCall, Direction, from_json as ASTObject_from_json, serialize_binding_ops
+from .ast import ASTObject, ASTNode, ASTEdge, ASTCall, Direction, from_json as ASTObject_from_json, resolved_hop_label_col, serialize_binding_ops
 from .typing import DataFrameT, SeriesT
 from .util import generate_safe_column_name
 from .chain_specializations.hotpaths import _try_chain_fast_path
@@ -329,10 +329,7 @@ def combine_steps(
         out_max = (op.output_max_hops if isinstance(op, ASTEdge) else None) or op_label.output_max_hops
         if out_min is None and out_max is None:
             return df
-        label_col = op_label.label_node_hops if kind == 'nodes' else op_label.label_edge_hops
-        if label_col is None:
-            hop_like = [c for c in df.columns if 'hop' in c]
-            label_col = hop_like[0] if hop_like else None
+        label_col = resolved_hop_label_col(op_label, kind) or resolved_hop_label_col(op, kind)
         if not label_col or label_col not in df.columns:
             return df
         is_seed = (df[label_col] == 0) | df[label_col].isna()
@@ -406,14 +403,19 @@ def combine_steps(
         carry_cols.extend(step_carry_cols)
         dfs_to_concat.append(step_df[[id] + step_carry_cols])
 
-    for _, (_, g_step) in enumerate(label_steps):
+    for _, (op_label, g_step) in enumerate(label_steps):
         step_df = (g_step._nodes if kind == "nodes" else g_step._edges)
         if id not in step_df.columns:
             continue
-        extra_cols = [
-            c for c in step_df.columns
-            if c != id and c not in base_cols and 'hop' in c
-        ]
+        hop_label_col = resolved_hop_label_col(op_label, kind)
+        extra_cols = (
+            [hop_label_col]
+            if hop_label_col is not None
+            and hop_label_col != id
+            and hop_label_col not in base_cols
+            and hop_label_col in step_df.columns
+            else []
+        )
         if extra_cols:
             extra_step_dfs.append(step_df[[id] + extra_cols])
 
@@ -533,7 +535,7 @@ def combine_steps(
                             out_df[id], allowed_ids, engine)
 
     if kind == 'nodes':
-        hop_cols = [c for c in out_df.columns if 'hop' in c.lower()]
+        hop_cols = [c for c in out_df.columns if c in label_cols]
         edge_ops = [op for op, _ in steps if isinstance(op, ASTEdge)]
         has_output_min = any(op.output_min_hops is not None for op in edge_ops)
         has_output_max = any(op.output_max_hops is not None for op in edge_ops)
@@ -583,7 +585,7 @@ def combine_steps(
                     for col in label_cols:
                         if col in out_df.columns:
                             out_df[col] = out_df[col].where(~mask, s_na(engine))
-        hop_cols = [c for c in out_df.columns if 'hop' in c]
+        hop_cols = [c for c in out_df.columns if c in label_cols]
         if hop_cols:
             hop_maps = []
             for _, g_step in label_steps:
@@ -608,15 +610,13 @@ def combine_steps(
                 prev_op, _ = steps[idx - 1]
                 if not isinstance(prev_op, ASTEdge):
                     continue
-                prev_step_nodes = label_steps[idx - 1][1]._nodes if idx - 1 < len(label_steps) else None
-                prev_hop_cols = (
-                    [c for c in prev_step_nodes.columns if 'hop' in c.lower()]
-                    if prev_step_nodes is not None
-                    else []
+                prev_label_op = label_steps[idx - 1][0] if idx - 1 < len(label_steps) else prev_op
+                preferred = (
+                    resolved_hop_label_col(prev_label_op, 'nodes')
+                    or resolved_hop_label_col(prev_op, 'nodes')
                 )
                 hop_col = None
-                if prev_hop_cols:
-                    preferred = prev_hop_cols[0]
+                if preferred is not None:
                     if preferred in out_df.columns:
                         hop_col = preferred
                     elif f'{preferred}_x' in out_df.columns:

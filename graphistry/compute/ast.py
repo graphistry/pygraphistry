@@ -295,6 +295,29 @@ DEFAULT_FIXED_POINT = False
 DEFAULT_DIRECTION: Direction = 'forward'
 DEFAULT_FILTER_DICT = None
 
+INTERNAL_NODE_HOP_LABEL = '__gfql_output_node_hop__'
+INTERNAL_EDGE_HOP_LABEL = '__gfql_output_edge_hop__'
+
+
+def resolved_hop_label_col(op: ASTObject, kind: str) -> Optional[str]:
+    """Return the explicit or auto-generated hop label column name for an ASTEdge."""
+    if not isinstance(op, ASTEdge):
+        return None
+    is_nodes = kind in ('nodes', 'node')
+    explicit = op.label_node_hops if is_nodes else op.label_edge_hops
+    if explicit is not None:
+        return explicit
+    needs_auto = (
+        op.output_min_hops is not None
+        or op.output_max_hops is not None
+        or (op.min_hops is not None and op.min_hops > 0)
+        or op.prune_to_endpoints
+    )
+    if needs_auto:
+        return INTERNAL_NODE_HOP_LABEL if is_nodes else INTERNAL_EDGE_HOP_LABEL
+    return None
+
+
 class ASTEdge(ASTObject):
     """
     Internal, not intended for use outside of this module.
@@ -641,8 +664,8 @@ class ASTEdge(ASTObject):
         needs_auto_labels = wants_output_slice or (self.min_hops is not None and self.min_hops > 0) or self.prune_to_endpoints
         if return_wavefront and needs_auto_labels:
             # Ensure hop labels exist for post-filtering even if user didn't request explicit labels
-            label_node_hops = label_node_hops or '__gfql_output_node_hop__'
-            label_edge_hops = label_edge_hops or '__gfql_output_edge_hop__'
+            label_node_hops = label_node_hops or INTERNAL_NODE_HOP_LABEL
+            label_edge_hops = label_edge_hops or INTERNAL_EDGE_HOP_LABEL
 
         out_g = g.hop(
             nodes=prev_node_wavefront,
