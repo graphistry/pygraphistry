@@ -633,5 +633,27 @@ def test_encode_textual_keeps_distinct_sentence_transformer_names(monkeypatch):
     ]
 
 
+@pytest.mark.skipif(not has_min_dependancy, reason="requires minimal feature dependencies")
+@pytest.mark.parametrize("kind", ["nodes", "edges"])
+def test_featurize_does_not_memoize_interrupted_run(monkeypatch, kind):
+    # https://github.com/graphistry/pygraphistry/issues/538
+    ndf = pd.DataFrame({"id": [0, 1, 2], "a": [1.0, 2.0, 3.0], "b": [4.0, 5.0, 6.0]})
+    edf = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0], "w": [0.5, 1.5, 2.5]})
+    g = graphistry.nodes(ndf, "id").edges(edf, "s", "d")
+
+    def interrupted_fit(self, *args, **kwargs):
+        raise KeyboardInterrupt()
+
+    with monkeypatch.context() as m:
+        m.setattr(FastEncoder, "fit", interrupted_fit)
+        with pytest.raises(KeyboardInterrupt):
+            g.featurize(kind=kind, feature_engine="none")
+
+    g2 = g.featurize(kind=kind, feature_engine="none")
+    features = g2._node_features if kind == "nodes" else g2._edge_features
+    assert features is not None
+    assert len(features) == 3
+
+
 if __name__ == "__main__":
     unittest.main()
