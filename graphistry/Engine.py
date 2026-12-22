@@ -371,6 +371,40 @@ def _polars_to_pandas_exact(df: "pl.DataFrame") -> pd.DataFrame:
     return out.assign(**repairs) if repairs else out
 
 
+def _arrow_to_pandas_exact(df: "pa.Table") -> pd.DataFrame:
+    """Avoid float64 rounding of nullable 64-bit integers during Arrow conversion."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    candidates = []
+    for i, field in enumerate(df.schema):
+        if not (pa.types.is_int64(field.type) or pa.types.is_uint64(field.type)):
+            continue
+        col = df.column(i)
+        if col.null_count == 0 or col.null_count == len(col):
+            continue
+        candidates.append((field.name, field.type, col))
+
+    out = df.to_pandas()
+    if not candidates:
+        return out
+
+    repairs = {}
+    for name, arrow_type, col in candidates:
+        if name not in out.columns:
+            continue
+        bounds = pc.min_max(col).as_py()
+        if not isinstance(bounds, dict):
+            continue
+        low, high = bounds.get("min"), bounds.get("max")
+        if (low is not None and low < -(2**53)) or (high is not None and high > 2**53):
+            target_dtype = pd.Int64Dtype() if pa.types.is_int64(arrow_type) else pd.UInt64Dtype()
+            repaired = col.to_pandas(types_mapper={arrow_type: target_dtype}.get)
+            repaired.index = out.index
+            repairs[name] = repaired
+    return out.assign(**repairs) if repairs else out
+
+
 def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = None, warn: bool = True):
     """Convert ``df`` to ``engine``'s frame type.
 
@@ -385,7 +419,7 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         if isinstance(df, pd.DataFrame):
             return df
         if isinstance(df, pa.Table):
-            return df.to_pandas()
+            return _arrow_to_pandas_exact(df)
         type_module = str(type(df).__module__)
         if 'pyspark' in type_module:
             from pyspark.sql import DataFrame as SparkDF
