@@ -137,11 +137,13 @@ def validate_csv_shape_import_args(
     """
     args = df_import_args or {}
     for key in CSV_ITERATOR_KWARGS:
-        if args.get(key) not in (None, False):
+        value = args.get(key)
+        unsupported = value is not None if key == "chunksize" else value not in (None, False)
+        if unsupported:
             raise GFQLRemoteError(
                 ErrorCode.E403,
-                f"{api_name}: df_import_args {key}={args[key]!r} makes the csv reader return an iterator, "
-                f"but a shape result is a single DataFrame",
+                f"{api_name}: df_import_args {key} is incompatible with a CSV shape result, "
+                "which must be a single DataFrame",
                 field="df_import_args",
                 value=key,
                 suggestion=f"Remove {key!r} from df_import_args.",
