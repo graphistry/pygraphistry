@@ -383,8 +383,9 @@ def _index_answered_cudf_integral_membership(
             members = value.options if type(value) is IsIn else value if type(value) in (list, tuple) else None
             if members is not None and 1 <= len(members) <= 1024:
                 bounds = np.iinfo(dtype)
-                return (all(type(member) is int and bounds.min <= member <= bounds.max for member in members)
-                        and tuple(sorted(set(members))) == n0f[column])
+                if all(type(member) is int and bounds.min <= member <= bounds.max for member in members):
+                    int_members = [member for member in members if isinstance(member, int)]
+                    return tuple(sorted(set(int_members))) == n0f[column]
     return False
 
 
