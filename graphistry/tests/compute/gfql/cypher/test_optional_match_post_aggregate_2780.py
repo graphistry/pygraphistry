@@ -89,14 +89,46 @@ def test_post_aggregate_over_optional_only_alias_stays_exact(engine, shape, expe
 @pytest.mark.parametrize(
     "ret",
     ["count(a) > 0 AS present", "count(a) + 1 AS c1", "count(a.id) > 0 AS present", "sum(a.id) > 0 AS present",
-     "count(b) > 0 AS pb, count(a) > 0 AS pa"],
+     "count(b) > 0 AS pb, count(a) > 0 AS pa", "count(a) AS ca, count(a) > 0 AS present",
+     "count(coalesce(b.id, a.id)) > 0 AS present", "a.id AS k, count(b) > 0 AS present",
+     # Not null on the null row of an unmatched seed, so dropping that row changes the answer.
+     "count(coalesce(b.id, 0)) > 0 AS present", "count(coalesce(b.id, 0)) AS c, count(coalesce(b.id, 0)) > 1 AS gt1",
+     "sum(coalesce(b.id, 5)) + 0 AS s", "count(b.id IS NULL) > 0 AS present"],
 )
-def test_post_aggregate_over_required_alias_is_rejected(engine, shape, ret):
+def test_post_aggregate_the_lowering_cannot_answer_is_rejected(engine, shape, ret):
     # On "dangling" and "isolated" this used to answer from an empty table: count(a) > 0 gave False.
     seed, pairs = _GRAPHS[shape]
     g = _graph(pairs, engine)
     with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
         g.gfql(_query(seed, ret), engine=engine)
+
+
+# count(b) per shape; an absent seed has no rows to count.
+_COUNT_B = {"dangling": 0, "matched": 1, "parallel": 2, "isolated": 0, "absent": 0}
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("shape", sorted(_GRAPHS))
+def test_comparisons_agree_with_the_projected_count(engine, shape):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    ret = (
+        "count(b) AS cb, count(b) > 0 AS gt0, count(b) = 0 AS eq0, 0 < count(b) AS lt, "
+        "count(b) > 1 AS gt1, coalesce(count(b), 0) > 0 AS co"
+    )
+    cb = _COUNT_B[shape]
+    assert _rows(g, _query(seed, ret), engine) == [
+        {"cb": cb, "gt0": cb > 0, "eq0": cb == 0, "lt": cb > 0, "gt1": cb > 1, "co": cb > 0}
+    ]
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("shape", sorted(_GRAPHS))
+def test_grouped_by_the_required_alias_counts_per_seed(engine, shape):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    expected = [] if shape == "absent" else [{"k": seed, "cb": _COUNT_B[shape]}]
+    assert _rows(g, _query(seed, "a.id AS k, count(b) AS cb"), engine) == expected
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

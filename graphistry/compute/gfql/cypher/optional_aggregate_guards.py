@@ -1,6 +1,7 @@
 """Aggregate shapes the general Cypher lowering cannot null-extend after OPTIONAL MATCH."""
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.gfql.cypher.ast import CypherQuery, NodePattern, RelationshipPattern
@@ -8,6 +9,10 @@ from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_iden
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec, _PostAggregateExprPlan
+
+
+# An alias or a property of one: null on the null-extended row, so the lowering may drop that row.
+_NULL_ON_THE_NULL_ROW = re.compile(r"\s*[A-Za-z_]\w*(\s*\.\s*[A-Za-z_]\w*)?\s*")
 
 
 def _required_match_aliases(query: CypherQuery) -> Set[str]:
@@ -41,7 +46,8 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     query: CypherQuery,
 ) -> bool:
     """Grouped shapes (their group rows vanish), ``count(*)`` (the null row itself counts), or an aggregate
-    over a required-MATCH alias (its unmatched rows vanish, so ``count(a) > 0`` would read an empty table)."""
+    over a required-MATCH alias (its unmatched rows vanish, so ``count(a) > 0`` would read an empty table), or
+    over an expression that is not null on the null row (``count(coalesce(b.id, 0)) > 0`` would miss that row)."""
     has_group_keys = any(
         spec is None and plan_entry is None
         for spec, plan_entry in zip(item_aggregate_specs, item_post_aggregate_plans)
@@ -60,6 +66,10 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         return True
     required_aliases = _required_match_aliases(query)
     return any(
-        spec.expr_text is not None and _reads_alias(spec.expr_text, required_aliases)
+        spec.expr_text is not None
+        and (
+            _reads_alias(spec.expr_text, required_aliases)
+            or not _NULL_ON_THE_NULL_ROW.fullmatch(spec.expr_text)
+        )
         for spec in all_aggregate_specs
     )
