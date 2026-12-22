@@ -201,10 +201,10 @@ def _typed_stub_rows(nodes: DataFrameT, stubs: DataFrameT) -> Tuple[DataFrameT, 
     }
     if not placeholders:
         return stubs, placeholders
-    filled = stubs.copy(deep=False)
-    for col, dtype in placeholders.items():
-        filled[col] = np.zeros(len(stubs), dtype=dtype)
-    return filled, placeholders
+    # Build once so pandas can concatenate same-dtype columns as a block.
+    data: Dict[Hashable, Any] = {col: stubs[col] for col in stubs.columns}
+    data.update({col: np.zeros(len(stubs), dtype=dtype) for col, dtype in placeholders.items()})
+    return pd.DataFrame(data, index=stubs.index), placeholders
 
 
 def _null_stub_placeholders(
