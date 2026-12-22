@@ -406,8 +406,7 @@ def index_seeded_hop(
         if _candidate_edge_mask_enabled() else 0  # 0 => build the whole-column mask up front
     )
 
-    # Keep seed IDs at their original width for lookup. Mixed signed and unsigned
-    # arrays need an exact integer domain before set operations or concatenation.
+    # Adjacent IDs above 2**53 collide if mixed integer arrays promote to float64.
     seed = sorted_unique(xp, ids_to_array(nodes, node_col, engine))
 
     domain_keys: Optional[ArrayLike] = None
