@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import operator
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TypeVar, Union
 from graphistry.compute.predicates.comparison import (
     Between as ComparisonBetween,
     ComparisonPredicate,
 )
+from graphistry.compute.ast_temporal import DateTimeValue, DateValue, TimeValue
 from graphistry.compute.predicates.logical import AllOf
 from graphistry.compute.predicates.numeric import (
     Between as NumericBetween,
@@ -137,7 +138,13 @@ def _parse_temporal_filter_scalar(
         if dtype == pl.Date:
             return _dt.date.fromisoformat(val)
         if dtype == pl.Time:
-            return _dt.time.fromisoformat(val)
+            # Python silently discards fractional digits beyond microseconds.
+            if re.search(r"[.,][0-9]{6}[0-9]*[1-9]", val):
+                return None
+            # Python 3.9/3.10 require three or six fractional digits.
+            exact = re.sub(r"(\.[0-9]{6})0+\Z", r"\1", val)
+            parsed_time = _dt.time.fromisoformat(exact)
+            return parsed_time if parsed_time.tzinfo is None else None
     except (ValueError, TypeError):
         return None
     return None
@@ -228,10 +235,46 @@ def _raise_object_predicate_error(
     )
 
 
+def _native_temporal_members(col: str, values: Iterable[CmpValue], dtype: "pl.DataType") -> List[CmpValue]:
+    """Members of a Date, Time or Duration column as the Python values Polars compares it with."""
+    import datetime as _dt
+    import numpy as np
+    import pandas as pd
+    import polars as pl
+    from graphistry.compute.ast_temporal import TemporalValue
+
+    native: Tuple[type, ...] = (
+        (_dt.date,) if dtype == pl.Date else (_dt.time,) if dtype == pl.Time else (_dt.timedelta, np.timedelta64)
+    )
+    members: List[CmpValue] = []
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, str):
+            parsed = _parse_temporal_filter_scalar(value, dtype)
+            if parsed is None:
+                _raise_temporal_str_mismatch(col, dtype, value)
+            value = parsed
+        elif isinstance(value, TemporalValue):
+            value = value.as_pandas_value()
+        if dtype == pl.Date and isinstance(value, _dt.datetime):
+            # As in _cmp_expr, a date cell is the instant at its midnight.
+            ts = pd.Timestamp(value)
+            if ts.tzinfo is not None or ts != ts.normalize():
+                continue
+            value = ts.date()
+        if isinstance(value, _dt.time) and value.tzinfo is not None:
+            _raise_temporal_member_mismatch(col, dtype, value)
+        if not isinstance(value, native):
+            _raise_temporal_member_mismatch(col, dtype, value)
+        members.append(value)
+    return members
+
+
 def _temporal_membership_expr(
     col: str, values: List[object], dtype: "Optional[pl.DataType]",
 ) -> "pl.Expr":
-    """Coerce temporal members of a Polars datetime column with the pandas contract."""
+    """Coerce the temporal members of a membership filter with the pandas contract."""
     import datetime as _dt
     import pandas as pd
     import polars as pl
@@ -239,7 +282,12 @@ def _temporal_membership_expr(
     from graphistry.compute.filter_by_dict import _coerce_temporal_filter_scalar
 
     if not isinstance(dtype, pl.Datetime):
-        return is_in_values(pl.col(col), values, dtype)
+        if dtype is not None and _dtype_is_temporal(dtype):
+            native = _native_temporal_members(col, values, dtype)
+        else:
+            # As in _cmp_expr, a temporal value never equals a number, string or null cell.
+            native = [value for value in values if not isinstance(value, TemporalValue)]
+        return is_in_values(pl.col(col), native, dtype) if native else pl.lit(False)
     if dtype.time_zone is None:
         pandas_dtype = pd.api.types.pandas_dtype(f"datetime64[{dtype.time_unit}]")
     else:
@@ -357,6 +405,12 @@ def _cmp_expr(
     ):
         _raise_numeric_temporal_mismatch(col, dtype, val)
 
+    # A temporal value never equals a number, string or all-null cell.
+    if op is operator.eq and isinstance(val, (DateValue, TimeValue, DateTimeValue)):
+        import polars as pl
+        if _dtype_numeric(dtype) or _dtype_stringlike(dtype) or dtype == pl.Null:
+            return pl.lit(False)
+
     # DateTimeValue lowering (typed datetime instants, incl. tz-aware values and the
     # explicit-epoch UTC contract): compare naive-UTC instants on both sides, matching
     # pandas _prepare_temporal_series semantics exactly — a naive column is read as
@@ -367,6 +421,9 @@ def _cmp_expr(
     # resolution) cannot be represented exactly -> decline (NIE), never round.
     if type(val).__name__ == "DateTimeValue":
         import polars as pl
+        if dtype == pl.Date and op is operator.eq:
+            # as pandas: a date cell is the instant at its midnight
+            col_expr, dtype = col_expr.cast(pl.Datetime("us")), pl.Datetime("us")
         if isinstance(dtype, pl.Datetime) and op in _CMP_OPS:
             ts = val.as_pandas_value()  # type: ignore[union-attr]
             count = _utc_timestamp_count(ts, dtype.time_unit)
@@ -397,7 +454,14 @@ def _cmp_expr(
         ):
             if op in _CMP_OPS:
                 return op(col_expr.dt.date(), pl.lit(d))
+        if dtype == pl.Date and op in _CMP_OPS:
+            return op(col_expr, pl.lit(d))
         # naive-Datetime parity unprovable here -> fall through to the decline below.
+
+    if isinstance(val, TimeValue):
+        import polars as pl
+        if dtype == pl.Time and op in _CMP_OPS:
+            return op(col_expr, pl.lit(val.as_pandas_value()))
 
     # decline (NIE): remaining temporal values (datetime/time/TemporalValue etc.) have no SAFE
     # polars-literal comparison — returning `col > TemporalValue` would be a non-None broken expr
@@ -659,6 +723,40 @@ def _supports_scalar_equality(dtype: object, expected: object) -> bool:
     )
 
 
+def _exact_mixed_numeric_scalar(dtype: "Optional[pl.DataType]", value: CmpValue) -> Tuple[bool, CmpValue]:
+    """(is_mixed, exact_value) for int/float scalar equality.
+
+    Polars widens an integer column to Float64 for a float literal (and rounds
+    a large integer literal against a float column), merging ids above 2**53.
+    Mixed scalars are rewritten to the column's family only when exact;
+    ``exact_value`` is None when no cell can equal the scalar.
+    """
+    import math
+    import struct
+
+    import polars as pl
+
+    if dtype is not None and _dtype_integer(dtype) and type(value) is float:
+        low, high = _integer_bounds(dtype)
+        if math.isfinite(value) and value.is_integer() and low <= int(value) <= high:
+            return True, int(value)
+        return True, None
+    if dtype in (pl.Float32, pl.Float64) and type(value) is int:
+        try:
+            as_float = float(value)
+        except OverflowError:
+            return True, None
+        if dtype == pl.Float32:
+            try:
+                as_float = struct.unpack("!f", struct.pack("!f", as_float))[0]
+            except (OverflowError, struct.error):
+                return True, None
+        if math.isfinite(as_float) and int(as_float) == value:
+            return True, as_float
+        return True, None
+    return False, value
+
+
 def _literal_admissibility_result(
     dtype: "Optional[pl.DataType]", value: CmpValue,
     op: "Callable[..., bool]" = operator.eq,
@@ -794,6 +892,14 @@ def _filter_eager_equalities(
             dtype in (pl.Categorical, pl.Enum) and type(expected) is str
             or dtype in (pl.Float32, pl.Float64) and type(expected) in (int, float)
         )
+        mixed, exact_expected = _exact_mixed_numeric_scalar(dtype, expected)
+        if mixed:
+            if exact_expected is None:
+                current = pl.Series(name=column, values=[False] * df.height, dtype=pl.Boolean)
+                mask = current if mask is None else mask & current
+                continue
+            expected = exact_expected
+            supported = True
         if supported and type(expected) is int:
             if dtype in (pl.Float32, pl.Float64):
                 supported = -(2**63) <= expected < 2**63
@@ -1036,7 +1142,11 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                     )
                 )
                 continue
-            exprs.append(pl.col(resolved_col) == resolved_val)
+            mixed, exact_val = _exact_mixed_numeric_scalar(_eq_dtype, resolved_val)
+            if mixed and exact_val is None:
+                exprs.append(pl.lit(False))
+            else:
+                exprs.append(pl.col(resolved_col) == (exact_val if mixed else resolved_val))
 
     if not exprs:
         return None

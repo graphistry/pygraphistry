@@ -1,0 +1,85 @@
+"""#2797: exact mixed numeric ID equality across GFQL scans and indexes.
+
+Int64 ids above 2**53 must not be widened to float64 by a float predicate
+(scan returned every neighbour, the node-id index returned the wrong row),
+and float ids must not match a non-representable integer predicate.
+Expected tags are the Python scalar-equality oracle, written as literals.
+"""
+
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.ast import e_forward, n
+
+pl = pytest.importorskip("polars")
+
+IDS = [9007199254740995, 9007199254740996, 9007199254740997]
+EXACT_FLOAT = 9007199254740996.0  # the middle id, exactly representable
+
+
+def _graph(engine, float_ids=False):
+    if float_ids:
+        ids = [float(i) for i in IDS]  # all collapse to EXACT_FLOAT
+        nodes = pd.DataFrame({"id": pd.Series(ids, dtype="float64"), "tag": [1, 2, 3]})
+        edges = pd.DataFrame({"s": ids, "d": ids[1:] + ids[:1]})
+    else:
+        nodes = pd.DataFrame({"id": pd.Series(IDS, dtype="int64"), "tag": [1, 2, 3]})
+        edges = pd.DataFrame({
+            "s": pd.Series(IDS, dtype="int64"),
+            "d": pd.Series(IDS[1:] + IDS[:1], dtype="int64"),
+        })
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _tags(out, engine):
+    nodes = out._nodes
+    values = nodes["tag"].to_list() if engine == "polars" else nodes["tag"].tolist()
+    return sorted(values)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize(("predicate", "expected"), [
+    (EXACT_FLOAT, [2]),
+    (9007199254740996, [2]),
+    (9007199254740995.0, [2]),  # rounds to EXACT_FLOAT as a float literal
+    (9007199254740996.5, [2]),  # float literal itself rounds to EXACT_FLOAT
+    (1.5, []),  # fractional control: no integer equals it
+    ([EXACT_FLOAT], [2]),
+    ([9007199254740995, EXACT_FLOAT], [1, 2]),
+    ([1.5, 9007199254740997], [3]),
+])
+def test_int_ids_float_predicate_exact(engine, indexed, predicate, expected):
+    g = _graph(engine)
+    if indexed:
+        g = g.gfql_index_all(engine=engine)
+    assert _tags(g.gfql([n({"id": predicate})], engine=engine), engine) == expected
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("indexed", [False, True])
+def test_int_ids_float_predicate_one_hop(engine, indexed):
+    g = _graph(engine)
+    if indexed:
+        g = g.gfql_index_all(engine=engine)
+    out = g.gfql([n({"id": EXACT_FLOAT}), e_forward(), n()], engine=engine)
+    assert _tags(out, engine) == [2, 3]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize(("predicate", "expected"), [
+    (9007199254740996, [1, 2, 3]),  # every float id IS this value
+    (9007199254740997, []),  # not representable; must not round to a match
+    (9007199254740995, []),
+    ([9007199254740997], []),
+    ([9007199254740996, 9007199254740997], [1, 2, 3]),
+])
+def test_float_ids_int_predicate_exact(engine, indexed, predicate, expected):
+    g = _graph(engine, float_ids=True)
+    if indexed:
+        g = g.gfql_index_all(engine=engine)
+    assert _tags(g.gfql([n({"id": predicate})], engine=engine), engine) == expected
