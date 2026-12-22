@@ -1797,3 +1797,24 @@ def test_2764_empty_result_seed_and_row_steps_units() -> None:
         )
         is None
     )
+
+
+def test_independent_required_nodes_avoid_cartesian_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute import gfql_unified
+
+    original = gfql_unified._chain_dispatch
+    calls = []
+
+    def track(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gfql_unified, "_chain_dispatch", track)
+    for dst in (2, 4, 99):
+        calls.clear()
+        rows = _run_2764(
+            f"MATCH (a:Node {{id: 1}}), (b:Node {{id: {dst}}}) "
+            f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+        )
+        assert len(rows) == int(dst != 99)
+        assert len(calls) == 1

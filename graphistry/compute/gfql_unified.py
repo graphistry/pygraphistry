@@ -216,6 +216,29 @@ def _empty_reentry_output_frame(
     return df_cons(concrete_engine)(data)
 
 
+def _required_bindings_exist(
+    guard: RequiredBindingsExistencePlan,
+    base_graph: Plottable,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    context: ExecutionContext,
+) -> bool:
+    nodes = base_graph._nodes
+    if guard.independent_nodes and nodes is not None and policy is None:
+        native = resolve_engine(EngineAbstract.AUTO, nodes)
+        if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(cast(EngineAbstractType, engine), base_graph):
+            from graphistry.compute.filter_by_dict import filter_mask_by_dict
+
+            # Avoid building the Cartesian product just to test whether it is empty.
+            return all(
+                bool(filter_mask_by_dict(nodes, op.filter_dict, engine=native).any())
+                if op.filter_dict else len(nodes) > 0
+                for op in guard.independent_nodes
+            )
+    rows = _chain_dispatch(base_graph, guard.chain, engine, policy, context)._nodes
+    return rows is not None and len(rows) > 0
+
+
 def _apply_empty_result_row(
     result: Plottable,
     *,
@@ -229,10 +252,7 @@ def _apply_empty_result_row(
     rows_df = result._nodes
     if guard is not None and base_graph is not None and context is not None:
         # Guard applies to synthesized rows too, not just null-extension.
-        guard_rows = _chain_dispatch(
-            base_graph, guard.chain, engine, policy, context
-        )._nodes
-        if guard_rows is None or len(guard_rows) == 0:
+        if not _required_bindings_exist(guard, base_graph, engine, policy, context):
             if rows_df is None or len(rows_df) == 0:
                 return result
             out = result.bind()

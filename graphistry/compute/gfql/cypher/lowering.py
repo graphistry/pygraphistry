@@ -6244,6 +6244,13 @@ def _empty_result_row_guard(
     compiled = compile_cypher_query(guard_query, params=params)
     if not isinstance(compiled, CompiledCypherQuery):
         raise TypeError("required-bindings existence query must compile as a Cypher query")
+    clause = guard_query.matches[0]
+    nodes = _cartesian_node_only_patterns(clause)
+    # Independent node matches exist iff every individual filter has a hit.
+    if nodes and clause.where is None and not _duplicate_node_aliases(clause):
+        return RequiredBindingsExistencePlan(
+            chain=compiled.chain, independent_nodes=tuple(_lower_node(node, params=params) for node in nodes)
+        )
     return RequiredBindingsExistencePlan(chain=compiled.chain)
 
 

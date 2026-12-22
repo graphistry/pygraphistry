@@ -38,6 +38,7 @@ class RequiredBindingsExistencePlan:
     """
 
     chain: "Chain"
+    independent_nodes: Tuple[ASTNode, ...] = ()
 
 
 def required_match_aliases(
