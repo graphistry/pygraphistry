@@ -330,6 +330,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
+    # #2795 user columns ending in _x/_y: the polars params only run here
+    graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2600 polars-gpu lane gate: the startup-probe tests collect on a Polars GPUEngine
     graphistry/tests/test_polars_gpu_lane_gate.py
     # bridge_polars_graph contract and the igraph/cuGraph methods on Polars-bound graphs
