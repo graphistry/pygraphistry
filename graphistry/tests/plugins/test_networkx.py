@@ -383,3 +383,12 @@ def test_networkx_pagerank_scores_undirected_self_loop(scores_fn):
     assert values[1] == pytest.approx(0.17543859649175797, abs=1e-9)
     assert values[2] == pytest.approx(0.25, abs=1e-9)
     assert sum(values.values()) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_compute_networkx_edge_output_named_self():
+    edges = pd.DataFrame({"s": [1, 1, 2], "d": [2, 2, 3], "tag": [11, 22, 33]}, index=[7, 2, 7])
+    graph = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "s", "d")
+    result = graph.compute_networkx("edge_betweenness_centrality", out_col="self", directed=True)
+    pd.testing.assert_frame_equal(result._edges.drop(columns=["self"]), edges)
+    assert result._edges["self"].tolist() == pytest.approx([1 / 3] * 3)
+    assert "self" not in edges.columns
