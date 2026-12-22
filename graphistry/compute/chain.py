@@ -538,8 +538,10 @@ def combine_steps(
         has_output_min = any(op.output_min_hops is not None for op in edge_ops)
         has_output_max = any(op.output_max_hops is not None for op in edge_ops)
         if (has_output_min or has_output_max) and hop_cols:
-            hop_col = hop_cols[0]
-            has_na = out_df[hop_col].isna()
+            # Unreached only when every hop label is missing: a node can carry another stage's label.
+            has_na = out_df[hop_cols[0]].isna()
+            for extra_hop_col in hop_cols[1:]:
+                has_na = has_na & out_df[extra_hop_col].isna()
             if has_output_min:
                 out_df = out_df[~has_na]
             elif has_na.any():
