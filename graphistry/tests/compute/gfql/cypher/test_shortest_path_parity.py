@@ -1679,18 +1679,48 @@ def test_2764_two_match_correlated_where_table(required, src, dst, where, expect
 
 
 def test_2764_correlated_where_other_spellings() -> None:
-    # WHERE on each required MATCH, and WHERE after the OPTIONAL MATCH
-    # referencing only required aliases: no incoming binding survives.
+    # WHERE on each required MATCH: no incoming binding survives.
     assert _run_2764(
         "MATCH (a:Node {id: 1}) WHERE a.id > 4 "
         "MATCH (b:Node {id: 4}) WHERE b.id > 1 "
         f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
     ) == []
-    assert _run_2764(
-        "MATCH (a:Node {id: 1}) MATCH (b:Node {id: 4}) "
-        "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) "
-        f"WHERE a.id > b.id {_2764_RETURN}"
-    ) == []
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "MATCH (a:Node {{id: {src}}}), (b:Node {{id: {dst}}})",
+        "MATCH (a:Node {{id: {src}}}) MATCH (b:Node {{id: {dst}}})",
+    ],
+    ids=["comma", "two-match"],
+)
+@pytest.mark.parametrize(
+    "src,dst,where,required_expected,optional_expected",
+    [
+        # False predicate: required ownership drops the row; optional
+        # ownership keeps it with null optional bindings.
+        (1, 2, "a.id > b.id", [], [{"src": 1, "dst": 2, "dist": None, "missing": True}]),
+        (1, 4, "a.id > b.id", [], [{"src": 1, "dst": 4, "dist": None, "missing": True}]),
+        (1, 99, "a.id > b.id", [], []),
+        # True predicate: connected path populates either way.
+        (
+            1,
+            2,
+            "a.id < b.id",
+            [{"src": 1, "dst": 2, "dist": 1, "missing": False}],
+            [{"src": 1, "dst": 2, "dist": 1, "missing": False}],
+        ),
+    ],
+    ids=["connected-false", "disconnected-false", "missing-false", "connected-true"],
+)
+def test_2764_where_ownership_paired(
+    required, src, dst, where, required_expected, optional_expected
+) -> None:
+    base = required.format(src=src, dst=dst)
+    optional = "OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b))"
+    assert _run_2764(f"{base} WHERE {where} {optional} {_2764_RETURN}") == required_expected
+    assert _run_2764(f"{base} {optional} WHERE {where} {_2764_RETURN}") == optional_expected
 
 
 def test_2764_existence_plan_compile_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:

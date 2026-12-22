@@ -13,11 +13,9 @@ from graphistry.compute.gfql.cypher.ast import (
     ExpressionText,
     LimitClause,
     MatchClause,
-    PropertyRef,
     ReturnClause,
     ReturnItem,
     WhereClause,
-    WherePatternPredicate,
 )
 from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
 from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
@@ -66,41 +64,7 @@ def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuer
         return None
     # One merged clause: separate clauses lose correlated filters.
     wheres = [clause.where for clause in required if clause.where is not None]
-    # Optional-clause WHERE over required aliases only is required input.
-    required_aliases = {
-        element.variable
-        for clause in required
-        for pattern in clause.patterns
-        for element in pattern
-        if element.variable is not None
-    }
-    for clause in query.matches:
-        if not clause.optional or clause.where is None:
-            continue
-        refs: Set[str] = set()
-        for predicate in clause.where.predicates:
-            if isinstance(predicate, WherePatternPredicate):
-                refs.update(
-                    element.variable
-                    for element in predicate.pattern
-                    if element.variable is not None
-                )
-            else:
-                refs.add(predicate.left.alias)
-                if isinstance(predicate.right, PropertyRef):
-                    refs.add(predicate.right.alias)
-        if clause.where.expr_tree is not None:
-            try:
-                refs.update(
-                    identifier.split(".")[0]
-                    for identifier in collect_identifiers(
-                        parse_expr(boolean_expr_to_text(clause.where.expr_tree))
-                    )
-                )
-            except GFQLExprParseError:
-                refs.add("")
-        if refs <= required_aliases:
-            wheres.append(clause.where)
+    # Optional WHERE stays optional: it gates optional bindings only.
     merged_where: Optional[WhereClause] = None
     if wheres:
         expr_tree: Optional[BooleanExpr] = None
