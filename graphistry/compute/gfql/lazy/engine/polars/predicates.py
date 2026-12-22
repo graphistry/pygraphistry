@@ -141,7 +141,9 @@ def _parse_temporal_filter_scalar(
             # Python silently discards fractional digits beyond microseconds.
             if re.search(r"[.,][0-9]{6}[0-9]*[1-9]", val):
                 return None
-            parsed_time = _dt.time.fromisoformat(val)
+            # Python 3.9/3.10 require three or six fractional digits.
+            exact = re.sub(r"(\.[0-9]{6})0+\Z", r"\1", val)
+            parsed_time = _dt.time.fromisoformat(exact)
             return parsed_time if parsed_time.tzinfo is None else None
     except (ValueError, TypeError):
         return None

@@ -316,6 +316,7 @@ SPANS = [datetime.timedelta(days=1), datetime.timedelta(hours=1), None]
     (DAYS, [DateTimeValue("2024-01-01T12:00:00")], []),
     (TIMES, ["14:30:00"], [1]),
     (TIMES, ["09:00:00.000000000"], [0]),
+    ([datetime.time(9, microsecond=123456), datetime.time(9), None], ["09:00:00.123456000"], [0]),
     (DAYS, [DateTimeValue("2024-01-01T00:00:00Z")], []),
     (TIMES, [TimeValue("14:30:00"), datetime.time(9)], [0, 1]),
     (SPANS, ["1 day"], [0]),
