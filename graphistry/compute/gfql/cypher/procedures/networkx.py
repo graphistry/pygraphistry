@@ -17,7 +17,7 @@ from graphistry.compute.gfql.cypher.procedures.common import (
     raise_missing_backend_dependency,
 )
 from graphistry.compute.typing import DataFrameT
-from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
+from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedureCall
@@ -284,7 +284,11 @@ def _networkx_pagerank_scores(graph_nx: Any, *, alpha: float = 0.85, max_iter: i
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (graph_nx.out_degree, graph_nx.predecessors) if graph_nx.is_directed() else (graph_nx.degree, graph_nx.neighbors)
+    if graph_nx.is_directed():
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
+    else:
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
         dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
@@ -409,10 +413,32 @@ def _merge_networkx_projected_graph(base_graph: Plottable, graph_nx: Any) -> Plo
     return projected
 
 
+def _reject_structural_output(
+    graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    kind: Literal["node", "edge"],
+    value_columns: Tuple[str, ...],
+) -> None:
+    error = structural_output_error(graph, kind, value_columns)
+    if error is not None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            f"{compiled_call.procedure} {error}",
+            field="call.args.out_col",
+            value=value_columns,
+            suggestion="Set out_col to a name that is not a bound node ID, source, destination or edge ID column.",
+            line=compiled_call.line,
+            column=compiled_call.column,
+            language="cypher",
+        )
+
+
 def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
     if compiled_call.row_kind == "node":
-        rows_df = networkx_node_rows(base_graph, compiled_call)
+        base_graph = materialized_graph(base_graph)
         value_columns = networkx_normalized_value_columns(compiled_call)
+        _reject_structural_output(base_graph, compiled_call, "node", value_columns)
+        rows_df = networkx_node_rows(base_graph, compiled_call)
         if len(value_columns) > 1:
             return merge_node_property_columns(base_graph, rows_df, value_columns=value_columns)
         out_col = value_columns[0]
@@ -423,10 +449,11 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
             output_value_col=out_col,
         )
     if compiled_call.row_kind == "edge":
+        out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
+        _reject_structural_output(base_graph, compiled_call, "edge", (out_col,))
         if base_graph._edges is not None:
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
         rows_df = networkx_edge_rows(base_graph, compiled_call)
-        out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
         return merge_edge_property_rows(
             base_graph,
             rows_df,

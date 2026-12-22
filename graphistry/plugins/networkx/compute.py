@@ -8,7 +8,7 @@ from graphistry.Engine import safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
 from graphistry.compute.typing import DataFrameT
-from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
+from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 
 NetworkXResultKind = Literal["node", "edge", "graph"]
@@ -139,11 +139,11 @@ def _networkx_pagerank_scores(
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (
-        (graph_nx.out_degree, graph_nx.predecessors)
-        if graph_nx.is_directed()
-        else (graph_nx.degree, graph_nx.neighbors)
-    )
+    if graph_nx.is_directed():
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
+    else:
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
         dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
@@ -325,22 +325,11 @@ def _merge_node_property_columns(base_graph: Plottable, rows_df: pd.DataFrame, v
 def _merge_edge_property_rows(base_graph: Plottable, rows_df: pd.DataFrame, source_value_col: str, output_value_col: str) -> Plottable:
     if base_graph._edges is None or base_graph._source is None or base_graph._destination is None:
         raise ValueError("compute_networkx() requires an edge table for edge-enriching algorithms.")
-    source_col = base_graph._source
-    destination_col = base_graph._destination
     edges_pdf = ensure_pandas(base_graph._edges)
-    merge_base = edges_pdf.drop(columns=[output_value_col]) if output_value_col in edges_pdf.columns else edges_pdf
-    projected_rows = rows_df.rename(
-        columns={
-            "source": source_col,
-            "destination": destination_col,
-            source_value_col: output_value_col,
-        }
-    )[[source_col, destination_col, output_value_col]]
-    merged_edges = cast(
-        DataFrameT,
-        safe_merge(merge_base, projected_rows, on=[source_col, destination_col], how="left"),
-    )
-    return base_graph.edges(merged_edges, source_col, destination_col)
+    # One score per edge in edge order; a join on endpoints would multiply parallel edges.
+    merged_edges = edges_pdf.copy(deep=False)
+    merged_edges[output_value_col] = rows_df[source_value_col].to_numpy()
+    return base_graph.edges(merged_edges, base_graph._source, base_graph._destination)
 
 
 def _merge_undirected_reverse_edge_attrs(
@@ -424,7 +413,7 @@ def compute_networkx(
 
     :param alg: Explicitly supported NetworkX algorithm name.
     :type alg: str
-    :param out_col: Optional output column name for single-column node/edge algorithms.
+    :param out_col: Optional output column name for single-column node/edge algorithms. Replaces an existing column of that name, but raises ``ValueError`` for a bound node ID, source, destination or edge ID column.
     :type out_col: Optional[str]
     :param params: Keyword parameters forwarded to the selected NetworkX algorithm.
     :type params: Optional[Mapping[str, Any]]
@@ -459,6 +448,10 @@ def compute_networkx(
     graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
     value_columns = _normalized_value_columns(alg, out_col)
+    if result_kind != "graph":
+        error = structural_output_error(graph_with_nodes, result_kind, value_columns)
+        if error is not None:
+            raise ValueError(f"compute_networkx({alg!r}) {error}")
 
     if result_kind == "node":
         rows_df = _networkx_node_rows(
