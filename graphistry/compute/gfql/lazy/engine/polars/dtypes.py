@@ -129,6 +129,18 @@ def col_dtype(df: "PolarsFrame", col: str) -> "pl.DataType":
     return (df.collect_schema() if is_lazy(df) else df.schema)[col]
 
 
+def cast_id_expr(col: str, source_dtype: "pl.DataType", target_dtype: "pl.DataType") -> "pl.Expr":
+    """Cast an id column to ``target_dtype`` without narrowing overflow wraparound."""
+    import polars as pl
+
+    expr = pl.col(col)
+    if source_dtype == target_dtype:
+        return expr
+    if is_int(source_dtype) and is_int(target_dtype):
+        return expr.cast(target_dtype, strict=False)
+    return expr.cast(target_dtype)
+
+
 def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,
                  dtype: "Optional[pl.DataType]" = None) -> "PolarsT":
     """One-column frame of edge endpoints (src stacked on dst) as ``out_col`` — the engine's
@@ -138,7 +150,7 @@ def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,
     import polars as pl
 
     def _side(c: str) -> "pl.Expr":
-        e = pl.col(c)
-        return (e.cast(dtype) if dtype is not None else e).alias(out_col)
+        e = cast_id_expr(c, col_dtype(frame, c), dtype) if dtype is not None else pl.col(c)
+        return e.alias(out_col)
     return pl.concat([frame.select(_side(src)), frame.select(_side(dst))],
                      how="vertical_relaxed")
