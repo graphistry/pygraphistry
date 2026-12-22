@@ -224,7 +224,7 @@ def _required_bindings_exist(
     context: ExecutionContext,
 ) -> bool:
     nodes = base_graph._nodes
-    if guard.independent_nodes and nodes is not None and policy is None:
+    if guard.independent_nodes and policy is None and (type(nodes) is pd.DataFrame or _is_cudf_frame(nodes)):
         native = resolve_engine(EngineAbstract.AUTO, nodes)
         if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(cast(EngineAbstractType, engine), base_graph):
             from graphistry.compute.filter_by_dict import filter_mask_by_dict

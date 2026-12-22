@@ -1818,3 +1818,17 @@ def test_independent_required_nodes_avoid_cartesian_guard(monkeypatch: pytest.Mo
         )
         assert len(rows) == int(dst != 99)
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("dst", [2, 4, 99])
+def test_required_node_guard_converts_arrow_inputs(dst: int) -> None:
+    import pyarrow as pa
+
+    g = _mk_2764_graph()
+    arrow = _mk_graph(pa.Table.from_pandas(g._nodes), pa.Table.from_pandas(g._edges))
+    query = (
+        f"MATCH (a:Node {{id: 1}}), (b:Node {{id: {dst}}}) "
+        f"OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) {_2764_RETURN}"
+    )
+    out = arrow.gfql(query, engine="pandas")._nodes
+    assert out.to_dict(orient="records") == _run_2764(query)
