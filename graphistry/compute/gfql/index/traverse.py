@@ -547,6 +547,11 @@ def index_seeded_hop(
         node_rows = xp.sort(node_rows)
         out_nodes = take_rows(g._nodes, node_rows, engine)
     else:
+        from .lookup import _align_query
+        node_domain = col_to_array(g._nodes[:0], node_col, engine)
+        needed, _, representable = _align_query(needed, node_domain, xp)
+        if representable is not None and needed[representable].shape != needed.shape:
+            return None
         out_nodes = select_by_ids(g._nodes, node_col, needed, engine)
 
     present = col_to_array(out_nodes, node_col, engine)

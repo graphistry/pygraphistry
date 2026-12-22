@@ -2443,3 +2443,62 @@ def test_index_signed_seed_with_unsigned_node_table_keeps_index():
     assert out._nodes["id"].dtype == nodes["id"].dtype
     assert out._edges["eid"].tolist() == [10]
     assert [step.get("path") for step in steps] == ["index"]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type", [("int64", "uint64"), ("uint64", "int64")])
+def test_index_edge_only_membership_excludes_adjacent_isolate(engine, node_type, edge_type):
+    from graphistry.compute.gfql.index import index_trace
+
+    a = 2**53
+    # Unrelated duplicates prevent a temporary node ID index from hiding the membership scan.
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, a, a + 1, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([a + 1], dtype=edge_type),
+    })
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    with index_trace() as steps:
+        out = indexed.hop(seed, hops=1, direction="forward", engine=engine)
+    assert [step.get("path") for step in steps] == ["index"]
+    assert _nodeset(out)["id"].tolist() == [10, a + 1]
+    assert out._edges.shape[0] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type", [("int64", "uint64"), ("uint64", "int64")])
+def test_index_edge_only_membership_keeps_real_zero(engine, node_type, edge_type):
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([0], dtype=edge_type),
+    })
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    out = indexed.hop(seed, hops=1, direction="forward", engine=engine)
+    assert sorted(_nodeset(out)["id"].tolist()) == [0, 10]
+    assert out._edges.shape[0] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type,invalid", [("int64", "uint64", 2**63), ("uint64", "int64", -1)])
+def test_index_edge_only_membership_declines_unrepresentable_id(engine, node_type, edge_type, invalid):
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.traverse import index_seeded_hop
+
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([invalid], dtype=edge_type),
+    })
+    base = _to_engine_frames(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    indexed = base.gfql_index_all(engine=engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    result = index_seeded_hop(
+        indexed, get_registry(indexed), nodes=seed, node_col="id", src="s", dst="d",
+        engine=Engine(engine), hops=1, to_fixed_point=False, direction="forward",
+        return_as_wave_front=False,
+    )
+    assert result is None
