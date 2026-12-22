@@ -30,6 +30,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
     graphistry/tests/plugins/dispatch/test_dispatch_polars_shape_amplification.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
+    graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
     # CPU plan coverage for RAPIDS residuals includes two polars-backed lowering assertions.
     graphistry/tests/compute/gfql/cypher/test_rapids_26_10_cpu_coverage.py
@@ -39,6 +40,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_csr_engine_positive.py
     graphistry/tests/compute/gfql/index/test_pandas_csr_no_polars.py
     graphistry/tests/plugins/test_cpu_graph_substrate.py
+    # PageRank self-loop cases include a Polars frame; only this lane installs polars
+    graphistry/tests/plugins/test_networkx.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/plugins/graphblas/test_graphblas.py
     graphistry/tests/plugins/test_igraph.py

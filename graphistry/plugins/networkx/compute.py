@@ -140,11 +140,11 @@ def _networkx_pagerank_scores(
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (
-        (graph_nx.out_degree, graph_nx.predecessors)
-        if graph_nx.is_directed()
-        else (graph_nx.degree, graph_nx.neighbors)
-    )
+    if graph_nx.is_directed():
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
+    else:
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
         dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
