@@ -264,7 +264,7 @@
       "graphistry/io/adapters/graphistry_server/dataset.py": 5,
       "graphistry/layouts.py": 1,
       "graphistry/models/gfql/types/call.py": 1,
-      "graphistry/plugins/networkx/compute.py": 6,
+      "graphistry/plugins/networkx/compute.py": 5,
       "graphistry/pygraphistry.py": 22,
       "graphistry/schema.py": 9,
       "graphistry/text_utils.py": 2,

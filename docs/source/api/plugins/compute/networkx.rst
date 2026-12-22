@@ -39,6 +39,7 @@ Result shape:
 
 - Node algorithms append one or more columns to ``g._nodes``.
 - Edge algorithms append one column to ``g._edges``.
+- An existing column with the output name is replaced, unless the graph is bound to it: writing to the node ID, source, destination or edge ID column raises an error. The same applies to ``CALL graphistry.nx.*.write()``.
 - ``k_core`` returns a projected PyGraphistry graph.
 - ``hits`` writes ``hubs`` and ``authorities`` and does not accept ``out_col``.
 - ``connected_components`` uses weak components when ``directed=True`` and connected components when ``directed=False``.
