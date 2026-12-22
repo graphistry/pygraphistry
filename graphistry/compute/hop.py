@@ -214,7 +214,7 @@ def _null_stub_placeholders(
     is_stub = endpoint_isin(nodes[node_col], stub_ids[node_col], engine)
     if not is_stub.any():
         return nodes
-    mask = is_stub.to_numpy()
+    mask = is_stub.to_numpy(dtype=bool, na_value=False)
     out = nodes.copy(deep=False)
     for col, dtype in placeholders.items():
         if col not in nodes.columns or str(nodes[col].dtype) != dtype:

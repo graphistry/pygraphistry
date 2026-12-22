@@ -168,3 +168,22 @@ def test_mixed_int_and_float_scores(pairs) -> None:
     edges = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     assert pairs(g, "<") == [(0, 1), (1, 2)]
+
+
+def test_labeled_hop_retains_seed_as_null_stub_with_nullable_ids() -> None:
+    nodes = pd.DataFrame({
+        "id": pd.Series([0, 1, 2], dtype="Int64"),
+        "score": pd.Series([0, BIG + 1, BIG + 3], dtype="int64"),
+        "flag": [True, False, True],
+    })
+    edges = pd.DataFrame({"s": [0, 1], "d": [1, 2]}, dtype="Int64")
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    result = g.hop(
+        nodes=nodes[["id"]].iloc[:1], min_hops=2, max_hops=2, direction="forward",
+        label_node_hops="distance", engine="pandas",
+    )._nodes.set_index("id").sort_index()
+    assert result.index.tolist() == [0, 1, 2]
+    assert result.loc[0, ["score", "flag", "distance"]].isna().all()
+    assert result["score"].iloc[1:].tolist() == [BIG + 1, BIG + 3]
+    assert result["flag"].iloc[1:].tolist() == [False, True]
+    assert result["distance"].iloc[1:].tolist() == [1, 2]
