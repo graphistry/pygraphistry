@@ -697,12 +697,11 @@ def _normalize_call_params(
                 value=out_col,
                 field="call.args.out_col",
             )
-        directed = call_params.get("directed")
-        if directed is not None and not isinstance(directed, bool):
+        if "directed" in call_params and not isinstance(call_params["directed"], bool):
             raise _invalid_call_argument(
-                "graphistry.nx.* directed must be a boolean when provided",
+                "graphistry.nx.* directed must be true or false when provided; omit it to use the default (true)",
                 call=call,
-                value=directed,
+                value=call_params["directed"],
                 field="call.args.directed",
             )
         return call_params
