@@ -11,6 +11,7 @@ from graphistry.util import setup_logger
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.node_dtypes_memo import memo_get, memo_put
 from .predicates.ASTPredicate import ASTPredicate
+from .predicates.is_in import integer_column_isin_options
 from .typing import DataFrameT, DType, FilterDict, FilterValue, NodeDtypes, SeriesT
 
 
@@ -382,7 +383,8 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 # NULL in the list cannot make a null cell match). `& notna()` excludes null cells —
                 # a no-op for pandas (its isin already excludes a NaN cell here) but fixes cuDF, which
                 # otherwise matches a null cell against a None/NaN list element.
-                mask = df[resolved_col].isin(list(resolved_val)) & df[resolved_col].notna()
+                options = integer_column_isin_options(df[resolved_col], list(resolved_val))
+                mask = df[resolved_col].isin(options) & df[resolved_col].notna()
             else:
                 mask = _pandas_eq_scalar(df[resolved_col], resolved_val)
             if hits is None:

@@ -67,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL `is_in` and Cypher `IN` with integers outside a column's range** (#2762): on pandas, `is_in([2**63 - 1, 2**63])` over an int64 column missed the valid `2**63 - 1`. On cuDF, integers above `2**63 - 1` raised `OverflowError` even on uint64 columns that contain them. Integers a column cannot hold are now dropped before the comparison.
 - Tracing an indexed GFQL query such as `MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id` now reports the cost decision without retrying the rejected traversal. This avoids allocating rows just to explain why the planner chose a fallback.
 - **NetworkX PageRank on undirected self-loops** (#2772): `g.compute_networkx("pagerank", directed=False)` (and the GFQL `graphistry.nx.pagerank` procedure) counted a self-loop twice in the degree denominator but once among neighbors, so scores lost probability mass and could rank below lower-scoring vertices; for example, a one-node graph with one loop returned `0.2609` instead of `1.0`, and edges `(0, 0), (0, 1), (2, 3)` ranked vertex `0` at `0.1458` instead of `0.3246`. Transitions now split over distinct neighbor entries, matching NetworkX: that example returns `{0: 0.3246, 1: 0.1754, 2: 0.25, 3: 0.25}` with unit total mass on pandas and Polars. Directed and no-loop results are unchanged.
 - `gfql_remote_shape()` and `chain_remote_shape()` now return a pandas DataFrame for CSV and Parquet responses on cuDF graphs, matching JSON. Previously these calls could raise an assertion error.
