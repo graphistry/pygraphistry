@@ -658,3 +658,14 @@ def test_typed_addition_rebuilds_only_incompatible_direction(change):
     assert after.get(EDGE_IN_ADJ) is before.get(EDGE_IN_ADJ)
     assert get_registry(graph).get(EDGE_OUT_ADJ) is invalid
     assert sorted(after.typed_adjacencies[("type", "K", EDGE_OUT_ADJ)].row_positions.tolist()) == [0, 1, 6]
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_typed_addition_rejects_lazy_edges_before_schema_resolution(engine):
+    from graphistry.compute.gfql.index import GfqlIndexNotImplementedError
+
+    graph = _graph("polars")
+    for edges in (graph._edges.lazy(), graph._edges.lazy().select("missing")):
+        lazy = graph.edges(edges, "src", "dst")
+        with pytest.raises(GfqlIndexNotImplementedError, match="LazyFrame.*collect"):
+            lazy.gfql_index_edges("forward", engine, type_column="type", type_values=["K"])

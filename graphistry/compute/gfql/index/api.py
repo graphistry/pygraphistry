@@ -757,6 +757,10 @@ def gfql_index_edges(
     from graphistry.compute.ComputeMixin import _coerce_input_formats
 
     eng = resolve_index_engine(engine, g)
+    if eng in POLARS_ENGINES and is_polars_df(g._edges) and not _is_eager_polars(g._edges):
+        raise GfqlIndexNotImplementedError(
+            "Cannot build typed adjacency over a polars LazyFrame. Call .collect() and re-bind the edges."
+        )
     g = _coerce_input_formats(g, eng)
     edges, src, dst = g._edges, g._source, g._destination
     if edges is None or src is None or dst is None or typed_column not in edges.columns:
