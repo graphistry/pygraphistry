@@ -730,12 +730,15 @@ def test_get_degrees_exact_integer_ids(engine, node_dtype, edge_dtype, monkeypat
     from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
 
     x = 2**53
-    # The last probe is outside the endpoint type for mixed signedness.
-    ids = [x + 2, 0, x, x + 1, 2**63 if node_dtype == "uint64" else -1]
+    high = 2**63 - 1
+    # Adapted from Torch4084 (#2804): maximum unsigned probe and real zero
+    # in both directions. Invalid probes must not match the zero placeholder.
+    limits = [2**63, 2**64 - 1] if node_dtype == "uint64" else [-1, -(2**63)]
+    ids = [x + 2, 0, x, x + 1, high, high - 1, *limits]
     nodes = pd.DataFrame({"id": pd.Series(ids, dtype=node_dtype)})
     edges = pd.DataFrame({
-        "src": pd.Series([x + 1, x + 1, x + 1, 0], dtype=edge_dtype),
-        "dst": pd.Series([x + 2, x + 2, x + 1, 0], dtype=edge_dtype),
+        "src": pd.Series([x + 1, x + 1, x + 2, 0, x + 1, high], dtype=edge_dtype),
+        "dst": pd.Series([x + 2, x + 2, x + 2, x + 1, 0, 0], dtype=edge_dtype),
     })
     g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
     indexed = _to_engine_frames(g, engine).gfql_index_all(engine=engine)
@@ -753,10 +756,13 @@ def test_get_degrees_exact_integer_ids(engine, node_dtype, edge_dtype, monkeypat
     assert served == {EDGE_IN_ADJ, EDGE_OUT_ADJ}
     if engine != "pandas":
         out = out.to_pandas()
+    assert out["id"].dtype == node_dtype
     assert out["id"].tolist() == ids
-    assert out["degree_in"].tolist() == [2, 1, 0, 1, 0]
-    assert out["degree_out"].tolist() == [0, 1, 0, 3, 0]
-    assert out["degree"].tolist() == [2, 2, 0, 4, 0]
+    for col in ("degree_in", "degree_out", "degree"):
+        assert out[col].dtype == "int32"
+    assert out["degree_in"].tolist() == [3, 2, 0, 1, 0, 0, 0, 0]
+    assert out["degree_out"].tolist() == [1, 1, 0, 3, 1, 0, 0, 0]
+    assert out["degree"].tolist() == [4, 3, 0, 4, 1, 0, 0, 0]
 
 
 @pytest.mark.parametrize("engine", ENGINES)
