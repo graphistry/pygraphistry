@@ -168,6 +168,8 @@ POLARS_TEST_FILES=(
     # polars params (bound validation, hops=None run-to-closure, edges-only node output)
     # only ever run in this lane
     graphistry/tests/compute/gfql/test_hop_semantics_1918.py
+    # #2796 hop-alias separation: pandas + Polars CPU ordinary-path and output_min_hops decline
+    graphistry/tests/compute/gfql/test_hop_alias_separation.py
     graphistry/tests/compute/gfql/test_node_dtypes_memo_2029.py
     graphistry/tests/compute/gfql/test_seeded_converging.py
     # latency contract: the polars params (fast-path served pins + ratio pins) only run here

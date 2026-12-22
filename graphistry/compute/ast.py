@@ -299,7 +299,9 @@ INTERNAL_NODE_HOP_LABEL = '__gfql_output_node_hop__'
 INTERNAL_EDGE_HOP_LABEL = '__gfql_output_edge_hop__'
 
 
-def resolved_hop_label_col(op: ASTObject, kind: str) -> Optional[str]:
+def resolved_hop_label_col(
+    op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge']
+) -> Optional[str]:
     """Return the explicit or auto-generated hop label column name for an ASTEdge."""
     if not isinstance(op, ASTEdge):
         return None
