@@ -7,6 +7,7 @@ import os
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, Optional, Set, Tuple, Union, cast
 
+import numpy as np
 import pandas as pd
 
 from graphistry.Engine import (
@@ -185,6 +186,43 @@ def _endpoint_ids_without_node_rows(
     ).drop_duplicates(subset=[g._node])
     node_ids = endpoint_membership_domain(g._nodes[g._node], engine)
     return endpoints[~endpoints[g._node].isin(node_ids)]
+
+
+def _typed_stub_rows(nodes: DataFrameT, stubs: DataFrameT) -> Tuple[DataFrameT, Dict[Hashable, str]]:
+    """Fill stub rows' int/uint/bool node columns with a same-dtype placeholder so the row concat keeps exact values.
+
+    Pandas would otherwise widen those columns to float64/object. Returns the stubs and the placeholder columns.
+    """
+    if not isinstance(nodes, pd.DataFrame) or not isinstance(stubs, pd.DataFrame):
+        return stubs, {}
+    placeholders: Dict[Hashable, str] = {
+        col: str(dtype) for col, dtype in nodes.dtypes.items()
+        if col not in stubs.columns and isinstance(dtype, np.dtype) and dtype.kind in "iub"
+    }
+    if not placeholders:
+        return stubs, placeholders
+    filled = stubs.copy(deep=False)
+    for col, dtype in placeholders.items():
+        filled[col] = np.zeros(len(stubs), dtype=dtype)
+    return filled, placeholders
+
+
+def _null_stub_placeholders(
+    nodes: DataFrameT, node_col: str, stub_ids: DataFrameT, placeholders: Dict[Hashable, str], engine: Engine,
+) -> DataFrameT:
+    """Stub rows that survive get missing values instead of the placeholder, in the matching nullable dtype."""
+    is_stub = endpoint_isin(nodes[node_col], stub_ids[node_col], engine)
+    if not is_stub.any():
+        return nodes
+    mask = is_stub.to_numpy()
+    out = nodes.copy(deep=False)
+    for col, dtype in placeholders.items():
+        if col not in nodes.columns or str(nodes[col].dtype) != dtype:
+            continue
+        values = nodes[col].to_numpy()
+        masked = pd.arrays.BooleanArray(values, mask) if values.dtype.kind == "b" else pd.arrays.IntegerArray(values, mask)
+        out[col] = pd.Series(masked, index=nodes.index, name=col)
+    return out
 
 
 @otel_traced("gfql.hop", attrs_fn=_hop_otel_attrs)
@@ -1122,6 +1160,8 @@ def hop(self: Plottable,
 
     g_out = g_out.nodes(final_nodes)
 
+    stub_placeholders: Dict[Hashable, str] = {}
+    stub_ids: Optional[DataFrameT] = None
     if g_out._edges is not None and len(g_out._edges) > 0 and g_out._nodes is not None:
         unbacked_endpoints = _endpoint_ids_without_node_rows(g_out, concat, engine_concrete)
         # Unlabeled min_hops>1 excludes pruned seed rows; labeled hops keep the NULL-labeled stub the chain wavefront contract expects
@@ -1142,6 +1182,8 @@ def hop(self: Plottable,
                     how='left'
                 )
             unbacked_endpoints = align_shared_column_dtypes(nodes_out, unbacked_endpoints)
+            unbacked_endpoints, stub_placeholders = _typed_stub_rows(nodes_out, unbacked_endpoints)
+            stub_ids = unbacked_endpoints[[g_out._node]]
             nodes_out = safe_row_concat(
                 [nodes_out, unbacked_endpoints], ignore_index=True, sort=False)
         g_out = g_out.nodes(nodes_out.drop_duplicates(subset=[g_out._node]))
@@ -1339,5 +1381,8 @@ def hop(self: Plottable,
     if label_edge_hops is None and edge_hop_col is not None \
             and g_out._edges is not None and edge_hop_col in g_out._edges.columns:
         g_out = g_out.edges(g_out._edges.drop(columns=[edge_hop_col]))
+
+    if stub_placeholders and stub_ids is not None and g_out._nodes is not None and g_out._node is not None:
+        g_out = g_out.nodes(_null_stub_placeholders(g_out._nodes, g_out._node, stub_ids, stub_placeholders, engine_concrete))
 
     return g_out
