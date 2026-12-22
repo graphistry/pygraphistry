@@ -689,22 +689,24 @@ def _normalize_call_params(
         call_params["params"] = algorithm_params
     call_params["alg"] = definition.algorithm
     if definition.backend == "networkx":
-        out_col = call_params.get("out_col")
-        if out_col is not None and not isinstance(out_col, str):
-            raise _invalid_call_argument(
-                "graphistry.nx.* out_col must be a string when provided",
-                call=call,
-                value=out_col,
-                field="call.args.out_col",
-            )
-        directed = call_params.get("directed")
-        if directed is not None and not isinstance(directed, bool):
-            raise _invalid_call_argument(
-                "graphistry.nx.* directed must be a boolean when provided",
-                call=call,
-                value=directed,
-                field="call.args.directed",
-            )
+        if "out_col" in call_params:
+            out_col = call_params["out_col"]
+            if not isinstance(out_col, str):
+                raise _invalid_call_argument(
+                    "graphistry.nx.* out_col must be a string when provided",
+                    call=call,
+                    value=out_col,
+                    field="call.args.out_col",
+                )
+        if "directed" in call_params:
+            directed = call_params["directed"]
+            if not isinstance(directed, bool):
+                raise _invalid_call_argument(
+                    "graphistry.nx.* directed must be a boolean when provided",
+                    call=call,
+                    value=directed,
+                    field="call.args.directed",
+                )
         return call_params
     assert definition.call_function is not None
     try:

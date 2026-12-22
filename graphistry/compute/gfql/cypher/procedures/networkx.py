@@ -334,7 +334,22 @@ def _networkx_graph(
 
 
 def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple[bool, Dict[str, Any]]:
-    return cast(bool, compiled_call.call_params.get("directed", True)), dict(cast(Mapping[str, Any], compiled_call.call_params.get("params", {})))
+    if "directed" in compiled_call.call_params:
+        directed = compiled_call.call_params["directed"]
+        if not isinstance(directed, bool):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                "graphistry.nx.* directed must be a boolean when provided",
+                field="call.args.directed",
+                value=directed,
+                line=compiled_call.line,
+                column=compiled_call.column,
+                language="cypher",
+            )
+    else:
+        directed = True
+    raw_params = compiled_call.call_params.get("params")
+    return directed, dict(raw_params) if isinstance(raw_params, Mapping) else {}
 
 
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
