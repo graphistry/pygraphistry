@@ -114,13 +114,14 @@ def _invalid_call_argument(
     call: CallClause,
     value: Any,
     field: str = "call.args",
+    suggestion: str = "Use no arguments or a single literal / parameter map of compute_* options.",
 ) -> GFQLValidationError:
     return GFQLValidationError(
         ErrorCode.E108,
         message,
         field=field,
         value=value,
-        suggestion="Use no arguments or a single literal / parameter map of compute_* options.",
+        suggestion=suggestion,
         line=call.span.line,
         column=call.span.column,
         language="cypher",
@@ -734,6 +735,23 @@ def _compiled_procedure_call(
     )
 
 
+def _raise_if_out_col_replaces_identifier(
+    outputs: Tuple[str, ...],
+    call: CallClause,
+    call_params: Mapping[str, object],
+) -> None:
+    if len(set(outputs)) == len(outputs):
+        return
+    out_col = call_params.get("out_col")
+    raise _invalid_call_argument(
+        f"{call.procedure} out_col {out_col!r} is also the name of an identifier column in its result",
+        call=call,
+        value=out_col,
+        field="call.args.out_col",
+        suggestion="Use a different out_col. YIELD ... AS can still rename any result column.",
+    )
+
+
 def compile_cypher_call(
     call: CallClause,
     *,
@@ -749,6 +767,11 @@ def compile_cypher_call(
             value=call.procedure,
         )
 
+    # NetworkX .write() calls build the same identifier + value rows before merging them back.
+    if definition.result_kind != "graph" or definition.backend == "networkx":
+        available_outputs = _default_output_names(definition, call_params)
+        _raise_if_out_col_replaces_identifier(available_outputs, call, call_params)
+
     if definition.result_kind == "graph":
         if call.yield_items:
             raise _unsupported_call(
@@ -758,7 +781,6 @@ def compile_cypher_call(
             )
         return _compiled_procedure_call(definition, call, call_params=call_params)
 
-    available_outputs = _default_output_names(definition, call_params)
     if not call.yield_items:
         output_columns = tuple(
             ProcedureOutputColumn(source_name=name, output_name=name)
