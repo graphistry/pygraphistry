@@ -267,6 +267,12 @@ WHERE Forms
 
 - Literal and parameter comparisons on node and edge properties.
 - Same-path alias comparisons such as ``WHERE p.team = q.team``.
+- Fixed adjacent relationship comparisons such as ``WHERE r1.k = r2.k`` use a
+  composite equi-join key when the compared columns have compatible types.
+  The value comparison follows Cypher null semantics, so ``NaN`` and null keys
+  do not match. Projected relationship values preserve signed-zero bit patterns
+  in both operand orders; TCK-style oracles must compare sign explicitly, not
+  only ``+0.0 == -0.0``.
 - ``IS NULL`` and ``IS NOT NULL`` predicates.
 - List membership ``x IN [...]`` (literals or a ``$param`` list), three-valued as in
   openCypher: a null ``x`` is unknown (not kept by ``IN`` nor by ``NOT (... IN ...)``), a

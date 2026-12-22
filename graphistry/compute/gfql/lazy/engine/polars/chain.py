@@ -443,12 +443,21 @@ def _combine_edges(g: "_LazyShim",
             frames.append(edges_df.select(pl.col(edge_id)))
             continue
         prev_nodes = label_steps[idx - 1][1]._nodes if idx > 0 else g._nodes
-        next_nodes = label_steps[idx + 1][1]._nodes if idx + 1 < len(label_steps) else None
+        # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+        next_nodes = (
+            label_steps[idx + 1][1]._nodes
+            if idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+            else None
+        )
         direction = op.direction if isinstance(op, ASTEdge) else "forward"
 
         if direction == "undirected" and prev_nodes is not None and next_nodes is not None:
             fwd = _semi(_semi(edges_df, prev_nodes, src, node_col), next_nodes, dst, node_col)
             rev = _semi(_semi(edges_df, prev_nodes, dst, node_col), next_nodes, src, node_col)
+            edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
+        elif direction == "undirected" and prev_nodes is not None:
+            fwd = _semi(edges_df, prev_nodes, src, node_col)
+            rev = _semi(edges_df, prev_nodes, dst, node_col)
             edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
         else:
             prev_col, next_col = (dst, src) if direction == "reverse" else (src, dst)
@@ -886,6 +895,7 @@ def _try_native_row_op(
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
+                edge_join_predicates=op.params.get("edge_join_predicates"),
             )
             if bindings_result is not None:
                 return bindings_result
@@ -1269,11 +1279,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
             )
 
     edge_ops = [op for op in ops if isinstance(op, ASTEdge)]
-    # Undirected edges in multi-edge chains: NATIVE for single-hop (backward pass threads BOTH
-    # endpoints — see override below) and fixed-length multi-hop (generic backward hop +
-    # path-aware recompute, same as directed). decline (NIE): undirected carrying
-    # include_zero_hop_seed / *_query (unverified combine semantics); undirected to_fixed_point
-    # is NIE'd upstream by _is_native_multihop (needs components/2-core).
+    # Undirected multi-edge chains decline (NIE) zero-hop seeds and *_query matchers: their combine semantics are unverified.
     if len(edge_ops) > 1:
         _undirected = [op for op in edge_ops if op.direction == "undirected"]
         _undirected_unsupported = any(
@@ -1368,17 +1374,6 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 _step_edges_with_source_columns(g, g_step, EID), src, dst, edge=EID)
         rev = _exec(op.reverse(), g_step_full, prev_wf, target_wf, intermediate_universe=_iu,
                     auto_hop_col=auto_hop_col)
-        # Undirected single-hop backward threading: the generic hop returns a ONE-SIDED
-        # (TO-side) wavefront; pandas' fast backward branch (chain.py:1090-1098) threads BOTH
-        # endpoints of surviving edges. One-sided drops an intermediate node reachable only as
-        # the frontier-side endpoint of a sibling edge, and the combine then drops its incident
-        # edge (fuzz seed-18: >1 undirected edge + intermediate node filters loses a node vs
-        # pandas). Edge set already matches (both orientations joined), so override ONLY the
-        # node frame — with FULL node columns so the next backward node step can still filter.
-        if (isinstance(op, ASTEdge) and op.direction == "undirected"
-                and op.is_simple_single_hop() and rev._edges is not None):
-            _both = endpoint_ids(rev._edges, src, dst, node_col).unique(subset=[node_col])
-            rev = rev.nodes(g._nodes.join(_both, on=node_col, how="semi"), node_col)
         g_rev.append(rev)
 
     steps: List[Tuple[ASTObject, Plottable]] = list(zip(ops, list(reversed(g_rev))))
