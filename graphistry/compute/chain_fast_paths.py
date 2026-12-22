@@ -249,8 +249,7 @@ def _ids_to_key_array(
             else:
                 common = xp.promote_types(arr.dtype, keys.dtype)
                 if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
-                    # int64<->uint64 promotes to float64, which collapses distinct ids
-                    # >= 2^53 into false matches; the scan path compares exactly -> decline.
+                    # int64<->uint64 -> float64 collapses ids >= 2^53; scan compares exactly, so decline.
                     return None
                 arr = arr.astype(common)
         if cudf_series and int(arr.shape[0]) <= 1:
