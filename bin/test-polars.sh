@@ -68,6 +68,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_cudf_semijoin_comparison_ops.py
     graphistry/tests/compute/gfql/routes/test_replay.py
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
+    graphistry/tests/compute/test_chain_consecutive_edges.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
@@ -300,6 +301,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_indexed_bindings_hop_overhead.py
     graphistry/tests/compute/gfql/index/test_array_bindings_select.py
     graphistry/tests/compute/gfql/index/test_category_index.py
+    graphistry/tests/compute/gfql/index/test_lazy_polars_index_2785.py
     graphistry/tests/compute/gfql/index/test_point_rows_indexed_edge_filter.py
     graphistry/tests/compute/gfql/test_rows_select_projection_pushdown.py
     graphistry/tests/compute/gfql/test_reentry_caller_graph_immutability.py
@@ -329,6 +331,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
+    # #2795 user columns ending in _x/_y: the polars params only run here
+    graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2600 polars-gpu lane gate: the startup-probe tests collect on a Polars GPUEngine
     graphistry/tests/test_polars_gpu_lane_gate.py
     # bridge_polars_graph contract and the igraph/cuGraph methods on Polars-bound graphs
