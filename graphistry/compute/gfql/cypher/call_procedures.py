@@ -767,9 +767,9 @@ def compile_cypher_call(
             value=call.procedure,
         )
 
+    available_outputs = _default_output_names(definition, call_params)
     # NetworkX .write() calls build the same identifier + value rows before merging them back.
     if definition.result_kind != "graph" or definition.backend == "networkx":
-        available_outputs = _default_output_names(definition, call_params)
         _raise_if_out_col_replaces_identifier(available_outputs, call, call_params)
 
     if definition.result_kind == "graph":
