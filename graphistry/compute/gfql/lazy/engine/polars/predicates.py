@@ -138,7 +138,11 @@ def _parse_temporal_filter_scalar(
         if dtype == pl.Date:
             return _dt.date.fromisoformat(val)
         if dtype == pl.Time:
-            return _dt.time.fromisoformat(val)
+            # Python silently discards fractional digits beyond microseconds.
+            if re.search(r"[.,][0-9]{6}[0-9]*[1-9]", val):
+                return None
+            parsed_time = _dt.time.fromisoformat(val)
+            return parsed_time if parsed_time.tzinfo is None else None
     except (ValueError, TypeError):
         return None
     return None
@@ -257,6 +261,8 @@ def _native_temporal_members(col: str, values: Iterable[CmpValue], dtype: "pl.Da
             if ts.tzinfo is not None or ts != ts.normalize():
                 continue
             value = ts.date()
+        if isinstance(value, _dt.time) and value.tzinfo is not None:
+            _raise_temporal_member_mismatch(col, dtype, value)
         if not isinstance(value, native):
             _raise_temporal_member_mismatch(col, dtype, value)
         members.append(value)

@@ -315,6 +315,8 @@ SPANS = [datetime.timedelta(days=1), datetime.timedelta(hours=1), None]
     (DAYS, [datetime.datetime(2024, 1, 1), datetime.datetime(2024, 1, 2, 12)], [0]),
     (DAYS, [DateTimeValue("2024-01-01T12:00:00")], []),
     (TIMES, ["14:30:00"], [1]),
+    (TIMES, ["09:00:00.000000000"], [0]),
+    (DAYS, [DateTimeValue("2024-01-01T00:00:00Z")], []),
     (TIMES, [TimeValue("14:30:00"), datetime.time(9)], [0, 1]),
     (SPANS, ["1 day"], [0]),
 ])
@@ -326,6 +328,8 @@ def test_membership_on_date_time_and_duration_columns(as_filter, cells, options,
 @pytest.mark.parametrize("cells,options", [
     (DAYS, ["not-a-date"]), (DAYS, [TimeValue("14:30:00")]), (DAYS, [20240101]),
     (TIMES, ["not-a-time"]), (TIMES, [DateValue("2024-01-01")]), (SPANS, ["not-a-duration"]),
+    (TIMES, ["09:00:00.000000001"]), (TIMES, ["09:00:00+01:00"]),
+    (TIMES, [datetime.time(9, tzinfo=datetime.timezone.utc)]),
 ])
 def test_membership_with_an_incomparable_temporal_option_is_a_schema_error(cells, options):
     with pytest.raises(GFQLSchemaError, match='column "v"'):
@@ -346,8 +350,16 @@ def test_temporal_option_matches_no_number_string_or_null(cells):
 ])
 def test_temporal_membership_on_every_polars_engine(engine, column, options, expected):
     _require_engine(engine)
-    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "d": DAYS, "t": TIMES, "s": SPANS}), "id")
-    assert g.gfql([n({column: is_in(options)})], engine=engine)._nodes["id"].to_list() == expected
+    cells = {"d": DAYS, "t": TIMES, "s": SPANS}[column]
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], column: cells}), "id")
+    try:
+        result = g.gfql([n({column: is_in(options)})], engine=engine)
+    except NotImplementedError as exc:
+        if engine != "polars-gpu" or column != "t" or "Time of day dtype not implemented" not in str(exc):
+            raise
+        assert "polars-gpu" in str(exc)
+        return
+    assert result._nodes["id"].to_list() == expected
 
 
 @pytest.mark.parametrize("options", [["2024-01-01"], DAYS[:2], [datetime.datetime(2024, 1, 2, 12)]])
