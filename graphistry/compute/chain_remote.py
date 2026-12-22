@@ -26,7 +26,8 @@ from graphistry.compute.remote_df_io import (
     require_supported_frame_library,
     resolve_csv_reader,
     resolve_remote_engine,
-    validate_csv_import_args)
+    validate_csv_import_args,
+    validate_csv_shape_import_args)
 from graphistry.compute.remote_response import (
     check_subset_result_bindings,
     decode_json_result,
@@ -210,6 +211,8 @@ def chain_remote_generic(
             format = "parquet"
 
     validate_csv_import_args(df_import_args, "gfql_remote")
+    if output_type == "shape" and format == "csv":
+        validate_csv_shape_import_args(df_import_args, "gfql_remote")
     frame_lib = require_supported_frame_library(self._nodes, self._edges, "gfql_remote")
 
     # Validate persist compatibility early
