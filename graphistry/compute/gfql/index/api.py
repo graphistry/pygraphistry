@@ -737,21 +737,22 @@ def gfql_index_edges(
 
     With ``type_column`` and ``type_values``, additionally build typed CSR
     sidecars for the requested scalar relationship types in the requested
-    direction(s). Ordinary adjacency indexes are always built first because the
-    sidecars share their neighbor arrays. Type sidecars are an explicit setup
-    cost: ``gfql_index_all()`` does not build them, queries without a matching,
-    live typed index retain the ordinary adjacency path, and all queries retain
+    direction(s). Valid ordinary adjacency indexes for the requested directions
+    are reused and only missing directions are built first because the sidecars
+    share their neighbor arrays. Type sidecars are an explicit setup cost:
+    ``gfql_index_all()`` does not build them, queries without a matching, live
+    typed index retain the ordinary adjacency path, and all queries retain
     canonical edge predicate filtering after candidate lookup.
     """
     typed_column: Optional[str] = None
     values = _parse_type_partition("edge", type_column, type_values, allow_bool=False)
     if values is not None:
         typed_column = type_column
-    if direction in ("forward", "both"):
-        g = create_index(g, EDGE_OUT_ADJ, engine=engine)
-    if direction in ("reverse", "both"):
-        g = create_index(g, EDGE_IN_ADJ, engine=engine)
     if values is None or typed_column is None:
+        if direction in ("forward", "both"):
+            g = create_index(g, EDGE_OUT_ADJ, engine=engine)
+        if direction in ("reverse", "both"):
+            g = create_index(g, EDGE_IN_ADJ, engine=engine)
         return g
     from graphistry.compute.ComputeMixin import _coerce_input_formats
 
@@ -766,13 +767,20 @@ def gfql_index_edges(
         (EDGE_IN_ADJ,) if direction == "reverse" else
         (EDGE_OUT_ADJ, EDGE_IN_ADJ)
     )
+    from .engine_arrays import array_namespace
+    _, backend = array_namespace(eng)
     base_adj: Dict[AdjacencyIndexKind, AdjacencyIndex] = {}
     for kind in kinds:
         found = registry.get_valid(kind, edges, (src, dst), eng)
-        if isinstance(found, AdjacencyIndex):
+        endpoints = (src, dst) if kind == EDGE_OUT_ADJ else (dst, src)
+        if (isinstance(found, AdjacencyIndex) and found.kind == kind
+                and found.source_ref is edges and found.backend == backend
+                and found.edge_id_col == g._edge and (found.key_col, found.other_col) == endpoints):
             base_adj[kind] = found
     if set(base_adj) != set(kinds):
-        g = gfql_index_edges(g, direction=direction, engine=eng.value)
+        for kind in kinds:
+            if kind not in base_adj:
+                g = create_index(g, kind, engine=eng.value)
         registry = get_registry(g)
         edges = g._edges
         if edges is None:  # pragma: no cover - gfql_index_edges keeps the edge table
