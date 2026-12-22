@@ -563,6 +563,8 @@ def combine_steps(
     # dropped by how='left' regardless) so the join runs small-vs-small.
     g_df_join = _lean_prefilter_right(out_df, g_df, id, engine) if id in out_df.columns else g_df
     g_df_join = _stable_node_rows_for_merge(g_df_join, id, kind, engine)
+    # Only names both sides share get merge suffixes; a user's own `pos_x`/`pos_y` pair is payload.
+    suffixed_names = {c for c in out_df.columns if c != id and c in g_df_join.columns}
     out_df = safe_merge(out_df, g_df_join, on=id, how='left', engine=engine)
 
     if logger.isEnabledFor(logging.DEBUG):
@@ -578,6 +580,7 @@ def combine_steps(
                 for col in label_cols:
                     if col in out_df.columns:
                         seeds_with_labels[col] = 0
+                        suffixed_names.add(col)
                 out_df = safe_merge(out_df, seeds_with_labels, on=id, how='outer', engine=engine)
             else:
                 if id in out_df.columns:
@@ -661,6 +664,8 @@ def combine_steps(
         if isinstance(op, op_type) and isinstance(op._name, str)
     }
     for c in cols:
+        if c[:-2] not in suffixed_names:
+            continue
         if c.endswith('_x'):
             base = c[:-2]
             c_y = base + '_y'
