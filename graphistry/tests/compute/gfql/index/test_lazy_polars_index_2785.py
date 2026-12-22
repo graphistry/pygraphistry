@@ -1,4 +1,5 @@
 """create_index on LazyFrame inputs fails early with an actionable error (#2785)."""
+import pandas as pd
 import pytest
 
 pl = pytest.importorskip("polars")
@@ -94,3 +95,18 @@ def test_node_props_helper_does_not_silently_skip_lazy_nodes(engine):
 def test_index_all_rejects_lazy_frames(lazy_nodes, lazy_edges, engine):
     with pytest.raises(GfqlIndexNotImplementedError, match="LazyFrame.*collect"):
         _graph(lazy_nodes, lazy_edges).gfql_index_all(engine=engine)
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_lazy_index_rejected_before_schema_resolution(engine):
+    g = _graph(True, False).nodes(_NODES.lazy().select("missing"), "id")
+    with pytest.raises(GfqlIndexNotImplementedError, match="LazyFrame"):
+        create_index(g, NODE_ID, engine=engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "auto"])
+def test_node_props_accepts_index_as_column_sequence(engine):
+    g = _graph(False, False)
+    assert g.gfql_index_node_props(pd.Index([]), engine=engine) is g
+    out = g.gfql_index_node_props(pd.Index(["v"]), engine=engine)
+    assert "v" in get_registry(out).property_indexes("nodes")

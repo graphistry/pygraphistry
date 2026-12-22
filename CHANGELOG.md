@@ -8,10 +8,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
-
-- **GFQL indexes over Polars LazyFrames** (#2785): `create_index(..., engine="polars")` on a LazyFrame now raises `GfqlIndexNotImplementedError` with a hint to `.collect()` first, instead of `TypeError` or `AttributeError`. `gfql_index_edges()` raises the same error for lazy edges, `gfql_index_node_props()` for lazy nodes, and `gfql_index_all()` for either. `engine="auto"` is unchanged and builds a pandas index. Example: `g.nodes(nodes.collect(), "id").create_index("node_prop", column="v", engine="polars")`.
-
 ### Performance
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
@@ -71,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL indexes over Polars LazyFrames** (#2785): `create_index(..., engine="polars")` on a LazyFrame now raises `GfqlIndexNotImplementedError` with a hint to `.collect()` first, instead of `TypeError` or `AttributeError`. `gfql_index_edges()` raises the same error for lazy edges, `gfql_index_node_props()` for lazy nodes, and `gfql_index_all()` for either. `engine="auto"` is unchanged and builds a pandas index. Example: `g.nodes(nodes.collect(), "id").create_index("node_prop", column="v", engine="polars")`.
 - Tracing an indexed GFQL query such as `MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id` now reports the cost decision without retrying the rejected traversal. This avoids allocating rows just to explain why the planner chose a fallback.
 - **NetworkX PageRank on undirected self-loops** (#2772): `g.compute_networkx("pagerank", directed=False)` (and the GFQL `graphistry.nx.pagerank` procedure) counted a self-loop twice in the degree denominator but once among neighbors, so scores lost probability mass and could rank below lower-scoring vertices; for example, a one-node graph with one loop returned `0.2609` instead of `1.0`, and edges `(0, 0), (0, 1), (2, 3)` ranked vertex `0` at `0.1458` instead of `0.3246`. Transitions now split over distinct neighbor entries, matching NetworkX: that example returns `{0: 0.3246, 1: 0.1754, 2: 0.25, 3: 0.25}` with unit total mass on pandas and Polars. Directed and no-loop results are unchanged.
 - `gfql_remote_shape()` and `chain_remote_shape()` now return a pandas DataFrame for CSV and Parquet responses on cuDF graphs, matching JSON. Previously these calls could raise an assertion error.

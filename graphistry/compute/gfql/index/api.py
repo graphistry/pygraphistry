@@ -451,10 +451,10 @@ def create_index(
     # Build over frames already in the target engine so the index arrays land on
     # the right backend (cupy for cudf, numpy otherwise). No-op when already in-engine.
     from graphistry.compute.ComputeMixin import _coerce_input_formats
+    if eng in POLARS_ENGINES and kind in ALL_KINDS:
+        _reject_lazy_frame(g, kind)
     g = _coerce_input_formats(g, eng)
     registry = get_registry(g)
-    if kind in ALL_KINDS:
-        _reject_lazy_frame(g, kind)
 
     if kind in ADJ_KINDS:
         src, dst = g._source, g._destination
@@ -866,12 +866,9 @@ def gfql_index_node_props(g: Plottable, columns: Sequence[str],
     a missing column, an unknown kind, or any unexpected failure propagates.
     ``create_index(NODE_PROP, column=...)`` still raises for everything, since the
     caller asked for that column specifically."""
-    if columns:
-        # Outside the loop: a lazy input must be reported, not skipped per column.
-        eng = resolve_index_engine(engine, g)
-        if eng in POLARS_ENGINES:
+    for i, column in enumerate(columns):
+        if i == 0 and resolve_index_engine(engine, g) in POLARS_ENGINES:
             _reject_lazy_frame(g, NODE_PROP)
-    for column in columns:
         try:
             g = create_index(g, NODE_PROP, column=column, engine=engine)
         except GfqlIndexUnsupportedError:
