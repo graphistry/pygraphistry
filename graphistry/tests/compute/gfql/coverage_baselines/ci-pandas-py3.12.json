@@ -31,6 +31,7 @@
     "graphistry/compute/gfql/cypher/entity_identity.py": 91.55,
     "graphistry/compute/gfql/cypher/expression_text.py": 84.62,
     "graphistry/compute/gfql/cypher/lowering.py": 89.05,
+    "graphistry/compute/gfql/cypher/optional_aggregate_guards.py": 100.0,
     "graphistry/compute/gfql/cypher/parser.py": 88.35,
     "graphistry/compute/gfql/cypher/procedures/__init__.py": 100.0,
     "graphistry/compute/gfql/cypher/procedures/common.py": 31.37,
