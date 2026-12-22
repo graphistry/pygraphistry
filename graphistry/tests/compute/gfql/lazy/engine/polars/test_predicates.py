@@ -355,7 +355,11 @@ def test_temporal_membership_on_every_polars_engine(engine, column, options, exp
     try:
         result = g.gfql([n({column: is_in(options)})], engine=engine)
     except NotImplementedError as exc:
-        if engine != "polars-gpu" or column != "t" or "Time of day dtype not implemented" not in str(exc):
+        unsupported_time = (
+            "Time of day dtype not implemented" in str(exc)
+            or "Time nested inside another dtype is not supported" in str(exc)
+        )
+        if engine != "polars-gpu" or column != "t" or not unsupported_time:
             raise
         assert "polars-gpu" in str(exc)
         return
