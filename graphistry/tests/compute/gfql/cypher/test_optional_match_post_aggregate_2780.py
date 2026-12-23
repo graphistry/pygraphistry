@@ -240,6 +240,9 @@ def test_boolean_parameter_input_is_rejected(engine):
         "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present",
         "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) MATCH (a)-->(b) RETURN count(b) AS c",
         "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(b) AS c",
+        "MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present",
+        "MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 MATCH (a)-->(b) RETURN count(b) AS c",
+        "MATCH (a) WHERE a.id = 3 OPTIONAL MATCH (a)-->(b) WHERE b.id > 0 RETURN count(b) > 0 AS present",
     ],
 )
 def test_earlier_optional_match_that_narrows_a_bound_alias_is_rejected(engine, query):
