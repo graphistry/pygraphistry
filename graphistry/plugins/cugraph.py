@@ -5,6 +5,11 @@ import pandas as pd
 import warnings
 
 from graphistry.constants import NODE
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
 from graphistry.Engine import EngineAbstract, is_dask_cudf_df
@@ -888,10 +893,22 @@ def compute_cugraph_core(
                 out, g._nodes, g._node, component_col, component_labels,
                 cudf.Series, cudf.concat,
             )
-        nodes_gdf = (g
-            ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
-            .merge(out, how='left', on=g._node)
-        )
+        node_col = g._node
+        nodes_base = g._nodes[[x for x in g._nodes.columns if x not in out.columns or x == node_col]]
+        nodes_gdf = None
+        if (
+            node_col is not None
+            and len(out) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_col])
+        ):
+            if ordered_vertex_ids(out[node_col]):
+                nodes_gdf = attach_ordered_node_columns(nodes_base, out, node_col)
+            else:
+                ordered = device_ordered_output(nodes_base, out, node_col)
+                if ordered is not None:
+                    nodes_gdf = attach_ordered_node_columns(nodes_base, ordered, node_col)
+        if nodes_gdf is None:
+            nodes_gdf = nodes_base.merge(out, how='left', on=node_col)
         return g.nodes(nodes_gdf)
     elif alg in edge_compute_algs_to_attr:
         out = getattr(cugraph, alg)(G, **params)

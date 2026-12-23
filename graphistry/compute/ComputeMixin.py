@@ -2,7 +2,12 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -382,7 +387,18 @@ class ComputeMixin(Plottable):
         deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
 
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
-        nodes_df = safe_merge(g_nodes._nodes[keep], deg, on=node_id, how="left")
+        nodes_base = g_nodes._nodes[keep]
+        nodes_df = None
+        if (
+            len(deg) == len(nodes_base)
+            and is_cudf_series(nodes_base[node_id])
+            and ordered_vertex_ids(nodes_base[node_id])
+        ):
+            ordered = device_ordered_output(nodes_base, deg, node_id)
+            if ordered is not None:
+                nodes_df = attach_ordered_node_columns(nodes_base, ordered, node_id)
+        if nodes_df is None:
+            nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
             degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
             degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
