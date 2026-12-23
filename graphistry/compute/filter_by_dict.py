@@ -62,7 +62,47 @@ def _pandas_eq_scalar(series: SeriesT, value: Any) -> SeriesT:  # hygiene-ok: ex
         if pd.api.types.infer_dtype(values, skipna=True) not in ("string", "empty"):
             mask = np.fromiter((isinstance(cell, str) and cell == value for cell in values), dtype=bool, count=len(values))
             return pd.Series(mask, index=series.index, name=series.name)
+    exact = _exact_mixed_numeric_eq(series, value)
+    if exact is not None:
+        return exact
     return series == value
+
+
+def _exact_mixed_numeric_eq(series: SeriesT, value: Any) -> Optional[SeriesT]:  # hygiene-ok: explicit-any -- filter scalars are heterogeneous by contract
+    """Exact int/float scalar equality, or None to keep native compare.
+
+    pandas/cuDF widen an integer column to float64 for a float scalar (and a
+    float column rounds a large integer scalar), merging ids above 2**53.
+    A float equals an integer only when finite, integral, and in range; an
+    integer equals a float only when exactly representable in its dtype.
+    Non-exact scalars match nothing (``== NaN`` keeps null cells null).
+    """
+    import math
+    import struct
+    from numbers import Integral
+
+    dtype = series.dtype
+    if isinstance(value, bool) or isinstance(dtype, pd.SparseDtype):
+        return None
+    if pd.api.types.is_integer_dtype(dtype) and isinstance(value, (float, np.floating)):
+        bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
+        if math.isfinite(float(value)) and float(value).is_integer() and bounds.min <= int(value) <= bounds.max:
+            return series == int(value)
+        return series == float("nan")
+    if pd.api.types.is_float_dtype(dtype) and isinstance(value, Integral):
+        try:
+            as_float = float(value)
+        except OverflowError:
+            return series == float("nan")
+        if dtype.itemsize == 4:
+            try:
+                as_float = struct.unpack("!f", struct.pack("!f", as_float))[0]
+            except (OverflowError, struct.error):
+                return series == float("nan")
+        if math.isfinite(as_float) and int(as_float) == int(value):
+            return series == as_float
+        return series == float("nan")
+    return None
 
 
 def _is_temporal_dtype(dtype: DType) -> bool:
@@ -382,7 +422,28 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 # NULL in the list cannot make a null cell match). `& notna()` excludes null cells —
                 # a no-op for pandas (its isin already excludes a NaN cell here) but fixes cuDF, which
                 # otherwise matches a null cell against a None/NaN list element.
-                mask = df[resolved_col].isin(list(resolved_val)) & df[resolved_col].notna()
+                from graphistry.compute.predicates.is_in import integer_column_isin_options
+                sparse = isinstance(df[resolved_col].dtype, pd.SparseDtype)
+                members = list(resolved_val) if sparse else integer_column_isin_options(df[resolved_col], list(resolved_val))
+                if not sparse and pd.api.types.is_float_dtype(df[resolved_col].dtype):
+                    # Drop integer members no float cell can equal.
+                    exact_members: list = []
+                    for member in members:
+                        if isinstance(member, bool) or not isinstance(member, (int, np.integer)):
+                            exact_members.append(member)
+                        else:
+                            import math
+                            import struct
+                            try:
+                                as_float = float(member)
+                                if df[resolved_col].dtype.itemsize == 4:
+                                    as_float = struct.unpack("!f", struct.pack("!f", as_float))[0]
+                            except (OverflowError, struct.error):
+                                continue
+                            if math.isfinite(as_float) and int(as_float) == int(member):
+                                exact_members.append(as_float)
+                    members = exact_members
+                mask = df[resolved_col].isin(members) & df[resolved_col].notna()
             else:
                 mask = _pandas_eq_scalar(df[resolved_col], resolved_val)
             if hits is None:
@@ -514,7 +575,8 @@ def _filter_property_candidates(
                         _prepare_filter_dict(candidates, filter_dict)
                     # The native array owns scalar comparison semantics; object cells compare as in filter_mask_by_dict.
                     object_cells = isinstance(dtype, np.dtype) and dtype.kind == "O"
-                    comparison = _pandas_eq_scalar(series, value).array if object_cells else series.array == value
+                    # _pandas_eq_scalar keeps mixed int/float equality exact.
+                    comparison = _pandas_eq_scalar(series, value).array if object_cells or type(value) in (int, float) else series.array == value
                     mask = (comparison.to_numpy(dtype=bool, na_value=False)
                             if isinstance(comparison, pd.arrays.BooleanArray) else np.asarray(comparison))
                     if mask.dtype.kind == "b":
