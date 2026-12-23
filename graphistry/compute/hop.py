@@ -37,6 +37,7 @@ from .gfql.hop_limits import HopLimits
 from .gfql.seed_rediscovery import rediscovered_seed_ids
 from .typing import DataFrameT, DomainT, SeriesT
 from .util import generate_safe_column_name
+from .util.generate_safe_column_name import allocated_hop_label_col
 
 
 def _hop_otel_attrs(*args: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -454,14 +455,7 @@ def hop(self: Plottable,
     def resolve_label_col(requested: Optional[str], df, default_base: str) -> Optional[str]:
         if requested is None:
             return generate_safe_column_name(default_base, df, prefix='__gfqlhop_', suffix='__')
-        if requested not in df.columns:
-            return requested
-        counter = 1
-        candidate = f"{requested}_{counter}"
-        while candidate in df.columns:
-            counter = counter + 1
-            candidate = f"{requested}_{counter}"
-        return candidate
+        return allocated_hop_label_col(requested, df.columns)
 
     # Track hop labels when requested or required for output slicing/min_hops pruning.
     needs_min_hop_pruning = resolved_min_hops is not None and resolved_min_hops > 1
