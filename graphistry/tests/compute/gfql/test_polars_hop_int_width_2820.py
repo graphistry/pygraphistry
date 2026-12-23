@@ -38,7 +38,7 @@ def _make_graph(node_ids, node_dtype, edge_rows, seed_ids, seed_dtype="uint64"):
         (2**32, "uint64", pl.UInt64),
     ],
 )
-@pytest.mark.parametrize("policy", ["off", "force"])
+@pytest.mark.parametrize("policy", ["off", pytest.param("force", marks=pytest.mark.route_engaged("index-hop"))])
 def test_polars_hop_missing_wide_destination_and_controls_2820(
     engine, missing_dst, node_dtype, expected_node_pl, policy
 ):
@@ -76,7 +76,7 @@ def test_polars_hop_missing_wide_destination_and_controls_2820(
 @pytest.mark.parametrize("engine", POLARS_ENGINES)
 @pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
 @pytest.mark.parametrize("hops", [1, 2])
-@pytest.mark.parametrize("policy", ["off", "force"])
+@pytest.mark.parametrize("policy", ["off", pytest.param("force", marks=pytest.mark.route_engaged("index-hop"))])
 def test_polars_hop_no_wraparound_to_zero_and_keeps_matching_edge_2820(
     engine, direction, hops, policy
 ):
