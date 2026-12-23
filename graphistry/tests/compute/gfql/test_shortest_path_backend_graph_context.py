@@ -260,3 +260,26 @@ def test_unavailable_explicit_igraph_backend_is_not_silently_fallback(
             engine=Engine.PANDAS,
             backend="igraph",
         )
+
+
+def test_per_call_backend_reuses_the_native_graph_cached_on_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dispatch copy that carries the per-call backend must not keep the cache to itself."""
+    pytest.importorskip("igraph")
+    builds: list = []
+    build = native_shortest_path._build_igraph_shortest_path_state
+
+    def counting_build(step_pairs, *, directed):
+        builds.append(1)
+        return build(step_pairs, directed=directed)
+
+    monkeypatch.setattr(native_shortest_path, "_build_igraph_shortest_path_state", counting_build)
+    graph = _graph("pandas").bind(edge="type")
+    query = (
+        "MATCH (a:Person {id:'p1'}), (b:Person {id:'p3'}) "
+        "OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]-(b)) RETURN length(path) AS hops"
+    )
+
+    for _ in range(2):
+        assert _records(graph.gfql(query, shortest_path_backend="igraph")._nodes, "pandas") == [{"hops": 2}]
+
+    assert len(builds) == 1
