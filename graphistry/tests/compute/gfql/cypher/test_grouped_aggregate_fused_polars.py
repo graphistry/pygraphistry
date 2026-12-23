@@ -27,9 +27,11 @@ WHAT THESE TESTS PIN (and why each exists):
   pins it; ``test_..._total_order_shapes_are_stable`` pins the positive side.
 * THE HOISTED METADATA GUARD (a fused lane must not answer a query the fast path
   DECLINES): a property column missing from its alias' node frame makes the eager twin
-  return ``None`` MID-CHAIN, which declines the whole fast path and lets the query raise
-  the polars ``NotImplementedError``. A fused plan built before that check would have
-  answered instead. ``test_..._declines_missing_property_column`` pins the raise.
+  return ``None`` MID-CHAIN, which declines the whole fast path; the ordinary polars
+  path then resolves the absent property under the shared strictness contract, matching
+  pandas. A fused plan built before that check would have answered without honoring that
+  contract. ``test_..._declines_missing_property_column`` pins the decline plus parity
+  with pandas.
 * MULTIPLICITY, null ordering, degenerate bindings, empty matches, non-numeric ids.
 
 DISCLOSED PRE-EXISTING DIVERGENCE (NOT introduced here, and deliberately NOT fixed here):
@@ -43,6 +45,7 @@ from __future__ import annotations
 
 import itertools
 import typing
+import warnings
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -623,19 +626,23 @@ def test_grouped_aggregate_fused_polars_declines_missing_property_column(
     """A fused lane MUST NOT answer a query the fast path DECLINES.
 
     When a projected property column is absent from its alias' node frame, the eager twin
-    discovers it MID-CHAIN and returns None from the WHOLE fast path -- and this query then
-    has no native polars lowering, so it raises. A fused plan built before that check would
-    have silently answered instead. The guard is hoisted ahead of plan construction; this
-    test pins the RAISE, and pins that the lane was reached and declined."""
+    discovers it MID-CHAIN and returns None from the WHOLE fast path. The ordinary polars
+    path then resolves the absent property to null with one warning under ``warn``, matching
+    pandas. The guard is hoisted ahead of plan construction; this test pins that the lane was
+    reached and declined, and that the answer follows the shared strictness contract."""
     nodes, edges = _base_data()
     graph = _graph(engine, nodes, edges)
     query = ("MATCH (p {kind:'P'})-[{rel:'L'}]->(c {kind:'C'}) RETURN c.nope AS x, "
              "count(*) AS n ORDER BY n DESC, x ASC")
 
     calls = _probe_fused(monkeypatch)
-    with pytest.raises(NotImplementedError):
-        graph.gfql(query, engine=engine)
+    oracle = _records(_graph("pandas", nodes, edges).gfql(query, engine="pandas", strict="warn"))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = _records(graph.gfql(query, engine=engine, strict="warn"))
 
+    assert got == oracle
+    assert len([w for w in caught if issubclass(w.category, UserWarning) and "GFQL" in str(w.message)]) == 1
     assert calls == [False], "missing property column must DECLINE the fused lane"
 
 
