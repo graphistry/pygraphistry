@@ -679,7 +679,7 @@ def _optional_projection_row_guard_plan(
             span=base_clause.span,
             optional=False,
             pattern_aliases=((base_clause.pattern_aliases[idx] if idx < len(base_clause.pattern_aliases) else None),),
-            pattern_alias_kinds=(_match_pattern_alias_kinds(base_clause)[idx],),
+            pattern_alias_kinds=(base_clause.resolved_pattern_alias_kinds[idx],),
         )
         base_chains.append(Chain(lower_match_clause(pattern_clause, params=params)))
     return OptionalProjectionRowGuardPlan(base_chains=tuple(base_chains))
