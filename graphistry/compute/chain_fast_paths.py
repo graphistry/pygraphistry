@@ -245,7 +245,12 @@ def _ids_to_key_array(
             elif arr.dtype.kind in "iu" and keys.dtype.kind == "f":
                 # Keep only integers exactly representable in the float key dtype.
                 as_float = arr.astype(keys.dtype)
-                arr = as_float[as_float.astype(arr.dtype) == arr]
+                bits = 8 * arr.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if arr.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if arr.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(as_float < low) & (as_float < high)
+                back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(arr.dtype)
+                arr = as_float[bounded & (back == arr)]
             else:
                 common = xp.promote_types(arr.dtype, keys.dtype)
                 if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":

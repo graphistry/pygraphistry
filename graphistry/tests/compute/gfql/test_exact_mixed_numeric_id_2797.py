@@ -6,6 +6,8 @@ and float ids must not match a non-representable integer predicate.
 Expected tags are the Python scalar-equality oracle, written as literals.
 """
 
+import warnings
+
 import pandas as pd
 import pytest
 
@@ -129,3 +131,53 @@ def test_exact_mixed_numeric_overflow_and_float32():
     float32 = pd.Series([16777216.0, 16777218.0], dtype="float32")
     assert _exact_mixed_numeric_eq(float32, 16777217).tolist() == [False, False]
     assert _exact_mixed_numeric_eq(float32, 16777216).tolist() == [True, False]
+
+
+def _tags_for(nodes, predicate, engine):
+    frame = pd.DataFrame(nodes)
+    if engine == "polars":
+        frame = pl.from_pandas(frame)
+    return _tags(graphistry.nodes(frame, "k").gfql([n(predicate)], engine=engine), engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("members, expected", [([16777217.0], []), ([1e39], []), ([16777216.0], [0]), ([16777217], [])])
+def test_float32_list_members_are_dropped_not_rounded(engine, members, expected):
+    nodes = {"k": [0, 1], "x": pd.Series([16777216.0, float("inf")], dtype="float32"), "tag": [0, 1]}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _tags_for(nodes, {"x": members}, engine) == expected
+
+
+@pytest.mark.parametrize(
+    "query_dtype, query, key_dtype, key",
+    [("int64", 2**63 - 1, "float64", 2.0**63), ("uint64", 2**64 - 1, "float64", 2.0**64), ("int32", 2**31 - 1, "float32", 2.0**31)],
+)
+def test_integer_query_that_rounds_out_of_range_matches_no_float_key(query_dtype, query, key_dtype, key):
+    import numpy as np
+
+    from graphistry.compute.chain_fast_paths import _ids_to_key_array
+    from graphistry.compute.gfql.index.lookup import _align_query
+
+    values, keys = np.array([query], dtype=query_dtype), np.array([key], dtype=key_dtype)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _, _, in_range = _align_query(values, keys, np)
+        assert in_range.tolist() == [False]
+        assert _ids_to_key_array(values, keys, np).tolist() == []
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_numpy_scalar_predicates_are_exact(engine):
+    import numpy as np
+
+    ints = {"k": IDS, "tag": [1, 2, 3]}
+    assert _tags_for(ints, {"k": np.float64(EXACT_FLOAT)}, engine) == [2]
+    assert _tags_for(ints, {"k": np.float64(1.5)}, engine) == []
+    assert _tags_for(ints, {"k": np.float64(float(2**63))}, engine) == []
+
+
+def test_sparse_integer_column_keeps_native_comparison():
+    nodes = {"k": [0, 1], "x": pd.arrays.SparseArray([1, 0]), "tag": [0, 1]}
+    assert _tags_for(nodes, {"x": 1.0}, "pandas") == [0]
+

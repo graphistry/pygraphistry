@@ -734,8 +734,13 @@ def _exact_mixed_numeric_scalar(dtype: "Optional[pl.DataType]", value: CmpValue)
     import math
     import struct
 
+    import numpy as np
     import polars as pl
 
+    if isinstance(value, np.floating):
+        value = float(value)
+    elif isinstance(value, np.integer):
+        value = int(value)
     if dtype is not None and _dtype_integer(dtype) and type(value) is float:
         low, high = _integer_bounds(dtype)
         if math.isfinite(value) and value.is_integer() and low <= int(value) <= high:

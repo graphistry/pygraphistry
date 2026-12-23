@@ -82,7 +82,7 @@ def _exact_mixed_numeric_eq(series: SeriesT, value: Any) -> Optional[SeriesT]:  
     from numbers import Integral
 
     dtype = series.dtype
-    if isinstance(value, bool):
+    if isinstance(value, bool) or isinstance(dtype, pd.SparseDtype):
         return None
     if pd.api.types.is_integer_dtype(dtype) and isinstance(value, (float, np.floating)):
         bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
@@ -429,12 +429,7 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                     exact_members: list = []
                     for member in members:
                         if isinstance(member, bool) or not isinstance(member, (int, np.integer)):
-                            # isin does not cast float64 members to float32; spell the cell type.
-                            exact_members.append(
-                                np.float32(member)
-                                if isinstance(member, (float, np.floating)) and df[resolved_col].dtype.itemsize == 4
-                                else member
-                            )
+                            exact_members.append(member)
                         else:
                             import math
                             import struct

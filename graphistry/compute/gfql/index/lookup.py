@@ -39,7 +39,12 @@ def _align_query(
     if values.dtype.kind in "iu" and keys.dtype.kind == "f":
         # Mask integers not exactly representable in the float key dtype.
         as_float = values.astype(keys.dtype)
-        in_range = as_float.astype(values.dtype) == values
+        bits = 8 * values.dtype.itemsize
+        low = float(-(1 << (bits - 1))) if values.dtype.kind == "i" else 0.0
+        high = float(1 << (bits - 1)) if values.dtype.kind == "i" else float(1 << bits)
+        bounded = ~(as_float < low) & (as_float < high)
+        back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(values.dtype)
+        in_range = bounded & (back == values)
         return xp.where(in_range, as_float, keys.dtype.type(0)), keys, in_range
     common = xp.promote_types(values.dtype, keys.dtype)
     if common.kind != "f" or values.dtype.kind not in "iu" or keys.dtype.kind not in "iu":
