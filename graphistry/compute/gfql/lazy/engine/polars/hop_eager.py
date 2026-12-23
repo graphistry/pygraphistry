@@ -111,6 +111,19 @@ def _ids_an_endpoint_may_resolve_to(
     return ids
 
 
+#: Node rows per seeded frontier row at or above which a single hop cuts the resolvable ids to the keys in
+#: play before hashing them. Calibrated by the two-hop cloud packet; raise it if broad frontiers lose.
+RESTRICT_RESOLVABLE_MIN_NODES_PER_SEED = 16
+
+
+def _restrict_resolvable(seed_rows: int, node_rows: int) -> bool:
+    """True when the seeded frontier is small enough next to the node table, off the GPU target."""
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    if active_target() == ExecutionTarget.GPU:
+        return False
+    return seed_rows * RESTRICT_RESOLVABLE_MIN_NODES_PER_SEED <= node_rows
+
+
 def _keep_edges_with_both_endpoints_resolvable(
     edges_idx: "PolarsT", src: str, dst: str, node_dtype: "pl.DataType",
     resolvable_ids: "pl.Series",
@@ -274,6 +287,7 @@ def hop_polars(
 
     # Must stay ABOVE the eager gate construction: the id-frame .unique()s stay inside the lazy plan.
     if serves_single_bounded_hop:
+        from graphistry.compute.gfql.index.api import record_fast_path_decision
         from graphistry.compute.gfql.lazy import collect_all
 
         def _idframe_lf(lf: "pl.LazyFrame", col: str) -> "pl.LazyFrame":
@@ -300,16 +314,30 @@ def hop_polars(
             resolvable_ids.cast(node_dtype).alias(NID).to_frame().lazy()
             if resolvable_ids is not None else None)
         frontier_lf = _idframe_lf((nodes if nodes is not None else all_nodes).lazy(), node_col)
+        restrict = (resolvable_lf is not None and nodes is not None
+                    and bool(_restrict_resolvable(nodes.height, all_nodes.height)))
+        record_fast_path_decision(
+            path="hop_restricted_resolvable",
+            served=restrict,
+            reason="small seeded frontier" if restrict else "resolvable ids kept whole",
+            engine="polars",
+        )
+
+        def _resolvable_for(ids_lf: "pl.LazyFrame", keys_lf: "pl.LazyFrame") -> "pl.LazyFrame":
+            """Resolvable ids to semi-join ``keys_lf`` against: cut to those keys when the frontier is small."""
+            return ids_lf.join(keys_lf, on=NID, how="semi") if restrict else ids_lf
+
         if resolvable_lf is not None and nodes is not None:
             # Only caller seeds can name an id the node table lacks.
-            frontier_lf = frontier_lf.join(resolvable_lf, on=NID, how="semi")
+            frontier_lf = frontier_lf.join(_resolvable_for(resolvable_lf, frontier_lf), on=NID, how="semi")
         if allowed_source_lf is not None:
             frontier_lf = frontier_lf.join(allowed_source_lf, on=NID, how="semi")
         edges_lf = edges_idx.lazy()
         pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
         hop_edges_lf = pairs_lf.join(frontier_lf.rename({NID: FROM}), on=FROM, how="semi")
         if resolvable_lf is not None:
-            hop_edges_lf = hop_edges_lf.join(resolvable_lf.rename({NID: TO}), on=TO, how="semi")
+            reached_lf = _resolvable_for(resolvable_lf, hop_edges_lf.select(pl.col(TO).alias(NID)))
+            hop_edges_lf = hop_edges_lf.join(reached_lf.rename({NID: TO}), on=TO, how="semi")
         if target_final_lf is not None:   # single hop IS the last hop -> final gate only
             hop_edges_lf = hop_edges_lf.join(target_final_lf.rename({NID: TO}), on=TO, how="semi")
         if allowed_dest_lf is not None:
