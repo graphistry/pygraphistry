@@ -59,9 +59,12 @@ def _fake_cudf() -> types.ModuleType:
 class _Harness:
     """Fake cuGraph module recording Graph builds and algorithm calls."""
 
-    def __init__(self, *, fail_on_numeric: bool = True, fail_on_string: bool = False) -> None:
+    def __init__(self, *, fail_on_numeric: bool = True, fail_on_string: bool = False,
+                 numeric_error: Exception | None = None, string_error: Exception | None = None) -> None:
         self.fail_on_numeric = fail_on_numeric
         self.fail_on_string = fail_on_string
+        self.numeric_error = numeric_error
+        self.string_error = string_error
         self.edge_dtypes: List[str] = []
         self.edge_kinds: List[str] = []
         self.solver_calls: List[str] = []
@@ -84,8 +87,12 @@ class _Harness:
                 is_numeric = bool(pd.api.types.is_numeric_dtype(df[source]))
                 is_string = bool(pd.api.types.is_string_dtype(df[source]))
                 harness.edge_kinds.append("numeric" if is_numeric else ("string" if is_string else "other"))
-                if (is_numeric and harness.fail_on_numeric) or (not is_numeric and harness.fail_on_string):
-                    raise ValueError("cuGraph: vertex identifiers must be strings when numeric ids are unsupported")
+                if is_numeric and harness.fail_on_numeric:
+                    raise (harness.numeric_error if harness.numeric_error is not None
+                           else ValueError("cuGraph: vertex identifiers must be strings when numeric ids are unsupported"))
+                if (not is_numeric) and harness.fail_on_string:
+                    raise (harness.string_error if harness.string_error is not None
+                           else ValueError("cuGraph: vertex identifiers must be strings when numeric ids are unsupported"))
                 self.source = source
                 self.destination = destination
                 self.edge_frame = df
@@ -185,6 +192,7 @@ def test_non_numeric_edges_are_never_retried(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(ValueError) as excinfo:
         graph.compute_cugraph("pagerank")
     assert "vertex identifiers must be strings" in str(excinfo.value)
+    assert type(excinfo.value) is ValueError
     assert harness.edge_kinds == ["string"]
     assert harness.solver_calls == []
 
@@ -198,7 +206,39 @@ def test_retry_failure_reraises_the_original_error(monkeypatch: pytest.MonkeyPat
     assert "numeric ids are unsupported" in str(excinfo.value)
     assert harness.edge_kinds == ["numeric", "string"]
     assert harness.edge_dtypes[0] == "int64"
-    assert isinstance(excinfo.value, CG.CuGraphNumericRetryError)
+    # the public boundary re-raises the original cuGraph ValueError, not the internal marker subclass
+    assert type(excinfo.value) is ValueError
+    assert excinfo.value.args == ("cuGraph: vertex identifiers must be strings when numeric ids are unsupported",)
+
+
+def test_failed_retry_reraises_the_original_two_argument_cugraph_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    two_part = ValueError(
+        "one or more vertices are invalid. Call the method has_vertex ",
+        "to identify the invalid vertices",
+    )
+    harness = _Harness(fail_on_numeric=True, fail_on_string=True, numeric_error=two_part)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("pagerank")
+    assert type(excinfo.value) is ValueError
+    assert excinfo.value.args == two_part.args
+    assert harness.edge_kinds == ["numeric", "string"]
+
+
+def test_not_retryable_native_error_reraises_the_original_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=True)
+    _install(monkeypatch, harness)
+    edges = pd.DataFrame({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    nodes = pd.DataFrame({"id": np.asarray([10, 20, 30], dtype=np.int64)})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert not CG._is_retryable_cugraph_call(graph)
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("pagerank")
+    assert type(excinfo.value) is ValueError
+    assert excinfo.value.args == ("cuGraph: vertex identifiers must be strings when numeric ids are unsupported",)
+    assert harness.edge_kinds == ["numeric"]  # no string retry
+    assert harness.solver_calls == []
 
 
 def test_layout_native_numeric_valueerror_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -211,3 +251,14 @@ def test_layout_native_numeric_valueerror_is_retried(monkeypatch: pytest.MonkeyP
     assert harness.layout_calls == ["force_atlas2"]
     assert "x" in result._nodes.columns and "y" in result._nodes.columns
     assert len(result._nodes) == 3
+
+
+def test_layout_retry_failure_reraises_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=True, fail_on_string=True)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    with pytest.raises(ValueError) as excinfo:
+        graph.layout_cugraph("force_atlas2", bind_position=False, play=None)
+    assert type(excinfo.value) is ValueError
+    assert excinfo.value.args == ("cuGraph: vertex identifiers must be strings when numeric ids are unsupported",)
+    assert harness.edge_kinds == ["numeric", "string"]

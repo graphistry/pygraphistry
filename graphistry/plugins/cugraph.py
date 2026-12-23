@@ -951,6 +951,12 @@ def _call_cugraph(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # 
         raise CuGraphNumericRetryError(str(exc)) from exc
 
 
+def _original_cugraph_error(exc: CuGraphNumericRetryError) -> ValueError:
+    """The ValueError the cuGraph call itself raised (the chained cause), re-raised at the public boundary."""
+    cause = exc.__cause__
+    return cause if isinstance(cause, ValueError) else exc
+
+
 def _is_retryable_cugraph_call(self: Plottable) -> bool:
     """
     Whether can retry with Plottable cudf numeric graph indexes coerced to strings
@@ -1010,13 +1016,14 @@ def compute_cugraph(
     try:
         return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
     except CuGraphNumericRetryError as e:
+        original = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             except ValueError as e2:
                 logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+                raise original
+        raise original
 
 
 compute_cugraph.__doc__ = compute_cugraph_core.__doc__
@@ -1140,13 +1147,14 @@ def layout_cugraph(
     try:
         return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
     except CuGraphNumericRetryError as e:
+        original = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             except ValueError as e2:
                 logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+                raise original
+        raise original
 
 
 layout_cugraph.__doc__ = layout_cugraph_core.__doc__
