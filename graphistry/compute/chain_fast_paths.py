@@ -239,12 +239,29 @@ def _ids_to_key_array(
         if arr.dtype.kind not in "iuf" or keys.dtype.kind not in "iuf":
             return None  # numeric id families only: object/str ids keep the scan path (null-object semantics)
         if arr.dtype != keys.dtype:
-            common = xp.promote_types(arr.dtype, keys.dtype)
-            if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
-                # int64<->uint64 promotes to float64, which collapses distinct ids
-                # >= 2^53 into false matches; the scan path compares exactly -> decline.
-                return None
-            arr = arr.astype(common)
+            if arr.dtype.kind == "f" and keys.dtype.kind in "iu":
+                # Never widen integer keys to float: it merges ids >= 2^53.
+                bits = 8 * keys.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if keys.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if keys.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(arr < low) & (arr < high)
+                cast = xp.where(bounded, arr, arr.dtype.type(0)).astype(keys.dtype)
+                arr = cast[bounded & (cast.astype(arr.dtype) == arr)]
+            elif arr.dtype.kind in "iu" and keys.dtype.kind == "f":
+                # Keep only integers exactly representable in the float key dtype.
+                as_float = arr.astype(keys.dtype)
+                bits = 8 * arr.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if arr.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if arr.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(as_float < low) & (as_float < high)
+                back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(arr.dtype)
+                arr = as_float[bounded & (back == arr)]
+            else:
+                common = xp.promote_types(arr.dtype, keys.dtype)
+                if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
+                    # int64<->uint64 -> float64 collapses ids >= 2^53; scan compares exactly, so decline.
+                    return None
+                arr = arr.astype(common)
         if cudf_series and int(arr.shape[0]) <= 1:
             return arr.copy()
         from graphistry.compute.gfql.index.engine_arrays import sorted_unique
@@ -388,8 +405,8 @@ def _index_answered_cudf_integral_membership(
             members = value.options if type(value) is IsIn else value if type(value) in (list, tuple) else None
             if members is not None and 1 <= len(members) <= 1024:
                 bounds = np.iinfo(dtype)
-                return (all(type(member) is int and bounds.min <= member <= bounds.max for member in members)
-                        and tuple(sorted(set(members))) == n0f[column])
+                ints = [member for member in members if type(member) is int and bounds.min <= member <= bounds.max]
+                return len(ints) == len(members) and tuple(sorted(set(ints))) == n0f[column]
     return False
 
 

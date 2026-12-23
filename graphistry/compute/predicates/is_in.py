@@ -29,6 +29,7 @@ def integer_column_isin_options(
         (isinstance(s, pd.Series) or is_cudf_series(s))
         and pd.api.types.is_integer_dtype(s.dtype)
         and str(s.dtype) != "category"  # pandas reads a cuDF category of ints as an integer dtype
+        and not isinstance(s.dtype, pd.SparseDtype)
     ):
         return options
     dtype = s.dtype
