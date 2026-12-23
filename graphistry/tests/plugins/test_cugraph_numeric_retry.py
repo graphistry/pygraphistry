@@ -1,0 +1,207 @@
+"""Tests for the scoped cuGraph numeric-id string-coercion retry (native cuGraph errors only)."""
+from __future__ import annotations
+
+import logging
+import sys
+import types
+from typing import Any, List
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.plugins import cugraph as CG
+
+
+class _FakeCudfSeries(pd.Series):
+    __module__ = "cudf"
+
+    def to_pandas(self) -> pd.Series:
+        return pd.Series(self.array, index=self.index, name=self.name)
+
+
+class _FakeCudfFrame(pd.DataFrame):
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):  # type: ignore[override]
+        return _FakeCudfFrame
+
+    @property
+    def _constructor_sliced(self):  # type: ignore[override]
+        return _FakeCudfSeries
+
+    def to_pandas(self) -> pd.DataFrame:
+        return pd.DataFrame(self)
+
+
+def _fake_cudf() -> types.ModuleType:
+    module = types.ModuleType("cudf")
+    module.Series = _FakeCudfSeries  # type: ignore[attr-defined]
+    module.DataFrame = _FakeCudfFrame  # type: ignore[attr-defined]
+    module.from_pandas = lambda frame, **kwargs: _FakeCudfFrame(frame)  # type: ignore[attr-defined]
+    module.concat = lambda objs, **kwargs: _FakeCudfFrame(pd.concat(objs, **kwargs))  # type: ignore[attr-defined]
+    module.__version__ = "25.02.02"
+    api = types.ModuleType("cudf.api")
+    api_types = types.ModuleType("cudf.api.types")
+    api_types.is_numeric_dtype = pd.api.types.is_numeric_dtype  # type: ignore[attr-defined]
+    module.api = api  # type: ignore[attr-defined]
+    api.types = api_types  # type: ignore[attr-defined]
+
+    def is_numeric_dtype(series: Any) -> bool:
+        return bool(pd.api.types.is_numeric_dtype(series.dtype))
+
+    api_types.is_numeric_dtype = is_numeric_dtype
+    return module
+
+
+class _Harness:
+    """Fake cuGraph module recording Graph builds and algorithm calls."""
+
+    def __init__(self, *, fail_on_numeric: bool = True, fail_on_string: bool = False) -> None:
+        self.fail_on_numeric = fail_on_numeric
+        self.fail_on_string = fail_on_string
+        self.edge_dtypes: List[str] = []
+        self.solver_calls: List[str] = []
+        self.layout_calls: List[str] = []
+
+    def make_module(self) -> types.ModuleType:
+        harness = self
+        module = types.ModuleType("cugraph")
+
+        class Graph:
+            def __init__(self, directed: bool = True) -> None:
+                self.directed = directed
+                self.vertices: Any = None
+                self.edge_frame: Any = None
+                self.source = "source"
+                self.destination = "target"
+
+            def from_cudf_edgelist(self, df: Any, source: str = "source", destination: str = "target", **kwargs: Any) -> None:
+                dtype = str(df[source].dtype)
+                harness.edge_dtypes.append(dtype)
+                is_numeric = pd.api.types.is_numeric_dtype(df[source])
+                if (is_numeric and harness.fail_on_numeric) or (not is_numeric and harness.fail_on_string):
+                    raise ValueError("cuGraph: vertex identifiers must be strings when numeric ids are unsupported")
+                self.source = source
+                self.destination = destination
+                self.edge_frame = df
+
+            def add_nodes_from(self, values: Any) -> None:
+                self.vertices = list(values)
+
+            def vertex_list(self) -> List[Any]:
+                if self.vertices is not None:
+                    return list(self.vertices)
+                frame = self.edge_frame
+                return sorted(set(frame[self.source].tolist()) | set(frame[self.destination].tolist()))
+
+            def is_multi_gpu(self) -> bool:
+                return False
+
+        def pagerank(graph: Any, **kwargs: Any) -> Any:
+            harness.solver_calls.append("pagerank")
+            vertices = graph.vertex_list()
+            n = len(vertices)
+            return _FakeCudfFrame({"vertex": vertices, "pagerank": [1.0 / n] * n})
+
+        def force_atlas2(graph: Any, **kwargs: Any) -> Any:
+            harness.layout_calls.append("force_atlas2")
+            return _FakeCudfFrame({"vertex": graph.vertices, "x": [1.0] * len(graph.vertices), "y": [2.0] * len(graph.vertices)})
+
+        module.Graph = Graph  # type: ignore[attr-defined]
+        module.MultiGraph = Graph  # type: ignore[attr-defined]
+        module.BiPartiteGraph = Graph  # type: ignore[attr-defined]
+        module.pagerank = pagerank  # type: ignore[attr-defined]
+        module.force_atlas2 = force_atlas2  # type: ignore[attr-defined]
+        return module
+
+
+@pytest.fixture(autouse=True)
+def _fake_cudf_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cudf", _fake_cudf())
+    monkeypatch.setitem(sys.modules, "cudf.api", sys.modules["cudf"].api)
+    monkeypatch.setitem(sys.modules, "cudf.api.types", sys.modules["cudf"].api.types)
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, harness: _Harness) -> None:
+    monkeypatch.setitem(sys.modules, "cugraph", harness.make_module())
+
+
+def _graph(edge_dict: Any, node_ids: Any = None, id_dtype: Any = np.int64) -> Any:
+    edges = _FakeCudfFrame(edge_dict)
+    if node_ids is None:
+        node_ids = np.asarray([10, 20, 30], dtype=id_dtype)
+    nodes = _FakeCudfFrame({"id": node_ids})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def test_post_solve_valueerror_propagates_without_retry(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    harness = _Harness(fail_on_numeric=False)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    original_merge = _FakeCudfFrame.merge
+
+    def failing_merge(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise ValueError("post-solve merge failure")
+
+    monkeypatch.setattr(_FakeCudfFrame, "merge", failing_merge)
+    with caplog.at_level(logging.WARNING, logger="graphistry.plugins.cugraph"):
+        with pytest.raises(ValueError) as excinfo:
+            graph.compute_cugraph("pagerank")
+    assert "post-solve merge failure" in str(excinfo.value)
+    assert not isinstance(excinfo.value, CG.CuGraphNumericRetryError)
+    assert harness.solver_calls == ["pagerank"]
+    assert harness.edge_dtypes == ["int64"]
+    assert "coercing to strings" not in caplog.text
+    monkeypatch.setattr(_FakeCudfFrame, "merge", original_merge)
+
+
+def test_native_numeric_valueerror_is_retried_on_string_ids(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    harness = _Harness(fail_on_numeric=True)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    with caplog.at_level(logging.WARNING, logger="graphistry.plugins.cugraph"):
+        result = graph.compute_cugraph("pagerank")
+    assert harness.edge_dtypes == ["int64", "object"]
+    assert harness.solver_calls == ["pagerank"]
+    assert "coercing to strings and retrying" in caplog.text
+    assert str(result._nodes["id"].dtype) == "int64"
+    assert sorted(int(value) for value in result._nodes["id"]) == [10, 20, 30]
+    assert len(result._nodes) == 3
+
+
+def test_non_numeric_edges_are_never_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=False, fail_on_string=True)
+    _install(monkeypatch, harness)
+    graph = _graph(
+        {"s": np.asarray(["a", "b"], dtype=object), "d": np.asarray(["b", "c"], dtype=object)},
+        node_ids=np.asarray(["a", "b", "c"], dtype=object),
+    )
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("pagerank")
+    assert "vertex identifiers must be strings" in str(excinfo.value)
+    assert harness.edge_dtypes == ["object"]
+
+
+def test_retry_failure_reraises_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=True, fail_on_string=True)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("pagerank")
+    assert "numeric ids are unsupported" in str(excinfo.value)
+    assert harness.edge_dtypes == ["int64", "object"]
+    assert isinstance(excinfo.value, CG.CuGraphNumericRetryError)
+
+
+def test_layout_native_numeric_valueerror_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=True)
+    _install(monkeypatch, harness)
+    graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
+    result = graph.layout_cugraph("force_atlas2", bind_position=False, play=None)
+    assert harness.edge_dtypes == ["int64", "object"]
+    assert harness.layout_calls == ["force_atlas2"]
+    assert "x" in result._nodes.columns and "y" in result._nodes.columns
+    assert len(result._nodes) == 3

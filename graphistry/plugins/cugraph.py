@@ -475,7 +475,7 @@ def to_cugraph(self: Plottable,
     elif kind == 'BiPartiteGraph':
         CG = cugraph.BiPartiteGraph
 
-    G = CG(directed=directed)
+    G = _call_cugraph(CG, directed=directed)
     
     opts = {
         'source': self._source,
@@ -491,16 +491,16 @@ def to_cugraph(self: Plottable,
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        G.from_cudf_edgelist(edges_df, **opts)
+        _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):
-        G.from_pandas_edgelist(edges_df, **opts)
+        _call_cugraph(G.from_pandas_edgelist, edges_df, **opts)
     else:
         was_dask = False
         try:
             import dask_cudf
             if isinstance(edges_df, dask_cudf.DataFrame):
                 was_dask = True
-                G.from_dask_cudf_edgelist(edges_df, **opts)
+                _call_cugraph(G.from_dask_cudf_edgelist, edges_df, **opts)
         except ImportError:
             1
         if not was_dask:
@@ -508,7 +508,7 @@ def to_cugraph(self: Plottable,
 
     if self._node is not None and self._nodes is not None:
         nodes_gdf = self._nodes if isinstance(self._nodes, cudf.DataFrame) else cudf.from_pandas(self._nodes)
-        G.add_nodes_from(nodes_gdf[self._node])
+        _call_cugraph(G.add_nodes_from, nodes_gdf[self._node])
 
     return G
 
@@ -562,7 +562,7 @@ def to_cugraph_simple_graph(
             weight: pairs[weight].where(pairs[source] != pairs[destination], 1),
         })
 
-    G = cugraph.Graph(directed=directed)
+    G = _call_cugraph(cugraph.Graph, directed=directed)
     add_edgelist = G.from_dask_cudf_edgelist if is_dask else G.from_cudf_edgelist
     if is_dask and include_nodes and self._node is not None and self._nodes is not None:
         # Dask Graphs represent isolates as zero-weight loops; add_nodes_from is unavailable.
@@ -609,7 +609,8 @@ def to_cugraph_simple_graph(
                 weight: 0,
             })
             pairs = cudf.concat([pairs, isolated_edges], ignore_index=True)
-    add_edgelist(
+    _call_cugraph(
+        add_edgelist,
         pairs,
         source=source,
         destination=destination,
@@ -623,7 +624,7 @@ def to_cugraph_simple_graph(
                 nodes = nodes.compute()
             if isinstance(nodes, pd.DataFrame):
                 nodes = cudf.from_pandas(nodes)
-            G.add_nodes_from(nodes[self._node])
+            _call_cugraph(G.add_nodes_from, nodes[self._node])
     return G
 
 
@@ -703,14 +704,16 @@ def to_cugraph_arc_graph(
 
     if kind not in ('Graph', 'MultiGraph'):
         raise ValueError('Arc graph construction requires kind="Graph" or "MultiGraph"')
-    G = cugraph.Graph(directed=True)
+    G = _call_cugraph(cugraph.Graph, directed=True)
     if is_dask:
-        G.from_dask_cudf_edgelist(
+        _call_cugraph(
+            G.from_dask_cudf_edgelist,
             edges, source=source, destination=destination,
             edge_attr=weight, store_transposed=store_transposed,
         )
     else:
-        G.from_cudf_edgelist(
+        _call_cugraph(
+            G.from_cudf_edgelist,
             edges, source=source, destination=destination,
             edge_attr=weight, store_transposed=store_transposed,
         )
@@ -858,9 +861,9 @@ def compute_cugraph_core(
                 raise NotImplementedError(
                     f"distributed cuGraph does not support {alg} through this plugin"
                 )
-            out = distributed(G, **params)
+            out = _call_cugraph(distributed, G, **params)
         else:
-            out = getattr(cugraph, alg)(G, **params)
+            out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
@@ -894,7 +897,7 @@ def compute_cugraph_core(
         )
         return g.nodes(nodes_gdf)
     elif alg in edge_compute_algs_to_attr:
-        out = getattr(cugraph, alg)(G, **params)
+        out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
         if isinstance(out, tuple):
             out = out[0]
         if 'source' in out.columns:
@@ -917,7 +920,7 @@ def compute_cugraph_core(
         )
         return g.edges(edges_gdf)
     elif alg in graph_compute_algs:
-        out = getattr(cugraph, alg)(G, **params)
+        out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
         if isinstance(out, tuple):
             out = out[0]
         if out_col is not None:
@@ -929,6 +932,23 @@ def compute_cugraph_core(
         return _restore_graph_return_edge_attrs(res, self._edges, self._source, self._destination)
 
     raise ValueError('Unsupported algorithm: %s', alg)
+
+
+class CuGraphNumericRetryError(ValueError):
+    """A ValueError raised inside a cuGraph call (graph build or algorithm).
+
+    Only this error is eligible for the numeric-id string-coercion retry; ValueErrors raised by our own
+    post-processing (write-back, merge, conversions, dense-id checks, isolate completion) are plain
+    ValueError and propagate unchanged.
+    """
+
+
+def _call_cugraph(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # hygiene-ok: explicit-any -- cuGraph entrypoints and **params are untyped third-party callables
+    """Run a cuGraph call, marking a ValueError as raised by cuGraph itself."""
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as exc:
+        raise CuGraphNumericRetryError(str(exc)) from exc
 
 
 def _is_retryable_cugraph_call(self: Plottable) -> bool:
@@ -989,7 +1009,7 @@ def compute_cugraph(
 ) -> Plottable:
     try:
         return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
-    except ValueError as e:
+    except CuGraphNumericRetryError as e:
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
@@ -1087,7 +1107,7 @@ def layout_cugraph_core(
     if G is None:
         G = to_cugraph(self, kind=kind, directed=directed)
 
-    out = getattr(cugraph, layout)(G, **params)
+    out = _call_cugraph(getattr(cugraph, layout), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph layout selected by registry name
     if 'source' in out.columns:
         out = out.rename(columns={'source': 'src', 'destination': 'dst'})
 
@@ -1119,7 +1139,7 @@ def layout_cugraph(
 ) -> Plottable:
     try:
         return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
-    except ValueError as e:
+    except CuGraphNumericRetryError as e:
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
