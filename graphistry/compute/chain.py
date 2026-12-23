@@ -1359,14 +1359,7 @@ def _chain_impl(
             GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', g._edges, prefix='__gfql_', suffix='__')
 
             added_edge_index = True
-            # Attach the synthetic per-edge id WITHOUT copying edge data (#1670):
-            # the previous reset_index(drop=False) + rename deep-copied AND
-            # block-consolidated the whole edge frame (~70ms @2M edges) on every
-            # chain call — even node-only queries. A shallow copy + assigning the row
-            # positions as a column costs no edge-data copy. Index labels are not used:
-            # they may repeat, and the combine step rejoins edges by this id. The column
-            # is internal-only — dropped on every exit path (see added_edge_index
-            # consumers below).
+            # Row positions, not index labels (which may repeat); a shallow copy keeps edge data uncopied.
             pre_index_edges_df = g._edges
             indexed_edges_df = g._edges.copy(deep=False)
             indexed_edges_df[GFQL_EDGE_INDEX] = range(len(indexed_edges_df))
