@@ -41,6 +41,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **Deterministic project-Python mypy gate** (#2556): `./bin/typecheck.sh` with no arguments runs one fail-closed mypy guard through the selected project interpreter, with per-file baselines and missing-stub setup guidance. Explicit targets and flags remain raw mypy; `uvx` no longer intercepts the type check.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
