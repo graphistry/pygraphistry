@@ -25,6 +25,7 @@ from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
     from graphistry.compute.ast import ASTEdge, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
@@ -1512,6 +1513,8 @@ def _finish_binding_rows_polars(
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    known_edge_rows: Optional[int] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
 ) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
 
@@ -1653,13 +1656,19 @@ def _finish_binding_rows_polars(
             fused = _fused_row_finish_frame(joined_state, fused_aggregate)
             fusion = RowFinishFusion(applied=fused.frame is not None, reason=fused.reason)
             if fused.frame is not None:
-                out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+                out_df = _lazy_collect(
+                    fused.frame, site=CpuCollectSite.ROW_FINISH,
+                    known_rows=known_edge_rows, shape_key=row_finish_shape,
+                )
         if out_df is None:
             if preserve_order:
                 joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
             else:
                 joined_state = joined_state.drop([WALK_CURRENT_COL])
-            out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
+            out_df = _lazy_collect(
+                joined_state, site=CpuCollectSite.ROW_FINISH,
+                known_rows=known_edge_rows, shape_key=row_finish_shape,
+            )
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
@@ -2888,6 +2897,7 @@ def _binding_rows_polars_outcome(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
 ) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -2959,6 +2969,7 @@ def _binding_rows_polars_outcome(
             nodes = _mat_to_engine(nodes, _MatEngine.POLARS)
     if nodes is None or edges is None or node_id is None or src is None or dst is None:
         return _BINDING_ROWS_DECLINED
+    known_edge_rows = edges.height if isinstance(edges, pl.DataFrame) else None
     seed_ids_lf: Optional[Any] = None  # LazyFrame; Any avoids the union-typed seed_nodes.join mismatch
     seed_row_col: Optional[str] = None
     start_nodes = g._gfql_start_nodes
@@ -3054,6 +3065,8 @@ def _binding_rows_polars_outcome(
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
             preserve_order=preserve_order,
             fused_aggregate=fused_aggregate,
+            known_edge_rows=known_edge_rows,
+            row_finish_shape=row_finish_shape,
         )
 
     for idx, op in enumerate(ops):
@@ -3540,6 +3553,8 @@ def _binding_rows_polars_outcome(
             attach_prop_columns=attach_prop_columns,
             preserve_order=preserve_order,
             fused_aggregate=fused_aggregate,
+            known_edge_rows=known_edge_rows,
+            row_finish_shape=row_finish_shape,
         )
     except pl.exceptions.SchemaError:
         return _BINDING_ROWS_DECLINED
@@ -3557,13 +3572,14 @@ def binding_rows_polars(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
 ) -> Optional[Plottable]:
     """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
     return _binding_rows_polars_outcome(
         g, binding_ops, attach_prop_aliases, alias_prefilters=alias_prefilters,
         attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
         edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
-        fused_aggregate=fused_aggregate,
+        fused_aggregate=fused_aggregate, row_finish_shape=row_finish_shape,
     ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:

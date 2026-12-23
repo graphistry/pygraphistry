@@ -28,6 +28,7 @@ from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _pla
 if TYPE_CHECKING:
     import polars as pl
     from graphistry.Engine import Engine
+    from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.index.bindings import IndexedBindingsState
     from .row_pipeline import RowFinishFusion
     from .dtypes import PolarsFrame, PolarsT
@@ -807,11 +808,17 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                     unobserved_until = suffix.end_index
                 if suffix is not None and not gpu_target:
                     fusion_suffix = _fused_row_finish_aggregate(calls, index, parsed)
+            row_finish_shape = (
+                _row_finish_shape_key(calls, index)
+                if op.function == "rows" and op.params.get("binding_ops") is not None
+                else None
+            )
             outcome = _try_native_row_op(
                 g_cur, op, edge_alias_markers=edge_alias_markers,
                 group_maintain_order=maintain_order,
                 rows_order_unobserved=rows_order_unobserved,
                 fused_aggregate=fusion_suffix,
+                row_finish_shape=row_finish_shape,
             )
             native = outcome.graph
             if op.function == "rows" and op.params.get("binding_ops") is not None:
@@ -908,6 +915,108 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
+def _row_finish_shape_key(calls: Sequence[ASTObject], index: int) -> "RowFinishShape":
+    """Classify the calls after a binding-rows op for ROW_FINISH engine selection."""
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.cypher.aggregate_bindings import aggregate_runtime_kind
+    from graphistry.compute.gfql.lazy import (
+        _ROW_FINISH_SHAPE_GROUP_COUNT,
+        _ROW_FINISH_SHAPE_GROUP_COUNT_DISTINCT,
+        _ROW_FINISH_SHAPE_KEYLESS,
+        _ROW_FINISH_SHAPE_OTHER,
+        _ROW_FINISH_SHAPE_PROJECTION,
+    )
+
+    suffix = calls[index + 1:]
+    if not suffix:
+        return _ROW_FINISH_SHAPE_OTHER
+    passthrough = {
+        "where_rows", "with_", "select", "return_", "order_by", "limit", "skip",
+        "drop_cols", "distinct",
+    }
+    group_by = None
+    for op in suffix:
+        if not isinstance(op, ASTCall):
+            return _ROW_FINISH_SHAPE_OTHER
+        if op.function == "group_by":
+            group_by = op
+            break
+        if op.function not in passthrough:
+            return _ROW_FINISH_SHAPE_OTHER
+    if group_by is None:
+        return _ROW_FINISH_SHAPE_PROJECTION
+
+    raw_aggregations = group_by.params.get("aggregations")
+    if raw_aggregations is not None and not isinstance(raw_aggregations, (list, tuple)):
+        return _ROW_FINISH_SHAPE_OTHER
+    aggregations = raw_aggregations or []
+    aggregate_kinds: Set[str] = set()
+    for aggregation in aggregations:
+        if not isinstance(aggregation, (list, tuple)) or len(aggregation) < 2:
+            aggregate_kinds.add("other")
+            continue
+        func = aggregation[1]
+        if not isinstance(func, str):
+            aggregate_kinds.add("other")
+            continue
+        aggregate_kinds.add(aggregate_runtime_kind(func))
+    if "distinct" in aggregate_kinds:
+        return _ROW_FINISH_SHAPE_GROUP_COUNT_DISTINCT
+
+    raw_keys = group_by.params.get("keys")
+    if raw_keys is not None and not isinstance(raw_keys, (list, tuple)):
+        return _ROW_FINISH_SHAPE_OTHER
+    if raw_keys is None:
+        return _ROW_FINISH_SHAPE_KEYLESS
+    if any(not isinstance(key, str) for key in raw_keys):
+        return _ROW_FINISH_SHAPE_OTHER
+    keys = list(raw_keys)
+    if not keys:
+        return _ROW_FINISH_SHAPE_KEYLESS
+
+    constant_columns: Set[str] = set()
+    for op in suffix:
+        if not isinstance(op, ASTCall):
+            break
+        if op.function == "group_by":
+            break
+        if op.function not in ("with_", "select", "return_"):
+            continue
+        params = op.params or {}
+        items = params.get("items") or []
+        if not isinstance(items, (list, tuple)):
+            continue
+        if op.function == "with_" and params.get("extend", False):
+            for item in items:
+                if isinstance(item, str):
+                    continue
+                if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[0], str):
+                    continue
+                alias, expr = item
+                if not isinstance(expr, str) or expr in constant_columns:
+                    constant_columns.add(alias)
+                else:
+                    constant_columns.discard(alias)
+            continue
+        next_constant: Set[str] = set()
+        for item in items:
+            if isinstance(item, str):
+                if item in constant_columns:
+                    next_constant.add(item)
+                continue
+            if not isinstance(item, (list, tuple)) or len(item) != 2 or not isinstance(item[0], str):
+                continue
+            alias, expr = item
+            if not isinstance(expr, str) or expr in constant_columns:
+                next_constant.add(alias)
+        constant_columns = next_constant
+    if all(key in constant_columns for key in keys):
+        return _ROW_FINISH_SHAPE_KEYLESS
+    if aggregate_kinds == {"count"}:
+        return _ROW_FINISH_SHAPE_GROUP_COUNT
+    return _ROW_FINISH_SHAPE_OTHER
+
+
 def _rows_order_unobserved(
     calls: "Sequence[ASTObject]", index: int,
     parsed: "Optional[RowFinishSuffix]" = None,
@@ -952,6 +1061,7 @@ def _try_native_row_op(
     group_maintain_order: bool = True,
     rows_order_unobserved: bool = False,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    row_finish_shape: "Optional[RowFinishShape]" = None,
 ) -> "NativeRowOpOutcome":
     """Run a row-pipeline call natively on polars, or return graph=None to defer (NIE)."""
     from graphistry.Engine import Engine
@@ -995,6 +1105,7 @@ def _try_native_row_op(
                 edge_join_predicates=op.params.get("edge_join_predicates"),
                 preserve_order=not rows_order_unobserved,
                 fused_aggregate=fused_aggregate,
+                row_finish_shape=row_finish_shape,
             )
             if bindings.graph is not None:
                 if not rows_order_unobserved:

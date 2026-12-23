@@ -677,6 +677,338 @@ def test_polars_version_parser_reads_leading_major_minor(monkeypatch):
     lazy._polars_major_minor.cache_clear()
 
 
+def _tiny_polars_one_hop_graph(edge_count):
+    nodes = pl.DataFrame({"id": list(range(edge_count + 1))})
+    edges = pl.DataFrame({
+        "s": list(range(edge_count)),
+        "d": list(range(1, edge_count + 1)),
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _installed_polars_at_least(major, minor):
+    """Installed-Polars version predicate (the product's own major/minor shape)."""
+    import re
+
+    match = re.match(r"^(\d+)\.(\d+)", pl.__version__)
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (major, minor)
+
+
+def _row_finish_policy_spy(monkeypatch, seen):
+    from graphistry.compute.gfql import lazy
+
+    original_impl = lazy._cpu_collect_engine_impl
+
+    def impl_spy(site=lazy.CpuCollectSite.DEFAULT, engine=None, *, known_rows=None, shape_key=None):
+        resolved = original_impl(site, engine, known_rows=known_rows, shape_key=shape_key)
+        if site is lazy.CpuCollectSite.ROW_FINISH:
+            seen.append(resolved)
+        return resolved
+
+    monkeypatch.setattr(lazy, "_cpu_collect_engine_impl", impl_spy)
+
+
+def _collect_engine_spy(monkeypatch, engines):
+    original = pl.LazyFrame.collect
+
+    def spy(self, *args, **kwargs):
+        engines.append(kwargs.get("engine", "<polars-default>"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+
+
+POLARS2_ENGINE_KWARG = _installed_polars_at_least(2, 0)
+POLARS_AT_LEAST_FLOOR = _installed_polars_at_least(1, 29)
+
+
+def _below_polars_floor():
+    return pytest.mark.skipif(
+        not POLARS_AT_LEAST_FLOOR, reason="Polars below the declared floor (polars>=1.29)"
+    )
+
+
+@_below_polars_floor()
+def test_cpu_row_finish_streaming_threshold_below_at_above(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    engines = []
+    seen = []
+    _collect_engine_spy(monkeypatch, engines)
+    _row_finish_policy_spy(monkeypatch, seen)
+    lazy.set_cpu_streaming(False)
+    lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 2)
+    try:
+        for edge_count, expected in ((1, "in-memory"), (2, "streaming"), (3, "streaming")):
+            engines.clear()
+            seen.clear()
+            out = _tiny_polars_one_hop_graph(edge_count).gfql(
+                "MATCH (a)-[e]->(b) RETURN a.id AS src, b.id AS dst", engine="polars"
+            )
+            assert out._nodes.height == edge_count
+            # The resolved policy is the product contract on every Polars version.
+            assert seen and seen[-1] == expected, (edge_count, seen)
+            if POLARS2_ENGINE_KWARG:
+                assert engines == [expected], (edge_count, engines)
+    finally:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        lazy.set_cpu_streaming(None)
+
+
+@_below_polars_floor()
+def test_cpu_row_finish_streaming_requires_polars_2_2(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    engines = []
+    seen = []
+    _collect_engine_spy(monkeypatch, engines)
+    _row_finish_policy_spy(monkeypatch, seen)
+    lazy.set_cpu_streaming(False)
+    lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 2)
+    try:
+        for version, expected in (((2, 1), "in-memory"), ((2, 2), "streaming")):
+            monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
+            engines.clear()
+            seen.clear()
+            out = _tiny_polars_one_hop_graph(3).gfql(
+                "MATCH (a)-[e]->(b) RETURN a.id AS src, b.id AS dst", engine="polars"
+            )
+            assert out._nodes.height == 3
+            assert seen and seen[-1] == expected, (version, seen)
+            if POLARS2_ENGINE_KWARG:
+                assert engines == [expected], (version, engines)
+    finally:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        lazy.set_cpu_streaming(None)
+
+
+@_below_polars_floor()
+def test_cpu_row_finish_shape_key_keeps_keyless_and_distinct_in_memory(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    engines = []
+    _collect_engine_spy(monkeypatch, engines)
+    seen = []
+    original_impl = lazy._cpu_collect_engine_impl
+
+    def impl_spy(site=lazy.CpuCollectSite.DEFAULT, engine=None, *, known_rows=None, shape_key=None):
+        resolved = original_impl(site, engine, known_rows=known_rows, shape_key=shape_key)
+        if site is lazy.CpuCollectSite.ROW_FINISH:
+            seen.append((known_rows, shape_key, resolved))
+        return resolved
+
+    monkeypatch.setattr(lazy, "_cpu_collect_engine_impl", impl_spy)
+    lazy.set_cpu_streaming(False)
+    lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 2)
+    lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", 2)
+    graph = _tiny_polars_one_hop_graph(3)
+    cases = (
+        ("MATCH (a)-[e]->(b) RETURN a.id AS src, count(*) AS n ORDER BY src", "group-count", "streaming"),
+        ("MATCH (a)-[e]->(b) RETURN count(*) AS n", "keyless", "in-memory"),
+        ("MATCH (a)-[e]->(b) RETURN a.id AS src, count(DISTINCT b.id) AS n", "group-count-distinct", "in-memory"),
+    )
+    try:
+        for query, expected_shape, expected_engine in cases:
+            engines.clear()
+            seen.clear()
+            out = graph.gfql(query, engine="polars")
+            assert out._nodes.height >= 1
+            assert seen and seen[-1][1] == expected_shape, (query, seen)
+            assert seen[-1][2] == expected_engine, (query, seen)
+            if POLARS2_ENGINE_KWARG:
+                assert engines == [expected_engine], (query, engines)
+    finally:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
+        lazy.set_cpu_streaming(None)
+
+
+@_below_polars_floor()
+def test_cpu_row_finish_size_policy_keeps_chain_and_variable_length_in_memory(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 24)
+    monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
+    lazy.set_cpu_streaming(False)
+    lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 0)
+    seen = []
+    original_impl = lazy._cpu_collect_engine_impl
+
+    def impl_spy(site=lazy.CpuCollectSite.DEFAULT, engine=None, *, known_rows=None, shape_key=None):
+        resolved = original_impl(site, engine, known_rows=known_rows, shape_key=shape_key)
+        seen.append((site, resolved))
+        return resolved
+
+    monkeypatch.setattr(lazy, "_cpu_collect_engine_impl", impl_spy)
+    try:
+        assert lazy._cpu_collect_engine_impl(
+            lazy.CpuCollectSite.CHAIN, known_rows=5_000_000, shape_key="projection"
+        ) == "in-memory"
+        assert lazy._cpu_collect_engine_impl(
+            lazy.CpuCollectSite.VARIABLE_LENGTH, known_rows=5_000_000, shape_key="projection"
+        ) == "in-memory"
+        assert lazy._cpu_collect_engine_impl(
+            lazy.CpuCollectSite.ROW_FINISH, known_rows=5_000_000, shape_key="projection"
+        ) == "streaming"
+        seen.clear()
+        out = _tiny_polars_one_hop_graph(3).gfql(
+            "MATCH (a)-[*1..2]->(b) RETURN a.id AS src, b.id AS dst", engine="polars"
+        )
+        assert out._nodes.height > 0
+        assert any(site is lazy.CpuCollectSite.CHAIN and resolved == "in-memory" for site, resolved in seen)
+        assert any(site is lazy.CpuCollectSite.ROW_FINISH and resolved == "streaming" for site, resolved in seen)
+    finally:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        lazy.set_cpu_streaming(None)
+
+
+def test_cpu_row_finish_streaming_threshold_override_validation():
+    from graphistry.compute.gfql import lazy
+
+    assert lazy.CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS == {
+        ("low", "projection"): 10_000_000,
+        ("low", "group-count"): 3_000_000,
+        ("high", "projection"): 1_000_000,
+        ("high", "group-count"): 1_000_000,
+    }
+    try:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 123)
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("projection", threads=8) == 123
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("group-count", threads=8) == 3_000_000
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("projection", threads=8) == 10_000_000
+        with pytest.raises(ValueError):
+            lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", -1)
+        with pytest.raises(ValueError):
+            lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", True)
+        with pytest.raises(ValueError):
+            lazy.set_cpu_row_finish_streaming_min_edge_rows("keyless", 5)
+        with pytest.raises(ValueError):
+            lazy.cpu_row_finish_streaming_min_edge_rows("keyless", threads=8)
+    finally:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
+
+
+@pytest.mark.parametrize(
+    "threads,shape,threshold",
+    [
+        (1, "projection", 10_000_000),
+        (8, "projection", 10_000_000),
+        (16, "projection", 10_000_000),
+        (23, "projection", 10_000_000),
+        (8, "group-count", 3_000_000),
+        (23, "group-count", 3_000_000),
+        (24, "projection", 1_000_000),
+        (24, "group-count", 1_000_000),
+        (64, "projection", 1_000_000),
+        (64, "group-count", 1_000_000),
+    ],
+)
+def test_cpu_row_finish_thread_band_table_below_at_above(monkeypatch, threads, shape, threshold):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: threads)
+    site = lazy.CpuCollectSite.ROW_FINISH
+    profile = lazy.CollectProfile.RESIDENT
+    assert lazy.cpu_row_finish_streaming_min_edge_rows(shape) == threshold
+    assert lazy._row_finish_streams(site, profile, threshold - 1, shape) is False
+    assert lazy._row_finish_streams(site, profile, threshold, shape) is True
+    assert lazy._row_finish_streams(site, profile, threshold + 1, shape) is True
+
+
+def test_cpu_row_finish_thread_band_boundary():
+    from graphistry.compute.gfql import lazy
+
+    assert lazy.cpu_row_finish_thread_band(1) == "low"
+    assert lazy.cpu_row_finish_thread_band(8) == "low"
+    assert lazy.cpu_row_finish_thread_band(23) == "low"
+    assert lazy.cpu_row_finish_thread_band(24) == "high"
+    assert lazy.cpu_row_finish_thread_band(64) == "high"
+
+
+def test_cpu_row_finish_override_is_per_shape(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
+    try:
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", 5)
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", 7)
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("projection") == 5
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("group-count") == 7
+        lazy.set_cpu_row_finish_streaming_min_edge_rows("projection", None)
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("projection") == 10_000_000
+        assert lazy.cpu_row_finish_streaming_min_edge_rows("group-count") == 7
+    finally:
+        for shape in ("projection", "group-count"):
+            lazy.set_cpu_row_finish_streaming_min_edge_rows(shape, None)
+
+
+def test_cpu_row_finish_streams_reads_thread_pool_size_once(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
+    monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
+    calls = []
+
+    def size():
+        calls.append(1)
+        return 8
+
+    monkeypatch.setattr(lazy, "_polars_thread_pool_size", size)
+    site = lazy.CpuCollectSite.ROW_FINISH
+    profile = lazy.CollectProfile.RESIDENT
+    for shape, threshold in (("projection", 10_000_000), ("group-count", 3_000_000)):
+        calls.clear()
+        assert lazy._row_finish_streams(site, profile, threshold, shape) is True
+        assert calls == [1]
+    calls.clear()
+    assert lazy._row_finish_streams(site, profile, None, "projection") is False
+    assert lazy._row_finish_streams(site, profile, 5, "keyless") is False
+    assert calls == []
+
+
+def test_cpu_row_finish_shape_key_uses_constant_projection_for_keyless():
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.lazy.engine.polars.chain import _row_finish_shape_key
+
+    def calls_for(items, aggregations):
+        return [
+            ASTCall("rows", {"binding_ops": []}),
+            ASTCall("with_", {"items": [list(item) for item in items]}),
+            ASTCall(
+                "group_by",
+                {
+                    "keys": [item[0] for item in items],
+                    "aggregations": aggregations,
+                },
+            ),
+        ]
+
+    assert _row_finish_shape_key(calls_for([("g", 1)], [["n", "count"]]), 0) == "keyless"
+    assert _row_finish_shape_key(calls_for([("g", "a.id")], [["n", "count"]]), 0) == "group-count"
+    assert _row_finish_shape_key(
+        calls_for([("g", "a.id")], [["n", "count_distinct", "a.tail"]]), 0
+    ) == "group-count-distinct"
+    assert _row_finish_shape_key(
+        calls_for([("g", "a.id")], [["n", "collect_distinct", "a.tail"]]), 0
+    ) == "group-count-distinct"
+    assert _row_finish_shape_key(
+        calls_for([("g", "a.id"), ("k", 1)], [["n", "count"]]), 0
+    ) == "group-count"
+
+
 def test_collect_choice_precedence_and_single_debug_log(monkeypatch, caplog):
     import logging
     from graphistry.compute.gfql import lazy

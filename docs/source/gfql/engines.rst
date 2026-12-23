@@ -164,11 +164,23 @@ Three rules cover most decisions:
 CPU Polars collect engine
 -------------------------
 
-GFQL chooses the CPU collect engine from one site policy and the installed Polars version.
-The selected traversal and finished-row sites currently request the in-memory engine starting
-with Polars 2.0. Earlier versions, including versions whose string cannot be parsed, use
-Polars' default engine. The policy records its verified versions and should be remeasured when
-Polars adds a minor release. These site policies apply to resident graph queries.
+GFQL chooses the CPU collect engine from the collect site, the installed Polars version,
+and, at the finished-row site, the resident edge-row count and the shape of the following
+aggregation. Traversal sites and the finished-row site use the in-memory engine on Polars 2.0
+and later. On Polars 2.2 and later, a finished-row collect for a projection or grouped count
+uses the streaming engine once the resident edge graph reaches the calibrated threshold for
+its shape and Polars thread-pool size: 10,000,000 rows for a projection and 3,000,000 rows
+for a grouped count below 24 threads, and 1,000,000 rows for both at 24 or more threads;
+intermediate thread counts use the lower-thread thresholds, and keyless or distinct
+aggregates stay in-memory. Earlier versions, including versions whose string cannot be
+parsed, use Polars' default engine. Call
+``set_cpu_row_finish_streaming_min_edge_rows("projection", 100_000)`` to override one
+shape's edge-row threshold; pass ``None`` to restore the table. The policy records its
+verified versions and should be
+remeasured when Polars adds a minor release. These site policies apply to resident graph
+queries. If an edge frame is still lazy when the finished-row rule is evaluated, that collect
+stays in-memory because no row count is known without collecting it; the chain path may
+materialize lazy graph frames at the traversal site before that decision.
 
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
@@ -327,10 +339,12 @@ or from Python at runtime; a Python setting overrides the environment:
 .. code-block:: python
 
    from graphistry.compute.gfql.lazy import (
-       set_cpu_streaming, set_gpu_executor, GPU_EXECUTORS,
+       set_cpu_streaming, set_cpu_row_finish_streaming_min_edge_rows,
+       set_gpu_executor, GPU_EXECUTORS,
    )
 
    set_cpu_streaming(True)          # CPU streaming collect (pass None to reset to env/default)
+   set_cpu_row_finish_streaming_min_edge_rows("projection", 100_000)  # per-shape finished-row threshold
    set_gpu_executor('streaming')    # one of GPU_EXECUTORS == ('in-memory', 'streaming')
 
 Then call ``g.gfql(query, engine='polars')`` or ``engine='polars-gpu'`` as before.
