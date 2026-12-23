@@ -2763,29 +2763,24 @@ def _cartesian_node_bindings_polars(
     return out
 
 
-def _binding_rows_preserve_order(
-    ops: Sequence[ASTObject], preserve_order: bool, *, has_start_nodes: bool,
-) -> bool:
-    """One decision point for binding-rows output order.
+def binding_rows_order_kept_reason(ops: Sequence[ASTObject], *, has_start_nodes: bool) -> Optional[str]:
+    """Why this binding-rows plan keeps row order although its consumer cannot see it, or None.
 
-    The caller passes preserve_order=False only when ``_rows_order_unobserved`` proved the
-    consumer is an order-insensitive count. Order is still required when the caller asked
-    for it, start nodes seed the first alias, any edge is multihop, or the active
-    execution target is GPU.
+    The one decision the builder executes and ``gfql_explain`` reports.
     """
-    if preserve_order or has_start_nodes:
-        return True
     from graphistry.compute.ast import ASTEdge
-    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
-    if any(
-        isinstance(op, ASTEdge) and EdgeSemantics.from_edge(op).is_multihop
-        for op in ops
-    ):
-        return True
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+    if has_start_nodes:
+        return "start nodes seed the first alias"
+    if RowPipelineMixin._gfql_binding_ops_mode(ops) == "node_cartesian":
+        return "node cartesian product"
+    if any(isinstance(op, ASTEdge) and EdgeSemantics.from_edge(op).is_multihop for op in ops):
+        return "variable-length edge"
     if active_target() == ExecutionTarget.GPU:
-        return True
-    return False
+        return "GPU target preserves order"
+    return None
 
 
 def binding_rows_polars(
@@ -2902,12 +2897,11 @@ def binding_rows_polars(
         seed_ids_lf = seed_ids.lazy()
 
     ops: List[ASTObject] = [ast_from_json(op_json, validate=False) for op_json in binding_ops]
-    preserve_order = _binding_rows_preserve_order(
-        ops, preserve_order, has_start_nodes=start_nodes is not None
-    )
     # Shared validation (engine-agnostic): raises the canonical GFQLValidationError
     # for malformed op sequences / duplicate aliases — same error as pandas.
     RowPipelineMixin._gfql_validate_binding_ops(ops)
+    preserve_order = preserve_order or binding_rows_order_kept_reason(
+        ops, has_start_nodes=start_nodes is not None) is not None
     if RowPipelineMixin._gfql_binding_ops_mode(ops) == "node_cartesian":
         if seed_ids_lf is not None:
             # A WITH->MATCH seed constrains the FIRST alias, but the cartesian builder

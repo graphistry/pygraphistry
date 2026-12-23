@@ -1,14 +1,8 @@
-"""One descriptor for the count-by-key suffix after a binding ``rows()`` op.
+"""Descriptor of the count-by-key suffix after a binding ``rows()`` op.
 
-Two routes read the ops that follow a ``rows(binding_ops=...)`` call:
-
-* plan-order: the binding rows' order is unobserved when the suffix re-groups the
-  rows by one key and ends in an ORDER BY that covers that key;
-* late aggregate: the same suffix can be fused into the single ROW_FINISH collect.
-
-They must agree about every suffix, so both consume this one parse. A suffix that
-does not qualify comes back as a typed decline carrying the reason why, never as a
-half-built descriptor.
+The binding rows' order is unobserved when the ops that follow re-group them by one key with counts and end in
+an ORDER BY that covers that key. A suffix that does not qualify comes back as a typed decline carrying the
+reason, never as a half-built descriptor.
 """
 from __future__ import annotations
 
@@ -16,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
 
 from graphistry.compute.ast import ASTCall
-from graphistry.compute.gfql.cypher.aggregate_bindings import aggregate_runtime_kind
+from graphistry.compute.gfql.cypher.aggregate_bindings import AggregateRuntimeKind, aggregate_runtime_kind
 from graphistry.compute.gfql.expr_parser import GFQLExprParseError, Identifier, PropertyAccessExpr, parse_expr
 
 if TYPE_CHECKING:
@@ -38,7 +32,7 @@ class ColumnRef:
 class CountAggregate:
     """One ``count(...)`` aggregation of the suffix; ``kind`` is the typed runtime kind."""
     output: str
-    kind: str
+    kind: AggregateRuntimeKind
     input_column: Optional[ColumnRef]
 
 

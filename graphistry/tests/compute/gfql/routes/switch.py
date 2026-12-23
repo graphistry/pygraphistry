@@ -68,7 +68,7 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         from graphistry.compute.gfql.cypher import row_pushdown
         out.append((row_pushdown, "prepare_edge_join_predicates"))
     if "polars-order-insensitive" in routes:
-        out += [(pchain, "_rows_order_unobserved"), (pchain, "_group_by_order_covered")]
+        out.append((pchain, "_rows_order_unobserved"))
     return out
 
 

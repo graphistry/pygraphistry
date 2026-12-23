@@ -13,6 +13,7 @@ from graphistry.compute.gfql.lazy.engine.polars import row_pipeline  # noqa: E40
 from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (  # noqa: E402
     RowFinishAggregate, RowFinishSuffixDecline, parse_row_finish_suffix, plain_column,
 )
+from graphistry.compute.gfql.index.api import index_trace  # noqa: E402
 from graphistry.compute.gfql_unified import gfql_clear_caches  # noqa: E402
 from graphistry.tests.compute.gfql.engagement import assert_fast_path  # noqa: E402
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE  # noqa: E402
@@ -364,3 +365,47 @@ def test_row_finish_suffix_without_projection_keeps_the_key_name():
     assert (parsed.key_output, parsed.projection, parsed.order, parsed.end_index) == (
         "month", None, (("month", True),), 3,
     )
+
+
+_TAIL = " WITH r1.Month AS month, count(*) AS path_count RETURN month, path_count ORDER BY month"
+KEPT_SHAPES = {
+    "start-nodes": ('MATCH (a) WHERE a.airportId = "12892" WITH a MATCH (a)-[r1]->(b)-[r2]->(c)' + _TAIL,
+                    "start nodes seed the first alias"),
+    "variable-length": ("MATCH (a)-[r1]->(b)-[*1..2]->(c)" + _TAIL, "variable-length edge"),
+    "node-cartesian": ("MATCH (a), (b) WITH a.airportId AS k, count(*) AS n RETURN k, n ORDER BY k",
+                       "node cartesian product"),
+}
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("shape", sorted(KEPT_SHAPES))
+def test_explain_reports_the_executed_order_decision(shape):
+    """A covering count suffix over a plan that must keep order is reported as not served, with why."""
+    query, reason = KEPT_SHAPES[shape]
+    gfql_clear_caches()
+    with index_trace() as steps:
+        _graph().gfql(query, engine="polars")
+    records = [(s["served"], s["reason"]) for s in steps if s.get("op") == "fast_path" and s.get("seam") == SEAM]
+    assert records == [(False, reason)]
+    assert _generic_rows(query) == _generic_rows(query, "pandas")
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_group_by_release_follows_the_suffix_descriptor():
+    """A projection between group_by and ORDER BY releases order for counts only."""
+    calls = []
+    original = row_pipeline.group_by_polars
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("maintain_order", args[4] if len(args) > 4 else True))
+        return original(*args, **kwargs)
+
+    row_pipeline.group_by_polars = spy
+    try:
+        for query, expected in ((Q1, [False]), (Q1_SUM, [True]), (Q1_ORDER_EXPR, [True])):
+            calls.clear()
+            gfql_clear_caches()
+            _graph().gfql(query, engine="polars")
+            assert calls == expected, query
+    finally:
+        row_pipeline.group_by_polars = original

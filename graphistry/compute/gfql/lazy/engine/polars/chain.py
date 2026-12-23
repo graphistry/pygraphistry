@@ -17,8 +17,7 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 
 from graphistry.Plottable import Plottable
-import re
-from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall
+from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_json as ast_from_json
 from .row_finish_suffix import RowFinishAggregate, RowFinishSuffix, parse_row_finish_suffix
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
@@ -761,8 +760,8 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
     from .row_pipeline import PropertyOfValueError
-    from graphistry.compute.gfql.index.api import record_fast_path_decision
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
+    unobserved_until = -1
     for index, op in enumerate(calls):
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
@@ -782,31 +781,18 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 >= set((op.params or {}).get("keys") or [])
             ):
                 maintain_order = False
-            elif op.function == "group_by" and _group_by_order_covered(
-                calls, index, (op.params or {}).get("keys") or []
-            ):
+            elif op.function == "group_by" and index < unobserved_until:
                 maintain_order = False
-            preserve_row_order = True
+            rows_order_unobserved = False
             if op.function == "rows" and op.params.get("binding_ops") is not None:
-                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
-                order_unobserved = bool(_rows_order_unobserved(calls, index))
-                preserve_row_order = not order_unobserved
-                gpu_target = active_target() is ExecutionTarget.GPU
-                served = order_unobserved and not gpu_target
-                record_fast_path_decision(
-                    path="binding_order_insensitive",
-                    served=served,
-                    reason=(
-                        "order-insensitive count suffix with covering ORDER BY"
-                        if served
-                        else ("GPU target preserves order" if order_unobserved else "order observed or shape declined")
-                    ),
-                    engine="polars",
-                )
+                suffix = parse_row_finish_suffix(calls, index)
+                rows_order_unobserved = bool(_rows_order_unobserved(calls, index, suffix))
+                if rows_order_unobserved and isinstance(suffix, RowFinishAggregate):
+                    unobserved_until = suffix.end_index
             native = _try_native_row_op(
                 g_cur, op, edge_alias_markers=edge_alias_markers,
                 group_maintain_order=maintain_order,
-                preserve_row_order=preserve_row_order,
+                rows_order_unobserved=rows_order_unobserved,
             )
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
@@ -879,105 +865,6 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
-_PLAIN_COLUMN_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
-
-
-def _plain_column_ref(value: Any) -> bool:  # hygiene-ok: explicit-any -- ASTCall.params wire values are Any
-    """A plain column reference (``col`` or ``alias.col``), never an expression."""
-    return isinstance(value, str) and bool(_PLAIN_COLUMN_REF.match(value))
-
-
-def _passthrough_projection(op: ASTCall) -> "Optional[Set[str]]":
-    """Column set of a select/return_ that only re-exports existing columns unchanged."""
-    items = (op.params or {}).get("items") or []
-    if not isinstance(items, list) or not items:
-        return None
-    out: Set[str] = set()
-    for item in items:
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
-            return None
-        alias, expr = item
-        if not isinstance(alias, str) or alias != expr or not _plain_column_ref(expr):
-            return None
-        out.add(alias)
-    return out
-
-
-def _group_by_outputs(op: ASTCall) -> "Optional[Set[str]]":
-    """Columns a group_by can produce: its plain key names plus its aggregation outputs."""
-    params = op.params or {}
-    keys = params.get("keys") or []
-    aggs = params.get("aggregations") or []
-    out: Set[str] = set()
-    for key in keys:
-        if not _plain_column_ref(key):
-            return None
-        out.add(str(key))
-    for agg in aggs:
-        if not isinstance(agg, (list, tuple)) or len(agg) < 2 or not isinstance(agg[0], str):
-            return None
-        out.add(agg[0])
-    return out
-
-
-def _order_by_covers_keys(
-    calls: "Sequence[ASTObject]", index: int, keys: "Sequence[str]", available: Set[str],
-) -> bool:
-    """Share the order-coverage check between group_by and binding-rows.
-
-    After ``calls[index]`` (a group_by), only pass-through select/return_ projections may
-    appear before a FINAL order_by whose plain column keys cover every key in ``keys`` and
-    name only available columns. Any rename, expression, extra stage or trailing op
-    declines.
-    """
-    if not keys:
-        return False
-    wanted = {str(k) for k in keys}
-    allowed = set(available)
-    i = index + 1
-    n = len(calls)
-    while i < n:
-        op = calls[i]
-        if not isinstance(op, ASTCall):
-            return False
-        if op.function in ("select", "return_"):
-            projected = _passthrough_projection(op)
-            if projected is None or not projected <= allowed:
-                return False
-            allowed = projected
-            i += 1
-            continue
-        if op.function == "order_by":
-            order_items = (op.params or {}).get("keys") or []
-            if not isinstance(order_items, list) or not order_items:
-                return False
-            order_keys: Set[str] = set()
-            for item in order_items:
-                if not isinstance(item, (list, tuple)) or len(item) != 2:
-                    return False
-                col, direction = item
-                if not _plain_column_ref(col) or direction not in ("asc", "desc"):
-                    return False
-                order_keys.add(str(col))
-            if not wanted <= order_keys:
-                return False
-            if not order_keys <= allowed:
-                return False
-            return i == n - 1
-        return False
-    return False
-
-
-def _group_by_order_covered(calls: "Sequence[ASTObject]", index: int, keys: "Sequence[str]") -> bool:
-    op = calls[index]
-    if not isinstance(op, ASTCall):
-        return False
-    outputs = _group_by_outputs(op)
-    if outputs is None:
-        return False
-    return _order_by_covers_keys(calls, index, keys, outputs)
-
-
 def _rows_order_unobserved(
     calls: "Sequence[ASTObject]", index: int,
     parsed: "Optional[RowFinishSuffix]" = None,
@@ -995,14 +882,15 @@ def _rows_order_unobserved(
 def _try_native_row_op(
     g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
     group_maintain_order: bool = True,
-    preserve_row_order: bool = True,
+    rows_order_unobserved: bool = False,
 ) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
     from .row_pipeline import (
         select_polars, with_columns_polars, order_by_polars, group_by_polars,
-        unwind_polars, where_rows_polars, binding_rows_polars,
+        unwind_polars, where_rows_polars, binding_rows_polars, binding_rows_order_kept_reason,
     )
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     from .pattern_apply import (
         rows_binding_ops_polars, semi_apply_mark_polars, anti_semi_apply_polars,
     )
@@ -1012,6 +900,9 @@ def _try_native_row_op(
     if fn not in _POLARS_NATIVE_ROW_OPS:
         return None
     if fn == "rows" and op.params.get("binding_ops") is not None:
+        def _record_order(served: bool, reason: str) -> None:
+            record_fast_path_decision(path="binding_order_insensitive", served=served, reason=reason, engine="polars")
+
         # #1731: single-entity boundary rows (MATCH (n) / EXISTS seeds) are handled by
         # the pattern-apply helper; try that narrow shape first. alias_prefilters
         # thread through — a helper that ignored them would silently drop the filter.
@@ -1021,6 +912,7 @@ def _try_native_row_op(
                 alias_prefilters=op.params.get("alias_prefilters"),
             )
             if out is not None:
+                _record_order(False, "single-entity rows keep order")
                 return out
         # #1730 gate: only take the multi-alias bindings table when alias_endpoints is
         # absent (the alias-endpoints shape is handled elsewhere and must fall through).
@@ -1035,9 +927,17 @@ def _try_native_row_op(
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
                 edge_join_predicates=op.params.get("edge_join_predicates"),
-                preserve_order=preserve_row_order,
+                preserve_order=not rows_order_unobserved,
             )
             if bindings_result is not None:
+                if not rows_order_unobserved:
+                    _record_order(False, "order observed or shape declined")
+                else:
+                    kept = binding_rows_order_kept_reason(
+                        [ast_from_json(o, validate=False) for o in op.params["binding_ops"]],
+                        has_start_nodes=g_cur._gfql_start_nodes is not None,
+                    )
+                    _record_order(kept is None, kept or "order-insensitive count suffix with covering ORDER BY")
                 return bindings_result
     if _call_native_on_polars(op):
         # frame ops (rows/limit/skip/distinct/drop_cols) — engine-polymorphic
