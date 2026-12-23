@@ -978,7 +978,6 @@ def compute_cugraph_core(
     params = dict(params)
 
     caller_supplied_G = G is not None
-    caller_supplied_G = G is not None
     if G is None:
         if (
             alg in _TRANSPOSED_ARC_ALGS
