@@ -30,7 +30,7 @@
       "graphistry/compute/gfql/cypher/ast.py": 5,
       "graphistry/compute/gfql/cypher/ast_normalizer.py": 1,
       "graphistry/compute/gfql/cypher/lowering.py": 47,
-      "graphistry/compute/gfql/cypher/parser.py": 24,
+      "graphistry/compute/gfql/cypher/parser.py": 23,
       "graphistry/compute/gfql/cypher/reentry/compiletime.py": 2,
       "graphistry/compute/gfql/cypher/reentry/execution.py": 5,
       "graphistry/compute/gfql/cypher/reentry/flatten.py": 4,
