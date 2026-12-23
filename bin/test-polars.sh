@@ -74,6 +74,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_order_insensitive_binding_rows.py
+    graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py
     # #2601 AUTO mixed-engine merge case imports Polars inside the test function,
