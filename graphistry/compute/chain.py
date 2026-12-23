@@ -1632,7 +1632,19 @@ def _chain_impl(
                 missing = endpoints[~endpoint_isin(
                     endpoints[g_out._node], g_out._nodes[g_out._node], engine)]
                 nodes_out = g_out._nodes
-                if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
+                if len(missing) > 0:  # a present id would widen the attribute dtypes
+                    # An output window can drop an input node that a kept edge still needs. Alias markers stay unset.
+                    marker_names = {op._name for op in ops if isinstance(op, ASTNode)}
+                    attrs = g._nodes[[
+                        c for c in g._nodes.columns
+                        if c == g_out._node or (
+                            c in nodes_out.columns and c not in marker_names
+                            and not c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX))
+                    ]]
+                    attrs = attrs[endpoint_isin(attrs[g_out._node], missing[g_out._node], engine)]
+                    if len(attrs) > 0:
+                        attrs = attrs.drop_duplicates(subset=[g_out._node])
+                        missing = safe_merge(missing, attrs, on=g_out._node, how='left', engine=engine_concrete)
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)
                 node_dedup_cols = [g_out._node] + [
                     column for column in nodes_out.columns
