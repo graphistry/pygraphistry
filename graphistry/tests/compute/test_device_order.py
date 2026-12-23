@@ -209,3 +209,36 @@ def test_product_path_never_imports_cupy(strict, monkeypatch):
     attached = DO.attach_ordered_node_columns(nodes, ordered, "id")
     assert list(attached["meta"]) == [0, 1, 2, 3]
     assert not any(name == "cupy" or name.startswith("cupy.") for name in sys.modules)
+
+
+def test_bfs_with_unreachable_vertices_takes_sort_fallback(strict, monkeypatch):
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(6), [0, 1], [1, 2])
+    calls = _counting_merge(monkeypatch)
+    result = graph.compute_cugraph("bfs", params={"start": 0})
+    assert calls == [], "scatter refuses nulls, so the device sort fallback must handle the payload without a merge"
+    assert list(result._nodes["id"]) == list(range(6))
+    distance = list(result._nodes["bfs"])
+    assert [int(value) for value in distance[:3]] == [0, 1, 2]
+    assert all(pd.isna(value) for value in distance[3:])
+    predecessor = list(result._nodes["predecessor"])
+    assert pd.isna(predecessor[0]) and int(predecessor[1]) == 0 and int(predecessor[2]) == 1
+    assert all(pd.isna(value) for value in predecessor[3:])
+
+
+def test_device_order_matches_keyed_merge_result_including_dtypes_and_row_order(strict, monkeypatch):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(6), [0, 1, 2, 3, 0, 2], [1, 2, 0, 4, 1, 2])
+    device = graph.compute_cugraph("connected_components", directed=False)
+    monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.compute_cugraph("connected_components", directed=False)
+    assert list(device._nodes["id"]) == list(merged._nodes["id"]) == list(range(6))
+    assert list(device._nodes.columns) == list(merged._nodes.columns)
+    for column in device._nodes.columns:
+        left = device._nodes[column].reset_index(drop=True)
+        right = merged._nodes[column].reset_index(drop=True)
+        assert str(left.dtype) == str(right.dtype), column
+        assert left.equals(right), column

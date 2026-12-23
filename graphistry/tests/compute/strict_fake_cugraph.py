@@ -1,24 +1,15 @@
-"""Shared strict fake cuDF/cuGraph/CuPy/RMM modules for Lane 5 packets (P1234; OFFLINE).
+"""Strict fake cuDF and cuGraph modules for this branch's device_order tests (OFFLINE).
 
-Enforces the real-stack behaviours that broke probes on Spark:
+Modelled real-stack behaviours exercised by ``graphistry/tests/compute/test_device_order.py``:
 
-1. exact Graph type: algorithms reject any non-Graph object with TypeError (no subclass/wrapper);
+1. exact Graph type: algorithms reject any non-Graph object with TypeError (no subclass or wrapper);
 2. undirected-only connected_components: a directed Graph raises ValueError("input graph must be undirected");
 3. unordered vertex output: pagerank, bfs and connected_components return a shuffled vertex order;
 4. isolates omitted from connected_components: only vertices touching an edge are returned;
-5. no implicit NumPy conversion of device arrays: the fake CuPy array's __array__ raises TypeError;
-6. cuDF Series.to_numpy(copy=False) raises ValueError (copy=False is refused by cuDF);
-7. rmm.mr StatisticsResourceAdaptor shape: the adaptor exposes only allocate, allocation_counts,
-   deallocate, get_upstream, pop_counters, push_counters, upstream_mr; allocation_counts is a property
-   returning a Statistics with current_bytes, current_count, peak_bytes, peak_count, total_bytes,
-   total_count; LimitingResourceAdaptor has get_allocated_bytes/get_allocation_limit/get_upstream; the
-   plain CudaMemoryResource has neither get_allocated_bytes nor get_allocation_limit.
-8. bfs_nulls_unreachable: BFS returns nullable Int64 distance/predecessor columns with pd.NA for
-   unreachable vertices (and for the start vertex's predecessor), like real cuGraph;
-9. cudf_to_numpy_nulls_refused: cuDF Series/DataFrame.to_numpy() on a column that has nulls raises
-   ValueError("Column must have no nulls."); to_pandas() is the null-safe host readout.
+5. cuDF Series/DataFrame.to_numpy() refuses copy=False and columns with nulls;
+6. bfs returns nullable Int64 distance/predecessor columns with pd.NA for unreachable vertices.
 
-A packet README states which of these its tests exercise.
+Only ``test_device_order.py`` uses this module on this branch.
 """
 from __future__ import annotations
 
@@ -34,10 +25,8 @@ BEHAVIOURS = (
     "undirected_only_wcc",
     "unordered_vertex_output",
     "isolates_omitted_from_wcc",
-    "no_implicit_numpy_conversion",
     "cudf_to_numpy_copy_false_refused",
     "cudf_to_numpy_nulls_refused",
-    "rmm_statistics_shape",
     "bfs_nulls_unreachable",
 )
 
@@ -65,9 +54,7 @@ class FakeCudfSeries(pd.Series):
         if bool(self.isna().any()):
             raise ValueError("Column must have no nulls.")
         if kwargs.get("copy") is False:
-            raise ValueError(
-                "cudf does not support copy=False in Series.to_numpy (this is a TypeError/ValueError boundary)"
-            )
+            raise ValueError("cudf does not support copy=False in Series.to_numpy")
         return super().to_numpy(*args, **kwargs)
 
 
@@ -104,11 +91,7 @@ def _unwrap(value: Any) -> Any:
 
 
 class FakeDeviceArray:
-    """CuPy-like array: implicit NumPy conversion is refused; .get() copies to host.
-
-    ``__array_ufunc__ = None`` makes NumPy defer binary operators to this class (so comparisons against
-    NumPy arrays work without an implicit conversion), and indexing accepts device arrays as indices.
-    """
+    """Device-array stand-in for the cuDF ``Series.values`` property; no implicit NumPy conversion."""
 
     __array_ufunc__ = None
 
@@ -197,127 +180,6 @@ def make_cudf() -> types.ModuleType:
     module.api = api  # type: ignore[attr-defined]
     api.types = api_types  # type: ignore[attr-defined]
     return module
-
-
-def make_cupy() -> types.ModuleType:
-    module = types.ModuleType("cupy")
-    module.ndarray = FakeDeviceArray  # type: ignore[attr-defined]
-    module.int64 = np.int64  # type: ignore[attr-defined]
-    module.__version__ = "13.4.0"
-    module.asarray = lambda values, dtype=None: FakeDeviceArray(np.asarray(values, dtype=dtype))  # type: ignore[attr-defined]
-    module.asnumpy = lambda arr: arr.get() if isinstance(arr, FakeDeviceArray) else np.asarray(arr)  # type: ignore[attr-defined]
-    module.unique = lambda values: FakeDeviceArray(np.unique(values.get() if isinstance(values, FakeDeviceArray) else values))  # type: ignore[attr-defined]
-    module.zeros = lambda n, dtype=None: FakeDeviceArray(np.zeros(int(n), dtype=dtype))  # type: ignore[attr-defined]
-    module.arange = lambda *args, **kwargs: FakeDeviceArray(np.arange(*args, **kwargs))  # type: ignore[attr-defined]
-
-    class _Runtime:
-        @staticmethod
-        def deviceSynchronize() -> None:
-            return None
-
-        @staticmethod
-        def getDeviceCount() -> int:
-            return 1
-
-        @staticmethod
-        def memGetInfo() -> Tuple[int, int]:
-            return (8 * 1024 ** 3, 8 * 1024 ** 3)
-
-    class _Cuda:
-        runtime = _Runtime()
-        @staticmethod
-        def Device() -> Any:
-            return types.SimpleNamespace(synchronize=lambda: None)
-
-    module.cuda = _Cuda()  # type: ignore[attr-defined]
-    return module
-
-
-class Statistics:
-    def __init__(self, current_bytes: int = 1024, current_count: int = 1, peak_bytes: int = 1024,
-                 peak_count: int = 1, total_bytes: int = 1024, total_count: int = 1) -> None:
-        self.current_bytes = current_bytes
-        self.current_count = current_count
-        self.peak_bytes = peak_bytes
-        self.peak_count = peak_count
-        self.total_bytes = total_bytes
-        self.total_count = total_count
-
-
-class CudaMemoryResource:
-    def allocate(self, *args: Any, **kwargs: Any) -> int:
-        return 0
-
-    def deallocate(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
-class LimitingResourceAdaptor:
-    def __init__(self, upstream: Any, limit: int) -> None:
-        self.upstream_mr = upstream
-        self._limit = int(limit)
-
-    def allocate(self, *args: Any, **kwargs: Any) -> int:
-        return 0
-
-    def deallocate(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-    def get_allocated_bytes(self) -> int:
-        return 0
-
-    def get_allocation_limit(self) -> int:
-        return self._limit
-
-    def get_upstream(self) -> Any:
-        return self.upstream_mr
-
-
-class StatisticsResourceAdaptor:
-    def __init__(self, upstream: Any) -> None:
-        self.upstream_mr = upstream
-        self._counts = Statistics()
-
-    @property
-    def allocation_counts(self) -> Statistics:
-        return self._counts
-
-    def allocate(self, *args: Any, **kwargs: Any) -> int:
-        return 0
-
-    def deallocate(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-    def get_upstream(self) -> Any:
-        return self.upstream_mr
-
-    def pop_counters(self) -> Dict[str, Any]:
-        return {}
-
-    def push_counters(self, counters: Dict[str, Any]) -> None:
-        return None
-
-
-def make_rmm() -> types.ModuleType:
-    module = types.ModuleType("rmm")
-    module.__version__ = "25.02.00"  # type: ignore[attr-defined]
-    mr = types.ModuleType("rmm.mr")
-    mr.CudaMemoryResource = CudaMemoryResource  # type: ignore[attr-defined]
-    mr.LimitingResourceAdaptor = LimitingResourceAdaptor  # type: ignore[attr-defined]
-    mr.StatisticsResourceAdaptor = StatisticsResourceAdaptor  # type: ignore[attr-defined]
-    state = {"resource": CudaMemoryResource()}
-    mr.get_current_device_resource = lambda: state["resource"]  # type: ignore[attr-defined]
-
-    def set_current_device_resource(resource: Any) -> None:
-        state["resource"] = resource
-
-    mr.set_current_device_resource = set_current_device_resource  # type: ignore[attr-defined]
-    module.mr = mr  # type: ignore[attr-defined]
-    return module
-
-
-def _connectivity_arrays(src: np.ndarray, dst: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    return np.asarray(src, dtype=np.int64), np.asarray(dst, dtype=np.int64)
 
 
 def make_cugraph(cudf_mod: types.ModuleType, *, shuffle_seed: int = 20261223) -> types.ModuleType:
@@ -466,12 +328,7 @@ def make_cugraph(cudf_mod: types.ModuleType, *, shuffle_seed: int = 20261223) ->
 
 def make_modules() -> Dict[str, types.ModuleType]:
     cudf_mod = make_cudf()
-    return {
-        "cudf": cudf_mod,
-        "cupy": make_cupy(),
-        "rmm": make_rmm(),
-        "cugraph": make_cugraph(cudf_mod),
-    }
+    return {"cudf": cudf_mod, "cugraph": make_cugraph(cudf_mod)}
 
 
 def install(modules: Optional[Dict[str, types.ModuleType]] = None, target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -487,9 +344,6 @@ def install(modules: Optional[Dict[str, types.ModuleType]] = None, target: Optio
             previous[sub] = target.get(sub)
         target["cudf.api"] = modules["cudf"].api  # type: ignore[attr-defined]
         target["cudf.api.types"] = modules["cudf"].api.types  # type: ignore[attr-defined]
-    if "rmm" in modules:
-        previous["rmm.mr"] = target.get("rmm.mr")
-        target["rmm.mr"] = modules["rmm"].mr  # type: ignore[attr-defined]
     return previous
 
 
