@@ -1024,7 +1024,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
                 ops[binding_rows_index + 1:], edge_aliases
             )
 
-    needs_edges = any(isinstance(op, ASTEdge) for op in ops) or any(
+    needs_edges = self._nodes is None or any(isinstance(op, ASTEdge) for op in ops) or any(
         isinstance(op, ASTCall) and _call_needs_edges(op)
         for op in ops
     )

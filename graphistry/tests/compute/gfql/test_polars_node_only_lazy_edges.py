@@ -139,3 +139,13 @@ def test_call_needs_edges_defaults_to_true_outside_row_table_calls(function, par
     from graphistry.compute.gfql.lazy.engine.polars.chain import _call_needs_edges
 
     assert _call_needs_edges(ASTCall(function, params)) is needs_edges
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_node_only_query_without_bound_nodes_still_reads_lazy_edges(parquet_graph, engine) -> None:
+    _, edges_path = parquet_graph
+    query = "MATCH (n) RETURN n.id AS id ORDER BY id"
+    want = _records(graphistry.edges(pl.read_parquet(edges_path), "s", "d").gfql(query, engine="polars"))
+    assert [row["id"] for row in want] == [0, 1, 2, 3, 9]
+    got = _records(graphistry.edges(pl.scan_parquet(edges_path), "s", "d").gfql(query, engine=engine))
+    assert got == want
