@@ -67,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL grouped aggregates after `OPTIONAL MATCH p = shortestPath(...)`** (#2810): `RETURN a.id AS aid, count(*) AS c` raised an internal `UnboundLocalError` while compiling. It now returns one row per group, and no rows when the required `MATCH` is empty.
 - **`compute_networkx()` edge algorithms keep each edge once** (#2755): with edges that share endpoints, `g.compute_networkx("edge_betweenness_centrality", out_col="score")` joined the scores back on the endpoints, so k copies of a pair became k² rows. Scores are now assigned to the original edges in order, as `CALL graphistry.nx.edge_betweenness_centrality.write()` does. An output name that matches the bound node ID, source, destination or edge ID column now raises an error, here and in `CALL graphistry.nx.*.write()`, instead of overwriting it.
 - Tracing an indexed GFQL query such as `MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id` now reports the cost decision without retrying the rejected traversal. This avoids allocating rows just to explain why the planner chose a fallback.
 - **NetworkX CALL `directed: null`** (#2806): `CALL graphistry.nx.pagerank({directed: null})` silently ran the undirected algorithm. An explicit `null`, as a literal or a parameter, is now rejected with a `GFQLValidationError`, like other non-boolean values. Omitting `directed` still means `true`.
@@ -160,6 +161,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Legacy type checking of the GFQL datetime search index** (#2162): `graphistry/compute/gfql/datetime_search_index.py` type-checks again with Python 3.8, NumPy 1.24 and mypy 1.14. The cache key hashes `raw.data` (the same zero-copy buffer) instead of `memoryview(raw)`, and the three returns that old NumPy stubs reject against `ArrayNamespace` / `ArrayLike` carry `# type: ignore[return-value, unused-ignore]`. No runtime change.
 
 - **Polars GPU multi-frame collection** (#2516): GFQL collects each lazy frame separately on GPU targets. This matches the existing fallback on cuDF-Polars versions where `collect_all` rejects Graphistry's GPU-engine argument, and also handles newer versions that raise when collecting all frames on GPU.
+- **GFQL OPTIONAL MATCH shortestPath over an empty required MATCH** (#2764): `MATCH (a:Node {id: 1}), (b:Node {id: 99}) OPTIONAL MATCH p = shortestPath((a)-[:REL*]->(b)) RETURN a.id AS src, b.id AS dst, length(p) AS dist, p IS NULL AS missing` returned one synthesized row `(1, 99, null, true)` even though the required MATCH bound nothing. The null-extended row is now emitted only when a backend-native `LIMIT 1` existence check over the full required input (every MATCH clause and WHERE, correlated filters included) finds an incoming binding; disconnected existing endpoints still keep their row with a null distance, and no node columns are materialized into Python for the check. A WHERE belonging to the OPTIONAL MATCH stays optional: a false optional predicate keeps the incoming row with null optional bindings instead of dropping it.
 
 ### Performance
 
