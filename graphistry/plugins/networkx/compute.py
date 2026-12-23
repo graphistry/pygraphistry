@@ -267,7 +267,8 @@ def _missing_endpoint_mask(series: SeriesT) -> Optional[SeriesT]:
 def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> int:
     """Count rows of an eager edge frame whose source or destination is null or NaN.
 
-    The row-level count is only built when some endpoint column has a missing value.
+    The row-level count is only built when some endpoint column has a missing value; Polars Object
+    columns are always scanned, because their NaN values are not nulls.
     """
     columns = list(edge_columns)
     if is_polars_df(edges):
@@ -278,9 +279,11 @@ def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> in
         for name in columns:
             values = edges.get_column(name).alias("endpoint")
             if values.dtype == pl.Object:
-                mask = pl.Series("endpoint", pd.isna(values.to_numpy()))
+                mask = pl.Series(pd.isna(values.to_numpy()))
             elif values.dtype.is_float():
-                mask = values.is_null() | values.is_nan()
+                if not values.null_count() and not values.is_nan().any():
+                    continue
+                mask = values.is_nan().fill_null(True)
             elif values.null_count():
                 mask = values.is_null()
             else:

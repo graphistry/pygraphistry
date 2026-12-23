@@ -289,6 +289,18 @@ def test_missing_endpoint_count_reads_polars_column_names_literally(name):
     assert missing_endpoint_count(edges, ("src", "dst")) == 0
 
 
+@pytest.mark.parametrize(
+    "src, dst, expected",
+    [([1.0, None], [2.0, 3.0], 1), ([1.0, 2.0], [None, None], 2), ([1.0, float("nan")], [2.0, 3.0], 1), ([1.0, 2.0], [3.0, 4.0], 0)],
+)
+def test_missing_endpoint_count_counts_a_polars_float_null_beside_a_clean_column(src, dst, expected):
+    pl = pytest.importorskip("polars")
+    from graphistry.plugins.networkx.compute import missing_endpoint_count
+
+    edges = pl.DataFrame({"src": src, "dst": dst}, schema={"src": pl.Float64, "dst": pl.Float64})
+    assert missing_endpoint_count(edges, ("src", "dst")) == expected
+
+
 def test_missing_endpoint_count_counts_polars_object_none_and_nan():
     pl = pytest.importorskip("polars")
     from graphistry.plugins.networkx.compute import missing_endpoint_count
