@@ -262,3 +262,16 @@ def test_layout_retry_failure_reraises_the_original_error(monkeypatch: pytest.Mo
     assert type(excinfo.value) is ValueError
     assert excinfo.value.args == ("cuGraph: vertex identifiers must be strings when numeric ids are unsupported",)
     assert harness.edge_kinds == ["numeric", "string"]
+
+
+def test_registry_lookup_finds_single_and_dask_functions_and_reports_absent_ones() -> None:
+    module = types.ModuleType("cugraph")
+    module.pagerank = len  # type: ignore[attr-defined]
+    assert CG._cugraph_entrypoint(module, "pagerank") is len
+    assert CG._find_cugraph_entrypoint(module, "dask.pagerank") is None
+    with pytest.raises(AttributeError, match="has no attribute 'louvain'"):
+        CG._cugraph_entrypoint(module, "louvain")
+    module.dask = types.ModuleType("cugraph.dask")  # type: ignore[attr-defined]
+    module.dask.pagerank = max  # type: ignore[attr-defined]
+    assert CG._find_cugraph_entrypoint(module, "dask.pagerank") is max
+    assert CG._find_cugraph_entrypoint(module, "dask.louvain") is None
