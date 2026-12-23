@@ -1,0 +1,76 @@
+"""Aggregates over an unmatched OPTIONAL MATCH see its null row, or are rejected (#2845)."""
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
+
+
+_REJECTED = r"unsupported-cypher-query.*for this optional-arm shape"
+
+
+@pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
+def run(request):
+    engine = request.param
+    if engine in {"polars", "polars-gpu"}:
+        pytest.importorskip("polars", reason=f"{engine} engine lane requires Polars")
+    if engine == "cudf" and not CUDF_LANE:
+        pytest.skip("cudf tests need TEST_CUDF=1")
+    if engine == "polars-gpu" and not POLARS_GPU_LANE:
+        pytest.skip("requires actual polars-gpu")
+    nodes = pd.DataFrame({"id": [1, 2, 3], "x": [0, 5, 5]})
+    edges = pd.DataFrame({"s": [1, 1], "d": [2, 3]})
+    if engine == "cudf":
+        import cudf
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    elif engine in {"polars", "polars-gpu"}:
+        import polars as pl
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    def _run(query):
+        frame = g.gfql(query, engine=engine)._nodes
+        if hasattr(frame, "to_pandas"):
+            frame = frame.to_pandas()
+        return frame.to_dict("records")
+
+    return _run
+
+
+@pytest.mark.parametrize("match,rows", [
+    ("(a {id: 2})-[r]->(b)", 1),
+    ("(a {id: 1})-[r]->(b)", 2),
+    ("(a)-[r]->(b) WHERE b.x > 9", 1),
+    ("(n {id: 9})", 1),
+    ("(n)", 3),
+])
+def test_count_star_over_a_leading_optional_match(run, match, rows):
+    assert run(f"OPTIONAL MATCH {match} RETURN count(*) AS c") == [{"c": rows}]
+    assert run(f"OPTIONAL MATCH {match} RETURN count(*) > 1 AS many") == [{"many": rows > 1}]
+    assert run(f"OPTIONAL MATCH {match} RETURN count(*) AS c SKIP 1") == []
+
+
+def test_aggregates_that_skip_nulls_keep_their_results(run):
+    assert run("OPTIONAL MATCH (a {id: 2})-[r]->(b) RETURN count(b) AS c, count(*) AS s") == [{"c": 0, "s": 1}]
+    assert run("MATCH (a {id: 2}) OPTIONAL MATCH (a)-[r]->(b) UNWIND [1, 2] AS u RETURN count(b) AS c") == [{"c": 0}]
+    assert run("MATCH (a {id: 1}) UNWIND [1, 2] AS u RETURN count(*) AS c") == [{"c": 2}]
+
+
+@pytest.mark.parametrize("query", [
+    "OPTIONAL MATCH (a {id: 2})-[r]->(b) RETURN count(true) AS c",
+    "OPTIONAL MATCH (a {id: 2})-[r]->(b) RETURN b.id AS k, count(*) AS c",
+    "OPTIONAL MATCH (a {id: 2})-[r]->(b) UNWIND [1] AS u RETURN count(*) AS c",
+    "MATCH (a {id: 2}) OPTIONAL MATCH (a)-[r]->(b) UNWIND [1] AS u RETURN count(*) AS c",
+    "MATCH (a {id: 2}) OPTIONAL MATCH (a)-[r]->(b) UNWIND [1] AS u RETURN count(u) AS c",
+    "UNWIND [1] AS x MATCH (a {id: 2}) OPTIONAL MATCH (a)-->(b) RETURN count(a) > 0 AS present",
+])
+def test_shapes_that_would_lose_the_null_row_are_rejected(run, query):
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
+        run(query)
+
+
+def test_optional_match_after_with_keeps_its_own_null_extension(run):
+    prefix = "MATCH (a) WITH a, a.id AS i OPTIONAL MATCH (a)-->(b)"
+    assert run(f"{prefix} RETURN i, count(b) AS c ORDER BY i") == [{"i": 1, "c": 2}, {"i": 2, "c": 0}, {"i": 3, "c": 0}]
+    assert run(f"{prefix} RETURN i, count(*) AS c ORDER BY i") == [{"i": 1, "c": 2}, {"i": 2, "c": 1}, {"i": 3, "c": 1}]

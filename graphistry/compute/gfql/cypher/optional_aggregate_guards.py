@@ -116,6 +116,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     *,
     query: CypherQuery,
     substitute_params: Callable[[str], str],
+    count_star_counts_the_null_row: bool = False,
 ) -> bool:
     """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row."""
     has_group_keys = any(
@@ -128,7 +129,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         if plan_entry is not None
         for inner_spec in plan_entry[0]
     ]
-    has_count_star = any(
+    has_count_star = not count_star_counts_the_null_row and any(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
     )
