@@ -1,42 +1,69 @@
 """Aggregate shapes the general Cypher lowering cannot null-extend after OPTIONAL MATCH."""
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple
 
-from graphistry.compute.gfql.cypher.ast import CypherQuery, NodePattern, RelationshipPattern
-from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_identifiers, parse_expr
+from graphistry.compute.gfql.cypher.ast import CypherQuery, MatchClause, NodePattern, RelationshipPattern
+from graphistry.compute.gfql.expr_parser import (
+    BinaryOp,
+    ExprNode,
+    FunctionCall,
+    GFQLExprParseError,
+    Identifier,
+    Literal,
+    PropertyAccessExpr,
+    UnaryOp,
+    parse_expr,
+)
+from graphistry.compute.gfql.language_defs import GFQL_ARITHMETIC_BINARY_OPS, GFQL_COMPARISON_BINARY_OP_NAMES
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec, _PostAggregateExprPlan
 
 
-# An alias or a property of one: null on the null-extended row, so the lowering may drop that row.
-_NULL_ON_THE_NULL_ROW = re.compile(r"\s*[A-Za-z_]\w*(\s*\.\s*[A-Za-z_]\w*)?\s*")
+_NULL_IN_NULL_OUT_BINARY_OPS = GFQL_ARITHMETIC_BINARY_OPS | GFQL_COMPARISON_BINARY_OP_NAMES
+_NULL_IN_NULL_OUT_FUNCTIONS = frozenset({"abs", "toboolean", "tofloat", "tointeger", "tostring"})
 
 
-def _required_match_aliases(query: CypherQuery) -> Set[str]:
-    aliases: Set[str] = set()
-    for clause in query.matches:
-        if clause.optional:
-            continue
-        for pattern in clause.patterns:
-            for element in pattern:
-                if isinstance(element, (NodePattern, RelationshipPattern)) and element.variable is not None:
-                    aliases.add(element.variable)
-    return aliases
+def _clause_aliases(clauses: Sequence[MatchClause]) -> Set[str]:
+    return {
+        element.variable
+        for clause in clauses
+        for pattern in clause.patterns
+        for element in pattern
+        if isinstance(element, (NodePattern, RelationshipPattern)) and element.variable is not None
+    }
 
 
-def _reads_alias(expr_text: str, aliases: Set[str]) -> bool:
+def _aliases_null_on_the_null_row(query: CypherQuery) -> Set[str]:
+    return _clause_aliases(query.matches[-1:]) - _clause_aliases(query.matches[:-1])
+
+
+def _is_null_on_the_null_row(node: ExprNode, null_aliases: Set[str]) -> bool:
+    if isinstance(node, Identifier):
+        return node.name in null_aliases
+    if isinstance(node, Literal):
+        return node.value is None
+    if isinstance(node, PropertyAccessExpr):
+        return _is_null_on_the_null_row(node.value, null_aliases)
+    if isinstance(node, UnaryOp):
+        return _is_null_on_the_null_row(node.operand, null_aliases)
+    if isinstance(node, BinaryOp):
+        return node.op in _NULL_IN_NULL_OUT_BINARY_OPS and (
+            _is_null_on_the_null_row(node.left, null_aliases) or _is_null_on_the_null_row(node.right, null_aliases)
+        )
+    if isinstance(node, FunctionCall):
+        return node.name in _NULL_IN_NULL_OUT_FUNCTIONS and any(
+            _is_null_on_the_null_row(arg, null_aliases) for arg in node.args
+        )
+    return False
+
+
+def _aggregate_input_survives_dropping_the_null_row(expr_text: str, null_aliases: Set[str]) -> bool:
     try:
-        identifiers = collect_identifiers(parse_expr(expr_text))
+        return _is_null_on_the_null_row(parse_expr(expr_text), null_aliases)
     except GFQLExprParseError:
-        return True
-    return any(
-        identifier == alias or identifier.startswith(f"{alias}.")
-        for identifier in identifiers
-        for alias in aliases
-    )
+        return False
 
 
 def aggregate_shape_needs_null_extension_this_lowering_lacks(
@@ -45,9 +72,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     *,
     query: CypherQuery,
 ) -> bool:
-    """Grouped shapes (their group rows vanish), ``count(*)`` (the null row itself counts), or an aggregate
-    over a required-MATCH alias (its unmatched rows vanish, so ``count(a) > 0`` would read an empty table), or
-    over an expression that is not null on the null row (``count(coalesce(b.id, 0)) > 0`` would miss that row)."""
+    """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row."""
     has_group_keys = any(
         spec is None and plan_entry is None
         for spec, plan_entry in zip(item_aggregate_specs, item_post_aggregate_plans)
@@ -64,12 +89,11 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     )
     if has_group_keys or has_count_star:
         return True
-    required_aliases = _required_match_aliases(query)
+    if not query.matches[-1].optional:
+        return False
+    null_aliases = _aliases_null_on_the_null_row(query)
     return any(
         spec.expr_text is not None
-        and (
-            _reads_alias(spec.expr_text, required_aliases)
-            or not _NULL_ON_THE_NULL_ROW.fullmatch(spec.expr_text)
-        )
+        and not _aggregate_input_survives_dropping_the_null_row(spec.expr_text, null_aliases)
         for spec in all_aggregate_specs
     )

@@ -93,7 +93,9 @@ def test_post_aggregate_over_optional_only_alias_stays_exact(engine, shape, expe
      "count(coalesce(b.id, a.id)) > 0 AS present", "a.id AS k, count(b) > 0 AS present",
      # Not null on the null row of an unmatched seed, so dropping that row changes the answer.
      "count(coalesce(b.id, 0)) > 0 AS present", "count(coalesce(b.id, 0)) AS c, count(coalesce(b.id, 0)) > 1 AS gt1",
-     "sum(coalesce(b.id, 5)) + 0 AS s", "count(b.id IS NULL) > 0 AS present"],
+     "sum(coalesce(b.id, 5)) + 0 AS s", "count(b.id IS NULL) > 0 AS present",
+     "count(true) > 0 AS present", "count(FALSE) > 0 AS present", "count(DISTINCT true) > 0 AS present",
+     "count(1) > 0 AS present", "count([b.id]) > 0 AS present", "count(size(labels(b))) > 0 AS present"],
 )
 def test_post_aggregate_the_lowering_cannot_answer_is_rejected(engine, shape, ret):
     # On "dangling" and "isolated" this used to answer from an empty table: count(a) > 0 gave False.
@@ -158,9 +160,76 @@ def test_count_star_and_grouped_post_aggregates_are_rejected(engine, ret):
         g.gfql(_query(seed, ret), engine=engine)
 
 
-def test_unparseable_aggregate_input_counts_as_a_required_read():
-    from graphistry.compute.gfql.cypher.optional_aggregate_guards import _reads_alias
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("shape", sorted(_GRAPHS))
+@pytest.mark.parametrize(
+    "ret",
+    ["count(b.id) > 0 AS present", "count(b.id + 1) > 0 AS present", "sum(b.id * 2) > 0 AS present",
+     "count(-b.id) > 0 AS present", "count(b.id = 2) > 0 AS present",
+     "count(toString(b.id)) > 0 AS present", "count(DISTINCT b.id + 1) > 0 AS present"],
+)
+def test_post_aggregate_over_an_input_that_is_null_on_the_null_row_stays_exact(engine, shape, ret):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    rows = _rows(g, _query(seed, ret), engine)
+    assert len(rows) == 1
+    assert bool(rows[0]["present"]) is (_COUNT_B[shape] > 0)
 
-    assert _reads_alias("a.(", {"a"}) is True
-    assert _reads_alias("b.id", {"a"}) is False
-    assert _reads_alias("a.id + 1", {"a"}) is True
+
+# Polars declines an ungrouped relationship count on its own, before this guard.
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize("shape", sorted(_GRAPHS))
+def test_post_aggregate_over_the_optional_relationship_alias_stays_exact(engine, shape):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    query = f"MATCH (a {{id: {seed}}}) OPTIONAL MATCH (a)-[e]->(b) RETURN count(e) > 0 AS present"
+    rows = _rows(g, query, engine)
+    assert len(rows) == 1
+    assert bool(rows[0]["present"]) is (_COUNT_B[shape] > 0)
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("ret", ["count(a) > 0 AS present", "count(a) AS c"])
+def test_alias_bound_by_an_earlier_optional_match_is_rejected(engine, ret):
+    seed, pairs = _GRAPHS["dangling"]
+    g = _graph(pairs, engine)
+    query = f"OPTIONAL MATCH (a {{id: {seed}}}) OPTIONAL MATCH (a)-->(b) RETURN {ret}"
+    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+        g.gfql(query, engine=engine)
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_boolean_parameter_input_is_rejected(engine):
+    seed, pairs = _GRAPHS["dangling"]
+    g = _graph(pairs, engine)
+    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+        g.gfql(_query(seed, "count($flag) > 0 AS present"), engine=engine, params={"flag": True})
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_variable_length_optional_arm_direct_aggregates(engine):
+    g = _graph(_GRAPHS["matched"][1], engine)
+    query = "MATCH (a {id: 1}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN sum(b.id * 2) AS s"
+    assert [int(row["s"]) for row in _rows(g, query, engine)] == [4]
+    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+        g.gfql("MATCH (a {id: 2}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(a) AS c", engine=engine)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_required_final_match_after_an_optional_binding_still_answers(engine):
+    g = _graph(_GRAPHS["matched"][1], engine)
+    query = "MATCH (a {id: 1}) OPTIONAL MATCH (b {id: 2}) MATCH (a)-->(b) RETURN count(b) > 0 AS present"
+    rows = _rows(g, query, engine)
+    assert len(rows) == 1
+    assert bool(rows[0]["present"]) is True
+
+
+def test_null_literal_and_unparseable_aggregate_inputs():
+    from graphistry.compute.gfql.cypher.optional_aggregate_guards import (
+        _aggregate_input_survives_dropping_the_null_row as survives,
+    )
+
+    assert survives("null", set()) is True
+    assert survives("b.(", {"b"}) is False
+    assert survives("b.id", {"b"}) is True
+    assert survives("b.id", set()) is False
