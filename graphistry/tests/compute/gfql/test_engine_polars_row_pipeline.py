@@ -1266,7 +1266,7 @@ def test_group_by_maintain_order_boundary(maintain_order):
 
 
 @pytest.mark.parametrize("order,expected_maintain_order", [
-    ("node_type", False), ("shared_count DESC", True),
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
 ])
 def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
     calls = []

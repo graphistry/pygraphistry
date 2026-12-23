@@ -10,6 +10,9 @@ import graphistry  # noqa: E402
 from graphistry.compute.ast import ASTCall  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars import chain as pchain  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars import row_pipeline  # noqa: E402
+from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (  # noqa: E402
+    RowFinishAggregate, RowFinishSuffixDecline, parse_row_finish_suffix, plain_column,
+)
 from graphistry.compute.gfql_unified import gfql_clear_caches  # noqa: E402
 from graphistry.tests.compute.gfql.engagement import assert_fast_path  # noqa: E402
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE  # noqa: E402
@@ -290,3 +293,74 @@ def test_rows_order_unobserved_units_decline_trailing_and_missing_order():
     calls.append(ASTCall("limit", {"n": 1}))
     assert pchain._rows_order_unobserved(calls, 0) is False
     assert pchain._rows_order_unobserved(_calls()[:-1], 0) is False
+
+
+def _suffix(*ops):
+    return [ASTCall("rows", {"binding_ops": [{}]}), *(ASTCall(name, params) for name, params in ops)]
+
+
+_GROUP = ("group_by", {"keys": ["month"], "aggregations": [["c", "count"]]})
+_ORDER = ("order_by", {"keys": [["month", "asc"]]})
+
+
+def _with(*items, extend=True):
+    return ("with_", {"items": list(items), "extend": extend})
+
+
+def _group(keys=("month",), aggs=(("c", "count"),)):
+    return ("group_by", {"keys": list(keys), "aggregations": [list(a) if isinstance(a, tuple) else a for a in aggs]})
+
+
+def _select(*items):
+    return ("select", {"items": list(items)})
+
+
+def _order(*keys):
+    return ("order_by", {"keys": list(keys)})
+
+
+@pytest.mark.parametrize("ops, reason", [
+    ((), "no ops after the binding rows"),
+    ((("where_rows", {"expr": " "}),), "where_rows without an expression"),
+    ((_with(["month", "r1.Month"], extend=False),), "with_ is not an extending alias list"),
+    ((_with(["month"]),), "with_ item is not an alias pair"),
+    ((_with(["month", "r1.Month + 1"]),), "with_ aliases a non-column expression"),
+    ((_ORDER,), "suffix does not reach a count-by-key group_by"),
+    ((_group(keys=("month", "year")),), "group_by does not have exactly one key"),
+    ((_group(keys=("month + 1",)),), "group_by key is not a plain column"),
+    ((_group(aggs=()),), "group_by has no aggregations"),
+    ((_group(aggs=(("c",),)),), "group_by aggregation item is malformed"),
+    ((_group(aggs=((1, "count"),)),), "group_by aggregation item is malformed"),
+    ((_group(aggs=(("c", "sum", "r1.Year"),)),), "group_by aggregation 'c' is not count"),
+    ((_group(aggs=(("c", "count", "r1.Year + 1"),)),), "count argument 'r1.Year + 1' is not a plain column"),
+    ((_GROUP, _select()), "projection has no items"),
+    ((_GROUP, _select(["month"])), "projection item is not an alias pair"),
+    ((_GROUP, _select(["month", "month + 1"])), "projection item is not a plain column"),
+    ((_GROUP, _select(["month", "month"], ["month", "c"])), "projection reuses an output alias"),
+    ((_GROUP, _select(["x", "other"])), "projection references a column the group_by does not produce"),
+    ((_GROUP, _select(["c", "c"])), "projection does not keep the group key"),
+    ((_GROUP,), "no final ORDER BY after the group_by"),
+    ((_GROUP, ("limit", {"value": 1})), "ops after the group_by are not a plain projection or final ORDER BY"),
+    ((_GROUP, _order()), "order_by has no keys"),
+    ((_GROUP, _order(["month"])), "order_by item is malformed"),
+    ((_GROUP, _order(["month", "up"])), "order_by item is not a plain column with a direction"),
+    ((_GROUP, _order(["month + 1", "asc"])), "order_by key is not a plain column"),
+    ((_GROUP, _order(["other", "asc"])), "order_by names a column the projection does not output"),
+    ((_GROUP, _order(["c", "asc"])), "ORDER BY does not cover the group key"),
+    ((_GROUP, _ORDER, ("limit", {"value": 1})), "ops after the final ORDER BY"),
+])
+def test_row_finish_suffix_declines_with_its_reason(ops, reason):
+    assert parse_row_finish_suffix(_suffix(*ops), 0) == RowFinishSuffixDecline(reason)
+
+
+@pytest.mark.parametrize("value", [None, "", "a +", "`month`", "1", "f(a)"])
+def test_row_finish_plain_column_rejects_non_columns(value):
+    assert plain_column(value) is None
+
+
+def test_row_finish_suffix_without_projection_keeps_the_key_name():
+    parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER), 0)
+    assert isinstance(parsed, RowFinishAggregate)
+    assert (parsed.key_output, parsed.projection, parsed.order, parsed.end_index) == (
+        "month", None, (("month", True),), 3,
+    )

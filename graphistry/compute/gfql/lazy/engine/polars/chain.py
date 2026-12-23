@@ -771,11 +771,21 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
+            next_op = calls[index + 1] if index + 1 < len(calls) else None
             maintain_order = True
-            if op.function == "group_by":
-                maintain_order = not _group_by_order_covered(
-                    calls, index, (op.params or {}).get("keys") or []
-                )
+            if (
+                op.function == "group_by"
+                and isinstance(next_op, ASTCall)
+                and next_op.function == "order_by"
+                and set((op.params or {}).get("keys") or [])
+                and {str(key) for key, _ in next_op.params.get("keys", [])}
+                >= set((op.params or {}).get("keys") or [])
+            ):
+                maintain_order = False
+            elif op.function == "group_by" and _group_by_order_covered(
+                calls, index, (op.params or {}).get("keys") or []
+            ):
+                maintain_order = False
             preserve_row_order = True
             if op.function == "rows" and op.params.get("binding_ops") is not None:
                 from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
