@@ -319,3 +319,34 @@ def test_get_degrees_device_order_matches_keyed_merge_with_non_default_node_inde
     monkeypatch.setattr(CM, "ordered_vertex_ids", lambda ids: False)
     merged = graph.get_degrees()
     _assert_same_frame(device._nodes, merged._nodes)
+
+
+def test_strict_fake_install_restore_preserves_none_sentinel_and_absence():
+    import strict_fake_cugraph as SF
+
+    target = {"cudf": None, "cudf.api": None, "cudf.api.types": None}
+    previous = SF.install(target=target)
+    assert target["cudf"] is not None and target["cugraph"] is not None
+    SF.restore(previous, target=target)
+    assert set(target) == {"cudf", "cudf.api", "cudf.api.types"}
+    assert target["cudf"] is None and target["cudf.api"] is None and target["cudf.api.types"] is None
+    empty = {}
+    previous2 = SF.install(target=empty)
+    SF.restore(previous2, target=empty)
+    assert empty == {}
+
+
+def test_strict_fake_install_restore_on_sys_modules_restores_none_sentinel_and_absence(monkeypatch):
+    import sys as _sys
+    import strict_fake_cugraph as SF
+
+    monkeypatch.setitem(_sys.modules, "cudf", None)
+    monkeypatch.delitem(_sys.modules, "cugraph", raising=False)
+    monkeypatch.delitem(_sys.modules, "cudf.api", raising=False)
+    monkeypatch.delitem(_sys.modules, "cudf.api.types", raising=False)
+    previous = SF.install()
+    assert _sys.modules["cudf"] is not None and _sys.modules["cugraph"] is not None
+    SF.restore(previous)
+    assert _sys.modules["cudf"] is None
+    assert "cugraph" not in _sys.modules
+    assert "cudf.api" not in _sys.modules and "cudf.api.types" not in _sys.modules

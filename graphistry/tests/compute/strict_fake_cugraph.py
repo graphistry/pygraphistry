@@ -334,17 +334,28 @@ def make_modules() -> Dict[str, types.ModuleType]:
     return {"cudf": cudf_mod, "cugraph": make_cugraph(cudf_mod)}
 
 
+class _Absent:
+    """Marker for a name that was not in the target before install (distinct from a None value)."""
+
+
+_ABSENT = _Absent()
+
+
 def install(modules: Optional[Dict[str, types.ModuleType]] = None, target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Install the strict fakes into sys.modules (or `target`); returns the previous entries for restoring."""
+    """Install the strict fakes into sys.modules (or `target`); returns the previous entries for restoring.
+
+    A name present with value None (the lane-off cuDF import-refusal sentinel) is recorded as None and
+    restored as None; a name that was absent is recorded as _ABSENT and removed on restore.
+    """
     modules = modules or make_modules()
     target = sys.modules if target is None else target
     previous: Dict[str, Any] = {}
     for name, module in modules.items():
-        previous[name] = target.get(name)
+        previous[name] = target[name] if name in target else _ABSENT
         target[name] = module
     if "cudf" in modules:
         for sub in ("cudf.api", "cudf.api.types"):
-            previous[sub] = target.get(sub)
+            previous[sub] = target[sub] if sub in target else _ABSENT
         target["cudf.api"] = modules["cudf"].api  # type: ignore[attr-defined]
         target["cudf.api.types"] = modules["cudf"].api.types  # type: ignore[attr-defined]
     return previous
@@ -353,7 +364,7 @@ def install(modules: Optional[Dict[str, types.ModuleType]] = None, target: Optio
 def restore(previous: Dict[str, Any], target: Optional[Dict[str, Any]] = None) -> None:
     target = sys.modules if target is None else target
     for name, module in previous.items():
-        if module is None:
+        if module is _ABSENT:
             target.pop(name, None)
         else:
             target[name] = module
