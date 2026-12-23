@@ -562,3 +562,52 @@ class TestNativeShortestPathCacheWiring:
             # The original graph still yields the correct cached distance.
             assert self._run(g, "p0", "p4") == 4
             assert len(builds) == 2
+
+
+@pytest.mark.parametrize(
+    ("row", "end", "expected"),
+    [(0, 3, 1), (2, 0, None)],
+    ids=["shorter-path", "target-cut-off"],
+)
+def test_in_place_edge_edit_is_not_answered_from_the_cached_native_graph(monkeypatch, row, end, expected):
+    """An edit inside the bound edge frame keeps its identity, so identity alone cannot validate the cache."""
+    pytest.importorskip("igraph")
+    import graphistry
+    import graphistry.compute.gfql.same_path.native_shortest_path as nsp
+
+    builds: list = []
+    build = nsp._build_igraph_shortest_path_state
+
+    def counting_build(step_pairs, *, directed):
+        builds.append(1)
+        return build(step_pairs, directed=directed)
+
+    monkeypatch.setattr(nsp, "_build_igraph_shortest_path_state", counting_build)
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3], "eid": [7, 8, 9]})
+    g = graphistry.nodes(pd.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+
+    def hops():
+        value = g.gfql(query)._nodes["hops"].iloc[0]
+        return None if pd.isna(value) else int(value)
+
+    assert [hops(), hops()] == [3, 3]
+    assert len(builds) == 1
+    g._edges.loc[row, "d"] = end
+
+    assert [hops(), hops()] == [expected, expected]
+    assert len(builds) == 2
+
+
+@pytest.mark.parametrize("directed", [True, False])
+def test_cugraph_cached_graph_is_rebuilt_when_the_edge_pairs_change(directed):
+    build_log: list = []
+    fakes = TestCugraphGraphCache()._fake_modules(build_log)
+    cache: dict = {}
+    first = _step_pairs([1, 2], [2, 3])
+    with patch.dict(sys.modules, fakes):
+        for pairs in (first, first.copy(), _step_pairs([1, 2], [2, 4])):
+            cugraph_shortest_path_distances(pairs, [], [], max_hops=None, directed=directed, cache=cache, cache_key="g1")
+        first.iloc[0, 1] = 9
+        cugraph_shortest_path_distances(first, [], [], max_hops=None, directed=directed, cache=cache, cache_key="g1")
+    assert len(build_log) == 3

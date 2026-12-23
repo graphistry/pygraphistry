@@ -24,17 +24,19 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import Any, Dict, Hashable, Optional, Tuple
+from typing import Any, Dict, Hashable, Optional, Tuple, Callable, TypeVar
 
 from graphistry.Engine import ShortestPathBackend
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.typing import DataFrameT
 
 logger = logging.getLogger(__name__)
 
 IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
 NativeShortestPathCache = Dict[Hashable, Any]
+NativeState = TypeVar('NativeState')
 
 
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
@@ -53,13 +55,17 @@ def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> Igr
 def _get_or_build_cached_state(
     cache: Optional[NativeShortestPathCache],
     key: Optional[Hashable],
-    build_fn: Any,
-) -> Any:
+    step_pairs: DataFrameT,
+    build_fn: Callable[[], NativeState],
+) -> NativeState:
+    """The native state for ``key``, reused only while it was built from exactly these edge pairs."""
     if cache is None or key is None:
         return build_fn()
-    if key not in cache:
-        cache[key] = build_fn()
-    return cache[key]
+    entry = cache.get(key)
+    if entry is None or not entry[0].equals(step_pairs):
+        # a deep copy: an edit of the bound edges must never reach the pairs we compare against
+        entry = cache[key] = (step_pairs.copy(), build_fn())
+    return entry[1]
 
 
 def igraph_shortest_path_distances(
@@ -87,6 +93,7 @@ def igraph_shortest_path_distances(
     g, node_index, self_loop_nodes = _get_or_build_cached_state(
         cache,
         graph_key,
+        step_pairs,
         lambda: _build_igraph_shortest_path_state(step_pairs, directed=directed),
     )
     mode = "out" if directed else "all"
@@ -178,7 +185,7 @@ def cugraph_shortest_path_distances(
         return graph, graph_vertices
 
     graph_key = ("cugraph", cache_key, directed) if cache_key is not None else None
-    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, _build_graph)
+    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, step_pairs, _build_graph)
 
     # Pair table: one row per (source, target) request - stays on GPU
     pair_df = cudf.DataFrame({"__sp_source__": sources, "__sp_target__": targets})

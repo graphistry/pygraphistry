@@ -142,7 +142,7 @@
       "graphistry/compute/gfql/same_path/bfs.py": 1,
       "graphistry/compute/gfql/same_path/df_utils.py": 3,
       "graphistry/compute/gfql/same_path/multihop.py": 2,
-      "graphistry/compute/gfql/same_path/native_shortest_path.py": 15,
+      "graphistry/compute/gfql/same_path/native_shortest_path.py": 13,
       "graphistry/compute/gfql/same_path_types.py": 2,
       "graphistry/compute/gfql/schema_effects.py": 2,
       "graphistry/compute/gfql/series_str_compat.py": 11,
