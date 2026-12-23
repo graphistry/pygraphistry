@@ -40,7 +40,7 @@ if TYPE_CHECKING:
     PolarsFrameT = TypeVar("PolarsFrameT", "pl.DataFrame", "pl.LazyFrame")
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.gfql.cache_registry import register_clearable_dict
+from graphistry.compute.gfql.cache_registry import register_clearable_dict, register_exempt
 from graphistry.utils.json import JSONVal
 _INT64_LIMIT_HIGH = 2**63
 _INT64_MIN = -(2**63)
@@ -58,6 +58,44 @@ from graphistry.compute.gfql.agg_types import (
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
+
+SeedFirstPrefilterState = Literal["with_prefilter", "no_prefilter"]
+# Calibrated on l1303 + l1313: benefit follows resident edge rows, not seed count (TUNING notes).
+CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
+    "no_prefilter": 1_000_000,
+    "with_prefilter": 10_000_000,
+}
+_seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
+register_exempt(
+    "_seed_first_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
+
+
+def cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState) -> int:
+    """Resident edge-row threshold for the seed-first first-hop restriction."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    override = _seed_first_min_edge_rows_override.get(prefilter)
+    return override if override is not None else CPU_SEED_FIRST_MIN_EDGE_ROWS[prefilter]
+
+
+def set_cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState, value: Optional[int]) -> None:
+    """Override one prefilter state's seed-first edge-row threshold; ``None`` restores the table."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    if value is None:
+        _seed_first_min_edge_rows_override.pop(prefilter, None)
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("seed-first edge-row threshold must be a non-negative int or None")
+    _seed_first_min_edge_rows_override[prefilter] = value
+
+
+def _seed_first_admits(edge_rows: int, has_other_prefilter: bool) -> bool:
+    """Whether resident edge rows justify restricting the first hop to the seed ids."""
+    state: SeedFirstPrefilterState = "with_prefilter" if has_other_prefilter else "no_prefilter"
+    return edge_rows >= cpu_seed_first_min_edge_rows(state)
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
     is_float as _dtype_is_float,
@@ -74,7 +112,7 @@ from .literal_inference import (
     equality_literal_prefilters as _equality_literal_prefilters,
     lazy_schema as _lazy_schema,
 )
-from .membership import is_in_values
+from .membership import is_in_ids, is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
 # `varlen_rows` has no runtime module-level imports of its own (polars and the pandas
 # mixin are both function-local there), so it cannot cycle back through this module.
@@ -1890,6 +1928,24 @@ def _origins_thunk(
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
 
 
+def _seed_first_restrict(
+    edges_f: "pl.LazyFrame", state: "pl.LazyFrame", from_col: str, node_count: int,
+    edge_rows: int, has_other_prefilter: bool,
+) -> "Optional[pl.LazyFrame]":
+    """Restrict first-hop edges to the current seed ids; return None to decline."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu as _lazy_collect_cpu
+
+    if not _seed_first_admits(edge_rows, has_other_prefilter):
+        return None
+    if edges_f.collect_schema().get(from_col) != state.collect_schema().get(WALK_CURRENT_COL):
+        return None
+    seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
+    if seeds.height >= node_count:
+        return None
+    return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
+
+
 def _orient_alias_edges(
     edges_f: "PolarsFrameT",
     edge_alias: Optional[str],
@@ -3341,6 +3397,7 @@ def _binding_rows_polars_outcome(
             sem = EdgeSemantics.from_edge(edge_op)
             from graphistry.compute.gfql.index.property_lookup import property_candidate_positions
             from graphistry.compute.gfql.index.engine_arrays import take_rows_polars
+            from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
             import numpy as np
 
             positions = property_candidate_positions(
@@ -3408,6 +3465,35 @@ def _binding_rows_polars_outcome(
                         )
                     except (NotImplementedError, GFQLValidationError, ValueError):
                         equality_literals.pop((edge_alias, own_col), None)
+            if (
+                edge_idx == 1 and not sem.is_multihop and not sem.is_undirected
+                and (bool(first_op.filter_dict) or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters))
+                and reentry_token_col is None and seed_row_col is None and seed_ids_lf is None
+                and active_target() is not ExecutionTarget.GPU
+                and _has_label_destination_probe_col(edge_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is None
+            ):
+                _other_prefilter = (
+                    bool(edge_op.edge_match)
+                    or (isinstance(alias_prefilters, dict) and bool(alias_prefilters.get(edge_alias)))
+                    or any(k[0] == edge_alias for k in equality_literals)
+                )
+                _restricted = _seed_first_restrict(
+                    edges_f, state, dst if sem.is_reverse else src, nodes.height,
+                    int(edges.height), _other_prefilter,
+                )
+                if _restricted is not None:
+                    edges_f = _restricted
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+                record_fast_path_decision(
+                    path="seed_first_edge_restriction",
+                    served=_restricted is not None,
+                    reason=(
+                        "restricted first-hop edges to the seed ids"
+                        if _restricted is not None
+                        else "edge-row threshold or shape declined"
+                    ),
+                    engine="polars",
+                )
             edges_f, oriented = _orient_alias_edges(
                 edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
             )
