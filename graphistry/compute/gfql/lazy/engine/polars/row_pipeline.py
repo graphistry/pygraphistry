@@ -1252,7 +1252,14 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
-        out_df = _lazy_collect(joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order]))
+        drop_cols = [WALK_CURRENT_COL, binding_order]
+        if not (set(names(joined_state)) - set(drop_cols)):
+            # Polars cannot represent a 0-column DataFrame with height > 0; retain the
+            # internal binding_order column so downstream projections and aggregations
+            # preserve the matched row cardinality (e.g. MATCH ()-[r]->() RETURN count(*)
+            # on an endpoints-only edge table).
+            drop_cols = [WALK_CURRENT_COL]
+        out_df = _lazy_collect(joined_state.sort(binding_order).drop(drop_cols))
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise

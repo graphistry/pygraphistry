@@ -783,3 +783,31 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
         ]),
     )
     assert one is not None and one._nodes.height == 0
+
+
+@pytest.mark.parametrize("query", [
+    "MATCH ()-[r]->() RETURN count(*) AS cnt",
+    "MATCH ()-[r]->() WITH null AS xv, count(*) AS cnt RETURN xv, cnt",
+    "MATCH ()-[r]->() RETURN 1 AS one",
+    "MATCH ()-[r]->() WITH 1 AS k, count(*) AS cnt RETURN k, cnt",
+])
+def test_polars_anonymous_endpoints_only_edges_preserves_row_count(query: str):
+    """Regression for #2865: anonymous endpoints on an endpoints-only edge table must
+    preserve matched row cardinality on Polars 1.x instead of collapsing to a 0-column frame."""
+    edges = pd.DataFrame({"s": ["a", "a", "b", "c"], "d": ["b", "c", "c", "a"]})
+    nodes = pd.DataFrame({"id": ["a", "b", "c"]})
+    g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+    pd_res = g.gfql(query, engine="pandas")._nodes.reset_index(drop=True)
+    pl_res = _to_pandas(g.gfql(query, engine="polars")._nodes).reset_index(drop=True)
+    assert len(pl_res) == len(pd_res)
+    for col in pd_res.columns:
+        pd.testing.assert_series_equal(pl_res[col], pd_res[col], check_dtype=False)
+
+    empty_edges = pd.DataFrame({"s": pd.Series([], dtype="object"), "d": pd.Series([], dtype="object")})
+    g_empty = graphistry.edges(empty_edges, "s", "d").nodes(nodes, "id")
+    pd_empty = g_empty.gfql(query, engine="pandas")._nodes.reset_index(drop=True)
+    pl_empty = _to_pandas(g_empty.gfql(query, engine="polars")._nodes).reset_index(drop=True)
+    assert len(pl_empty) == len(pd_empty)
+    if len(pd_empty) > 0:
+        for col in pd_empty.columns:
+            pd.testing.assert_series_equal(pl_empty[col], pd_empty[col], check_dtype=False)
