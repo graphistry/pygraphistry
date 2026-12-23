@@ -7,7 +7,7 @@ fixed at one site. Polars imported lazily (optional dependency), per engine conv
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 if TYPE_CHECKING:
     import polars as pl
@@ -149,16 +149,38 @@ def id_join_dtype(node_dtype: "pl.DataType", *other_dtypes: "Optional[pl.DataTyp
     return signed[max(signed_rank, unsigned_rank + 1)]
 
 
+def _int_bounds(dtype: "pl.DataType") -> "Tuple[int, int]":
+    import polars as pl
+
+    for bits, signed, unsigned in ((8, pl.Int8, pl.UInt8), (16, pl.Int16, pl.UInt16), (32, pl.Int32, pl.UInt32), (64, pl.Int64, pl.UInt64)):
+        if dtype == signed:
+            return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+        if dtype == unsigned:
+            return 0, 2 ** bits - 1
+    raise ValueError(f"not an integer dtype: {dtype}")
+
+
 def cast_id_expr(col: str, source_dtype: "pl.DataType", target_dtype: "pl.DataType") -> "pl.Expr":
-    """Cast an id column to ``target_dtype`` without narrowing overflow wraparound."""
+    """Cast an id column to ``target_dtype``; an integer the target cannot hold becomes null, never a wrapped value."""
     import polars as pl
 
     expr = pl.col(col)
     if source_dtype == target_dtype:
         return expr
-    if is_int(source_dtype) and is_int(target_dtype):
-        return expr.cast(target_dtype, strict=False)
-    return expr.cast(target_dtype)
+    if not (is_int(source_dtype) and is_int(target_dtype)):
+        return expr.cast(target_dtype)
+    source_min, source_max = _int_bounds(source_dtype)
+    target_min, target_max = _int_bounds(target_dtype)
+    in_range = None
+    if target_min > source_min:
+        in_range = expr >= target_min
+    if target_max < source_max:
+        below_max = expr <= target_max
+        in_range = below_max if in_range is None else in_range & below_max
+    if in_range is None:
+        return expr.cast(target_dtype)
+    # An explicit range test, not a non-strict cast: GPU execution wraps an out-of-range narrowing cast.
+    return pl.when(in_range).then(expr).otherwise(None).cast(target_dtype)
 
 
 def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,

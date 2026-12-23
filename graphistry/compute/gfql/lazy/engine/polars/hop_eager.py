@@ -260,11 +260,8 @@ def hop_polars(
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
         edges, all_nodes, node_col, g._edge)
-    node_dtype = id_join_dtype(
-        node_dtype, edges.schema[src], edges.schema[dst],
-        target_wave_front.schema.get(node_col) if target_wave_front is not None else None,
-        nodes.schema.get(node_col) if nodes is not None else None,
-    )
+    # Seeds and targets are narrowed to this type: a value outside it matches no node or edge endpoint.
+    node_dtype = id_join_dtype(node_dtype, edges.schema[src], edges.schema[dst])
     edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
     serves_single_bounded_hop = (

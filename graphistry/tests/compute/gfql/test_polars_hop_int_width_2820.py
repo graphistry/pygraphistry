@@ -160,3 +160,58 @@ def test_id_join_dtype_picks_a_lossless_integer_type_or_keeps_the_node_type():
     assert id_join_dtype(pl.UInt64, pl.Int8) == pl.UInt64
     assert id_join_dtype(pl.String, pl.Int64) == pl.String
     assert id_join_dtype(pl.Int64, pl.Float64) == pl.Int64
+
+
+def _edge_ids(g, seeds, engine, **kwargs):
+    return sorted(g.hop(seeds, engine=engine, **kwargs)._edges["eid"].to_list())
+
+
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+@pytest.mark.parametrize("hops", [1, 2])
+def test_polars_hop_seeds_wider_than_the_graph_keep_graph_dtypes(engine, hops):
+    nodes = pd.DataFrame({"id": pd.Series([1, 2, 3], dtype="int32")})
+    edges = pd.DataFrame({"s": pd.Series([1, 2], dtype="int32"), "d": pd.Series([2, 3], dtype="int32"), "eid": [11, 12]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([1, 2**40], dtype="int64")})
+    out = g.hop(seeds, hops=hops, direction="forward", engine=engine)
+    assert sorted(out._edges["eid"].to_list()) == [11, 12][:hops]
+    assert str(out._nodes.schema["id"]) == "Int32"
+    assert str(out._edges.schema["s"]) == "Int32"
+
+
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+@pytest.mark.parametrize("hops", [1, 2])
+def test_polars_hop_unsigned_edge_above_signed_node_range_matches_nothing(engine, hops):
+    nodes = pd.DataFrame({"id": pd.Series([0, 10, -1], dtype="int64")})
+    edges = pd.DataFrame({
+        "s": pd.Series([10, 10, 2**64 - 1], dtype="uint64"),
+        "d": pd.Series([2**63, 0, 10], dtype="uint64"),
+        "eid": [11, 12, 13],
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([10, -1], dtype="int64")})
+    assert _edge_ids(g, seeds, engine, hops=hops, direction="forward") == [12]
+
+
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+def test_polars_hop_float_seeds_do_not_wrap_a_wide_endpoint(engine):
+    nodes = pd.DataFrame({"id": pd.Series([0, 10], dtype="uint32")})
+    edges = pd.DataFrame({"s": pd.Series([10], dtype="uint64"), "d": pd.Series([2**32], dtype="uint64"), "eid": [11]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([10.0], dtype="float64")})
+    out = g.hop(seeds, hops=1, direction="forward", engine=engine)
+    assert out._edges["eid"].to_list() == []
+    assert out._nodes["id"].to_list() == []
+
+
+def test_polars_hop_labels_and_source_match_with_wider_edges_keep_node_dtype():
+    nodes = pd.DataFrame({"id": pd.Series([0, 10, 20], dtype="uint32"), "kind": ["a", "b", "a"]})
+    edges = pd.DataFrame({"s": pd.Series([10, 0], dtype="uint64"), "d": pd.Series([0, 20], dtype="uint64"), "eid": [11, 12]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([10], dtype="uint32")})
+    labeled = g.hop(seeds, hops=2, direction="forward", label_node_hops="h", engine="polars")
+    assert str(labeled._nodes.schema["id"]) == "UInt32"
+    assert dict(zip(labeled._nodes["id"].to_list(), labeled._nodes["h"].to_list())) == {10: None, 0: 1, 20: 2}
+    matched = g.hop(seeds, hops=2, direction="forward", source_node_match={"kind": "b"}, engine="polars")
+    assert sorted(matched._edges["eid"].to_list()) == [11]
+    assert str(matched._nodes.schema["id"]) == "UInt32"
