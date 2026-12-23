@@ -67,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL two-hop count under `engine="polars-gpu"`** (#2828): `MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS n` could be answered by CPU-only code while reporting the GPU engine. Under `polars-gpu` the count now runs as one GPU-executed lazy plan, or declines to the general GPU route; results are unchanged and the CPU engines keep their existing fast path.
 - **GFQL grouped aggregates after `OPTIONAL MATCH p = shortestPath(...)`** (#2810): `RETURN a.id AS aid, count(*) AS c` raised an internal `UnboundLocalError` while compiling. It now returns one row per group, and no rows when the required `MATCH` is empty.
 - **`compute_networkx()` edge algorithms keep each edge once** (#2755): with edges that share endpoints, `g.compute_networkx("edge_betweenness_centrality", out_col="score")` joined the scores back on the endpoints, so k copies of a pair became k² rows. Scores are now assigned to the original edges in order, as `CALL graphistry.nx.edge_betweenness_centrality.write()` does. An output name that matches the bound node ID, source, destination or edge ID column now raises an error, here and in `CALL graphistry.nx.*.write()`, instead of overwriting it.
 - Tracing an indexed GFQL query such as `MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id` now reports the cost decision without retrying the rejected traversal. This avoids allocating rows just to explain why the planner chose a fallback.

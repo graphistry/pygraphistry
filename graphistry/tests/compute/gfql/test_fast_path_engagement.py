@@ -3,7 +3,7 @@ the query still returns the right result via the fallback and every value test
 passes. These assert ENGAGEMENT -- that the path actually fired -- which is the
 assertion a value test structurally cannot make.
 """
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 import os
 
 import pandas as pd
@@ -280,3 +280,114 @@ def test_fast_paths_serve_identically_under_cpu_target_context(engine: str) -> N
                      served=True, engine=engine)
     assert_fast_path(_graph(engine), Q_GROUPED, "single_hop_grouped_aggregate",
                      served=True, engine=engine)
+
+
+Q_TWO_HOP_UNFILTERED = "MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS n"
+
+_TWO_HOP_FIXTURES = {
+    "triangle": ([0, 1, 2], [(0, 1), (1, 2), (2, 0)]),
+    "self_loops_and_parallel_edges": ([0, 1, 2, 3], [(0, 1), (0, 1), (1, 1), (1, 2), (2, 3), (3, 3)]),
+    "no_two_hop": ([0, 1], [(0, 1)]),
+    "dense": (list(range(12)), [((i * 5) % 12, (i * 7 + 3) % 12) for i in range(60)]),
+}
+
+
+def _two_hop_trail_count(edge_pairs):
+    """Independent oracle: ordered pairs of DISTINCT relationships r1, r2 with dst(r1) == src(r2)."""
+    return sum(
+        1
+        for i, (_, d1) in enumerate(edge_pairs)
+        for j, (s2, _) in enumerate(edge_pairs)
+        if i != j and s2 == d1
+    )
+
+
+def _two_hop_polars_graph(name: str):
+    pl = pytest.importorskip("polars")
+    node_ids, edge_pairs = _TWO_HOP_FIXTURES[name]
+    nodes = pl.DataFrame({"id": node_ids}, schema={"id": pl.Int64})
+    edges = pl.DataFrame({"s": [s for s, _ in edge_pairs], "d": [d for _, d in edge_pairs]},
+                         schema={"s": pl.Int64, "d": pl.Int64})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d"), _two_hop_trail_count(edge_pairs)
+
+
+@pytest.mark.parametrize("name", sorted(_TWO_HOP_FIXTURES))
+def test_two_hop_count_fused_lane_matches_oracle_on_equal_domains(name: str) -> None:
+    """#2828: the GPU target sends the equal-domain shape through the fused lazy lane, so
+    that lane must agree with an independent count and with the served CPU answer."""
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql_fast_paths import _two_hop_count_fused_polars
+
+    g, want = _two_hop_polars_graph(name)
+    fused = _two_hop_count_fused_polars(
+        g._nodes, g._nodes, g._nodes, g._edges, g._edges,
+        node_col="id", src_col="s", dst_col="d", alias="n", illegal_pairs=None)
+    assert isinstance(fused, pl.DataFrame)
+    assert fused.schema == {"n": pl.Int64}
+    assert fused["n"].to_list() == [want]
+    served = g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars")._nodes
+    assert served["n"].to_list() == [want]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_two_hop_count_eager_arms_never_serve_polars_gpu(monkeypatch) -> None:
+    """#2828: with the lazy lane unavailable, a polars-gpu request must not be answered by the
+    eager two-hop count arms. Honest outcomes are a decline or the missing-GPU error."""
+    pytest.importorskip("polars")
+    import graphistry.compute.gfql_fast_paths as fp
+
+    monkeypatch.setattr(fp, "_two_hop_count_fused_polars", lambda *args, **kwargs: None)
+    g, _ = _two_hop_polars_graph("triangle")
+    try:
+        decisions = fast_path_decisions(g, Q_TWO_HOP_UNFILTERED, engine="polars-gpu")
+    except (NotImplementedError, ImportError):
+        return
+    assert decisions.get("two_hop_count") is False
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_two_hop_count_eager_arms_still_serve_polars_cpu(monkeypatch) -> None:
+    """#2828 guard is GPU-target only: the CPU engine keeps its eager arms."""
+    pytest.importorskip("polars")
+    import graphistry.compute.gfql_fast_paths as fp
+
+    monkeypatch.setattr(fp, "_two_hop_count_fused_polars", lambda *args, **kwargs: None)
+    g, want = _two_hop_polars_graph("triangle")
+    assert_fast_path(g, Q_TWO_HOP_UNFILTERED, "two_hop_count", served=True, engine="polars")
+    assert g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars")._nodes["n"].to_list() == [want]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("name", sorted(_TWO_HOP_FIXTURES))
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_two_hop_count_serves_polars_gpu_with_strict_gpu_collect(monkeypatch, name: str) -> None:
+    """#2828: a served two-hop count under polars-gpu runs a raise-on-fail GPU collect."""
+    import polars as pl
+
+    gpu_collects = []
+    original_collect = pl.LazyFrame.collect
+    original_collect_all = pl.collect_all
+
+    def record_gpu(engine) -> None:
+        if isinstance(engine, pl.GPUEngine):
+            assert engine.config.get("raise_on_fail") is True
+            gpu_collects.append(engine)
+
+    def collect(frame, *args, **kwargs):
+        result = original_collect(frame, *args, **kwargs)
+        record_gpu(kwargs.get("engine"))
+        return result
+
+    def collect_all(frames, *args, **kwargs):
+        result = original_collect_all(frames, *args, **kwargs)
+        record_gpu(kwargs.get("engine"))
+        return result
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    monkeypatch.setattr(pl, "collect_all", collect_all)
+    g, want = _two_hop_polars_graph(name)
+    assert_fast_path(g, Q_TWO_HOP_UNFILTERED, "two_hop_count", served=True, engine="polars-gpu")
+    assert gpu_collects
+    gpu_collects.clear()
+    assert g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars-gpu")._nodes["n"].to_list() == [want]
+    assert gpu_collects
