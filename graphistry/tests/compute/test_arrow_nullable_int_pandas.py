@@ -181,17 +181,31 @@ def test_df_to_engine_pandas_repairs_only_the_wide_column_among_repeated_labels(
 
 @pytest.mark.parametrize("index_position", [0, 1, 2])
 def test_df_to_engine_pandas_wide_column_beside_a_stored_index(index_position: int) -> None:
-    frame = pd.DataFrame(
-        {"k": [10, 20, 30], "v": pd.array([WIDE, None, 7], dtype="Int64"), "w": pd.array([-WIDE, 2, None], dtype="Int64")}
-    )
-    order = [name for name in ["v", "w"]]
+    table = pa.Table.from_pandas(pd.DataFrame({"k": [10, 25, 30]}).set_index("k"))  # uneven steps keep k as a field
+    data = {
+        "v": pa.array([WIDE, None, 7], type=pa.int64()),
+        "w": pa.array([2**64 - 1, 2, None], type=pa.uint64()),
+    }
+    for name, values in data.items():
+        table = table.append_column(name, values)
+    order = ["v", "w"]
     order.insert(index_position, "k")
-    table = pa.Table.from_pandas(frame[order].set_index("k"))
+    table = table.select(order)
+    assert table.column_names.index("k") == index_position
 
     out = df_to_engine(table, Engine.PANDAS)
 
-    assert out.index.tolist() == [10, 20, 30]
+    assert out.index.tolist() == [10, 25, 30]
     assert list(out.columns) == ["v", "w"]
     _assert_exact_nullable_ints(out["v"], [WIDE, None, 7])
-    _assert_exact_nullable_ints(out["w"], [-WIDE, 2, None])
+    _assert_exact_nullable_ints(out["w"], [2**64 - 1, 2, None])
 
+
+def test_df_to_engine_pandas_partial_null_column_inside_the_exact_float_range_is_left_alone() -> None:
+    table = pa.table({"small": pa.array([2**53, None, -(2**53)], type=pa.int64()), "wide": pa.array([WIDE, None, 1], type=pa.int64())})
+
+    out = df_to_engine(table, Engine.PANDAS)
+
+    assert str(out["small"].dtype) == str(table.select(["small"]).to_pandas()["small"].dtype)
+    assert [None if pd.isna(value) else int(value) for value in out["small"]] == [2**53, None, -(2**53)]
+    _assert_exact_nullable_ints(out["wide"], [WIDE, None, 1])

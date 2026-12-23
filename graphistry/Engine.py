@@ -404,8 +404,7 @@ def _arrow_to_pandas_exact(df: "pa.Table") -> pd.DataFrame:
         low, high = bounds.get("min"), bounds.get("max")
         if (low is not None and low < -(2**53)) or (high is not None and high > 2**53):
             target_dtype = pd.Int64Dtype() if pa.types.is_int64(arrow_type) else pd.UInt64Dtype()
-            repaired = col.to_pandas(types_mapper={arrow_type: target_dtype}.get)
-            repaired.index = out.index
+            repaired = pd.Series(target_dtype.__from_arrow__(col), index=out.index)
             # Write by position: labels can repeat, and a label such as "self" is not a valid keyword.
             out.columns = pd.RangeIndex(len(labels))
             out[frame_position[i]] = repaired
