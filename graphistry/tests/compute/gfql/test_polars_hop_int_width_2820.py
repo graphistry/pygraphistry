@@ -128,3 +128,35 @@ def test_polars_hop_signed_overflow_and_nullable_zero_no_false_match_2820():
     assert sorted(out._nodes["id"].to_list()) == [10, 20]
     assert out._edges["eid"].to_list() == [200]
     assert out._nodes.schema["id"] == pl.Int32
+
+
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+@pytest.mark.parametrize("hops, expected", [(1, [11]), (2, [11, 12])])
+def test_polars_hop_keeps_an_explicit_target_wider_than_the_node_ids(engine, hops, expected):
+    nodes = pd.DataFrame({"id": pd.Series([0, 10], dtype="uint32")})
+    edges = pd.DataFrame({
+        "s": pd.Series([10, 10], dtype="uint64"),
+        "d": pd.Series([2**32, 0], dtype="uint64"),
+        "eid": [11, 12],
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([10], dtype="uint32")})
+    target = pd.DataFrame({"id": pd.Series([2**32], dtype="uint64")})
+    out = g.hop(seeds, hops=hops, direction="forward", target_wave_front=target, engine=engine)
+    baseline = g.hop(seeds, hops=hops, direction="forward", target_wave_front=target, engine="pandas")
+    assert sorted(out._edges["eid"].to_list()) == expected
+    assert sorted(baseline._edges["eid"].tolist()) == expected
+
+
+def test_id_join_dtype_picks_a_lossless_integer_type_or_keeps_the_node_type():
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import id_join_dtype
+
+    assert id_join_dtype(pl.UInt32, pl.UInt64, None) == pl.UInt64
+    assert id_join_dtype(pl.Int64, pl.Int32) == pl.Int64
+    assert id_join_dtype(pl.Int8, pl.UInt32) == pl.Int64
+    assert id_join_dtype(pl.UInt8, pl.Int8) == pl.Int16
+    assert id_join_dtype(pl.Int64, pl.UInt64) == pl.Int64
+    assert id_join_dtype(pl.UInt64, pl.Int8) == pl.UInt64
+    assert id_join_dtype(pl.String, pl.Int64) == pl.String
+    assert id_join_dtype(pl.Int64, pl.Float64) == pl.Int64

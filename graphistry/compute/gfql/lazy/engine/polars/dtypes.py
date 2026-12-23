@@ -129,6 +129,26 @@ def col_dtype(df: "PolarsFrame", col: str) -> "pl.DataType":
     return (df.collect_schema() if is_lazy(df) else df.schema)[col]
 
 
+def id_join_dtype(node_dtype: "pl.DataType", *other_dtypes: "Optional[pl.DataType]") -> "pl.DataType":
+    """Integer dtype that holds the node ids and every other id column losslessly, else ``node_dtype``."""
+    import polars as pl
+
+    dtypes = [node_dtype] + [dt for dt in other_dtypes if dt is not None]
+    if not all(is_int(dt) for dt in dtypes):
+        return node_dtype
+    unsigned = [pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64]
+    signed = [pl.Int8, pl.Int16, pl.Int32, pl.Int64]
+    unsigned_rank = max((unsigned.index(dt) for dt in dtypes if dt in unsigned), default=-1)
+    signed_rank = max((signed.index(dt) for dt in dtypes if dt in signed), default=-1)
+    if signed_rank < 0:
+        return unsigned[unsigned_rank]
+    if unsigned_rank < 0:
+        return signed[signed_rank]
+    if unsigned_rank >= 3:
+        return node_dtype
+    return signed[max(signed_rank, unsigned_rank + 1)]
+
+
 def cast_id_expr(col: str, source_dtype: "pl.DataType", target_dtype: "pl.DataType") -> "pl.Expr":
     """Cast an id column to ``target_dtype`` without narrowing overflow wraparound."""
     import polars as pl

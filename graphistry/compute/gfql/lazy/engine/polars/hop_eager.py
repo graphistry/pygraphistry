@@ -16,7 +16,7 @@ from graphistry.Plottable import Plottable
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.util import generate_safe_column_name
-from .dtypes import cast_id_expr, col_dtype, endpoint_ids
+from .dtypes import cast_id_expr, col_dtype, endpoint_ids, id_join_dtype
 from .membership import id_set
 from .predicates import filter_by_dict_polars
 
@@ -103,11 +103,12 @@ def _build_hop_pairs(
 
 def _ids_an_endpoint_may_resolve_to(
     all_nodes: "pl.DataFrame", target_wave_front: "Optional[pl.DataFrame]", node_col: str,
+    node_dtype: "pl.DataType",
 ) -> "pl.Series":
     """The bound node table's ids, widened by any target wavefront (pandas' base_target_nodes)."""
     import polars as pl
 
-    ids = all_nodes.get_column(node_col)
+    ids = all_nodes.select(cast_id_expr(node_col, all_nodes.schema[node_col], node_dtype)).get_column(node_col)
     if target_wave_front is not None and node_col in target_wave_front.columns:
         twf = (
             target_wave_front
@@ -259,6 +260,11 @@ def hop_polars(
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
         edges, all_nodes, node_col, g._edge)
+    node_dtype = id_join_dtype(
+        node_dtype, edges.schema[src], edges.schema[dst],
+        target_wave_front.schema.get(node_col) if target_wave_front is not None else None,
+        nodes.schema.get(node_col) if nodes is not None else None,
+    )
     edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
     serves_single_bounded_hop = (
@@ -267,7 +273,7 @@ def hop_polars(
         and not (min_hops is not None and min_hops > 1 and direction in ("forward", "reverse")))
 
     resolvable_ids = (
-        _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
+        _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col, node_dtype)
         if self._nodes is not None else None)
     if resolvable_ids is not None and not serves_single_bounded_hop:
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
