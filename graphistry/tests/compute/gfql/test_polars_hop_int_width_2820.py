@@ -215,3 +215,56 @@ def test_polars_hop_labels_and_source_match_with_wider_edges_keep_node_dtype():
     matched = g.hop(seeds, hops=2, direction="forward", source_node_match={"kind": "b"}, engine="polars")
     assert sorted(matched._edges["eid"].to_list()) == [11]
     assert str(matched._nodes.schema["id"]) == "UInt32"
+
+
+_CAST_CASES = [
+    ("UInt64", "Int64", [2**63 - 1, 2**63, 2**64 - 1], [2**63 - 1, None, None]),
+    ("Int64", "UInt64", [-1, 0, 2**63 - 1], [None, 0, 2**63 - 1]),
+    ("Int64", "Int32", [-2**31 - 1, -2**31, 2**31 - 1, 2**31, None], [None, -2**31, 2**31 - 1, None, None]),
+    ("UInt8", "Int8", [127, 128], [127, None]),
+    ("Int8", "UInt64", [-1, 5], [None, 5]),
+    ("UInt64", "UInt32", [2**32, 5], [None, 5]),
+    ("UInt8", "Int16", [0, 255], [0, 255]),
+]
+
+
+@pytest.mark.parametrize(
+    "gpu", [False, pytest.param(True, marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="GPU lane"))]
+)
+@pytest.mark.parametrize("source, target, values, expected", _CAST_CASES)
+def test_cast_id_expr_nulls_integers_the_target_cannot_hold(gpu, source, target, values, expected):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import cast_id_expr
+
+    by_name = {str(dt): dt for dt in (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64)}
+    source_dtype, target_dtype = by_name[source], by_name[target]
+    plan = pl.DataFrame({"x": pl.Series(values, dtype=source_dtype)}).lazy().select(cast_id_expr("x", source_dtype, target_dtype))
+    out = plan.collect(engine="gpu") if gpu else plan.collect()
+    assert out.schema["x"] == target_dtype
+    assert out["x"].to_list() == expected
+
+
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+@pytest.mark.parametrize("hops", [1, 2])
+def test_polars_hop_target_wider_than_the_graph_matches_pandas(engine, hops):
+    nodes = pd.DataFrame({"id": pd.Series([1, 2, 3], dtype="int32")})
+    edges = pd.DataFrame({"s": pd.Series([1, 2], dtype="int32"), "d": pd.Series([2, 3], dtype="int32"), "eid": [11, 12]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([1], dtype="int32")})
+    target = pd.DataFrame({"id": pd.Series([3, 2**40], dtype="int64")})
+    kwargs = dict(hops=hops, direction="forward", target_wave_front=target)
+    expected = sorted(g.hop(seeds, engine="pandas", **kwargs)._edges["eid"].tolist())
+    assert _edge_ids(g, seeds, engine, **kwargs) == expected
+
+
+@pytest.mark.parametrize("hops", [1, 2])
+def test_polars_hop_unsigned_edge_above_signed_node_range_matches_pandas(hops):
+    nodes = pd.DataFrame({"id": pd.Series([0, 10, -1], dtype="int64")})
+    edges = pd.DataFrame({
+        "s": pd.Series([10, 10, 2**64 - 1], dtype="uint64"),
+        "d": pd.Series([2**63, 0, 10], dtype="uint64"),
+        "eid": [11, 12, 13],
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    seeds = pd.DataFrame({"id": pd.Series([10, -1], dtype="int64")})
+    assert sorted(g.hop(seeds, hops=hops, direction="forward", engine="pandas")._edges["eid"].tolist()) == [12]

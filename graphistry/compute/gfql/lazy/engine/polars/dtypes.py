@@ -152,7 +152,8 @@ def id_join_dtype(node_dtype: "pl.DataType", *other_dtypes: "Optional[pl.DataTyp
 def _int_bounds(dtype: "pl.DataType") -> "Tuple[int, int]":
     import polars as pl
 
-    for bits, signed, unsigned in ((8, pl.Int8, pl.UInt8), (16, pl.Int16, pl.UInt16), (32, pl.Int32, pl.UInt32), (64, pl.Int64, pl.UInt64)):
+    widths = ((8, pl.Int8, pl.UInt8), (16, pl.Int16, pl.UInt16), (32, pl.Int32, pl.UInt32), (64, pl.Int64, pl.UInt64))
+    for bits, signed, unsigned in widths:
         if dtype == signed:
             return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
         if dtype == unsigned:
@@ -180,7 +181,7 @@ def cast_id_expr(col: str, source_dtype: "pl.DataType", target_dtype: "pl.DataTy
     if in_range is None:
         return expr.cast(target_dtype)
     # An explicit range test, not a non-strict cast: GPU execution wraps an out-of-range narrowing cast.
-    return pl.when(in_range).then(expr).otherwise(None).cast(target_dtype)
+    return pl.when(in_range).then(expr).otherwise(pl.lit(None, dtype=source_dtype)).cast(target_dtype)
 
 
 def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,

@@ -103,12 +103,13 @@ def _build_hop_pairs(
 
 def _ids_an_endpoint_may_resolve_to(
     all_nodes: "pl.DataFrame", target_wave_front: "Optional[pl.DataFrame]", node_col: str,
-    node_dtype: "pl.DataType",
+    node_dtype: "Optional[pl.DataType]" = None,
 ) -> "pl.Series":
     """The bound node table's ids, widened by any target wavefront (pandas' base_target_nodes)."""
     import polars as pl
 
-    ids = all_nodes.select(cast_id_expr(node_col, all_nodes.schema[node_col], node_dtype)).get_column(node_col)
+    id_dtype = all_nodes.schema[node_col] if node_dtype is None else node_dtype
+    ids = all_nodes.select(cast_id_expr(node_col, all_nodes.schema[node_col], id_dtype)).get_column(node_col)
     if target_wave_front is not None and node_col in target_wave_front.columns:
         twf = (
             target_wave_front
@@ -151,7 +152,8 @@ def _min_hops_labeled_node_output(
     if stub_ids.height == 0:
         return full
     stub = stub_ids.with_columns(
-        [pl.lit(None, dtype=all_nodes.schema[c]).alias(c) for c in all_nodes.columns if c != node_col]
+        [cast_id_expr(node_col, stub_ids.schema[node_col], all_nodes.schema[node_col])]
+        + [pl.lit(None, dtype=all_nodes.schema[c]).alias(c) for c in all_nodes.columns if c != node_col]
     ).select(all_nodes.columns)
     return pl.concat([full, stub], how="vertical_relaxed")
 
@@ -260,7 +262,7 @@ def hop_polars(
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
         edges, all_nodes, node_col, g._edge)
-    # Seeds and targets are narrowed to this type: a value outside it matches no node or edge endpoint.
+    # Seeds and targets are narrowed to this type: a value outside it matches no node.
     node_dtype = id_join_dtype(node_dtype, edges.schema[src], edges.schema[dst])
     edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
