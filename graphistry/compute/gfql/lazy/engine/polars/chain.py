@@ -1106,6 +1106,7 @@ def _try_native_row_op(
                 preserve_order=not rows_order_unobserved,
                 fused_aggregate=fused_aggregate,
                 row_finish_shape=row_finish_shape,
+                pre_collect_predicates=op.params.get("pre_collect_predicates"),
             )
             if bindings.graph is not None:
                 if not rows_order_unobserved:

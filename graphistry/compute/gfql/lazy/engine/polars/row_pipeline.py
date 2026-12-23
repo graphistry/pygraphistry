@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
+    from graphistry.compute.gfql.row.prefilter import PreCollectPredicates
 
     # Within ONE call the path bag and its per-alias frames are the same polars
     # flavour — the generic builder works in LazyFrames, the indexed one in eager
@@ -1501,6 +1502,62 @@ def _fused_row_finish_frame(
     return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
 
 
+def _apply_pre_collect_predicates(
+    joined_state: "pl.LazyFrame",
+    specs: "Optional[PreCollectPredicates]",
+) -> "Optional[pl.LazyFrame]":
+    """Filter the binding rows by the scheduled residual predicates before the ROW_FINISH collect.
+
+    CPU-only: the GPU target declines the seam (pre-collect filtering is a host-side plan
+    edit), and every decline records its own reason on the ``q2_scheduled_precollect`` seam
+    so ``gfql_explain`` shows why the seam did or did not serve.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    def _record(served: bool, reason: str) -> None:
+        record_fast_path_decision(
+            path="q2_scheduled_precollect",
+            served=served,
+            reason=reason,
+            engine="polars",
+        )
+
+    if not specs:
+        return None
+    if active_target() is ExecutionTarget.GPU:
+        _record(False, "GPU target declines the pre-collect seam")
+        return None
+    schema = joined_state.collect_schema()
+    names_list = schema.names()
+    lowered_exprs: List[pl.Expr] = []
+    for spec in specs:
+        if spec.get("kind") != "expr":
+            _record(False, "pre-collect predicate kind is not expr")
+            return None
+        text, left_col, right_col = spec.get("text"), spec.get("left_column"), spec.get("right_column")
+        if text is None or left_col is None or right_col is None:
+            _record(False, "pre-collect predicate spec is incomplete")
+            return None
+        if left_col not in names_list or right_col not in names_list:
+            _record(False, "pre-collect predicate column is not in the joined state")
+            return None
+        if schema[left_col] != pl.Int64 or schema[right_col] != pl.Int64:
+            _record(False, "pre-collect predicate columns are not Int64")
+            return None
+        predicate: str = text
+        lowered = _lower_with_schema_map(schema, lambda: lower_expr_str(predicate, names_list))
+        if lowered is None:
+            _record(False, "pre-collect predicate expression is not lowerable")
+            return None
+        lowered_exprs.append(lowered)
+    for lowered in lowered_exprs:
+        joined_state = joined_state.filter(lowered)
+    _record(True, "pre-collect seam applied the scheduled predicate(s)")
+    return joined_state
+
+
 def _finish_binding_rows_polars(
     g: Plottable,
     ops: "Sequence[ASTObject]",
@@ -1515,6 +1572,7 @@ def _finish_binding_rows_polars(
     fused_aggregate: Optional[RowFinishAggregate] = None,
     known_edge_rows: Optional[int] = None,
     row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
 
@@ -1651,6 +1709,9 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
+        _filtered_state = _apply_pre_collect_predicates(joined_state, pre_collect_predicates)
+        if _filtered_state is not None:
+            joined_state = _filtered_state
         out_df: Optional["pl.DataFrame"] = None
         if fused_aggregate is not None:
             fused = _fused_row_finish_frame(joined_state, fused_aggregate)
@@ -2898,6 +2959,7 @@ def _binding_rows_polars_outcome(
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
     row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3062,6 +3124,7 @@ def _binding_rows_polars_outcome(
             str(node_id),
             attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
+            pre_collect_predicates=pre_collect_predicates,
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
             preserve_order=preserve_order,
             fused_aggregate=fused_aggregate,
@@ -3555,6 +3618,7 @@ def _binding_rows_polars_outcome(
             fused_aggregate=fused_aggregate,
             known_edge_rows=known_edge_rows,
             row_finish_shape=row_finish_shape,
+            pre_collect_predicates=pre_collect_predicates,
         )
     except pl.exceptions.SchemaError:
         return _BINDING_ROWS_DECLINED
@@ -3573,6 +3637,7 @@ def binding_rows_polars(
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
     row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> Optional[Plottable]:
     """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
     return _binding_rows_polars_outcome(
@@ -3580,6 +3645,7 @@ def binding_rows_polars(
         attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
         edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
         fused_aggregate=fused_aggregate, row_finish_shape=row_finish_shape,
+        pre_collect_predicates=pre_collect_predicates,
     ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:
