@@ -41,6 +41,11 @@ VALUE_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, ValueColumnRead]]]"
     "gfql_polars_value_columns", default=None
 )
 
+#: Alias -> unpruned source frame columns, so projected-out real properties decline instead of reporting absent.
+ALIAS_FRAME_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, FrozenSet[str]]]]" = contextvars.ContextVar(
+    "gfql_polars_alias_frame_columns", default=None
+)
+
 #: Caller's declaration that every FLOAT COLUMN of the frame being lowered is already NaN-free, so
 #: a comparison whose operand is a DIRECT COLUMN REFERENCE may skip the IEEE NaN mask ``_nan_guard``
 #: would otherwise add. Set ONLY by callers filtering a frame that came through gfql ingest, where
