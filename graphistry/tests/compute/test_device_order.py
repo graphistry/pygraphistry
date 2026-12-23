@@ -242,3 +242,80 @@ def test_device_order_matches_keyed_merge_result_including_dtypes_and_row_order(
         right = merged._nodes[column].reset_index(drop=True)
         assert str(left.dtype) == str(right.dtype), column
         assert left.equals(right), column
+
+
+NON_DEFAULT_INDEXES = [
+    pytest.param([3, 0, 5, 1, 4, 2], id="shuffled-range"),
+    pytest.param(["a", "b", "c", "d", "e", "f"], id="string"),
+    pytest.param(list(range(5, 11)), id="offset-range"),
+]
+
+
+def _graph_with_index(cudf, index, src=(0, 1, 2, 3, 0, 2), dst=(1, 2, 0, 4, 1, 2)):
+    nodes = cudf.DataFrame(
+        {"id": np.arange(6, dtype=np.int64), "meta": list(range(6))},
+        index=list(index),
+    )
+    edges = cudf.DataFrame({
+        "s": np.asarray(src, dtype=np.int64),
+        "d": np.asarray(dst, dtype=np.int64),
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _assert_same_frame(left, right):
+    assert list(left.columns) == list(right.columns)
+    assert list(left.index) == list(right.index)
+    for column in left.columns:
+        assert str(left[column].dtype) == str(right[column].dtype), column
+        assert left[column].equals(right[column]), column
+
+
+def test_strict_fake_series_assignment_aligns_on_index_like_cudf(strict):
+    cudf, _ = _modules()
+    frame = cudf.DataFrame({"id": np.arange(3, dtype=np.int64)}, index=[2, 0, 1])
+    frame["v"] = cudf.Series(np.asarray([10, 20, 30], dtype=np.int64))
+    assert [int(value) for value in frame["v"]] == [30, 10, 20]
+    string_frame = cudf.DataFrame({"id": np.arange(3, dtype=np.int64)}, index=["x", "y", "z"])
+    string_frame["v"] = cudf.Series(np.asarray([10, 20, 30], dtype=np.int64))
+    assert all(pd.isna(value) for value in string_frame["v"])
+
+
+@pytest.mark.parametrize("index", NON_DEFAULT_INDEXES)
+def test_compute_cugraph_device_order_matches_keyed_merge_with_non_default_node_index(strict, monkeypatch, index):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph_with_index(cudf, index)
+    device = graph.compute_cugraph("connected_components", directed=False)
+    monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.compute_cugraph("connected_components", directed=False)
+    _assert_same_frame(device._nodes, merged._nodes)
+
+
+@pytest.mark.parametrize("index", NON_DEFAULT_INDEXES)
+def test_gfql_route_device_order_matches_keyed_merge_with_non_default_node_index(strict, monkeypatch, index):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph_with_index(cudf, index)
+    query = [gfql_call("compute_cugraph", {"alg": "connected_components", "directed": False})]
+    device = graph.gfql(query, engine="cudf")
+    monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.gfql(query, engine="cudf")
+    _assert_same_frame(device._nodes, merged._nodes)
+
+
+@pytest.mark.parametrize("index", NON_DEFAULT_INDEXES)
+def test_get_degrees_device_order_matches_keyed_merge_with_non_default_node_index(strict, monkeypatch, index):
+    import importlib
+
+    CM = importlib.import_module("graphistry.compute.ComputeMixin")
+    cudf, _ = _modules()
+    graph = _graph_with_index(cudf, index, src=(0, 1, 2, 3, 0, 4), dst=(1, 2, 0, 4, 1, 5))
+    device = graph.get_degrees()
+    monkeypatch.setattr(CM, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.get_degrees()
+    _assert_same_frame(device._nodes, merged._nodes)

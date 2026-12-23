@@ -7,7 +7,9 @@ Modelled real-stack behaviours exercised by ``graphistry/tests/compute/test_devi
 3. unordered vertex output: pagerank, bfs and connected_components return a shuffled vertex order;
 4. isolates omitted from connected_components: only vertices touching an edge are returned;
 5. cuDF Series/DataFrame.to_numpy() refuses copy=False and columns with nulls;
-6. bfs returns nullable Int64 distance/predecessor columns with pd.NA for unreachable vertices.
+6. bfs returns nullable Int64 distance/predecessor columns with pd.NA for unreachable vertices;
+7. Series assignment into a fake frame aligns on the index (pandas semantics, as cuDF does), so an
+   attachment built for a different (or default) index lands on the wrong rows or as nulls.
 
 Only ``test_device_order.py`` uses this module on this branch.
 """
@@ -28,6 +30,7 @@ BEHAVIOURS = (
     "cudf_to_numpy_copy_false_refused",
     "cudf_to_numpy_nulls_refused",
     "bfs_nulls_unreachable",
+    "series_assignment_aligns_on_index",
 )
 
 

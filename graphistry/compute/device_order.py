@@ -51,14 +51,15 @@ def ordered_vertex_ids(ids: Optional[SeriesT]) -> bool:
 
 
 def attach_ordered_node_columns(nodes_base: DataFrameT, out: DataFrameT, node_id: str) -> DataFrameT:
-    """Attach ordered result columns positionally (both frames proven in the same dense vertex order).
+    """Attach ordered result columns positionally on a fresh range index, like the keyed merge.
 
-    Assigns the result column itself (a device column for cuDF) instead of converting through NumPy, which
-    cuDF rejects with ``copy=False`` and which would force a host round trip otherwise. ``reset_index`` keeps a
-    positional cuDF column assignment aligned without touching the host; the caller only uses this when both
-    frames are proven to be in dense ``0..n-1`` order.
+    Both frames are proven in the same dense vertex order. Series assignment into a frame aligns on the
+    index in cuDF and pandas, and the keyed merge returns a fresh range index, so both sides are
+    re-indexed first: a caller index with gaps, a string index or a shuffled order cannot leak into the
+    attachment. The result column itself (a device column for cuDF) is assigned without converting
+    through NumPy.
     """
-    nodes_gdf = nodes_base.copy(deep=False)
+    nodes_gdf = nodes_base.reset_index(drop=True)
     for column in (name for name in out.columns if name != node_id):
         nodes_gdf[column] = out[column].reset_index(drop=True)
     return nodes_gdf
