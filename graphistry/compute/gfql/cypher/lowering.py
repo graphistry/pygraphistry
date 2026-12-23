@@ -9630,7 +9630,7 @@ def compile_cypher_query(
             item_aggregate_specs,
             item_post_aggregate_plans,
             query=query,
-            count_star_counts_the_null_row=_starts_from_one_empty_row(query),
+            starts_from_one_empty_row=_starts_from_one_empty_row(query),
             substitute_params=lambda text: _rewrite_param_expr(
                 text,
                 params=params,

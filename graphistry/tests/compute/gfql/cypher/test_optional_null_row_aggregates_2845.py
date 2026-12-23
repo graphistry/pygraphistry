@@ -59,7 +59,6 @@ def test_aggregates_that_skip_nulls_keep_their_results(run):
 
 @pytest.mark.parametrize("query", [
     "OPTIONAL MATCH (a {id: 2})-[r]->(b) RETURN count(true) AS c",
-    "OPTIONAL MATCH (a {id: 2})-[r]->(b) RETURN b.id AS k, count(*) AS c",
     "OPTIONAL MATCH (a {id: 2})-[r]->(b) UNWIND [1] AS u RETURN count(*) AS c",
     "MATCH (a {id: 2}) OPTIONAL MATCH (a)-[r]->(b) UNWIND [1] AS u RETURN count(*) AS c",
     "MATCH (a {id: 2}) OPTIONAL MATCH (a)-[r]->(b) UNWIND [1] AS u RETURN count(u) AS c",
@@ -68,6 +67,11 @@ def test_aggregates_that_skip_nulls_keep_their_results(run):
 def test_shapes_that_would_lose_the_null_row_are_rejected(run, query):
     with pytest.raises(GFQLValidationError, match=_REJECTED):
         run(query)
+
+
+def test_grouped_aggregates_over_a_matched_leading_optional_match_keep_working(run):
+    query = "OPTIONAL MATCH (n) RETURN n.x AS x, count(n) AS c, count(*) AS s, count(true) AS t ORDER BY x"
+    assert run(query) == [{"x": 0, "c": 1, "s": 1, "t": 1}, {"x": 5, "c": 2, "s": 2, "t": 2}]
 
 
 def test_optional_match_after_with_keeps_its_own_null_extension(run):
