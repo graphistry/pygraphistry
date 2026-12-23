@@ -3581,14 +3581,16 @@ def _binding_rows_polars_outcome(
                     )
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
-            # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
-            state = state.join(
-                next_node_ids,
-                left_on=WALK_CURRENT_COL,
-                right_on=node_id,
-                how="semi",
-                maintain_order="left" if sem.is_multihop else "none",
-            )
+            if sem.is_multihop:
+                # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
+                state = state.join(
+                    next_node_ids,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=node_id,
+                    how="semi",
+                    maintain_order="left",
+                )
+            # Non-multihop: the pre-join semi on next_node_ids already guarantees WALK_CURRENT_COL membership.
             if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name
