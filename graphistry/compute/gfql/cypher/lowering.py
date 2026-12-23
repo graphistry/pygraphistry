@@ -7750,13 +7750,12 @@ def _lower_general_row_projection(
             row_steps.append(distinct())
 
     if (
-        empty_result_row is None
+        empty_result_row is None and not aggregate_specs
         and binding_row_aliases
         and _query_has_shortest_path_patterns(query)
         and any(clause.optional for clause in query.matches)
     ):
-        # openCypher: only OPTIONAL MATCH null-extends an unreachable
-        # shortestPath; a plain MATCH emits NO row.
+        # openCypher: only OPTIONAL MATCH null-extends an unreachable shortestPath; grouping no rows yields no groups.
         from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter
 
         shortest_specs = _shortest_path_alias_specs(query)
