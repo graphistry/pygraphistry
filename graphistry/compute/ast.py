@@ -1,6 +1,7 @@
 from abc import abstractmethod
 import logging
 from typing import (
+    Collection,
     Any, TYPE_CHECKING, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast
 )
 from typing_extensions import Literal
@@ -72,6 +73,7 @@ from .predicates.str import (
 from .filter_by_dict import filter_by_dict
 from graphistry.Engine import safe_merge
 from .typing import DataFrameT
+from .util.generate_safe_column_name import allocated_hop_label_col
 
 
 logger = setup_logger(__name__)
@@ -300,14 +302,19 @@ INTERNAL_EDGE_HOP_LABEL = '__gfql_output_edge_hop__'
 
 
 def resolved_hop_label_col(
-    op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge']
+    op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge'], existing: Collection[str]
 ) -> Optional[str]:
-    """Return the explicit or auto-generated hop label column name for an ASTEdge."""
+    """Return the hop label column an ASTEdge writes on a frame that already has ``existing`` columns."""
+    requested = _requested_hop_label_col(op, kind)
+    return None if requested is None else allocated_hop_label_col(requested, existing)
+
+
+def _requested_hop_label_col(op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge']) -> Optional[str]:
     if not isinstance(op, ASTEdge):
         return None
     is_nodes = kind in ('nodes', 'node')
     explicit = op.label_node_hops if is_nodes else op.label_edge_hops
-    if explicit is not None:
+    if explicit:
         return explicit
     needs_auto = (
         op.output_min_hops is not None

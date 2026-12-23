@@ -302,9 +302,11 @@ class DFSamePathExecutor:
     def backward_propagate_constraints(self, state: PathState, start_node_idx: int, end_node_idx: int) -> PathState:
         return backward_propagate_constraints(self, state, start_node_idx, end_node_idx)
 
-    @staticmethod
-    def _resolve_label_cols(op: ASTEdge) -> Tuple[Optional[str], Optional[str]]:
-        return resolved_hop_label_col(op, "node"), resolved_hop_label_col(op, "edge")
+    def _resolve_label_cols(self, op: ASTEdge) -> Tuple[Optional[str], Optional[str]]:
+        graph = self.inputs.graph
+        node_cols = [] if graph._nodes is None else graph._nodes.columns
+        edge_cols = [] if graph._edges is None else graph._edges.columns
+        return resolved_hop_label_col(op, "node", node_cols), resolved_hop_label_col(op, "edge", edge_cols)
 
     def _collect_label_frames(self, kind: AliasKind) -> List[DataFrameT]:
         frames: List[DataFrameT] = []

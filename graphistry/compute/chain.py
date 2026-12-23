@@ -322,6 +322,8 @@ def combine_steps(
     if label_steps is None:
         label_steps = steps
 
+    base_cols = set((g._nodes if kind == "nodes" else g._edges).columns)
+
     def apply_output_slice(op: ASTObject, op_label: ASTObject, df):
         if not isinstance(op_label, ASTEdge):
             return df
@@ -329,7 +331,7 @@ def combine_steps(
         out_max = (op.output_max_hops if isinstance(op, ASTEdge) else None) or op_label.output_max_hops
         if out_min is None and out_max is None:
             return df
-        label_col = resolved_hop_label_col(op_label, kind) or resolved_hop_label_col(op, kind)
+        label_col = resolved_hop_label_col(op_label, kind, base_cols) or resolved_hop_label_col(op, kind, base_cols)
         if not label_col or label_col not in df.columns:
             return df
         is_seed = (df[label_col] == 0) | df[label_col].isna()
@@ -342,7 +344,6 @@ def combine_steps(
 
     dfs_to_concat = []
     extra_step_dfs = []
-    base_cols = set((g._nodes if kind == "nodes" else g._edges).columns)
     carry_cols: List[str] = []
     for idx, (op, g_step) in enumerate(steps):
         op_label = label_steps[idx][0] if idx < len(label_steps) else op
@@ -407,7 +408,7 @@ def combine_steps(
         step_df = (g_step._nodes if kind == "nodes" else g_step._edges)
         if id not in step_df.columns:
             continue
-        hop_label_col = resolved_hop_label_col(op_label, kind)
+        hop_label_col = resolved_hop_label_col(op_label, kind, base_cols)
         extra_cols = (
             [hop_label_col]
             if hop_label_col is not None
@@ -617,8 +618,8 @@ def combine_steps(
                     continue
                 prev_label_op = label_steps[idx - 1][0] if idx - 1 < len(label_steps) else prev_op
                 preferred = (
-                    resolved_hop_label_col(prev_label_op, 'nodes')
-                    or resolved_hop_label_col(prev_op, 'nodes')
+                    resolved_hop_label_col(prev_label_op, 'nodes', base_cols)
+                    or resolved_hop_label_col(prev_op, 'nodes', base_cols)
                 )
                 hop_col = None
                 if preferred is not None:
