@@ -1,6 +1,7 @@
 from abc import abstractmethod
 import logging
 from typing import (
+    Collection,
     Any, TYPE_CHECKING, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union, cast
 )
 from typing_extensions import Literal
@@ -72,6 +73,7 @@ from .predicates.str import (
 from .filter_by_dict import filter_by_dict
 from graphistry.Engine import safe_merge
 from .typing import DataFrameT
+from .util.generate_safe_column_name import allocated_hop_label_col
 
 
 logger = setup_logger(__name__)
@@ -294,6 +296,36 @@ DEFAULT_HOPS = 1
 DEFAULT_FIXED_POINT = False
 DEFAULT_DIRECTION: Direction = 'forward'
 DEFAULT_FILTER_DICT = None
+
+INTERNAL_NODE_HOP_LABEL = '__gfql_output_node_hop__'
+INTERNAL_EDGE_HOP_LABEL = '__gfql_output_edge_hop__'
+
+
+def resolved_hop_label_col(
+    op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge'], existing: Collection[str]
+) -> Optional[str]:
+    """Return the hop label column an ASTEdge writes on a frame that already has ``existing`` columns."""
+    requested = _requested_hop_label_col(op, kind)
+    return None if requested is None else allocated_hop_label_col(requested, existing)
+
+
+def _requested_hop_label_col(op: ASTObject, kind: Literal['nodes', 'edges', 'node', 'edge']) -> Optional[str]:
+    if not isinstance(op, ASTEdge):
+        return None
+    is_nodes = kind in ('nodes', 'node')
+    explicit = op.label_node_hops if is_nodes else op.label_edge_hops
+    if explicit:
+        return explicit
+    needs_auto = (
+        op.output_min_hops is not None
+        or op.output_max_hops is not None
+        or (op.min_hops is not None and op.min_hops > 0)
+        or op.prune_to_endpoints
+    )
+    if needs_auto:
+        return INTERNAL_NODE_HOP_LABEL if is_nodes else INTERNAL_EDGE_HOP_LABEL
+    return None
+
 
 class ASTEdge(ASTObject):
     """
@@ -641,8 +673,8 @@ class ASTEdge(ASTObject):
         needs_auto_labels = wants_output_slice or (self.min_hops is not None and self.min_hops > 0) or self.prune_to_endpoints
         if return_wavefront and needs_auto_labels:
             # Ensure hop labels exist for post-filtering even if user didn't request explicit labels
-            label_node_hops = label_node_hops or '__gfql_output_node_hop__'
-            label_edge_hops = label_edge_hops or '__gfql_output_edge_hop__'
+            label_node_hops = label_node_hops or INTERNAL_NODE_HOP_LABEL
+            label_edge_hops = label_edge_hops or INTERNAL_EDGE_HOP_LABEL
 
         out_g = g.hop(
             nodes=prev_node_wavefront,
