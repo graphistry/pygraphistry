@@ -1,8 +1,10 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, TypeVar, Union
 
 import numpy as np
 import pandas as pd
 import warnings
+from types import ModuleType
+from typing_extensions import ParamSpec
 
 from graphistry.constants import NODE
 from graphistry.compute.typing import DataFrameT, SeriesT
@@ -17,6 +19,10 @@ if TYPE_CHECKING:
     import cugraph
 
 logger = setup_logger(__name__)
+
+P = ParamSpec('P')
+T = TypeVar('T')
+CuGraphCall = Callable[..., DataFrameT]
 
 _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
@@ -856,14 +862,14 @@ def compute_cugraph_core(
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
-            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)  # hygiene-ok: dynamic-attr -- Dask algorithms are selected by registry name
+            distributed = _find_cugraph_entrypoint(cugraph, f'dask.{alg}')
             if distributed is None:
                 raise NotImplementedError(
                     f"distributed cuGraph does not support {alg} through this plugin"
                 )
             out = _call_cugraph(distributed, G, **params)
         else:
-            out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+            out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
@@ -897,7 +903,7 @@ def compute_cugraph_core(
         )
         return g.nodes(nodes_gdf)
     elif alg in edge_compute_algs_to_attr:
-        out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+        out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if 'source' in out.columns:
@@ -920,7 +926,7 @@ def compute_cugraph_core(
         )
         return g.edges(edges_gdf)
     elif alg in graph_compute_algs:
-        out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+        out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if out_col is not None:
@@ -943,12 +949,28 @@ class CuGraphNumericRetryError(ValueError):
     """
 
 
-def _call_cugraph(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # hygiene-ok: explicit-any -- cuGraph entrypoints and **params are untyped third-party callables
+def _call_cugraph(fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """Run a cuGraph call, marking a ValueError as raised by cuGraph itself."""
     try:
         return fn(*args, **kwargs)
     except ValueError as exc:
         raise CuGraphNumericRetryError(str(exc)) from exc
+
+
+def _find_cugraph_entrypoint(module: ModuleType, path: str) -> Optional[CuGraphCall]:
+    """The function at ``path`` below the cuGraph module (``pagerank``, ``dask.pagerank``), or None."""
+    found: Union[ModuleType, CuGraphCall, None] = module
+    for name in path.split('.'):
+        found = getattr(found, name, None)  # hygiene-ok: dynamic-attr -- cuGraph functions are selected by registry name
+    return found if callable(found) else None
+
+
+def _cugraph_entrypoint(module: ModuleType, name: str) -> CuGraphCall:
+    """The cuGraph function registered as ``name``; raises AttributeError, like a plain lookup, when absent."""
+    entrypoint = _find_cugraph_entrypoint(module, name)
+    if entrypoint is None:
+        raise AttributeError(f"module 'cugraph' has no attribute {name!r}")
+    return entrypoint
 
 
 def _original_cugraph_error(exc: CuGraphNumericRetryError) -> ValueError:
@@ -1114,7 +1136,7 @@ def layout_cugraph_core(
     if G is None:
         G = to_cugraph(self, kind=kind, directed=directed)
 
-    out = _call_cugraph(getattr(cugraph, layout), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph layout selected by registry name
+    out = _call_cugraph(_cugraph_entrypoint(cugraph, layout), G, **params)
     if 'source' in out.columns:
         out = out.rename(columns={'source': 'src', 'destination': 'dst'})
 
