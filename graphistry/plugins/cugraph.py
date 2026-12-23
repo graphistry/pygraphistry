@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Type, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,8 @@ logger = setup_logger(__name__)
 P = ParamSpec('P')
 T = TypeVar('T')
 CuGraphCall = Callable[..., DataFrameT]
+CuGraphParam = Union[NodeId, None, List[NodeId], SeriesT]
+CuGraphParams = Mapping[str, CuGraphParam]
 
 _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
@@ -459,7 +461,7 @@ def from_cugraph(self,
 
     return g
 
-def _is_cudf_or_pandas_frame(frame: Any) -> bool:  # hygiene-ok: explicit-any -- pandas or cuDF frame
+def _is_cudf_or_pandas_frame(frame: DataFrameT) -> bool:
     """True for the frame types the numeric BFS self-loop builder can handle (pandas or cuDF)."""
     if isinstance(frame, pd.DataFrame):
         return True
@@ -470,7 +472,7 @@ def _is_cudf_or_pandas_frame(frame: Any) -> bool:  # hygiene-ok: explicit-any --
     return isinstance(frame, cudf.DataFrame)
 
 
-def _bfs_seed_values(params: Dict[str, Any]) -> List[Any]:  # hygiene-ok: explicit-any -- untyped cuGraph params dict
+def _bfs_seed_values(params: CuGraphParams) -> List[CuGraphParam]:
     for key in ("start", "i_start"):
         value = params.get(key)
         if value is None:
@@ -479,11 +481,11 @@ def _bfs_seed_values(params: Dict[str, Any]) -> List[Any]:  # hygiene-ok: explic
     return []
 
 
-def _any_equals(series: Any, value: Any) -> bool:  # hygiene-ok: explicit-any -- pandas or cuDF series and a node id
+def _any_equals(series: SeriesT, value: NodeId) -> bool:
     return bool((series == value).any())
 
 
-def _bfs_seed_adjustment(self: Plottable, params: Dict[str, Any]) -> Tuple[str, Optional[Any]]:  # hygiene-ok: explicit-any -- untyped cuGraph params dict
+def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, Optional[NodeId]]:
     """Classify a scalar BFS start vertex for cuGraph's non-renumbered ``_ensure_args`` rule.
 
     cuGraph 25.02 ``cugraph/traversal/bfs.py::_ensure_args`` (lines 50-51, 69-83) requires the start vertex
@@ -530,13 +532,13 @@ def _bfs_seed_adjustment(self: Plottable, params: Dict[str, Any]) -> Tuple[str, 
 
 def _retry_bfs_with_numeric_seed(
     self: Plottable,
-    cugraph: Any,  # hygiene-ok: explicit-any -- cuGraph module
+    cugraph: ModuleType,
     alg: str,
-    params: Dict[str, Any],  # hygiene-ok: explicit-any -- untyped cuGraph params
+    params: CuGraphParams,
     kind: CuGraphKind,
     directed: bool,
     exc: "CuGraphNumericRetryError",
-) -> Any:  # hygiene-ok: explicit-any -- cuGraph algorithm result
+) -> DataFrameT:
     """Handle a scalar integer-id BFS seed after cuGraph refused the start vertex, without string coercion.
 
     The gate is the exception itself: a cuGraph-raised ValueError from the bfs call (the
@@ -553,7 +555,7 @@ def _retry_bfs_with_numeric_seed(
     if state == 'invalid':
         raise _original_cugraph_error(exc)
     graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
-    return _call_cugraph(getattr(cugraph, alg), graph, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+    return _call_cugraph(_cugraph_entrypoint(cugraph, alg), graph, **params)
 
 
 def to_cugraph(self: Plottable, 
@@ -562,7 +564,7 @@ def to_cugraph(self: Plottable,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
     kind : CuGraphKind = 'Graph'
-) -> Any:  # hygiene-ok: explicit-any -- cuGraph Graph object
+) -> "cugraph.Graph":
     """Convert current graph to a cugraph.Graph object
 
     To assign an edge weight, use `g.bind(edge_weight='some_col').to_cugraph()`
@@ -581,8 +583,8 @@ def _to_cugraph_build(self: Plottable,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
     kind : CuGraphKind = 'Graph',
-    extra_self_loop: Optional[Any] = None  # hygiene-ok: explicit-any -- node id of any supported dtype
-) -> Any:  # hygiene-ok: explicit-any -- cuGraph Graph object
+    extra_self_loop: Optional[NodeId] = None
+) -> "cugraph.Graph":
     """Internal to_cugraph: optionally add one (seed, seed) edge so cuGraph's BFS start check accepts the seed."""
 
     import cudf, cugraph
@@ -614,7 +616,7 @@ def _to_cugraph_build(self: Plottable,
         destination = self._destination
         if source is None or destination is None:
             raise ValueError('Missing source/destination bindings')
-        loop_data: Dict[str, List[Any]] = {  # hygiene-ok: explicit-any -- node id or weight value
+        loop_data: Dict[str, List[NodeId]] = {
             source: [extra_self_loop],
             destination: [extra_self_loop],
         }
