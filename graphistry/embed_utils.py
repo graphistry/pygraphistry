@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 else:
     MIXIN_BASE = object
 
-has_cudf, cudf = check_cudf()
 
 
 
@@ -302,11 +301,15 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         """
         # this is temporary, will be fixed in future releases
         try:
+            import cudf
+
             if isinstance(self._nodes, cudf.DataFrame):
                 self._nodes = self._nodes.to_pandas()
         except:
             pass
         try:
+            import cudf
+
             if isinstance(self._edges, cudf.DataFrame):
                 self._edges = self._edges.to_pandas()
         except:
@@ -437,6 +440,8 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
+                import cudf
+
                 if isinstance(source, cudf.DataFrame):
                     source = source.to_pandas()
             except:
@@ -449,6 +454,8 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
+                import cudf
+
                 if isinstance(relation, cudf.DataFrame):
                     relation = relation.to_pandas()
             except:
@@ -461,6 +468,8 @@ class HeterographEmbedModuleMixin(ComputeMixin):
         else:
             # this is temporary, will be removed after gpu feature utils
             try:
+                import cudf
+
                 if isinstance(destination, cudf.DataFrame):
                     destination = destination.to_pandas()
             except:
