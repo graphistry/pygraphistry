@@ -17,27 +17,48 @@ from .types import NormalizedIsInElement, NormalizedNumeric, NormalizedScalar
 def integer_column_isin_options(
     s: SeriesT, options: List['NormalizedIsInElement']
 ) -> List['NormalizedIsInElement']:
-    """Keep float options from widening a pandas or cuDF integer column to float64.
+    """Keep options from changing the dtype a pandas or cuDF integer column is compared in.
 
     pandas and cuDF compare a mixed int/float list in float64, which merges
     integers above 2**53. A float equals an integer only when it is integral,
-    so those become exact ints and the rest (fractions, NaN, inf, out of range) drop.
+    so those become exact ints and the rest (fractions, NaN, inf) drop. An integer
+    outside the column's range matches nothing, but it makes pandas compare the whole
+    list in another dtype and cuDF raise OverflowError, so it drops too.
     """
     if not (
         (isinstance(s, pd.Series) or is_cudf_series(s))
         and pd.api.types.is_integer_dtype(s.dtype)
-        and any(isinstance(opt, (float, np.floating)) for opt in options)
+        and str(s.dtype) != "category"  # pandas reads a cuDF category of ints as an integer dtype
+        and not isinstance(s.dtype, pd.SparseDtype)
     ):
         return options
     dtype = s.dtype
     # Int64 and int64[pyarrow] name their numpy dtype in numpy_dtype
     bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
+    # cuDF and Arrow-backed pandas read a list of Python ints as int64, so uint64 columns need uint64 scalars
+    as_uint64 = (is_cudf_series(s) or isinstance(dtype, pd.ArrowDtype)) and bounds.max > np.iinfo(np.int64).max
+    ints = [opt for opt in options if type(opt) is int]
+    if not as_uint64 and ints and len(ints) == len(options) and bounds.min <= min(ints) and max(ints) <= bounds.max:
+        return options
+    if not as_uint64 and not any(
+        isinstance(opt, (float, np.floating, np.integer))
+        or (isinstance(opt, int) and not bounds.min <= opt <= bounds.max)
+        for opt in options
+    ):
+        return options
     exact: List['NormalizedIsInElement'] = []
     for opt in options:
-        if not isinstance(opt, (float, np.floating)):
+        if isinstance(opt, bool):
+            exact.append(np.uint64(opt) if as_uint64 else opt)
+        elif isinstance(opt, (int, np.integer)):
+            # A numpy integer of another signedness would move the comparison to float64; compare by value.
+            value = int(opt)
+            if bounds.min <= value <= bounds.max:
+                exact.append(np.uint64(value) if as_uint64 else value)
+        elif not isinstance(opt, (float, np.floating)):
             exact.append(opt)
         elif np.isfinite(opt) and float(opt).is_integer() and bounds.min <= int(opt) <= bounds.max:
-            exact.append(int(opt))
+            exact.append(np.uint64(int(opt)) if as_uint64 else int(opt))
     return exact
 
 
