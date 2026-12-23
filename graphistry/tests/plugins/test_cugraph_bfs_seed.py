@@ -13,6 +13,10 @@ import graphistry
 from graphistry.compute.ast import call as gfql_call
 
 VERSIONS = ("25.02", "26.x")
+REFUSALS = {
+    "25.02": ("A provided vertex was not valid",),
+    "26.x": ("one or more vertices are invalid. Call the method has_vertex ", "to identify the invalid vertices"),
+}
 
 
 class _FakeCudfSeries(pd.Series):
@@ -71,6 +75,7 @@ class _Harness:
         self.edge_dtypes: list = []
         self.edge_kinds: list = []
         self.solver_calls: list = []
+        self.raised: list = []
 
     def make_module(self) -> types.ModuleType:
         harness = self
@@ -109,6 +114,10 @@ class _Harness:
                 return list(value)
             return [value]
 
+        def refuse(error: Exception) -> None:
+            harness.raised.append(error)
+            raise error
+
         def bfs(graph: Any, start: Any = 0, **kwargs: Any) -> Any:
             harness.solver_calls.append("bfs")
             values = _start_values(start)
@@ -119,21 +128,20 @@ class _Harness:
 
             keys = [key(v) for v in values]
             if harness.bfs_error is not None and not renumbered:
-                raise harness.bfs_error
+                refuse(harness.bfs_error)
             if renumbered:
                 endpoints = {key(v) for v in (set(graph.src) | set(graph.dst))}
                 if any(k not in endpoints for k in keys):
-                    raise ValueError("A provided vertex was not valid")
+                    refuse(ValueError(*REFUSALS[harness.version]))
             elif harness.version == "25.02":
                 for k in keys:
                     if k not in set(graph.src) or k not in set(graph.dst):
-                        raise ValueError("A provided vertex was not valid")
+                        refuse(ValueError(*REFUSALS["25.02"]))
             else:
                 endpoints = set(graph.src) | set(graph.dst)
                 for k in keys:
                     if k not in endpoints:
-                        raise ValueError("one or more vertices are invalid. Call the method has_vertex ",
-                                         "to identify the invalid vertices")
+                        refuse(ValueError(*REFUSALS["26.x"]))
             vertices = list(graph.vertices) if graph.vertices is not None else sorted(set(graph.src) | set(graph.dst))
             adjacency: dict = {}
             for s_edge, d_edge in zip(graph.src, graph.dst):
@@ -219,10 +227,27 @@ def test_seed_absent_from_edges_and_nodes_raises_without_string_coercion(monkeyp
     graph = _graph([0, 1], [1, 2])
     with pytest.raises(ValueError) as excinfo:
         graph.compute_cugraph("bfs", params={"start": 9})
+    assert excinfo.value is harness.raised[0]  # cuGraph's own exception object, not a rewritten one
     assert type(excinfo.value) is ValueError
-    assert "A provided vertex was not valid" in str(excinfo.value)
+    assert excinfo.value.args == REFUSALS[version]
     assert harness.edge_dtypes == ["int64"]  # one attempt, no rebuild, no string coercion
     assert harness.solver_calls == ["bfs"]
+
+
+class _CuGraphSubclassError(ValueError):
+    pass
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_absent_seed_keeps_whatever_error_cugraph_raised(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    error = _CuGraphSubclassError("some other bfs complaint", 7)
+    harness = _Harness(version=version, bfs_error=error)
+    _install(monkeypatch, harness)
+    with pytest.raises(ValueError) as excinfo:
+        _graph([0, 1], [1, 2]).compute_cugraph("bfs", params={"start": 9})
+    assert excinfo.value is error
+    assert excinfo.value.args == ("some other bfs complaint", 7)
+    assert harness.edge_kinds == ["numeric"]
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -241,9 +266,10 @@ def test_gfql_route_bfs_seed_cases(monkeypatch: pytest.MonkeyPatch, version: str
     assert pd.isna(_distances(result2)[1])
     from graphistry.compute.exceptions import GFQLCallExecutionError
 
-    with pytest.raises(GFQLCallExecutionError, match="A provided vertex was not valid"):
+    with pytest.raises(GFQLCallExecutionError) as excinfo:
         _graph([0, 1], [1, 2]).gfql([gfql_call("compute_cugraph", {"alg": "bfs", "params": {"start": 9}})],
                                     engine="cudf")
+    assert all(part in str(excinfo.value) for part in REFUSALS[version])
     assert set(harness.edge_dtypes) == {"int64"}  # one numeric attempt, no string coercion
 
 

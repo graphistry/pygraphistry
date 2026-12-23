@@ -453,13 +453,6 @@ def from_cugraph(self,
 
     return g
 
-_CUGRAPH_INVALID_VERTEX = "A provided vertex was not valid"  # cuGraph bfs _ensure_args, line 51
-
-
-class _CuGraphInvalidVertexError(ValueError):
-    """Internal: a scalar integer BFS seed is not a vertex of the graph (public boundary: plain ValueError)."""
-
-
 def _is_cudf_or_pandas_frame(frame: Any) -> bool:  # hygiene-ok: explicit-any -- pandas or cuDF frame
     """True for the frame types the numeric BFS self-loop builder can handle (pandas or cuDF)."""
     if isinstance(frame, pd.DataFrame):
@@ -536,7 +529,7 @@ def _retry_bfs_with_numeric_seed(
     params: Dict[str, Any],  # hygiene-ok: explicit-any -- untyped cuGraph params
     kind: CuGraphKind,
     directed: bool,
-    exc: ValueError,
+    exc: "CuGraphNumericRetryError",
 ) -> Any:  # hygiene-ok: explicit-any -- cuGraph algorithm result
     """Handle a scalar integer-id BFS seed after cuGraph refused the start vertex, without string coercion.
 
@@ -544,15 +537,15 @@ def _retry_bfs_with_numeric_seed(
     CuGraphNumericRetryError marker) plus a scalar seed on an integer-id graph. No message text is matched
     (cuGraph 25.02 and 26.x phrase the refusal differently), and the classification runs only on the failure
     path, so it costs nothing when the BFS succeeds. A valid source-only or isolated node-table seed gets one
-    (seed, seed) self-loop and the BFS is retried on the numeric graph; a seed that is not a vertex of the graph
-    raises _CuGraphInvalidVertexError (converted to ValueError at the public boundary without the retry);
-    anything else re-raises the original error so the existing handling (string retry) applies.
+    (seed, seed) self-loop and the BFS is retried on the numeric graph; for a seed that is not a vertex of the
+    graph cuGraph's own exception object is re-raised, which skips the string retry; anything else re-raises the
+    marker so the existing handling (string retry) applies.
     """
     state, seed = _bfs_seed_adjustment(self, params)
     if state == 'ok':
         raise exc
     if state == 'invalid':
-        raise _CuGraphInvalidVertexError(_CUGRAPH_INVALID_VERTEX)
+        raise _original_cugraph_error(exc)
     graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
     return _call_cugraph(getattr(cugraph, alg), graph, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
 
@@ -1156,8 +1149,6 @@ def compute_cugraph(
 ) -> Plottable:
     try:
         return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
-    except _CuGraphInvalidVertexError as e:
-        raise ValueError(str(e)) from e
     except CuGraphNumericRetryError as e:
         original = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
