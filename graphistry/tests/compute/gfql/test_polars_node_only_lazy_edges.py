@@ -17,6 +17,7 @@ NODE_ONLY_QUERIES = {
         "MATCH (n) WHERE n.kind = 'post' AND n.score = 1 "
         "RETURN n.id AS id, n.score AS score ORDER BY id LIMIT 3"),
     "distinct": "MATCH (n) RETURN DISTINCT n.kind AS kind ORDER BY kind",
+    "point_lookup": "MATCH (n) WHERE n.id = 3 RETURN n.id AS id, n.kind AS kind",
     "skip_limit": "MATCH (n) RETURN n.id AS id ORDER BY id SKIP 2 LIMIT 4",
     "with_filter": (
         "MATCH (n) WITH n.kind AS kind, n.score AS score WHERE score > 1 "
