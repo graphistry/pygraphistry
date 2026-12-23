@@ -12,6 +12,8 @@ import pytest
 import graphistry
 from graphistry.compute.ast import call as gfql_call
 
+VERSIONS = ("25.02", "26.x")
+
 
 class _FakeCudfSeries(pd.Series):
     __module__ = "cudf"
@@ -55,9 +57,17 @@ def _fake_cudf() -> types.ModuleType:
 
 
 class _Harness:
-    """Fake cuGraph modelling bfs _ensure_args for int (non-renumbered) and string (renumbered) ids."""
+    """Fake cuGraph modelling bfs _ensure_args for int (non-renumbered) and string (renumbered) ids.
 
-    def __init__(self) -> None:
+    version "25.02": the start vertex must appear in BOTH edgelist columns (source-only and isolated seeds refused,
+    message "A provided vertex was not valid"). version "26.x": a source-only start is accepted natively, an
+    isolated or absent seed is refused with the two-argument message ("one or more vertices are invalid. Call the
+    method has_vertex ", "to identify the invalid vertices").
+    """
+
+    def __init__(self, version: str = "25.02", bfs_error: Exception | None = None) -> None:
+        self.version = version
+        self.bfs_error = bfs_error
         self.edge_dtypes: list = []
         self.edge_kinds: list = []
         self.solver_calls: list = []
@@ -108,14 +118,22 @@ class _Harness:
                 return str(value) if renumbered else value
 
             keys = [key(v) for v in values]
+            if harness.bfs_error is not None and not renumbered:
+                raise harness.bfs_error
             if renumbered:
                 endpoints = {key(v) for v in (set(graph.src) | set(graph.dst))}
                 if any(k not in endpoints for k in keys):
                     raise ValueError("A provided vertex was not valid")
-            else:
+            elif harness.version == "25.02":
                 for k in keys:
                     if k not in set(graph.src) or k not in set(graph.dst):
                         raise ValueError("A provided vertex was not valid")
+            else:
+                endpoints = set(graph.src) | set(graph.dst)
+                for k in keys:
+                    if k not in endpoints:
+                        raise ValueError("one or more vertices are invalid. Call the method has_vertex ",
+                                         "to identify the invalid vertices")
             vertices = list(graph.vertices) if graph.vertices is not None else sorted(set(graph.src) | set(graph.dst))
             adjacency: dict = {}
             for s_edge, d_edge in zip(graph.src, graph.dst):
@@ -162,43 +180,54 @@ def _distances(result: Any) -> dict:
     return {int(i): d for i, d in zip(result._nodes["id"], result._nodes["bfs"])}
 
 
-def test_source_only_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = _Harness()
+@pytest.mark.parametrize("version", VERSIONS)
+def test_source_only_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])  # seed 0 is a source only
     result = graph.compute_cugraph("bfs", params={"start": 0})
-    # one refused numeric attempt plus one numeric rebuild with the self-loop; no string coercion
-    assert harness.edge_dtypes == ["int64", "int64"]
-    assert harness.solver_calls == ["bfs", "bfs"]
+    if version == "25.02":
+        # one refused numeric attempt plus one numeric rebuild with the self-loop; no string coercion
+        assert harness.edge_dtypes == ["int64", "int64"]
+        assert harness.solver_calls == ["bfs", "bfs"]
+    else:
+        # cuGraph 26.x accepts a source-only start natively: one build, one bfs, no rebuild
+        assert harness.edge_dtypes == ["int64"]
+        assert harness.solver_calls == ["bfs"]
     assert list(result._nodes["id"]) == [0, 1, 2, 3, 4, 5]
     dist = _distances(result)
     assert dist[0] == 0 and dist[1] == 1 and dist[2] == 2 and dist[3] == 3
 
 
-def test_isolated_node_table_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = _Harness()
+@pytest.mark.parametrize("version", VERSIONS)
+def test_isolated_node_table_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     graph = _graph([1, 2], [2, 1])  # seed 0 is in the node table only
     result = graph.compute_cugraph("bfs", params={"start": 0})
+    # one refused numeric attempt plus one numeric rebuild with the self-loop; no string coercion
     assert harness.edge_dtypes == ["int64", "int64"]
     assert harness.solver_calls == ["bfs", "bfs"]
     dist = _distances(result)
     assert dist[0] == 0 and pd.isna(dist[1]) and pd.isna(dist[2])
 
 
-def test_seed_absent_from_edges_and_nodes_raises_without_string_coercion(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = _Harness()
+@pytest.mark.parametrize("version", VERSIONS)
+def test_seed_absent_from_edges_and_nodes_raises_without_string_coercion(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     graph = _graph([0, 1], [1, 2])
     with pytest.raises(ValueError) as excinfo:
         graph.compute_cugraph("bfs", params={"start": 9})
+    assert type(excinfo.value) is ValueError
     assert "A provided vertex was not valid" in str(excinfo.value)
     assert harness.edge_dtypes == ["int64"]  # one attempt, no rebuild, no string coercion
     assert harness.solver_calls == ["bfs"]
 
 
-def test_gfql_route_bfs_seed_cases(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = _Harness()
+@pytest.mark.parametrize("version", VERSIONS)
+def test_gfql_route_bfs_seed_cases(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     query = [gfql_call("compute_cugraph", {"alg": "bfs", "params": {"start": 0}})]
     source_only = _graph([0, 1, 2, 3], [1, 2, 3, 2])
@@ -218,8 +247,9 @@ def test_gfql_route_bfs_seed_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(harness.edge_dtypes) == {"int64"}  # one numeric attempt, no string coercion
 
 
-def test_isolated_seed_distance_zero_and_unreachable_matches_a_reachable_seed(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = _Harness()
+@pytest.mark.parametrize("version", VERSIONS)
+def test_isolated_seed_distance_zero_and_unreachable_matches_a_reachable_seed(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     reference = _graph([0, 1, 2, 3], [1, 0, 3, 2])  # seed 0 in both endpoints, component {2,3} unreachable
     ref_dist = _distances(reference.compute_cugraph("bfs", params={"start": 0}))
@@ -233,10 +263,11 @@ def test_isolated_seed_distance_zero_and_unreachable_matches_a_reachable_seed(mo
         assert bool(pd.isna(dist[key])) == bool(pd.isna(ref_dist[2]))
 
 
-def test_list_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("version", VERSIONS)
+def test_list_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     from graphistry.plugins import cugraph as CG
 
-    harness = _Harness()
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])  # scalar seed 0 is source-only
     seen = []
@@ -249,16 +280,22 @@ def test_list_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(CG, "_to_cugraph_build", spy)
     assert CG._bfs_seed_adjustment(graph, {"start": [0]}) == ("ok", None)
     result = graph.compute_cugraph("bfs", params={"start": [0]})
-    assert seen == [None, None]  # initial build + string retry build; never a self-loop
-    assert harness.edge_dtypes[0] == "int64"
-    assert harness.edge_kinds == ["numeric", "string"]  # develop's numeric-to-string retry
+    if version == "25.02":
+        assert seen == [None, None]  # initial build + string retry build; never a self-loop
+        assert harness.edge_dtypes[0] == "int64"
+        assert harness.edge_kinds == ["numeric", "string"]  # develop's numeric-to-string retry
+    else:
+        assert seen == [None]  # 26.x accepts the source-only start natively
+        assert harness.edge_dtypes[0] == "int64"
+        assert harness.edge_kinds == ["numeric"]
     assert _distances(result)[0] == 0
 
 
-def test_series_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("version", VERSIONS)
+def test_series_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     from graphistry.plugins import cugraph as CG
 
-    harness = _Harness()
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     cudf = sys.modules["cudf"]
     graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])
@@ -273,16 +310,21 @@ def test_series_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(CG, "_to_cugraph_build", spy)
     result = graph.compute_cugraph("bfs", params={"start": start})
-    assert seen == [None, None]
+    if version == "25.02":
+        assert seen == [None, None]
+        assert harness.edge_kinds == ["numeric", "string"]
+    else:
+        assert seen == [None]
+        assert harness.edge_kinds == ["numeric"]
     assert harness.edge_dtypes[0] == "int64"
-    assert harness.edge_kinds == ["numeric", "string"]
     assert _distances(result)[0] == 0
 
 
-def test_caller_supplied_graph_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("version", VERSIONS)
+def test_caller_supplied_graph_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     from graphistry.plugins import cugraph as CG
 
-    harness = _Harness()
+    harness = _Harness(version=version)
     _install(monkeypatch, harness)
     cudf = sys.modules["cudf"]
     cugraph = sys.modules["cugraph"]
@@ -292,8 +334,14 @@ def test_caller_supplied_graph_behaves_as_on_develop(monkeypatch: pytest.MonkeyP
     G = cugraph.Graph(directed=True)
     G.from_cudf_edgelist(edges, source="s", destination="d")
     G.add_nodes_from(list(range(6)))
-    with pytest.raises(ValueError, match="A provided vertex was not valid"):
-        graph.compute_cugraph("bfs", params={"start": 0}, G=G)
+    if version == "25.02":
+        with pytest.raises(ValueError) as excinfo:
+            graph.compute_cugraph("bfs", params={"start": 0}, G=G)
+        assert type(excinfo.value) is ValueError
+        assert "A provided vertex was not valid" in str(excinfo.value)
+    else:
+        result = graph.compute_cugraph("bfs", params={"start": 0}, G=G)
+        assert _distances(result)[0] == 0
 
 
 def test_non_integer_id_graph_is_left_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,3 +385,13 @@ def test_foreign_or_dask_edge_frame_is_left_unchanged(monkeypatch: pytest.Monkey
     assert CG._is_cudf_or_pandas_frame(graph._edges) is False
     assert CG._bfs_seed_adjustment(graph, {"start": 0}) == ("ok", None)
     assert CG._bfs_seed_adjustment(graph, {"start": 9}) == ("ok", None)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_unrelated_bfs_valueerror_falls_back_to_the_string_retry(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version=version, bfs_error=ValueError("cuGraph: something unrelated to the seed"))
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1, 2, 3], [1, 0, 3, 2])  # seed 0 is in both endpoint columns
+    result = graph.compute_cugraph("bfs", params={"start": 0})
+    assert harness.edge_kinds == ["numeric", "string"]  # seed classification does not fire; string retry applies
+    assert _distances(result)[0] == 0

@@ -492,6 +492,9 @@ def _bfs_seed_adjustment(self: Plottable, params: Dict[str, Any]) -> Tuple[str, 
     single-column int32/int64 ids are never renumbered (``number_map.renumber_and_segment``). A valid seed
     that is a source only or an isolated node-table node is therefore refused with
     ``ValueError("A provided vertex was not valid")`` and the product would pay the numeric-to-string retry.
+    cuGraph 26.x accepts a source-only start vertex natively but still refuses an isolated or absent seed
+    (message: ``("one or more vertices are invalid. Call the method has_vertex ", "to identify the invalid
+    vertices")``); the classification below is the same for both versions.
     Returns:
       ("ok", None)        seed appears in both edgelist columns, a list/Series of seeds, no seed given, or a
                           non-integer id graph (renumbered on the string path, unchanged behaviour);
@@ -537,19 +540,19 @@ def _retry_bfs_with_numeric_seed(
 ) -> Any:  # hygiene-ok: explicit-any -- cuGraph algorithm result
     """Handle a scalar integer-id BFS seed after cuGraph refused the start vertex, without string coercion.
 
-    cuGraph 25.02 bfs _ensure_args refuses a start vertex that is missing from the edgelist source or
-    destination (fewer retries, no string coercion): a valid source-only or isolated node-table seed gets one
+    The gate is the exception itself: a cuGraph-raised ValueError from the bfs call (the
+    CuGraphNumericRetryError marker) plus a scalar seed on an integer-id graph. No message text is matched
+    (cuGraph 25.02 and 26.x phrase the refusal differently), and the classification runs only on the failure
+    path, so it costs nothing when the BFS succeeds. A valid source-only or isolated node-table seed gets one
     (seed, seed) self-loop and the BFS is retried on the numeric graph; a seed that is not a vertex of the graph
     raises _CuGraphInvalidVertexError (converted to ValueError at the public boundary without the retry);
     anything else re-raises the original error so the existing handling (string retry) applies.
     """
-    if _CUGRAPH_INVALID_VERTEX not in str(exc):
-        raise exc
     state, seed = _bfs_seed_adjustment(self, params)
+    if state == 'ok':
+        raise exc
     if state == 'invalid':
         raise _CuGraphInvalidVertexError(_CUGRAPH_INVALID_VERTEX)
-    if state != 'loop':
-        raise exc
     graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
     return _call_cugraph(getattr(cugraph, alg), graph, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
 
@@ -1089,6 +1092,12 @@ def _call_cugraph(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # 
         raise CuGraphNumericRetryError(str(exc)) from exc
 
 
+def _original_cugraph_error(exc: CuGraphNumericRetryError) -> ValueError:
+    """The ValueError the cuGraph call itself raised (the chained cause), re-raised at the public boundary."""
+    cause = exc.__cause__
+    return cause if isinstance(cause, ValueError) else exc
+
+
 def _is_retryable_cugraph_call(self: Plottable) -> bool:
     """
     Whether can retry with Plottable cudf numeric graph indexes coerced to strings
@@ -1150,13 +1159,14 @@ def compute_cugraph(
     except _CuGraphInvalidVertexError as e:
         raise ValueError(str(e)) from e
     except CuGraphNumericRetryError as e:
+        original = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             except ValueError as e2:
                 logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+                raise original
+        raise original
 
 
 compute_cugraph.__doc__ = compute_cugraph_core.__doc__
@@ -1280,13 +1290,14 @@ def layout_cugraph(
     try:
         return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
     except CuGraphNumericRetryError as e:
+        original = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             except ValueError as e2:
                 logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+                raise original
+        raise original
 
 
 layout_cugraph.__doc__ = layout_cugraph_core.__doc__
