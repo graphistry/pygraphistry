@@ -723,6 +723,45 @@ def _supports_scalar_equality(dtype: object, expected: object) -> bool:
     )
 
 
+def _exact_mixed_numeric_scalar(dtype: "Optional[pl.DataType]", value: CmpValue) -> Tuple[bool, CmpValue]:
+    """(is_mixed, exact_value) for int/float scalar equality.
+
+    Polars widens an integer column to Float64 for a float literal (and rounds
+    a large integer literal against a float column), merging ids above 2**53.
+    Mixed scalars are rewritten to the column's family only when exact;
+    ``exact_value`` is None when no cell can equal the scalar.
+    """
+    import math
+    import struct
+
+    import numpy as np
+    import polars as pl
+
+    if isinstance(value, np.floating):
+        value = float(value)
+    elif isinstance(value, np.integer):
+        value = int(value)
+    if dtype is not None and _dtype_integer(dtype) and type(value) is float:
+        low, high = _integer_bounds(dtype)
+        if math.isfinite(value) and value.is_integer() and low <= int(value) <= high:
+            return True, int(value)
+        return True, None
+    if dtype in (pl.Float32, pl.Float64) and type(value) is int:
+        try:
+            as_float = float(value)
+        except OverflowError:
+            return True, None
+        if dtype == pl.Float32:
+            try:
+                as_float = struct.unpack("!f", struct.pack("!f", as_float))[0]
+            except (OverflowError, struct.error):
+                return True, None
+        if math.isfinite(as_float) and int(as_float) == value:
+            return True, as_float
+        return True, None
+    return False, value
+
+
 def _literal_admissibility_result(
     dtype: "Optional[pl.DataType]", value: CmpValue,
     op: "Callable[..., bool]" = operator.eq,
@@ -858,6 +897,14 @@ def _filter_eager_equalities(
             dtype in (pl.Categorical, pl.Enum) and type(expected) is str
             or dtype in (pl.Float32, pl.Float64) and type(expected) in (int, float)
         )
+        mixed, exact_expected = _exact_mixed_numeric_scalar(dtype, expected)
+        if mixed:
+            if exact_expected is None:
+                current = pl.Series(name=column, values=[False] * df.height, dtype=pl.Boolean)
+                mask = current if mask is None else mask & current
+                continue
+            expected = exact_expected
+            supported = True
         if supported and type(expected) is int:
             if dtype in (pl.Float32, pl.Float64):
                 supported = -(2**63) <= expected < 2**63
@@ -1100,7 +1147,11 @@ def filter_expr_by_dict_polars(df: "Union[pl.DataFrame, pl.LazyFrame]", filter_d
                     )
                 )
                 continue
-            exprs.append(pl.col(resolved_col) == resolved_val)
+            mixed, exact_val = _exact_mixed_numeric_scalar(_eq_dtype, resolved_val)
+            if mixed and exact_val is None:
+                exprs.append(pl.lit(False))
+            else:
+                exprs.append(pl.col(resolved_col) == (exact_val if mixed else resolved_val))
 
     if not exprs:
         return None
