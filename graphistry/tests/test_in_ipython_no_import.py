@@ -1,0 +1,62 @@
+"""in_ipython() answers from an already-imported IPython and never imports IPython itself."""
+import builtins
+import sys
+import types
+import warnings
+
+from graphistry.util import in_ipython, warn
+
+
+def test_in_ipython_does_not_import_ipython(monkeypatch):
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
+    assert in_ipython() is False
+    assert "IPython" not in sys.modules
+
+
+def test_in_ipython_terminal_ipython_flag_is_not_a_kernel(monkeypatch):
+    # Terminal IPython sets __IPYTHON__ in builtins but has no IPKernelApp; the old in_ipython() also returned False.
+    monkeypatch.setattr(builtins, "__IPYTHON__", True, raising=False)
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    assert in_ipython() is False
+    fake = types.ModuleType("IPython")
+    fake.get_ipython = lambda: types.SimpleNamespace(config={})
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    assert in_ipython() is False
+
+
+def test_in_ipython_kernel_from_an_already_imported_ipython_is_true(monkeypatch):
+    monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
+    fake = types.ModuleType("IPython")
+    fake.get_ipython = lambda: types.SimpleNamespace(config={"IPKernelApp": {}})
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    assert in_ipython() is True
+
+
+def test_in_ipython_partial_or_unusual_ipython_is_false(monkeypatch):
+    monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
+    partial = types.ModuleType("IPython")
+    monkeypatch.setitem(sys.modules, "IPython", partial)
+    assert in_ipython() is False
+    fake = types.ModuleType("IPython")
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    fake.get_ipython = lambda: None
+    assert in_ipython() is False
+    fake.get_ipython = lambda: types.SimpleNamespace(config=None)
+    assert in_ipython() is False
+
+    def broken_import():
+        raise ImportError("broken ipython")
+
+    fake.get_ipython = broken_import
+    assert in_ipython() is False
+
+
+def test_warn_outside_ipython_does_not_import_ipython(monkeypatch):
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warn("hello")
+    assert any("hello" in str(w.message) for w in caught)
+    assert "IPython" not in sys.modules

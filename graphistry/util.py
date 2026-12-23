@@ -7,6 +7,7 @@ import pandas.util as putil
 import platform as p
 import random
 import string
+import sys
 import uuid
 import warnings
 from functools import lru_cache
@@ -210,19 +211,16 @@ def random_string(length):
 
 
 def in_ipython():
+    ipython = sys.modules.get("IPython")
+    if ipython is None:
+        return False
+    # Constraint: consult only an already-imported IPython; importing it here costs about 0.5 s on the first call.
     try:
-        if hasattr(__builtins__, "__IPYTHON__"):
+        cfg = ipython.get_ipython()
+        if not (cfg is None) and ("IPKernelApp" in cfg.config):
             return True
-    except NameError:
-        pass
-    try:
-        from IPython import get_ipython
-
-        cfg = get_ipython()
-        if not (cfg is None) and ("IPKernelApp" in get_ipython().config):
-            return True
-    except ImportError:
-        pass
+    except (AttributeError, ImportError, TypeError):
+        return False
     return False
 
 
