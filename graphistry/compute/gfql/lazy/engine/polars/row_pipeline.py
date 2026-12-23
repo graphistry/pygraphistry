@@ -17,6 +17,8 @@ import inspect
 import operator
 import re
 from collections import OrderedDict
+from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from typing_extensions import Literal, Protocol, assert_never
@@ -78,6 +80,7 @@ from .varlen_rows import (
     _directed_varlen_reachable_polars,
     _directed_fixed_point_binding_rows_polars,
 )
+from .row_finish_suffix import RowFinishAggregate
 
 
 # Active row-table schema (col -> dtype), set around lowering so lower_expr can infer FLOAT
@@ -1414,6 +1417,89 @@ def _rewrap(g: Plottable, table_df: Any) -> Plottable:
     return frame_ops.row_table(_RowPipelineAdapter(g), table_df)
 
 
+@dataclass(frozen=True)
+class RowFinishFusion:
+    """Outcome of fusing the count-by-key suffix into the ROW_FINISH collect."""
+    applied: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class FusedRowFinishFrame:
+    """The fused lazy frame (None = declined) plus the outcome reason."""
+    frame: Optional["pl.LazyFrame"]
+    reason: str
+
+
+@dataclass(frozen=True)
+class BindingRowsOutcome:
+    """The bindings-row graph (None = declined) plus the frozen ROW_FINISH fusion outcome."""
+    graph: Optional[Plottable]
+    fusion: Optional[RowFinishFusion] = None
+
+
+_BINDING_ROWS_DECLINED = BindingRowsOutcome(graph=None)
+
+
+def _fused_row_finish_frame(
+    joined_state: "pl.LazyFrame",
+    fused: RowFinishAggregate,
+) -> FusedRowFinishFrame:
+    """Apply a fused count-by-key suffix on the lazy binding rows.
+
+    The counts conform through ``polars_conform_agg_dtype`` (Int64 like pandas and
+    cuDF, not Polars' UInt32 kernel dtype) and the final sort is the suffix's own
+    ORDER BY, which the shared suffix parse has already checked covers the group key.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
+
+    aliases: Dict[str, str] = {alias: ref.text for alias, ref in fused.aliases}
+    source_col = aliases.get(fused.key.text, fused.key.text)
+    if source_col not in set(joined_state.collect_schema().names()):
+        return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
+    state = joined_state
+    for text in fused.filters:
+        schema = state.collect_schema()
+        lowered = _lower_with_schema_map(schema, partial(lower_expr_str, text, list(schema.names())))
+        if lowered is None:
+            return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
+        state = state.filter(lowered)
+    state_schema = state.collect_schema()
+    state_names = set(state_schema.names())
+    aggs: List[pl.Expr] = []
+    for agg in fused.aggregates:
+        if agg.input_column is None:
+            aggs.append(polars_conform_agg_dtype(pl.len().fill_null(0), agg.kind, None, agg.output))
+            continue
+        src = aliases.get(agg.input_column.text, agg.input_column.text)
+        if src not in state_names:
+            return FusedRowFinishFrame(None, f"count input column {src!r} is not a binding-rows column")
+        aggs.append(polars_conform_agg_dtype(
+            pl.col(src).count().fill_null(0), agg.kind, state_schema.get(src), agg.output))
+    grouped = state.group_by(pl.col(source_col).alias(fused.key.text)).agg(aggs)
+    grouped_names = set(grouped.collect_schema().names())
+    if fused.projection is not None:
+        exprs: List[pl.Expr] = []
+        for alias, ref in fused.projection:
+            if ref.text not in grouped_names:
+                return FusedRowFinishFrame(None, f"projection column {ref.text!r} is missing after group_by")
+            exprs.append(pl.col(ref.text).alias(alias))
+        grouped = grouped.select(exprs)
+        grouped_names = set(grouped.collect_schema().names())
+    by: List[str] = []
+    desc: List[bool] = []
+    nulls_last: List[bool] = []
+    for col_name, asc in fused.order:
+        if col_name not in grouped_names:
+            return FusedRowFinishFrame(None, f"order column {col_name!r} is missing after the projection")
+        by.append(col_name)
+        desc.append(not asc)
+        nulls_last.append(asc)
+    grouped = grouped.sort(by, descending=desc, nulls_last=nulls_last)
+    return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
+
+
 def _finish_binding_rows_polars(
     g: Plottable,
     ops: "Sequence[ASTObject]",
@@ -1425,7 +1511,8 @@ def _finish_binding_rows_polars(
     decline_on_schema_error: bool,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     preserve_order: bool = True,
-) -> Optional[Plottable]:
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
 
     ``decline_on_schema_error`` reflects WHOSE state this is. The generic builder
@@ -1450,6 +1537,7 @@ def _finish_binding_rows_polars(
             else list(frame.columns)
         )
 
+    fusion: Optional[RowFinishFusion] = None
     try:
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
@@ -1528,7 +1616,7 @@ def _finish_binding_rows_polars(
                     ).unique(subset=[node_id], keep="first", maintain_order=True)
             intentional_join_keys = {node_id, reentry_token_col} if tokenized_start_alias else {node_id}
             if (set(names(lookup)) - intentional_join_keys) & set(names(joined_state)):
-                return None
+                return _BINDING_ROWS_DECLINED
             if tokenized_start_alias:
                 token_join_col = generate_safe_column_name_from(
                     "__gfql_reentry_token_join__", names(joined_state) + names(lookup)
@@ -1560,15 +1648,22 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
-        if preserve_order:
-            joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
-        else:
-            joined_state = joined_state.drop([WALK_CURRENT_COL])
-        out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
+        out_df: Optional["pl.DataFrame"] = None
+        if fused_aggregate is not None:
+            fused = _fused_row_finish_frame(joined_state, fused_aggregate)
+            fusion = RowFinishFusion(applied=fused.frame is not None, reason=fused.reason)
+            if fused.frame is not None:
+                out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+        if out_df is None:
+            if preserve_order:
+                joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+            else:
+                joined_state = joined_state.drop([WALK_CURRENT_COL])
+            out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
-        return None
+        return _BINDING_ROWS_DECLINED
 
     out = _rewrap(g, out_df)
     edge_aliases = {
@@ -1583,7 +1678,7 @@ def _finish_binding_rows_polars(
         for op in ops
         if isinstance(op, ASTNode) and isinstance(op._name, str)
     }
-    return out
+    return BindingRowsOutcome(graph=out, fusion=fusion)
 
 
 _LowerT = TypeVar("_LowerT")
@@ -2783,7 +2878,7 @@ def binding_rows_order_kept_reason(ops: Sequence[ASTObject], *, has_start_nodes:
     return None
 
 
-def binding_rows_polars(
+def _binding_rows_polars_outcome(
     g: Plottable,
     binding_ops: Sequence[Dict[str, JSONVal]],
     attach_prop_aliases: Optional[Sequence[str]] = None,
@@ -2792,7 +2887,8 @@ def binding_rows_polars(
     edge_alias_markers: Optional[Set[str]] = None,
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
-) -> Optional[Plottable]:
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
     Materializes one row per matched path for an alternating ``n/e/n/...`` pattern
@@ -2855,14 +2951,14 @@ def binding_rows_polars(
         try:
             base_graph = base_graph.materialize_nodes()
         except Exception:
-            return None
+            return _BINDING_ROWS_DECLINED
         nodes = base_graph._nodes
         node_id = base_graph._node
         from graphistry.Engine import Engine as _MatEngine, df_to_engine as _mat_to_engine, is_polars_df as _mat_is_polars
         if nodes is not None and not _mat_is_polars(nodes):
             nodes = _mat_to_engine(nodes, _MatEngine.POLARS)
     if nodes is None or edges is None or node_id is None or src is None or dst is None:
-        return None
+        return _BINDING_ROWS_DECLINED
     seed_ids_lf: Optional[Any] = None  # LazyFrame; Any avoids the union-typed seed_nodes.join mismatch
     seed_row_col: Optional[str] = None
     start_nodes = g._gfql_start_nodes
@@ -2880,7 +2976,7 @@ def binding_rows_polars(
         if not _is_polars(sn):
             sn = _df_to_engine(sn, _Engine.POLARS)
         if node_id not in sn.columns:
-            return None
+            return _BINDING_ROWS_DECLINED
         candidate_token_col = _reentry_hidden_column_name(REENTRY_ROW_TOKEN_OUTPUT)
         if candidate_token_col in sn.columns and candidate_token_col in nodes.columns:
             reentry_token_col = candidate_token_col
@@ -2908,11 +3004,11 @@ def binding_rows_polars(
             # below does not thread it; running it would silently ignore the seed
             # (wrong cross-product). Decline honestly (the alternating-path seed is
             # applied at seed_nodes; node-cartesian re-entry stays pandas-only).
-            return None
+            return _BINDING_ROWS_DECLINED
         # MATCH (a), (b), ... disconnected node aliases: native cross-product.
-        return _cartesian_node_bindings_polars(g, ops, node_id, alias_prefilters)
+        return BindingRowsOutcome(graph=_cartesian_node_bindings_polars(g, ops, node_id, alias_prefilters))
     if RowPipelineMixin._gfql_is_shortest_path_scalar_binding_ops(ops):
-        return None  # shortestPath scalar contract: BFS/native backends, pandas-only
+        return _BINDING_ROWS_DECLINED  # shortestPath scalar contract: BFS/native backends, pandas-only
 
     from graphistry.compute.gfql.index import bindings as indexed_bindings
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
@@ -2957,20 +3053,21 @@ def binding_rows_polars(
             attach_prop_columns=attach_prop_columns,
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
             preserve_order=preserve_order,
+            fused_aggregate=fused_aggregate,
         )
 
     for idx, op in enumerate(ops):
         if idx % 2 == 0:
             if not isinstance(op, ASTNode) or op.query is not None:
-                return None
+                return _BINDING_ROWS_DECLINED
         else:
             if not isinstance(op, ASTEdge):
-                return None
+                return _BINDING_ROWS_DECLINED
             sem = EdgeSemantics.from_edge(op)
             if sem.is_multihop:
                 # Served: bounded fwd/rev/undirected windows and the unbounded DIRECTED fixed point.
                 if isinstance(op._name, str):
-                    return None
+                    return _BINDING_ROWS_DECLINED
                 _resolved_max = op.max_hops if op.max_hops is not None else op.hops
                 if bool(op.to_fixed_point) and _resolved_max is not None:
                     #  - `to_fixed_point` COMBINED WITH an explicit bound. Master declined
@@ -2983,22 +3080,22 @@ def binding_rows_polars(
                     #    None for `*` / `*k..`), so it is reachable through the AST /
                     #    `rows(binding_ops=...)` wire surface only — but "hard to reach" is
                     #    not "correct", and declining it merely restores what master did.
-                    return None
+                    return _BINDING_ROWS_DECLINED
                 if _resolved_max is None:
                     if not bool(op.to_fixed_point) or op.direction == "undirected":
-                        return None
+                        return _BINDING_ROWS_DECLINED
                     # Unbounded serves min_hops 0 and 1 only; >= 2 is the divergence above.
                     _resolved_min_unbounded = op.min_hops if op.min_hops is not None else (
                         op.hops if op.hops is not None else 1
                     )
                     if _resolved_min_unbounded > 1:
-                        return None
+                        return _BINDING_ROWS_DECLINED
                 if op.direction == "undirected":
                     _resolved_min = op.min_hops if op.min_hops is not None else (
                         op.hops if op.hops is not None else 1
                     )
                     if _resolved_min != 1:
-                        return None
+                        return _BINDING_ROWS_DECLINED
             # Residual decline: pandas' `max_reached_hop` is a dedup-by-node eccentricity, not a
             # longest-trail length, so a DIRECTED min_hops window under-reports on the pandas lane.
             if op.min_hops is not None or op.max_hops is not None:
@@ -3012,9 +3109,9 @@ def binding_rows_polars(
                 if op.direction != "undirected" and (
                     _vl_min >= 3 or (_vl_min >= 2 and _seeded_start)
                 ):
-                    return None
+                    return _BINDING_ROWS_DECLINED
             if op.direction not in ("forward", "reverse", "undirected"):
-                return None
+                return _BINDING_ROWS_DECLINED
             if any(
                 value is not None
                 for value in (
@@ -3024,9 +3121,9 @@ def binding_rows_polars(
                     op.output_min_hops, op.output_max_hops,
                 )
             ):
-                return None
+                return _BINDING_ROWS_DECLINED
             if bool(op.label_seeds) or bool(op.include_zero_hop_seed):
-                return None
+                return _BINDING_ROWS_DECLINED
 
     node_id = str(node_id)
     src = str(src)
@@ -3074,19 +3171,19 @@ def binding_rows_polars(
         previous_relationship_scope = 0
         first_op = ops[0]
         if not isinstance(first_op, ASTNode):
-            return None
+            return _BINDING_ROWS_DECLINED
         seed_nodes = filter_by_dict_polars(nodes_lf, first_op.filter_dict)
         if reentry_token_col is not None:
             # Require a unique entity/token key for each reentry occurrence.
             seed_identity = _lazy_collect_cpu(seed_nodes.select([node_id, reentry_token_col]))
             if seed_identity.height != seed_identity.unique().height:
-                return None
+                return _BINDING_ROWS_DECLINED
         if seed_row_col is not None:
             _duplicate_source_ids = bool(_lazy_collect_cpu(
                 seed_nodes.select(pl.col(node_id).is_duplicated().any())
             ).item())
             if _duplicate_source_ids:
-                return None
+                return _BINDING_ROWS_DECLINED
         if seed_ids_lf is not None:
             # WITH->MATCH re-entry seed: constrain the first alias to the carried ids, keeping seed_nodes unique on node_id.
             seed_nodes = seed_nodes.join(seed_ids_lf, on=node_id, how="semi")
@@ -3157,7 +3254,7 @@ def binding_rows_polars(
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
             if not isinstance(edge_op, ASTEdge):
-                return None
+                return _BINDING_ROWS_DECLINED
             relationship_scope = edge_op.relationship_scope
             if relationship_scope != previous_relationship_scope:
                 _present_trails = [trail_col for trail_col in trail_cols_pl if trail_col in _names(state)]
@@ -3241,7 +3338,7 @@ def binding_rows_polars(
 
             next_op = ops[edge_idx + 1]
             if not isinstance(next_op, ASTNode):
-                return None
+                return _BINDING_ROWS_DECLINED
             candidate_nodes = nodes_lf
             dis_label_col = _has_label_destination_probe_col(edge_op, next_op, nodes.columns, sem.is_multihop)
             if dis_label_col is not None:
@@ -3280,7 +3377,7 @@ def binding_rows_polars(
             # (pandas resolves via merge suffixes; unreferenced-by-queries either way).
             overlap = (set(_names(oriented)) - {WALK_FROM_COL}) & set(_names(state))
             if overlap:
-                return None
+                return _BINDING_ROWS_DECLINED
             path_order: Optional[str] = None
             _new_trail: Optional[str] = None
             if sem.is_multihop:
@@ -3442,10 +3539,32 @@ def binding_rows_polars(
             decline_on_schema_error=True,  # pandas-vs-polars join-key dtype divergence
             attach_prop_columns=attach_prop_columns,
             preserve_order=preserve_order,
+            fused_aggregate=fused_aggregate,
         )
     except pl.exceptions.SchemaError:
-        return None
+        return _BINDING_ROWS_DECLINED
 
+
+
+
+def binding_rows_polars(
+    g: Plottable,
+    binding_ops: Sequence[Dict[str, JSONVal]],
+    attach_prop_aliases: Optional[Sequence[str]] = None,
+    alias_prefilters: "Optional[AliasPrefilters]" = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    edge_alias_markers: Optional[Set[str]] = None,
+    edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
+    preserve_order: bool = True,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> Optional[Plottable]:
+    """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
+    return _binding_rows_polars_outcome(
+        g, binding_ops, attach_prop_aliases, alias_prefilters=alias_prefilters,
+        attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
+        edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
+        fused_aggregate=fused_aggregate,
+    ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:
     return lower_select_items(items, columns) is not None

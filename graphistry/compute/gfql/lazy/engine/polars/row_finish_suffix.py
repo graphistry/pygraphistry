@@ -1,8 +1,9 @@
 """Descriptor of the count-by-key suffix after a binding ``rows()`` op.
 
-The binding rows' order is unobserved when the ops that follow re-group them by one key with counts and end in
-an ORDER BY that covers that key. A suffix that does not qualify comes back as a typed decline carrying the
-reason, never as a half-built descriptor.
+Two routes read it: the binding rows' order is unobserved when the ops that follow re-group them by one key
+with counts and end in an ORDER BY that covers that key, and the same suffix can be fused into the binding-row
+collect. A suffix that does not qualify comes back as a typed decline carrying the reason, never as a half-built
+descriptor.
 """
 from __future__ import annotations
 

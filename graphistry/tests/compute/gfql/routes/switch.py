@@ -8,6 +8,7 @@ ROUTES = (
     "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
     "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
     "polars-order-insensitive",
+    "polars-row-finish-aggregate",
 )
 
 
@@ -69,6 +70,8 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         out.append((row_pushdown, "prepare_edge_join_predicates"))
     if "polars-order-insensitive" in routes:
         out.append((pchain, "_rows_order_unobserved"))
+    if "polars-row-finish-aggregate" in routes:
+        out.append((pchain, "_fused_row_finish_aggregate"))
     return out
 
 

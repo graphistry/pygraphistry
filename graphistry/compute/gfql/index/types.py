@@ -36,6 +36,7 @@ FastPathName = Literal[
     "single_node_grouped_aggregate",
     "rows_bindings_skip_traversal", "point_rows_scan", "edge_where_semijoin",
     "binding_order_insensitive",
+    "row_finish_aggregate_fused",
 ]
 
 #: What the executor holds at the fast-path seam: post-parse but NOT yet narrowed

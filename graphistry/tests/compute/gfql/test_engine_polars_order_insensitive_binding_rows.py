@@ -17,6 +17,7 @@ from graphistry.compute.gfql.index.api import index_trace  # noqa: E402
 from graphistry.compute.gfql_unified import gfql_clear_caches  # noqa: E402
 from graphistry.tests.compute.gfql.engagement import assert_fast_path  # noqa: E402
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE  # noqa: E402
+from graphistry.tests.compute.gfql.routes.switch import routes_off  # noqa: E402
 
 
 ROUTE = "polars-order-insensitive"
@@ -149,10 +150,11 @@ def test_route_engagement_is_pinned_by_gfql_explain():
 def test_two_hop_count_drops_order_maintenance_sorts():
     q1_plan = "\n".join(_plans(Q1))
     q2_plan = "\n".join(_plans(Q2))
-    assert "SORT BY" not in q1_plan
-    assert "SORT BY" not in q2_plan
-    assert "__gfql_path_order" not in q1_plan
-    assert "__gfql_binding_order" not in q1_plan
+    # The fused count-by-key suffix owns the final ORDER BY, so a plan may carry that one
+    # sort; the order-maintenance columns the route removes must stay gone.
+    for plan in (q1_plan, q2_plan):
+        assert "__gfql_path_order" not in plan
+        assert "__gfql_binding_order" not in plan
 
 
 def _graph_for(engine):
@@ -209,7 +211,7 @@ def test_order_sensitive_and_non_count_shapes_keep_sorts():
     assert "SORT BY" in "\n".join(_plans(Q1_SUM))
 
 
-@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.route_engaged(ROUTE, "polars-row-finish-aggregate")
 def test_group_by_maintain_order_is_released_only_with_covering_order_by():
     calls = []
     original = row_pipeline.group_by_polars
@@ -221,12 +223,18 @@ def test_group_by_maintain_order_is_released_only_with_covering_order_by():
     row_pipeline.group_by_polars = spy
     try:
         gfql_clear_caches()
-        _graph().gfql(Q1, engine="polars")
+        with routes_off(["polars-row-finish-aggregate"]):
+            _graph().gfql(Q1, engine="polars")
         assert calls == [False]
         calls.clear()
         gfql_clear_caches()
-        _graph().gfql(Q1_NO_ORDER, engine="polars")
+        with routes_off(["polars-row-finish-aggregate"]):
+            _graph().gfql(Q1_NO_ORDER, engine="polars")
         assert calls == [True]
+        calls.clear()
+        gfql_clear_caches()
+        _graph().gfql(Q1, engine="polars")
+        assert calls == []  # the fused late-aggregate route answers without group_by_polars
     finally:
         row_pipeline.group_by_polars = original
 
@@ -390,7 +398,7 @@ def test_explain_reports_the_executed_order_decision(shape):
     assert _generic_rows(query) == _generic_rows(query, "pandas")
 
 
-@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.route_engaged(ROUTE, "polars-row-finish-aggregate")
 def test_group_by_release_follows_the_suffix_descriptor():
     """A projection between group_by and ORDER BY releases order for counts only."""
     calls = []
@@ -405,7 +413,8 @@ def test_group_by_release_follows_the_suffix_descriptor():
         for query, expected in ((Q1, [False]), (Q1_SUM, [True]), (Q1_ORDER_EXPR, [True])):
             calls.clear()
             gfql_clear_caches()
-            _graph().gfql(query, engine="polars")
+            with routes_off(["polars-row-finish-aggregate"]):  # the fused route would skip group_by
+                _graph().gfql(query, engine="polars")
             assert calls == expected, query
     finally:
         row_pipeline.group_by_polars = original

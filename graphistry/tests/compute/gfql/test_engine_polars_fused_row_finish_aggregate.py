@@ -1,0 +1,344 @@
+"""L1-231 late aggregate: the ROW_FINISH collect may carry a count-by-key suffix.
+
+The fused route reads the shared suffix descriptor (``row_finish_suffix``), the same
+parse the plan-order predicate consumes. It fuses only when the final ORDER BY covers
+the group key, conforms its counts to the shared aggregate dtype contract, and records
+a distinct decline reason for every way the suffix can fail to qualify.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.ast import ASTCall
+from graphistry.compute.gfql.lazy.engine.polars import row_finish_suffix as suffix_mod
+from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
+    ColumnRef,
+    CountAggregate,
+    RowFinishAggregate,
+    RowFinishSuffixDecline,
+    parse_row_finish_suffix,
+)
+from graphistry.tests.compute.gfql.engagement import assert_fast_path
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
+
+ROUTE = "polars-row-finish-aggregate"
+SEAM = "row_finish_aggregate_fused"
+
+BASE = (
+    'MATCH (a)-[r1]->(b)-[r2]->(c) WHERE (r1.FlightDate = r2.FlightDate) '
+    'AND (r1.CRSArrTime + 100 <= r2.CRSDepTime) AND (a.kind = "X") '
+)
+Q1 = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month'
+Q_DESC = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month DESC'
+Q_TWO_KEY_ASC = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month, n'
+Q_TWO_KEY_DESC = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY n DESC, month ASC'
+Q_COUNTCOL = BASE + 'WITH r1.Month AS month, count(r1.ArrTime) AS n RETURN month, n ORDER BY month'
+Q_REORDER = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN n, month ORDER BY month'
+Q_RENAME = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month AS m, n ORDER BY m'
+Q_SUM = BASE + 'WITH r1.Month AS month, sum(r1.CRSArrTime) AS total RETURN month, total ORDER BY month'
+Q_EXPR_WITH = BASE + 'WITH r1.Month + 1 AS month, count(*) AS n RETURN month, n ORDER BY month'
+Q_COLLECT = BASE + 'WITH r1.Month AS month, collect(r1.ArrTime) AS vals RETURN month, vals ORDER BY month'
+Q_ORDER_EXPR = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month + 1'
+Q_LIMIT = Q1 + " LIMIT 3"
+Q_NO_ORDER = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n'
+Q_ORDER_COUNT_ONLY = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY n DESC'
+Q_ORDER_NON_KEY = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY n'
+
+FUSED_QUERIES = [Q1, Q_DESC, Q_TWO_KEY_ASC, Q_TWO_KEY_DESC, Q_COUNTCOL, Q_REORDER, Q_RENAME]
+DECLINED_QUERIES = [
+    Q_SUM, Q_EXPR_WITH, Q_COLLECT, Q_ORDER_EXPR, Q_LIMIT,
+    Q_NO_ORDER, Q_ORDER_COUNT_ONLY, Q_ORDER_NON_KEY,
+]
+PARITY_CASES = FUSED_QUERIES + DECLINED_QUERIES
+
+
+def _graph():
+    rng = np.random.default_rng(11)
+    n_nodes, n_edges = 30, 600
+    src = np.where(rng.random(n_edges) < 0.5, 0, rng.integers(1, n_nodes, n_edges))
+    dst = rng.integers(1, n_nodes, n_edges)
+    months = rng.integers(1, 5, n_edges).astype(object)
+    months[::17] = None
+    arr = rng.integers(0, 400, n_edges).astype(object)
+    arr[::13] = None
+    edges = pd.DataFrame({
+        "s": src.astype(int),
+        "d": dst.astype(int),
+        "Month": months,
+        "Year": np.full(n_edges, 2020, dtype=int),
+        "CRSArrTime": rng.integers(0, 400, n_edges),
+        "CRSDepTime": rng.integers(0, 400, n_edges),
+        "ArrTime": arr,
+        "DepTime": rng.integers(0, 400, n_edges),
+        "FlightDate": [f"2020-0{m}-01" if m is not None else None for m in months],
+    })
+    nodes = pd.DataFrame({
+        "id": list(range(n_nodes)),
+        "airportId": [str(i) for i in range(n_nodes)],
+        "kind": ["X" if i % 3 == 0 else "Y" for i in range(n_nodes)],
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _graph_for(engine):
+    if engine != "cudf":
+        return _graph()
+    cudf = pytest.importorskip("cudf")
+    import polars as _pl
+
+    g = _graph()  # pandas-backed: Month is an object column (int + None)
+    # Typed cuDF fixtures via Arrow: cudf.from_pandas on that object column raises
+    # MixedTypeError before the query runs (fixture defect, not a product one).
+    nodes = cudf.DataFrame.from_arrow(_pl.from_pandas(g._nodes).to_arrow())
+    edges = cudf.DataFrame.from_arrow(_pl.from_pandas(g._edges).to_arrow())
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _cell(v):
+    """Null-aware cell key: None/NaN/NaT compare equal (NaN != NaN is not a parity diff)."""
+    if v is None:
+        return "<null>"
+    try:
+        if pd.isna(v):
+            return "<null>"
+    except (TypeError, ValueError):
+        pass
+    return str(v)
+
+
+def _row_finish_collects(graph, query):
+    from graphistry.compute.gfql import lazy
+    seen = []
+    orig = lazy.collect
+
+    def spy(lf, *args, **kwargs):
+        out = orig(lf, *args, **kwargs)
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            seen.append({"height": out.height, "columns": list(out.columns)})
+        return out
+
+    lazy.collect = spy
+    try:
+        graph.gfql(query, engine="polars")
+    finally:
+        lazy.collect = orig
+    return seen
+
+
+def _rows_for(engine, query):
+    out = _graph_for(engine).gfql(query, engine=engine)._nodes
+    if engine in ("polars", "polars-gpu"):
+        recs = out.to_dicts()
+    elif engine == "cudf":
+        recs = out.to_pandas().to_dict("records")
+    else:
+        recs = out.to_dict("records")
+    return sorted(tuple((k, _cell(v)) for k, v in sorted(r.items())) for r in recs)
+
+
+def _fusion_reason(query, engine="polars"):
+    from graphistry.compute.gfql.index.api import index_trace
+    with index_trace() as steps:
+        _graph_for(engine).gfql(query, engine=engine)
+    reasons = [s.get("reason") for s in steps if s.get("seam") == SEAM]
+    assert reasons, "the fused seam was never consulted"
+    return reasons[-1]
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_q1_shape_aggregates_inside_row_finish_collect():
+    seen = _row_finish_collects(_graph(), Q1)
+    assert seen, "expected a ROW_FINISH collect"
+    assert set(seen[0]["columns"]) == {"month", "n"}
+    assert seen[0]["height"] <= 10
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_route_engagement_is_pinned_by_gfql_explain():
+    g = _graph()
+    for query in FUSED_QUERIES:
+        assert_fast_path(g, query, SEAM, served=True, engine="polars")
+    for query in DECLINED_QUERIES:
+        assert_fast_path(g, query, SEAM, served=False, engine="polars")
+
+
+@pytest.mark.parametrize("query", FUSED_QUERIES)
+def test_fused_count_schema_matches_the_non_fused_path(query):
+    """Counts land on the shared contract dtype (Int64), not Polars' UInt32 kernel dtype."""
+    import polars as pl
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
+
+    with routes_off([ROUTE]):
+        plain = _graph().gfql(query, engine="polars")._nodes
+    fused = _graph().gfql(query, engine="polars")._nodes
+    assert fused.schema == plain.schema, query
+    counts = [name for name in fused.schema if name in ("n", "total")]
+    assert counts, query
+    for name in counts:
+        assert fused.schema[name] == pl.Int64, (query, name, fused.schema)
+
+
+ORDER_CASES = [
+    pytest.param(Q1, True, marks=pytest.mark.route_engaged(ROUTE)),
+    pytest.param(Q_DESC, True, marks=pytest.mark.route_engaged(ROUTE)),
+    pytest.param(Q_TWO_KEY_ASC, True, marks=pytest.mark.route_engaged(ROUTE)),
+    pytest.param(Q_TWO_KEY_DESC, True, marks=pytest.mark.route_engaged(ROUTE)),
+    pytest.param(Q_RENAME, True, marks=pytest.mark.route_engaged(ROUTE)),
+    pytest.param(Q_NO_ORDER, False),
+    pytest.param(Q_ORDER_COUNT_ONLY, False),
+    pytest.param(Q_ORDER_NON_KEY, False),
+]
+
+
+@pytest.mark.parametrize("query,served", ORDER_CASES)
+def test_order_is_deterministic_over_30_runs(query, served):
+    """The fused sort is the suffix's own ORDER BY, and it covers the group key.
+
+    A suffix whose ORDER BY does not cover the key (or is absent) must decline, because the
+    fused group_by has no maintain_order and tied groups would otherwise be free to move.
+    """
+    from graphistry.compute.gfql_unified import gfql_clear_caches
+
+    assert_fast_path(_graph(), query, SEAM, served=served, engine="polars")
+    digests = set()
+    for _ in range(30):
+        gfql_clear_caches()
+        out = _graph().gfql(query, engine="polars")._nodes
+        digests.add(tuple(out.rows()))
+    assert len(digests) == 1, (query, len(digests))
+
+
+DECLINE_REASONS = [
+    (Q_NO_ORDER, "no final ORDER BY"),
+    (Q_ORDER_COUNT_ONLY, "ORDER BY does not cover the group key"),
+    (Q_ORDER_NON_KEY, "ORDER BY does not cover the group key"),
+    (Q_SUM, "is not count"),
+    (Q_COLLECT, "is not count"),
+    (Q_EXPR_WITH, "with_ aliases a non-column expression"),
+    (Q_ORDER_EXPR, "projection item is not a plain column"),
+    (Q_LIMIT, "ops after the final ORDER BY"),
+]
+
+
+@pytest.mark.parametrize("query,reason", DECLINE_REASONS)
+def test_each_decline_reports_its_own_reason(query, reason):
+    assert reason in _fusion_reason(query), (query, _fusion_reason(query))
+
+
+@pytest.mark.parametrize("query", PARITY_CASES)
+def test_fused_or_declined_answers_match_pandas(query):
+    assert _rows_for("polars", query) == _rows_for("pandas", query)
+
+
+ENGINES = [
+    "pandas", "polars",
+    pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")),
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")),
+]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_engine_parity_on_the_changed_shapes(engine):
+    for query in PARITY_CASES:
+        assert _rows_for(engine, query) == _rows_for("pandas", query), (engine, query)
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")
+def test_cudf_null_group_key_kind_matches_pandas():
+    """Record cuDF's null representation for the null month key against pandas.
+
+    Both sides must report the same null cells, and the same null kind (NaN vs None): a
+    kind difference is a parity finding, not a comparison detail.
+    """
+    cudf = pytest.importorskip("cudf")
+    del cudf
+    cu = _graph_for("cudf").gfql(Q1, engine="cudf")._nodes.to_pandas()
+    pa = _graph().gfql(Q1, engine="pandas")._nodes
+    assert cu["month"].isna().tolist() == pa["month"].isna().tolist()
+    cu_kinds = {type(v).__name__ for v in cu["month"].tolist() if pd.isna(v)}
+    pa_kinds = {type(v).__name__ for v in pa["month"].tolist() if pd.isna(v)}
+    assert cu_kinds == pa_kinds, (cu_kinds, pa_kinds)
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_gpu_target_declines_the_route_and_matches_pandas():
+    """The fused late-aggregate route is CPU-only: the GPU target keeps per-op lowering."""
+    g = _graph_for("polars-gpu")
+    assert_fast_path(g, Q1, SEAM, served=False, engine="polars-gpu")
+    assert "GPU target" in _fusion_reason(Q1, engine="polars-gpu")
+    assert _rows_for("polars-gpu", Q1) == _rows_for("pandas", Q1)
+
+
+def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
+                 order=(("month", "asc"),), with_items=(("month", "r1.Month"),),
+                 second_agg=False, drop_order=False):
+    calls = [
+        ASTCall("rows", {"binding_ops": [{}]}),
+        ASTCall("where_rows", {"expr": "r1.FlightDate = r2.FlightDate"}),
+        ASTCall("with_", {"items": [list(i) for i in with_items], "extend": True}),
+        ASTCall("group_by", {"keys": ["month"], "aggregations": [list(agg)]}),
+    ]
+    if second_agg:
+        calls.append(ASTCall("group_by", {"keys": ["month"], "aggregations": [["total", "sum", "n"]]}))
+    calls.append(ASTCall("select", {"items": [list(i) for i in projection]}))
+    if not drop_order:
+        calls.append(ASTCall("order_by", {"keys": [list(k) for k in order]}))
+    return calls
+
+
+def _parsed(calls):
+    return parse_row_finish_suffix(calls, 0)
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_suffix_descriptor_accepts_the_covering_count_shape():
+    parsed = _parsed(_fused_calls())
+    assert isinstance(parsed, RowFinishAggregate)
+    assert parsed.key == ColumnRef(alias=None, column="month")
+    assert parsed.key_output == "month"
+    assert parsed.aggregates == (CountAggregate(output="n", kind="count", input_column=None),)
+    assert parsed.order == (("month", True),)
+    assert parsed.end_index == len(_fused_calls())
+    counted = _parsed(_fused_calls(agg=("n", "count", "r1.ArrTime")))
+    assert isinstance(counted, RowFinishAggregate)
+    assert counted.aggregates[0].input_column == ColumnRef(alias="r1", column="ArrTime")
+    renamed = _parsed(_fused_calls(projection=(("m", "month"), ("n", "n")), order=(("m", "asc"),)))
+    assert isinstance(renamed, RowFinishAggregate) and renamed.key_output == "m"
+    descending = _parsed(_fused_calls(order=(("month", "desc"),)))
+    assert isinstance(descending, RowFinishAggregate) and descending.order == (("month", False),)
+
+
+@pytest.mark.parametrize("kwargs,reason", [
+    ({"agg": ("n", "count_distinct", "r1.ArrTime")}, "is not count"),
+    ({"agg": ("n", "collect", "r1.ArrTime")}, "is not count"),
+    ({"agg": ("total", "sum", "r1.ArrTime")}, "is not count"),
+    ({"second_agg": True}, "ops after the group_by are not a plain projection or final ORDER BY"),
+    ({"with_items": (("month", "r1.Month + 1"),)}, "with_ aliases a non-column expression"),
+    ({"projection": (("month", "month"), ("n", "n"), ("n", "n"))}, "projection reuses an output alias"),
+    ({"order": (("month + 1", "asc"),)}, "order_by key is not a plain column"),
+    ({"order": (("month", "down"),)}, "order_by item is not a plain column with a direction"),
+    ({"order": (("n", "asc"),)}, "ORDER BY does not cover the group key"),
+    ({"drop_order": True}, "no final ORDER BY"),
+])
+def test_suffix_descriptor_declines_with_its_own_reason(kwargs, reason):
+    parsed = _parsed(_fused_calls(**kwargs))
+    assert isinstance(parsed, RowFinishSuffixDecline)
+    assert reason in parsed.reason, parsed.reason
+
+
+@pytest.mark.route_engaged(ROUTE, "polars-order-insensitive")
+def test_suffix_descriptor_and_plan_order_predicate_agree():
+    """Both routes read one parse, so a suffix cannot be order-insensitive yet unfusable."""
+    from graphistry.compute.gfql.lazy.engine.polars import chain as pchain
+
+    for kwargs in ({}, {"agg": ("n", "count", "r1.ArrTime")},
+                   {"projection": (("m", "month"), ("n", "n")), "order": (("m", "asc"),)},
+                   {"order": (("n", "asc"),)}, {"drop_order": True}):
+        calls = _fused_calls(**kwargs)
+        parsed = parse_row_finish_suffix(calls, 0)
+        assert pchain._rows_order_unobserved(calls, 0) is isinstance(parsed, RowFinishAggregate)
+        assert (pchain._fused_row_finish_aggregate(calls, 0) is not None) is isinstance(parsed, RowFinishAggregate)
+    assert suffix_mod.RowFinishAggregate is RowFinishAggregate

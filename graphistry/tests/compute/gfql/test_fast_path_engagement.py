@@ -172,6 +172,7 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
             "seeded_lazy_two_hop": False,
             "seeded_lazy_converging": False,
             "binding_order_insensitive": False,
+            "row_finish_aggregate_fused": False,
         })
     assert seen == expected
 
