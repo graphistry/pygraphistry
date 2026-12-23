@@ -1424,6 +1424,7 @@ def _finish_binding_rows_polars(
     *,
     decline_on_schema_error: bool,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    preserve_order: bool = True,
 ) -> Optional[Plottable]:
     """Canonical property attachment/materialization for generic or indexed state.
 
@@ -1453,7 +1454,9 @@ def _finish_binding_rows_polars(
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
         binding_order = generate_safe_column_name_from("__gfql_binding_order__", names(state) + property_names)
-        joined_state = state.lazy().with_row_index(binding_order)
+        joined_state = state.lazy()
+        if preserve_order:
+            joined_state = joined_state.with_row_index(binding_order)
         attach_set = (
             None if attach_prop_aliases is None else set(attach_prop_aliases)
         )
@@ -1557,10 +1560,11 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
-        out_df = _lazy_collect(
-            joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order]),
-            site=CpuCollectSite.ROW_FINISH,
-        )
+        if preserve_order:
+            joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+        else:
+            joined_state = joined_state.drop([WALK_CURRENT_COL])
+        out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
@@ -2759,6 +2763,31 @@ def _cartesian_node_bindings_polars(
     return out
 
 
+def _binding_rows_preserve_order(
+    ops: Sequence[ASTObject], preserve_order: bool, *, has_start_nodes: bool,
+) -> bool:
+    """One decision point for binding-rows output order.
+
+    The caller passes preserve_order=False only when ``_rows_order_unobserved`` proved the
+    consumer is an order-insensitive count. Order is still required when the caller asked
+    for it, start nodes seed the first alias, any edge is multihop, or the active
+    execution target is GPU.
+    """
+    if preserve_order or has_start_nodes:
+        return True
+    from graphistry.compute.ast import ASTEdge
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+    if any(
+        isinstance(op, ASTEdge) and EdgeSemantics.from_edge(op).is_multihop
+        for op in ops
+    ):
+        return True
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    if active_target() == ExecutionTarget.GPU:
+        return True
+    return False
+
+
 def binding_rows_polars(
     g: Plottable,
     binding_ops: Sequence[Dict[str, JSONVal]],
@@ -2767,6 +2796,7 @@ def binding_rows_polars(
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     edge_alias_markers: Optional[Set[str]] = None,
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
+    preserve_order: bool = True,
 ) -> Optional[Plottable]:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -2872,6 +2902,9 @@ def binding_rows_polars(
         seed_ids_lf = seed_ids.lazy()
 
     ops: List[ASTObject] = [ast_from_json(op_json, validate=False) for op_json in binding_ops]
+    preserve_order = _binding_rows_preserve_order(
+        ops, preserve_order, has_start_nodes=start_nodes is not None
+    )
     # Shared validation (engine-agnostic): raises the canonical GFQLValidationError
     # for malformed op sequences / duplicate aliases — same error as pandas.
     RowPipelineMixin._gfql_validate_binding_ops(ops)
@@ -2929,6 +2962,7 @@ def binding_rows_polars(
             attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
+            preserve_order=preserve_order,
         )
 
     for idx, op in enumerate(ops):
@@ -3097,7 +3131,7 @@ def binding_rows_polars(
         else:
             state = seed_nodes.select(
                 pl.col(node_id).alias(WALK_CURRENT_COL)
-            ).unique(subset=[WALK_CURRENT_COL], maintain_order=True)
+            ).unique(subset=[WALK_CURRENT_COL], maintain_order=preserve_order)
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
         edge_aliases: List[str] = []
@@ -3329,12 +3363,15 @@ def binding_rows_polars(
                     oriented = oriented.with_columns(pl.col(edge_ref).alias(rhs_shadow))
                     equi_keys.append((state_ref, edge_ref, rhs_shadow))
 
-                path_order = generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
+                path_order = (
+                    generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
+                    if preserve_order else None
+                )
                 left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _, _ in equi_keys]
                 right_keys = [WALK_FROM_COL] + [right_key for _, right_key, _ in equi_keys]
+                joined_state = state.with_row_index(path_order) if path_order is not None else state
                 state = (
-                    state.with_row_index(path_order)
-                    .join(oriented, left_on=left_keys, right_on=right_keys, how="inner")
+                    joined_state.join(oriented, left_on=left_keys, right_on=right_keys, how="inner")
                     .drop(WALK_CURRENT_COL)
                     .rename({WALK_TO_COL: WALK_CURRENT_COL})
                 )
@@ -3383,7 +3420,7 @@ def binding_rows_polars(
                 how="semi",
                 maintain_order="left" if sem.is_multihop else "none",
             )
-            if not sem.is_multihop:
+            if not sem.is_multihop and path_order is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name
             if isinstance(next_alias, str):
@@ -3408,6 +3445,7 @@ def binding_rows_polars(
             g, ops, state, alias_frames, node_id, attach_prop_aliases,
             decline_on_schema_error=True,  # pandas-vs-polars join-key dtype divergence
             attach_prop_columns=attach_prop_columns,
+            preserve_order=preserve_order,
         )
     except pl.exceptions.SchemaError:
         return None

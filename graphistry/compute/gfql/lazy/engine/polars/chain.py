@@ -7,7 +7,7 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 (no silent pandas fallback). Deferred: variable-length/multi-hop edge sub-cases, some
 undirected multi-edge combos, node query=.
 """
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Set, Tuple, Type, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, Set, TYPE_CHECKING, Tuple, Type, cast
 
 from typing_extensions import TypedDict
 
@@ -17,7 +17,9 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 
 from graphistry.Plottable import Plottable
+import re
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall
+from .row_finish_suffix import RowFinishAggregate, RowFinishSuffix, parse_row_finish_suffix
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
@@ -759,6 +761,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
     from .row_pipeline import PropertyOfValueError
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
     for index, op in enumerate(calls):
         if not isinstance(op, ASTCall):
@@ -768,20 +771,32 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            next_op = calls[index + 1] if index + 1 < len(calls) else None
             maintain_order = True
-            if (
-                op.function == "group_by"
-                and isinstance(next_op, ASTCall)
-                and next_op.function == "order_by"
-                and set((op.params or {}).get("keys") or [])
-                and {str(key) for key, _ in next_op.params.get("keys", [])}
-                >= set((op.params or {}).get("keys") or [])
-            ):
-                maintain_order = False
+            if op.function == "group_by":
+                maintain_order = not _group_by_order_covered(
+                    calls, index, (op.params or {}).get("keys") or []
+                )
+            preserve_row_order = True
+            if op.function == "rows" and op.params.get("binding_ops") is not None:
+                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+                order_unobserved = bool(_rows_order_unobserved(calls, index))
+                preserve_row_order = not order_unobserved
+                gpu_target = active_target() is ExecutionTarget.GPU
+                served = order_unobserved and not gpu_target
+                record_fast_path_decision(
+                    path="binding_order_insensitive",
+                    served=served,
+                    reason=(
+                        "order-insensitive count suffix with covering ORDER BY"
+                        if served
+                        else ("GPU target preserves order" if order_unobserved else "order observed or shape declined")
+                    ),
+                    engine="polars",
+                )
             native = _try_native_row_op(
                 g_cur, op, edge_alias_markers=edge_alias_markers,
                 group_maintain_order=maintain_order,
+                preserve_row_order=preserve_row_order,
             )
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
@@ -854,9 +869,120 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
+_PLAIN_COLUMN_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+
+
+def _plain_column_ref(value: Any) -> bool:  # hygiene-ok: explicit-any -- ASTCall.params wire values are Any
+    """A plain column reference (``col`` or ``alias.col``), never an expression."""
+    return isinstance(value, str) and bool(_PLAIN_COLUMN_REF.match(value))
+
+
+def _passthrough_projection(op: ASTCall) -> "Optional[Set[str]]":
+    """Column set of a select/return_ that only re-exports existing columns unchanged."""
+    items = (op.params or {}).get("items") or []
+    if not isinstance(items, list) or not items:
+        return None
+    out: Set[str] = set()
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        alias, expr = item
+        if not isinstance(alias, str) or alias != expr or not _plain_column_ref(expr):
+            return None
+        out.add(alias)
+    return out
+
+
+def _group_by_outputs(op: ASTCall) -> "Optional[Set[str]]":
+    """Columns a group_by can produce: its plain key names plus its aggregation outputs."""
+    params = op.params or {}
+    keys = params.get("keys") or []
+    aggs = params.get("aggregations") or []
+    out: Set[str] = set()
+    for key in keys:
+        if not _plain_column_ref(key):
+            return None
+        out.add(str(key))
+    for agg in aggs:
+        if not isinstance(agg, (list, tuple)) or len(agg) < 2 or not isinstance(agg[0], str):
+            return None
+        out.add(agg[0])
+    return out
+
+
+def _order_by_covers_keys(
+    calls: "Sequence[ASTObject]", index: int, keys: "Sequence[str]", available: Set[str],
+) -> bool:
+    """Share the order-coverage check between group_by and binding-rows.
+
+    After ``calls[index]`` (a group_by), only pass-through select/return_ projections may
+    appear before a FINAL order_by whose plain column keys cover every key in ``keys`` and
+    name only available columns. Any rename, expression, extra stage or trailing op
+    declines.
+    """
+    if not keys:
+        return False
+    wanted = {str(k) for k in keys}
+    allowed = set(available)
+    i = index + 1
+    n = len(calls)
+    while i < n:
+        op = calls[i]
+        if not isinstance(op, ASTCall):
+            return False
+        if op.function in ("select", "return_"):
+            projected = _passthrough_projection(op)
+            if projected is None or not projected <= allowed:
+                return False
+            allowed = projected
+            i += 1
+            continue
+        if op.function == "order_by":
+            order_items = (op.params or {}).get("keys") or []
+            if not isinstance(order_items, list) or not order_items:
+                return False
+            order_keys: Set[str] = set()
+            for item in order_items:
+                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                    return False
+                col, direction = item
+                if not _plain_column_ref(col) or direction not in ("asc", "desc"):
+                    return False
+                order_keys.add(str(col))
+            if not wanted <= order_keys:
+                return False
+            if not order_keys <= allowed:
+                return False
+            return i == n - 1
+        return False
+    return False
+
+
+def _group_by_order_covered(calls: "Sequence[ASTObject]", index: int, keys: "Sequence[str]") -> bool:
+    outputs = _group_by_outputs(calls[index])
+    if outputs is None:
+        return False
+    return _order_by_covers_keys(calls, index, keys, outputs)
+
+
+def _rows_order_unobserved(
+    calls: "Sequence[ASTObject]", index: int,
+    parsed: "Optional[RowFinishSuffix]" = None,
+) -> bool:
+    """True when the ops after a ``rows(binding_ops=...)`` op consume its row order only
+    through an order-insensitive single-key count with a covering final ORDER BY.
+
+    Reads the shared count-by-key suffix descriptor (``row_finish_suffix``) so the
+    plan-order route and the fused ROW_FINISH aggregate route cannot disagree.
+    """
+    suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
+    return isinstance(suffix, RowFinishAggregate)
+
+
 def _try_native_row_op(
     g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
     group_maintain_order: bool = True,
+    preserve_row_order: bool = True,
 ) -> Optional[Plottable]:
     """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
     from graphistry.Engine import Engine
@@ -896,6 +1022,7 @@ def _try_native_row_op(
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
                 edge_join_predicates=op.params.get("edge_join_predicates"),
+                preserve_order=preserve_row_order,
             )
             if bindings_result is not None:
                 return bindings_result

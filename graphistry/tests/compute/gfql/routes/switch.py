@@ -7,6 +7,7 @@ ROUTES = (
     "polars-seeded", "polars-plain", "index-hop", "indexed-kernel",
     "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
     "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
+    "polars-order-insensitive",
 )
 
 
@@ -66,6 +67,8 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "edge-where-pushdown" in routes:
         from graphistry.compute.gfql.cypher import row_pushdown
         out.append((row_pushdown, "prepare_edge_join_predicates"))
+    if "polars-order-insensitive" in routes:
+        out += [(pchain, "_rows_order_unobserved"), (pchain, "_group_by_order_covered")]
     return out
 
 
