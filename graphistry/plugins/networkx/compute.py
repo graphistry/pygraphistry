@@ -274,11 +274,19 @@ def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> in
         import polars as pl
 
         assert isinstance(edges, pl.DataFrame), "endpoint IDs are checked on materialized edges"
-        floats = {col for col in columns if edges.schema[col].is_float()}
-        if not any(edges[col].null_count() or (col in floats and edges[col].is_nan().any()) for col in columns):
-            return 0
-        missing = [pl.col(col).is_null() | pl.col(col).is_nan() if col in floats else pl.col(col).is_null() for col in columns]
-        return int(edges.select(pl.any_horizontal(missing).sum()).item())
+        missing_rows: Optional[pl.Series] = None
+        for name in columns:
+            values = edges.get_column(name).alias("endpoint")
+            if values.dtype == pl.Object:
+                mask = pl.Series("endpoint", pd.isna(values.to_numpy()))
+            elif values.dtype.is_float():
+                mask = values.is_null() | values.is_nan()
+            elif values.null_count():
+                mask = values.is_null()
+            else:
+                continue
+            missing_rows = mask if missing_rows is None else missing_rows | mask
+        return 0 if missing_rows is None else int(missing_rows.sum())
     masks = [mask for mask in (_missing_endpoint_mask(edges[col]) for col in columns) if mask is not None and bool(mask.any())]
     if not masks:
         return 0

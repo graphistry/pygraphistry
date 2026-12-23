@@ -276,3 +276,41 @@ def test_missing_endpoint_count_counts_polars_nan_and_null_once_per_row():
 
     edges = pl.DataFrame({"src": [1.0, float("nan"), None, float("nan")], "dst": [2.0, 3.0, float("nan"), None]})
     assert missing_endpoint_count(edges, ("src", "dst")) == 3
+
+
+
+@pytest.mark.parametrize("name", ["^src$", "s.c", "src|dst", "*"])
+def test_missing_endpoint_count_reads_polars_column_names_literally(name):
+    pl = pytest.importorskip("polars")
+    from graphistry.plugins.networkx.compute import missing_endpoint_count
+
+    edges = pl.DataFrame({name: [1, None, 3], "src": [1, 2, 3], "dst": [2, 3, 1]})
+    assert missing_endpoint_count(edges, (name, "dst")) == 1
+    assert missing_endpoint_count(edges, ("src", "dst")) == 0
+
+
+def test_missing_endpoint_count_counts_polars_object_none_and_nan():
+    pl = pytest.importorskip("polars")
+    from graphistry.plugins.networkx.compute import missing_endpoint_count
+
+    edges = pl.DataFrame(
+        {
+            "src": pl.Series("src", ["a", None, "c", float("nan")], dtype=pl.Object),
+            "dst": pl.Series("dst", ["b", "c", None, "d"], dtype=pl.Object),
+        }
+    )
+    assert missing_endpoint_count(edges, ("src", "dst")) == 3
+
+
+@pytest.mark.parametrize("path", ["direct", "call"])
+def test_polars_null_in_a_pattern_like_source_column_is_rejected_before_scoring(path, scoring_calls):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({"^src$": [0, None, 2], "src": [0, 1, 2], "dst": [1, 2, 0]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "^src$", "dst")
+    with pytest.raises((ValueError, GFQLValidationError), match=r"cannot score 1 edge\(s\)"):
+        if path == "direct":
+            g.compute_networkx("edge_betweenness_centrality", out_col="score")
+        else:
+            g.gfql(CALL, engine="polars")
+    assert scoring_calls == []
