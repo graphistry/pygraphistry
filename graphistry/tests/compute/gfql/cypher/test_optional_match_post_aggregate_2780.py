@@ -16,6 +16,7 @@ from graphistry.compute.exceptions import GFQLValidationError
 
 
 _ENGINES = ["pandas", "cudf", "polars", "polars-gpu"]
+_REJECTED = r"unsupported-cypher-query.*for this optional-arm shape"
 
 # seed id -> (edge pairs); node 3 is isolated in every graph
 _GRAPHS = {
@@ -27,14 +28,14 @@ _GRAPHS = {
 }
 
 
-def _graph(edge_pairs, engine):
+def _graph(edge_pairs, engine, node_x=None):
     if engine in {"polars", "polars-gpu"}:
         pytest.importorskip("polars", reason=f"{engine} engine lane requires Polars")
     if engine == "cudf" and not CUDF_LANE:
         pytest.skip("cudf tests need TEST_CUDF=1")
     if engine == "polars-gpu" and not POLARS_GPU_LANE:
         pytest.skip("requires actual polars-gpu")
-    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    nodes = pd.DataFrame({"id": [1, 2, 3]} if node_x is None else {"id": [1, 2, 3], "x": node_x})
     edges = pd.DataFrame({"s": [s for s, _ in edge_pairs], "d": [d for _, d in edge_pairs]})
     if engine == "cudf":
         import cudf
@@ -95,13 +96,19 @@ def test_post_aggregate_over_optional_only_alias_stays_exact(engine, shape, expe
      "count(coalesce(b.id, 0)) > 0 AS present", "count(coalesce(b.id, 0)) AS c, count(coalesce(b.id, 0)) > 1 AS gt1",
      "sum(coalesce(b.id, 5)) + 0 AS s", "count(b.id IS NULL) > 0 AS present",
      "count(true) > 0 AS present", "count(FALSE) > 0 AS present", "count(DISTINCT true) > 0 AS present",
-     "count(1) > 0 AS present", "count([b.id]) > 0 AS present", "count(size(labels(b))) > 0 AS present"],
+     "count(1) > 0 AS present", "count([b.id]) > 0 AS present",
+     # One mutant per rule branch: a required operand, a null-replacing operator, a non-null else.
+     "count(a.id + 1) > 0 AS present", "count(-a.id) > 0 AS present", "count(NOT false) > 0 AS present",
+     "count(toString(a.id)) > 0 AS present", "count(b.id > 0 OR true) > 0 AS present",
+     "count(b.id IS NULL OR true) > 0 AS present", "count(b.id IN []) > 0 AS present",
+     "count(a.id IN [b.id]) > 0 AS present", "count(CASE WHEN b.id > 0 THEN 1 ELSE 0 END) > 0 AS present",
+     "count(substring('abc', b.id)) > 0 AS present"],
 )
 def test_post_aggregate_the_lowering_cannot_answer_is_rejected(engine, shape, ret):
     # On "dangling" and "isolated" this used to answer from an empty table: count(a) > 0 gave False.
     seed, pairs = _GRAPHS[shape]
     g = _graph(pairs, engine)
-    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql(_query(seed, ret), engine=engine)
 
 
@@ -156,7 +163,7 @@ def test_required_match_without_optional_arm_still_answers(engine):
 def test_count_star_and_grouped_post_aggregates_are_rejected(engine, ret):
     seed, pairs = _GRAPHS["dangling"]
     g = _graph(pairs, engine)
-    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql(_query(seed, ret), engine=engine)
 
 
@@ -166,14 +173,33 @@ def test_count_star_and_grouped_post_aggregates_are_rejected(engine, ret):
     "ret",
     ["count(b.id) > 0 AS present", "count(b.id + 1) > 0 AS present", "sum(b.id * 2) > 0 AS present",
      "count(-b.id) > 0 AS present", "count(b.id = 2) > 0 AS present",
-     "count(toString(b.id)) > 0 AS present", "count(DISTINCT b.id + 1) > 0 AS present"],
+     "count(toString(b.id)) > 0 AS present", "count(DISTINCT b.id + 1) > 0 AS present",
+     "count(toUpper(toString(b.id))) > 0 AS present", "count(size(toString(b.id))) > 0 AS present",
+     "count(toString(b.id) STARTS WITH '2') > 0 AS present", "count(b.id IN [2, 5]) > 0 AS present",
+     "count(CASE WHEN b.id > 0 THEN 1 END) > 0 AS present",
+     "count(NOT (b.id > 0)) > 0 AS present", "count(b.id + $one) > 0 AS present",
+     "count(size(labels(b))) > 0 AS present"],
 )
 def test_post_aggregate_over_an_input_that_is_null_on_the_null_row_stays_exact(engine, shape, ret):
     seed, pairs = _GRAPHS[shape]
     g = _graph(pairs, engine)
-    rows = _rows(g, _query(seed, ret), engine)
+    frame = g.gfql(_query(seed, ret), engine=engine, params={"one": 1})._nodes
+    rows = (frame.to_pandas() if hasattr(frame, "to_pandas") else frame).to_dict("records")
     assert len(rows) == 1
     assert bool(rows[0]["present"]) is (_COUNT_B[shape] > 0)
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize("shape", sorted(_GRAPHS))
+def test_post_aggregate_values_are_exact_not_only_nonzero(engine, shape):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    ret = "count(b.id + 1) + 0 AS c, count(DISTINCT b.id + 1) + 0 AS cd, sum(b.id * 2) + 0 AS s, count(null) + 0 AS cn"
+    cb = _COUNT_B[shape]
+    rows = _rows(g, _query(seed, ret), engine)
+    assert [{key: int(value) for key, value in row.items()} for row in rows] == [
+        {"c": cb, "cd": min(cb, 1), "s": 4 * cb, "cn": 0}
+    ]
 
 
 # Polars declines an ungrouped relationship count on its own, before this guard.
@@ -194,7 +220,7 @@ def test_alias_bound_by_an_earlier_optional_match_is_rejected(engine, ret):
     seed, pairs = _GRAPHS["dangling"]
     g = _graph(pairs, engine)
     query = f"OPTIONAL MATCH (a {{id: {seed}}}) OPTIONAL MATCH (a)-->(b) RETURN {ret}"
-    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql(query, engine=engine)
 
 
@@ -202,16 +228,44 @@ def test_alias_bound_by_an_earlier_optional_match_is_rejected(engine, ret):
 def test_boolean_parameter_input_is_rejected(engine):
     seed, pairs = _GRAPHS["dangling"]
     g = _graph(pairs, engine)
-    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql(_query(seed, "count($flag) > 0 AS present"), engine=engine, params={"flag": True})
 
 
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present",
+        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) MATCH (a)-->(b) RETURN count(b) AS c",
+        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(b) AS c",
+    ],
+)
+def test_earlier_optional_match_that_narrows_a_bound_alias_is_rejected(engine, query):
+    # The lowering merges that optional filter into the required pattern and loses the seed.
+    g = _graph(_GRAPHS["matched"][1], engine, node_x=[0, 0, 0])
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
+        g.gfql(query, engine=engine)
+
+
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_variable_length_optional_arm_direct_aggregates(engine):
-    g = _graph(_GRAPHS["matched"][1], engine)
-    query = "MATCH (a {id: 1}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN sum(b.id * 2) AS s"
-    assert [int(row["s"]) for row in _rows(g, query, engine)] == [4]
-    with pytest.raises(GFQLValidationError, match=r"unsupported-cypher-query.*OPTIONAL MATCH"):
+@pytest.mark.parametrize("shape, expected", [("matched", 1), ("parallel", 2), ("dangling", 0), ("absent", 0)])
+def test_leading_optional_match_counts_the_final_optional_alias(engine, shape, expected):
+    seed, pairs = _GRAPHS[shape]
+    g = _graph(pairs, engine)
+    query = f"OPTIONAL MATCH (a {{id: {seed}}}) OPTIONAL MATCH (a)-->(b) RETURN count(b) AS c"
+    assert [int(row["c"]) for row in _rows(g, query, engine)] == [expected]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("shape, expected", [("matched", 4), ("parallel", 8)])
+def test_variable_length_optional_arm_direct_aggregates(engine, shape, expected):
+    g = _graph(_GRAPHS[shape][1], engine)
+    query = "MATCH (a {id: 1}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN sum(b.id * $k) AS s"
+    frame = g.gfql(query, engine=engine, params={"k": 2})._nodes
+    rows = (frame.to_pandas() if hasattr(frame, "to_pandas") else frame).to_dict("records")
+    assert [int(row["s"]) for row in rows] == [expected]
+    with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql("MATCH (a {id: 2}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(a) AS c", engine=engine)
 
 
@@ -229,7 +283,16 @@ def test_null_literal_and_unparseable_aggregate_inputs():
         _aggregate_input_survives_dropping_the_null_row as survives,
     )
 
-    assert survives("null", set()) is True
-    assert survives("b.(", {"b"}) is False
-    assert survives("b.id", {"b"}) is True
-    assert survives("b.id", set()) is False
+    def unchanged(text: str) -> str:
+        return text
+
+    assert survives("null", set(), unchanged) is True
+    assert survives("b.(", {"b"}, unchanged) is False
+    assert survives("b.id", {"b"}, unchanged) is True
+    assert survives("b.id", set(), unchanged) is False
+    assert survives("b.xs[0]", {"b"}, unchanged) is True
+    assert survives("b.xs[0..1]", {"b"}, unchanged) is True
+    assert survives("1 IN b.xs", {"b"}, unchanged) is True
+    assert survives("abs()", {"b"}, unchanged) is False
+    assert survives("b.id > 0 XOR true", {"b"}, unchanged) is True
+    assert survives("b.id > 0 AND true", {"b"}, unchanged) is False

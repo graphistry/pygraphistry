@@ -9763,6 +9763,14 @@ def compile_cypher_query(
                 item_aggregate_specs,
                 item_post_aggregate_plans,
                 query=query,
+                substitute_params=lambda text: _rewrite_param_expr(
+                    text,
+                    params=params,
+                    field=query.return_.kind,
+                    line=query.return_.span.line,
+                    column=query.return_.span.column,
+                    allow_missing=True,
+                ),
             ):
                 raise _unsupported(
                     "Cypher aggregates over MATCH ... OPTIONAL MATCH are not yet supported for this optional-arm shape in the local compiler (this lowering has no null-extension and would drop unmatched rows)",

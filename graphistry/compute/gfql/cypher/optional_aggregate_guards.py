@@ -1,28 +1,41 @@
 """Aggregate shapes the general Cypher lowering cannot null-extend after OPTIONAL MATCH."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Callable, List, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.gfql.cypher.ast import CypherQuery, MatchClause, NodePattern, RelationshipPattern
 from graphistry.compute.gfql.expr_parser import (
     BinaryOp,
+    CaseWhen,
     ExprNode,
     FunctionCall,
     GFQLExprParseError,
     Identifier,
+    ListLiteral,
     Literal,
     PropertyAccessExpr,
+    SliceExpr,
+    SubscriptExpr,
     UnaryOp,
     parse_expr,
 )
-from graphistry.compute.gfql.language_defs import GFQL_ARITHMETIC_BINARY_OPS, GFQL_COMPARISON_BINARY_OP_NAMES
+from graphistry.compute.gfql.language_defs import (
+    GFQL_ARITHMETIC_BINARY_OPS,
+    GFQL_COMPARISON_BINARY_OP_NAMES,
+    GFQL_STRING_PREDICATE_OPS,
+)
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec, _PostAggregateExprPlan
 
 
-_NULL_IN_NULL_OUT_BINARY_OPS = GFQL_ARITHMETIC_BINARY_OPS | GFQL_COMPARISON_BINARY_OP_NAMES
-_NULL_IN_NULL_OUT_FUNCTIONS = frozenset({"abs", "toboolean", "tofloat", "tointeger", "tostring"})
+_NULL_IN_NULL_OUT_BINARY_OPS = (
+    GFQL_ARITHMETIC_BINARY_OPS | GFQL_COMPARISON_BINARY_OP_NAMES | GFQL_STRING_PREDICATE_OPS | frozenset({"xor"})
+)
+_NULL_FIRST_ARGUMENT_NULL_OUT_FUNCTIONS = frozenset({
+    "abs", "ceil", "ceiling", "floor", "head", "keys", "labels", "lower", "properties", "reverse", "round", "sign",
+    "size", "sqrt", "substring", "tail", "toboolean", "tofloat", "tointeger", "tolower", "tostring", "toupper", "upper",
+})
 
 
 def _clause_aliases(clauses: Sequence[MatchClause]) -> Set[str]:
@@ -39,29 +52,48 @@ def _aliases_null_on_the_null_row(query: CypherQuery) -> Set[str]:
     return _clause_aliases(query.matches[-1:]) - _clause_aliases(query.matches[:-1])
 
 
+def _earlier_optional_clause_constrains_a_bound_alias(query: CypherQuery) -> bool:
+    return any(
+        clause.optional and bool(_clause_aliases([clause]) & _clause_aliases(query.matches[:index]))
+        for index, clause in enumerate(query.matches[:-1])
+    )
+
+
 def _is_null_on_the_null_row(node: ExprNode, null_aliases: Set[str]) -> bool:
     if isinstance(node, Identifier):
         return node.name in null_aliases
     if isinstance(node, Literal):
         return node.value is None
-    if isinstance(node, PropertyAccessExpr):
+    if isinstance(node, (PropertyAccessExpr, SubscriptExpr, SliceExpr)):
         return _is_null_on_the_null_row(node.value, null_aliases)
     if isinstance(node, UnaryOp):
         return _is_null_on_the_null_row(node.operand, null_aliases)
     if isinstance(node, BinaryOp):
-        return node.op in _NULL_IN_NULL_OUT_BINARY_OPS and (
-            _is_null_on_the_null_row(node.left, null_aliases) or _is_null_on_the_null_row(node.right, null_aliases)
-        )
+        left = _is_null_on_the_null_row(node.left, null_aliases)
+        right = _is_null_on_the_null_row(node.right, null_aliases)
+        if node.op == "in":
+            return right or (left and isinstance(node.right, ListLiteral) and len(node.right.items) > 0)
+        return node.op in _NULL_IN_NULL_OUT_BINARY_OPS and (left or right)
     if isinstance(node, FunctionCall):
-        return node.name in _NULL_IN_NULL_OUT_FUNCTIONS and any(
-            _is_null_on_the_null_row(arg, null_aliases) for arg in node.args
+        return (
+            node.name in _NULL_FIRST_ARGUMENT_NULL_OUT_FUNCTIONS
+            and len(node.args) > 0
+            and _is_null_on_the_null_row(node.args[0], null_aliases)
+        )
+    if isinstance(node, CaseWhen):
+        return _is_null_on_the_null_row(node.condition, null_aliases) and _is_null_on_the_null_row(
+            node.when_false, null_aliases
         )
     return False
 
 
-def _aggregate_input_survives_dropping_the_null_row(expr_text: str, null_aliases: Set[str]) -> bool:
+def _aggregate_input_survives_dropping_the_null_row(
+    expr_text: str,
+    null_aliases: Set[str],
+    substitute_params: Callable[[str], str],
+) -> bool:
     try:
-        return _is_null_on_the_null_row(parse_expr(expr_text), null_aliases)
+        return _is_null_on_the_null_row(parse_expr(substitute_params(expr_text)), null_aliases)
     except GFQLExprParseError:
         return False
 
@@ -71,6 +103,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     item_post_aggregate_plans: Sequence[Optional[Tuple[List["_AggregateSpec"], "_PostAggregateExprPlan"]]],
     *,
     query: CypherQuery,
+    substitute_params: Callable[[str], str],
 ) -> bool:
     """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row."""
     has_group_keys = any(
@@ -87,13 +120,13 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
     )
-    if has_group_keys or has_count_star:
+    if has_group_keys or has_count_star or _earlier_optional_clause_constrains_a_bound_alias(query):
         return True
     if not query.matches[-1].optional:
         return False
     null_aliases = _aliases_null_on_the_null_row(query)
     return any(
         spec.expr_text is not None
-        and not _aggregate_input_survives_dropping_the_null_row(spec.expr_text, null_aliases)
+        and not _aggregate_input_survives_dropping_the_null_row(spec.expr_text, null_aliases, substitute_params)
         for spec in all_aggregate_specs
     )
