@@ -426,7 +426,7 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 members = integer_column_isin_options(df[resolved_col], list(resolved_val))
                 if pd.api.types.is_float_dtype(df[resolved_col].dtype):
                     # Drop integer members no float cell can equal.
-                    exact_members = []
+                    exact_members: list = []
                     for member in members:
                         if isinstance(member, bool) or not isinstance(member, (int, np.integer)):
                             # isin does not cast float64 members to float32; spell the cell type.
@@ -436,7 +436,8 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                                 else member
                             )
                         else:
-                            import math, struct
+                            import math
+                            import struct
                             try:
                                 as_float = float(member)
                                 if df[resolved_col].dtype.itemsize == 4:

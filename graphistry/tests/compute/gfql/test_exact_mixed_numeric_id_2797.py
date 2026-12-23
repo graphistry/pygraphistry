@@ -83,3 +83,49 @@ def test_float_ids_int_predicate_exact(engine, indexed, predicate, expected):
     if indexed:
         g = g.gfql_index_all(engine=engine)
     assert _tags(g.gfql([n({"id": predicate})], engine=engine), engine) == expected
+
+
+def test_align_query_mixed_numeric_masks_inexact():
+    import numpy as np
+
+    from graphistry.compute.gfql.index.lookup import _align_query
+
+    keys = np.array(IDS, dtype="int64")
+    values, _, in_range = _align_query(
+        np.array([EXACT_FLOAT, 1.5, float("inf")]), keys, np
+    )
+    assert values.tolist() == [9007199254740996, 1, 0]  # 1.5 cast, masked by in_range
+    assert in_range.tolist() == [True, False, False]
+
+    float_keys = np.array([EXACT_FLOAT], dtype="float64")
+    values, _, in_range = _align_query(
+        np.array([9007199254740996, 9007199254740997], dtype="int64"), float_keys, np
+    )
+    assert values.tolist() == [EXACT_FLOAT, 0.0]
+    assert in_range.tolist() == [True, False]
+
+
+def test_ids_to_key_array_mixed_numeric_drops_inexact():
+    import numpy as np
+
+    from graphistry.compute.chain_fast_paths import _ids_to_key_array
+
+    keys = np.array(IDS, dtype="int64")
+    out = _ids_to_key_array([EXACT_FLOAT, 1.5], keys, np)
+    assert out.tolist() == [9007199254740996]
+
+    float_keys = np.array([EXACT_FLOAT], dtype="float64")
+    out = _ids_to_key_array(
+        np.array([9007199254740996, 9007199254740997], dtype="int64"), float_keys, np
+    )
+    assert out.tolist() == [EXACT_FLOAT]
+
+
+def test_exact_mixed_numeric_overflow_and_float32():
+    from graphistry.compute.filter_by_dict import _exact_mixed_numeric_eq
+
+    floats = pd.Series([1.0, 2.0], dtype="float64")
+    assert _exact_mixed_numeric_eq(floats, 10**400).tolist() == [False, False]
+    float32 = pd.Series([16777216.0, 16777218.0], dtype="float32")
+    assert _exact_mixed_numeric_eq(float32, 16777217).tolist() == [False, False]
+    assert _exact_mixed_numeric_eq(float32, 16777216).tolist() == [True, False]
