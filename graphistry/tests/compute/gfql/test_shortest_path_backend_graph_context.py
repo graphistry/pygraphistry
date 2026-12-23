@@ -137,6 +137,44 @@ def test_graph_binding_and_use_preserve_bfs_backend(
     assert graph._gfql_shortest_path_backend == "auto"
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a:Person {id:'p1'}), (b:Person {id:'p3'}) "
+        "OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(path) AS hops",
+        "MATCH path = shortestPath((a:Person {id:'p1'})-[:KNOWS*]->(b:Person {id:'p3'})) RETURN length(path) AS hops",
+    ],
+    ids=["optional-match", "match"],
+)
+def test_match_return_query_preserves_the_per_call_backend(
+    engine: str, query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph = _graph(engine)
+    seen = _record_backend(monkeypatch)
+
+    result = graph.gfql(query, engine=engine, shortest_path_backend="bfs")
+
+    assert seen == ["bfs"]
+    assert _records(result._nodes, engine) == [{"hops": 2}]
+    assert graph._gfql_shortest_path_backend == "auto"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_union_query_preserves_the_per_call_backend(engine: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _graph(engine)
+    seen = _record_backend(monkeypatch)
+    branch = (
+        "MATCH (a:Person {id:'p1'}), (b:Person {id:'p3'}) "
+        "OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(path) AS hops"
+    )
+
+    result = graph.gfql(f"{branch} UNION ALL {branch}", engine=engine, shortest_path_backend="bfs")
+
+    assert seen == ["bfs", "bfs"]
+    assert _records(result._nodes, engine) == [{"hops": 2}, {"hops": 2}]
+
+
 @pytest.mark.parametrize("engine", POLARS_ENGINES)
 def test_polars_graph_binding_rows_query_declines_without_fallback(engine: str) -> None:
     graph = _graph(engine)

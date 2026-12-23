@@ -3178,7 +3178,7 @@ def _gfql_with_strictness(
             if compiled_query is not None and not isinstance(query, Chain):
                 logger.debug('GFQL executing compiled string program')
                 return _execute_compiled_query_with_reentry(
-                    self,
+                    dispatch_self,
                     compiled_query=compiled_query,
                     engine=engine,
                     policy=expanded_policy,
@@ -3197,7 +3197,7 @@ def _gfql_with_strictness(
                     query = Chain(query.chain, where=where_param)
                 if compiled_query is not None:
                     return _execute_compiled_query_with_reentry(
-                        self,
+                        dispatch_self,
                         compiled_query=compiled_query,
                         engine=engine,
                         policy=expanded_policy,
