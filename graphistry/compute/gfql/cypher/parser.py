@@ -33,6 +33,7 @@ from graphistry.compute.gfql.cypher.ast import (
     MatchClause,
     NodePattern,
     ParameterRef,
+    PathPatternKind,
     PatternElement,
     ProjectionStage,
     PropertyRef,
@@ -1060,7 +1061,7 @@ def _build_transformer(source: str) -> _TransformerLike:
                 raise _to_syntax_error(f"Cypher {clause_name} clause cannot be empty", line=meta.line, column=meta.column)
             patterns: List[Tuple[PatternElement, ...]] = []
             pattern_aliases: List[Optional[str]] = []
-            pattern_alias_kinds: List[Literal["pattern", "shortestPath", "allShortestPaths"]] = []
+            pattern_alias_kinds: List[PathPatternKind] = []
             for item in items:
                 if isinstance(item, _BoundPattern):
                     patterns.append(item.pattern)
