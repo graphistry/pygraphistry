@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **`in_ipython()` import cost**: `graphistry.util.in_ipython()` now answers from an already-imported `IPython` module instead of importing IPython on every call; a fresh process that calls it saves about 0.3 s on the first call. Kernel detection is unchanged: it returns true only when `IPython.get_ipython()` reports an `IPKernelApp` config, so terminal IPython keeps the non-kernel path and a process without IPython returns false.
+- **`in_ipython()` import cost**: `graphistry.util.in_ipython()` now answers from an already-imported `IPython` module instead of importing IPython on every call. Kernel detection is unchanged: it returns true only when `IPython.get_ipython()` reports an `IPKernelApp` config, so terminal IPython keeps the non-kernel path and a process without IPython returns false.
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 
