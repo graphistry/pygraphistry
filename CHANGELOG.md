@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **Lazy cuDF import**: `import graphistry` no longer imports cuDF (or its GPU stack) at import time. cuDF is imported only on code paths that already hold a cuDF object, so pandas and Polars users skip it; a fresh process saves about 1 s on `import graphistry`.
+- **Lazy cuDF import**: `import graphistry` no longer imports cuDF or its GPU libraries. cuDF is imported only on code paths that already hold a cuDF object, so pandas and Polars users skip it.
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 
