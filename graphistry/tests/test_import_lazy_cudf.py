@@ -82,3 +82,32 @@ def test_enumerator_converts_only_cudf_frames_through_the_cudf_branch(monkeypatc
     converted = _to_pandas(FakeFrame())
     assert isinstance(converted, pd.DataFrame) and list(converted["a"]) == [1]
     assert list(_to_pandas(FakeSeries())[0]) == [1, 2]
+
+
+def test_engine_annotations_are_python38_safe():
+    """Engine.py has no `from __future__ import annotations`, so annotations are evaluated at import time."""
+    import ast
+    import importlib.util
+    import pathlib
+
+    spec = importlib.util.find_spec("graphistry.Engine")
+    assert spec is not None and spec.origin is not None
+    source = pathlib.Path(spec.origin).read_text(encoding="utf-8")
+    assert "from __future__ import annotations" not in source
+    assert "Type[object]" in source
+    builtin_generics = {"list", "dict", "set", "frozenset", "tuple", "type"}
+    bad = []
+    for node in ast.walk(ast.parse(source)):
+        annotations = []
+        if isinstance(node, ast.AnnAssign):
+            annotations.append(node.annotation)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            annotations.extend(arg.annotation for arg in args if arg.annotation is not None)
+            if node.returns is not None:
+                annotations.append(node.returns)
+        for annotation in annotations:
+            for sub in ast.walk(annotation):
+                if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id in builtin_generics:
+                    bad.append((sub.lineno, sub.value.id))
+    assert bad == [], bad

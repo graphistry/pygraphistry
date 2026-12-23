@@ -4,7 +4,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, TypeVar, Union, runtime_checkable
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Type, TypeVar, Union, runtime_checkable
 from typing_extensions import Literal
 from enum import Enum
 
@@ -274,9 +274,9 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
 
 @runtime_checkable
 class _HasCudfTypes(Protocol):
-    DataFrame: type[object]
-    Series: type[object]
-    Index: type[object]
+    DataFrame: Type[object]
+    Series: Type[object]
+    Index: Type[object]
 
 
 def is_cudf_object(obj: object) -> "TypeGuard[Union[cudf.DataFrame, cudf.Series, cudf.Index]]":
