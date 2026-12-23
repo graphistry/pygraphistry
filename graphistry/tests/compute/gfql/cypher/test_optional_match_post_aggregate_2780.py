@@ -102,7 +102,8 @@ def test_post_aggregate_over_optional_only_alias_stays_exact(engine, shape, expe
      "count(toString(a.id)) > 0 AS present", "count(b.id > 0 OR true) > 0 AS present",
      "count(b.id IS NULL OR true) > 0 AS present", "count(b.id IN []) > 0 AS present",
      "count(a.id IN [b.id]) > 0 AS present", "count(CASE WHEN b.id > 0 THEN 1 ELSE 0 END) > 0 AS present",
-     "count(substring('abc', b.id)) > 0 AS present"],
+     "count(substring('abc', b.id)) > 0 AS present", "count(CASE WHEN a.id > 0 THEN 1 END) > 0 AS present",
+     "count(CASE WHEN b.id > 0 THEN 1 WHEN a.id > 0 THEN 2 END) > 0 AS present"],
 )
 def test_post_aggregate_the_lowering_cannot_answer_is_rejected(engine, shape, ret):
     # On "dangling" and "isolated" this used to answer from an empty table: count(a) > 0 gave False.
@@ -249,6 +250,21 @@ def test_earlier_optional_match_that_narrows_a_bound_alias_is_rejected(engine, q
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "query, column, expected",
+    [
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present", "present", 1),
+        ("MATCH (a) MATCH (a {id: 1}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present", "present", 1),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 0}), (c {id: 2}) MATCH (a)-->(c) RETURN count(c) AS n", "n", 1),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}), (c {id: 2}) MATCH (a)-->(c) RETURN count(c) AS n", "n", 0),
+    ],
+)
+def test_earlier_clauses_that_cannot_lose_a_seed_still_answer(engine, query, column, expected):
+    g = _graph(_GRAPHS["matched"][1], engine, node_x=[0, 0, 0])
+    assert [int(row[column]) for row in _rows(g, query, engine)] == [expected]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("shape, expected", [("matched", 1), ("parallel", 2), ("dangling", 0), ("absent", 0)])
 def test_leading_optional_match_counts_the_final_optional_alias(engine, shape, expected):
     seed, pairs = _GRAPHS[shape]
@@ -293,6 +309,9 @@ def test_null_literal_and_unparseable_aggregate_inputs():
     assert survives("b.xs[0]", {"b"}, unchanged) is True
     assert survives("b.xs[0..1]", {"b"}, unchanged) is True
     assert survives("1 IN b.xs", {"b"}, unchanged) is True
-    assert survives("abs()", {"b"}, unchanged) is False
+    assert survives("b.id IN a.xs", {"b"}, unchanged) is False
+    assert survives("a.xs[b.id]", {"b"}, unchanged) is False
+    assert survives("b.name CONTAINS 'x'", {"b"}, unchanged) is True
+    assert survives("b.name ENDS WITH 'x'", {"b"}, unchanged) is True
     assert survives("b.id > 0 XOR true", {"b"}, unchanged) is True
     assert survives("b.id > 0 AND true", {"b"}, unchanged) is False

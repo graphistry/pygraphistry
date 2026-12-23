@@ -52,9 +52,15 @@ def _aliases_null_on_the_null_row(query: CypherQuery) -> Set[str]:
     return _clause_aliases(query.matches[-1:]) - _clause_aliases(query.matches[:-1])
 
 
-def _earlier_optional_clause_constrains_a_bound_alias(query: CypherQuery) -> bool:
+def _earlier_optional_clause_only_narrows_bound_aliases(query: CypherQuery) -> bool:
     return any(
-        clause.optional and bool(_clause_aliases([clause]) & _clause_aliases(query.matches[:index]))
+        clause.optional
+        and _clause_aliases([clause]) <= _clause_aliases(query.matches[:index])
+        and any(
+            isinstance(element, NodePattern) and bool(element.labels or element.properties)
+            for pattern in clause.patterns
+            for element in pattern
+        )
         for index, clause in enumerate(query.matches[:-1])
     )
 
@@ -77,8 +83,7 @@ def _is_null_on_the_null_row(node: ExprNode, null_aliases: Set[str]) -> bool:
     if isinstance(node, FunctionCall):
         return (
             node.name in _NULL_FIRST_ARGUMENT_NULL_OUT_FUNCTIONS
-            and len(node.args) > 0
-            and _is_null_on_the_null_row(node.args[0], null_aliases)
+            and any(_is_null_on_the_null_row(arg, null_aliases) for arg in node.args[:1])
         )
     if isinstance(node, CaseWhen):
         return _is_null_on_the_null_row(node.condition, null_aliases) and _is_null_on_the_null_row(
@@ -120,7 +125,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
     )
-    if has_group_keys or has_count_star or _earlier_optional_clause_constrains_a_bound_alias(query):
+    if has_group_keys or has_count_star or _earlier_optional_clause_only_narrows_bound_aliases(query):
         return True
     if not query.matches[-1].optional:
         return False

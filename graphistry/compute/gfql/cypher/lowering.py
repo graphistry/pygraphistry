@@ -9769,7 +9769,7 @@ def compile_cypher_query(
                     field=query.return_.kind,
                     line=query.return_.span.line,
                     column=query.return_.span.column,
-                    allow_missing=True,
+                    allow_missing=False,
                 ),
             ):
                 raise _unsupported(
