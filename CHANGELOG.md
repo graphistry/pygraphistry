@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL Polars one-hop with one unfiltered endpoint**: for a directed one-hop with one filtered endpoint, such as `MATCH (a {seed: 1})-[r]->(b) RETURN count(DISTINCT b.id)` or `gfql([n({'seed': 1}), e_forward(), n()])`, edges are filtered by the constrained endpoint only and the other end is checked against the matched nodes, instead of first testing every edge against the id set of the whole node table. Rows are unchanged; undirected, both-filtered and GPU-target shapes keep the previous path. `gfql_explain` reports the route as `hop_open_endpoint`.
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 
 - A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan when the graph and seed frame retain their identity. Converted or recollected inputs may require another decision.

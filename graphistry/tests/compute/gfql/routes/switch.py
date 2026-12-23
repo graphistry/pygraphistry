@@ -7,6 +7,7 @@ ROUTES = (
     "polars-seeded", "polars-plain", "index-hop", "indexed-kernel",
     "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
     "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
+    "polars-open-endpoint",
 )
 
 
@@ -66,6 +67,9 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "edge-where-pushdown" in routes:
         from graphistry.compute.gfql.cypher import row_pushdown
         out.append((row_pushdown, "prepare_edge_join_predicates"))
+    if "polars-open-endpoint" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
+        out.append((hotpaths, "_open_endpoint_column"))
     return out
 
 

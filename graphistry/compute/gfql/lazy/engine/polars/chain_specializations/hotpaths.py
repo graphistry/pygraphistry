@@ -79,12 +79,22 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
+def _open_endpoint_column(
+    from_frame: DataFrameT, to_frame: DataFrameT, node_table: DataFrameT, from_col: str, to_col: str,
+) -> Optional[str]:
+    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered."""
+    if (from_frame is node_table) == (to_frame is node_table):
+        return None
+    return from_col if from_frame is node_table else to_col
+
+
 def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
     """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
     from graphistry.compute.gfql.index import get_index_policy, get_registry
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     n0, e1, n2 = _admitted_single_hop(ops)
     if active_target() == ExecutionTarget.GPU:
         # Decline so the general lazy chain path collects on the requested GPU target.
@@ -127,11 +137,16 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         from_frame = filter_by_dict_polars(from_frame, e1.source_node_match)
     if e1.destination_node_match:
         to_frame = filter_by_dict_polars(to_frame, e1.destination_node_match)
-    from_ids = from_frame.get_column(ncol).drop_nulls().unique()
-    to_ids = from_ids if from_frame is to_frame else to_frame.get_column(ncol).drop_nulls().unique()
+
+    def _node_ids(frame: DataFrameT) -> "pl.Series":
+        return frame.get_column(ncol).drop_nulls().unique()
+
     needs_roles = any(alias is not None and alias != ncol for alias in (n0._name, n2._name))
     oriented_pairs = None
+    open_col: Optional[str] = None
     if e1.direction == "undirected":
+        from_ids = _node_ids(from_frame)
+        to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
         forward_match = is_in_ids(pl.col(scol), from_ids) & is_in_ids(pl.col(dcol), to_ids)
         if from_frame is to_frame:
             edges = edges.filter(forward_match)
@@ -143,11 +158,34 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
-        edges = edges.filter(is_in_ids(pl.col(from_col), from_ids) & is_in_ids(pl.col(to_col), to_ids))
+        # An unfiltered endpoint's id set is the whole node table: check it against the matched nodes below.
+        open_col = _open_endpoint_column(from_frame, to_frame, gf._nodes, from_col, to_col)
+        if open_col is not None:
+            # by frame, not by column name: source and destination may be bound to one column
+            bound_col, bound = (to_col, to_frame) if from_frame is gf._nodes else (from_col, from_frame)
+            edges = edges.filter(is_in_ids(pl.col(bound_col), _node_ids(bound)))
+        else:
+            from_ids = _node_ids(from_frame)
+            to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
+            edges = edges.filter(is_in_ids(pl.col(from_col), from_ids) & is_in_ids(pl.col(to_col), to_ids))
 
-    endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
-    nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints)).unique(
-        subset=[ncol], maintain_order=True)
+    record_fast_path_decision(
+        path="hop_open_endpoint",
+        served=open_col is not None,
+        reason="one unfiltered endpoint" if open_col is not None else "both endpoint sets needed",
+        engine="polars",
+    )
+
+    def _endpoint_nodes(matched: DataFrameT) -> "Tuple[pl.Series, DataFrameT]":
+        ids = endpoint_ids(matched, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+        return ids, gf._nodes.filter(is_in_ids(pl.col(ncol), ids)).unique(subset=[ncol], maintain_order=True)
+
+    endpoints, nodes = _endpoint_nodes(edges)
+    if open_col is not None:
+        present = edges.filter(is_in_ids(pl.col(open_col), nodes.get_column(ncol)))
+        if present.height != edges.height:  # dangling endpoints: drop their edges, then their other ends
+            edges = present
+            endpoints, nodes = _endpoint_nodes(edges)
     if needs_roles:
         for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
             if alias is None or alias == ncol:
