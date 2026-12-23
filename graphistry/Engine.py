@@ -1,9 +1,10 @@
 from inspect import getmodule
+import sys
 import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, TypeVar, Union, runtime_checkable
 from typing_extensions import Literal
 from enum import Enum
 
@@ -269,6 +270,26 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
         return False
 
     return isinstance(series, cudf.Series)
+
+
+@runtime_checkable
+class _HasCudfTypes(Protocol):
+    DataFrame: type[object]
+    Series: type[object]
+    Index: type[object]
+
+
+def is_cudf_object(obj: object) -> "TypeGuard[Union[cudf.DataFrame, cudf.Series, cudf.Index]]":
+    """True if ``obj`` is a cuDF DataFrame, Series or Index, without importing cuDF.
+
+    A cuDF object can exist only after the cuDF module is imported, so this reads
+    ``sys.modules`` instead of importing the optional dependency; the ``isinstance``
+    check stays exact for look-alike classes.
+    """
+    cudf = sys.modules.get("cudf")
+    if not isinstance(cudf, _HasCudfTypes):
+        return False
+    return isinstance(obj, (cudf.DataFrame, cudf.Series, cudf.Index))
 
 
 def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":

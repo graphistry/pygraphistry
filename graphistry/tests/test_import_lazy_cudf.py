@@ -36,28 +36,28 @@ def test_pandas_paths_do_not_import_cudf(monkeypatch):
     assert sys.modules.get("cudf") is None
 
 
-def test_domain_helpers_identify_a_cudf_like_frame_without_importing_cudf(monkeypatch):
+def test_is_cudf_obj_reads_sys_modules_and_never_imports_cudf(monkeypatch):
+    from graphistry.Engine import is_cudf_object
+
     monkeypatch.delitem(sys.modules, "cudf", raising=False)
 
-    class FakeCudfFrame:
+    class CudfNamedClass:
         __module__ = "cudf.core.dataframe"
 
-        def __init__(self, values):
-            self.values = values
-
-        def __len__(self):
-            return len(self.values)
-
-        def dropna(self):
-            return self
-
-        def unique(self):
-            return self.values
-
     assert is_cudf_obj(pd.DataFrame({"a": [1]})) is False
-    assert is_cudf_obj(None) is False
-    assert is_cudf_obj(FakeCudfFrame([1, 2])) is True
+    assert is_cudf_object(None) is False
+    assert is_cudf_obj(CudfNamedClass()) is False
     assert "cudf" not in sys.modules
+    fake = types.ModuleType("cudf")
+    fake.DataFrame = type("FakeCudfFrame", (), {"__module__": "cudf.core.dataframe"})
+    fake.Series = type("FakeCudfSeries", (), {"__module__": "cudf.core.series"})
+    fake.Index = type("FakeCudfIndex", (), {"__module__": "cudf.core.index"})
+    monkeypatch.setitem(sys.modules, "cudf", fake)
+    assert is_cudf_obj(fake.DataFrame()) is True
+    assert is_cudf_object(fake.Series()) is True
+    assert is_cudf_obj(fake.Index()) is True
+    assert is_cudf_obj(pd.DataFrame({"a": [1]})) is False
+    assert is_cudf_object(None) is False
 
 
 def test_enumerator_converts_only_cudf_frames_through_the_cudf_branch(monkeypatch):
@@ -76,6 +76,8 @@ def test_enumerator_converts_only_cudf_frames_through_the_cudf_branch(monkeypatc
             return pd.Series([1, 2])
 
     fake_cudf.DataFrame = FakeFrame
+    fake_cudf.Series = FakeSeries
+    fake_cudf.Index = type("FakeIndex", (), {"__module__": "cudf.core.index"})
     monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
     converted = _to_pandas(FakeFrame())
     assert isinstance(converted, pd.DataFrame) and list(converted["a"]) == [1]

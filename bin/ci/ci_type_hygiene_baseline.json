@@ -368,7 +368,7 @@
       "graphistry/compute/chain_specializations/hotpaths.py": 1,
       "graphistry/compute/cluster.py": 3,
       "graphistry/compute/dataframe/join.py": 4,
-      "graphistry/compute/dataframe_utils.py": 5,
+      "graphistry/compute/dataframe_utils.py": 4,
       "graphistry/compute/engine_coercion.py": 4,
       "graphistry/compute/filter_by_dict.py": 5,
       "graphistry/compute/gfql/agg_types.py": 8,

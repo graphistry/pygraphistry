@@ -2,6 +2,7 @@ from typing import Any, Optional, Sequence, cast
 
 import pandas as pd
 
+from graphistry.Engine import is_cudf_object
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
 
@@ -20,7 +21,7 @@ def dbg_df(df: Optional[Any]) -> str:
 
 
 def is_cudf_obj(obj: object) -> bool:
-    return obj.__class__.__module__.startswith("cudf")
+    return is_cudf_object(obj)
 
 
 def df_cons(template_df: DataFrameT, data: dict) -> DataFrameT:
