@@ -100,3 +100,20 @@ def test_cypher_in_and_not_in(engine, negate):
     where = f"{'NOT ' if negate else ''}n.v IN [{_B - 1}, {_B - 2}]"
     out = g.gfql(f"MATCH (n) WHERE {where} RETURN n.v AS v", engine=engine)._nodes
     assert sorted(_ids(out, "v")) == sorted(v for v in values if (v in (_B - 1, _B - 2)) != negate)
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [([2**64 - 1], [True, False]), ([5], [False, True]), ([-1], [False, False]), ([2**64], [False, False]), ([2**64 - 1, 5.0], [True, True])],
+)
+def test_arrow_backed_uint64_membership_is_exact_at_the_top_of_the_range(options, expected):
+    pytest.importorskip("pyarrow")
+    column = pd.Series([2**64 - 1, 5], dtype="uint64[pyarrow]")
+    assert IsIn(options)(column).tolist() == expected
+
+
+@pytest.mark.parametrize("values, options", [([1, 0], [1.0]), ([1, 0], [1]), ([1.0, 0.0], [1])])
+def test_sparse_columns_keep_native_membership(values, options):
+    column = pd.Series(pd.arrays.SparseArray(values))
+    assert IsIn(options)(column).tolist() == [True, False]
+

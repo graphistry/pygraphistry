@@ -35,12 +35,10 @@ def integer_column_isin_options(
     dtype = s.dtype
     # Int64 and int64[pyarrow] name their numpy dtype in numpy_dtype
     bounds = np.iinfo(dtype if isinstance(dtype, np.dtype) else dtype.numpy_dtype)
-    # cuDF reads a list of Python ints as int64, so uint64 columns need uint64 scalars
-    as_uint64 = is_cudf_series(s) and bounds.max > np.iinfo(np.int64).max
-    if not as_uint64 and set(map(type, options)) == {int}:
-        ints = np.array(options, dtype=object)
-        if bounds.min <= ints.min() and ints.max() <= bounds.max:
-            return options
+    # cuDF and Arrow-backed pandas read a list of Python ints as int64, so uint64 columns need uint64 scalars
+    as_uint64 = (is_cudf_series(s) or isinstance(dtype, pd.ArrowDtype)) and bounds.max > np.iinfo(np.int64).max
+    if not as_uint64 and set(map(type, options)) == {int} and bounds.min <= min(options) and max(options) <= bounds.max:
+        return options
     if not as_uint64 and not any(
         isinstance(opt, (float, np.floating))
         or (isinstance(opt, (int, np.integer)) and not bounds.min <= opt <= bounds.max)
