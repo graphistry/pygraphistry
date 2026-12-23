@@ -442,7 +442,7 @@ def hop(self: Plottable,
         # Shallow-copy edge-id attach (#1670): ids are a dedup/join key only, never used
         # positionally. Mirrors the chain.py edge-index attach.
         edges_indexed = pre_indexed_edges.copy(deep=False)
-        edges_indexed[GFQL_EDGE_INDEX] = edges_indexed.index
+        edges_indexed[GFQL_EDGE_INDEX] = range(len(edges_indexed))
         EDGE_ID = GFQL_EDGE_INDEX
     else:
         edges_indexed = query_if_not_none(edge_query, g2.filter_edges_by_dict(edge_match)._edges)
