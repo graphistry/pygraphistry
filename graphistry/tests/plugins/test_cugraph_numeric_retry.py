@@ -63,6 +63,7 @@ class _Harness:
         self.fail_on_numeric = fail_on_numeric
         self.fail_on_string = fail_on_string
         self.edge_dtypes: List[str] = []
+        self.edge_kinds: List[str] = []
         self.solver_calls: List[str] = []
         self.layout_calls: List[str] = []
 
@@ -79,9 +80,10 @@ class _Harness:
                 self.destination = "target"
 
             def from_cudf_edgelist(self, df: Any, source: str = "source", destination: str = "target", **kwargs: Any) -> None:
-                dtype = str(df[source].dtype)
-                harness.edge_dtypes.append(dtype)
-                is_numeric = pd.api.types.is_numeric_dtype(df[source])
+                harness.edge_dtypes.append(str(df[source].dtype))
+                is_numeric = bool(pd.api.types.is_numeric_dtype(df[source]))
+                is_string = bool(pd.api.types.is_string_dtype(df[source]))
+                harness.edge_kinds.append("numeric" if is_numeric else ("string" if is_string else "other"))
                 if (is_numeric and harness.fail_on_numeric) or (not is_numeric and harness.fail_on_string):
                     raise ValueError("cuGraph: vertex identifiers must be strings when numeric ids are unsupported")
                 self.source = source
@@ -153,7 +155,7 @@ def test_post_solve_valueerror_propagates_without_retry(monkeypatch: pytest.Monk
     assert "post-solve merge failure" in str(excinfo.value)
     assert not isinstance(excinfo.value, CG.CuGraphNumericRetryError)
     assert harness.solver_calls == ["pagerank"]
-    assert harness.edge_dtypes == ["int64"]
+    assert harness.edge_kinds == ["numeric"]
     assert "coercing to strings" not in caplog.text
     monkeypatch.setattr(_FakeCudfFrame, "merge", original_merge)
 
@@ -164,7 +166,8 @@ def test_native_numeric_valueerror_is_retried_on_string_ids(monkeypatch: pytest.
     graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
     with caplog.at_level(logging.WARNING, logger="graphistry.plugins.cugraph"):
         result = graph.compute_cugraph("pagerank")
-    assert harness.edge_dtypes == ["int64", "object"]
+    assert harness.edge_kinds == ["numeric", "string"]
+    assert harness.edge_dtypes[0] == "int64"
     assert harness.solver_calls == ["pagerank"]
     assert "coercing to strings and retrying" in caplog.text
     assert str(result._nodes["id"].dtype) == "int64"
@@ -182,7 +185,8 @@ def test_non_numeric_edges_are_never_retried(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(ValueError) as excinfo:
         graph.compute_cugraph("pagerank")
     assert "vertex identifiers must be strings" in str(excinfo.value)
-    assert harness.edge_dtypes == ["object"]
+    assert harness.edge_kinds == ["string"]
+    assert harness.solver_calls == []
 
 
 def test_retry_failure_reraises_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,7 +196,8 @@ def test_retry_failure_reraises_the_original_error(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ValueError) as excinfo:
         graph.compute_cugraph("pagerank")
     assert "numeric ids are unsupported" in str(excinfo.value)
-    assert harness.edge_dtypes == ["int64", "object"]
+    assert harness.edge_kinds == ["numeric", "string"]
+    assert harness.edge_dtypes[0] == "int64"
     assert isinstance(excinfo.value, CG.CuGraphNumericRetryError)
 
 
@@ -201,7 +206,8 @@ def test_layout_native_numeric_valueerror_is_retried(monkeypatch: pytest.MonkeyP
     _install(monkeypatch, harness)
     graph = _graph({"s": np.asarray([10, 20], dtype=np.int64), "d": np.asarray([20, 30], dtype=np.int64)})
     result = graph.layout_cugraph("force_atlas2", bind_position=False, play=None)
-    assert harness.edge_dtypes == ["int64", "object"]
+    assert harness.edge_kinds == ["numeric", "string"]
+    assert harness.edge_dtypes[0] == "int64"
     assert harness.layout_calls == ["force_atlas2"]
     assert "x" in result._nodes.columns and "y" in result._nodes.columns
     assert len(result._nodes) == 3
