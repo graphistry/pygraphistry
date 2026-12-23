@@ -423,8 +423,9 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 # a no-op for pandas (its isin already excludes a NaN cell here) but fixes cuDF, which
                 # otherwise matches a null cell against a None/NaN list element.
                 from graphistry.compute.predicates.is_in import integer_column_isin_options
-                members = integer_column_isin_options(df[resolved_col], list(resolved_val))
-                if pd.api.types.is_float_dtype(df[resolved_col].dtype):
+                sparse = isinstance(df[resolved_col].dtype, pd.SparseDtype)
+                members = list(resolved_val) if sparse else integer_column_isin_options(df[resolved_col], list(resolved_val))
+                if not sparse and pd.api.types.is_float_dtype(df[resolved_col].dtype):
                     # Drop integer members no float cell can equal.
                     exact_members: list = []
                     for member in members:

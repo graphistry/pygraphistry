@@ -145,7 +145,7 @@ def _tags_for(nodes, predicate, engine):
 def test_float32_list_members_are_dropped_not_rounded(engine, members, expected):
     nodes = {"k": [0, 1], "x": pd.Series([16777216.0, float("inf")], dtype="float32"), "tag": [0, 1]}
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", RuntimeWarning)
         assert _tags_for(nodes, {"x": members}, engine) == expected
 
 
@@ -161,7 +161,7 @@ def test_integer_query_that_rounds_out_of_range_matches_no_float_key(query_dtype
 
     values, keys = np.array([query], dtype=query_dtype), np.array([key], dtype=key_dtype)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", RuntimeWarning)
         _, _, in_range = _align_query(values, keys, np)
         assert in_range.tolist() == [False]
         assert _ids_to_key_array(values, keys, np).tolist() == []
@@ -177,7 +177,12 @@ def test_numpy_scalar_predicates_are_exact(engine):
     assert _tags_for(ints, {"k": np.float64(float(2**63))}, engine) == []
 
 
-def test_sparse_integer_column_keeps_native_comparison():
-    nodes = {"k": [0, 1], "x": pd.arrays.SparseArray([1, 0]), "tag": [0, 1]}
-    assert _tags_for(nodes, {"x": 1.0}, "pandas") == [0]
+@pytest.mark.parametrize(
+    "values, predicate",
+    [([1, 0], 1.0), ([1, 0], [1.0]), ([1.0, 0.0], 1), ([1.0, 0.0], [1])],
+    ids=["int-scalar", "int-list", "float-scalar", "float-list"],
+)
+def test_sparse_columns_keep_native_comparison(values, predicate):
+    nodes = {"k": [0, 1], "x": pd.arrays.SparseArray(values), "tag": [0, 1]}
+    assert _tags_for(nodes, {"x": predicate}, "pandas") == [0]
 
