@@ -132,6 +132,19 @@ def test_numpy_integer_options_compare_by_value(options, expected):
     assert IsIn(options)(column).tolist() == expected
 
 
+def test_numpy_unsigned_option_just_above_the_signed_range_matches_nothing():
+    column = pd.Series([2**63 - 1, 2**63 - 2], dtype="int64")
+    assert IsIn([np.uint64(2**63)])(column).tolist() == [False, False]
+    assert IsIn([np.uint64(2**63), np.uint64(2**63 - 1)])(column).tolist() == [True, False]
+
+
+def test_arrow_backed_uint64_membership_accepts_a_boolean_beside_integers():
+    pytest.importorskip("pyarrow")
+    column = pd.Series([1, 5], dtype="uint64[pyarrow]")
+    assert IsIn([True, 5])(column).tolist() == [True, True]
+    assert IsIn([True])(column).tolist() == [True, False]
+
+
 @pytest.mark.parametrize(
     "seeds, key_dtype, keys, expected",
     [

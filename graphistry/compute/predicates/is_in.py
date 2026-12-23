@@ -49,11 +49,12 @@ def integer_column_isin_options(
     exact: List['NormalizedIsInElement'] = []
     for opt in options:
         if isinstance(opt, bool):
-            exact.append(opt)
+            exact.append(np.uint64(opt) if as_uint64 else opt)
         elif isinstance(opt, (int, np.integer)):
             # A numpy integer of another signedness would move the comparison to float64; compare by value.
-            if bounds.min <= opt <= bounds.max:
-                exact.append(np.uint64(opt) if as_uint64 else int(opt))
+            value = int(opt)
+            if bounds.min <= value <= bounds.max:
+                exact.append(np.uint64(value) if as_uint64 else value)
         elif not isinstance(opt, (float, np.floating)):
             exact.append(opt)
         elif np.isfinite(opt) and float(opt).is_integer() and bounds.min <= int(opt) <= bounds.max:
