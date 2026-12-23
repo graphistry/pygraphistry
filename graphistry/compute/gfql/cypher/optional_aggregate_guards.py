@@ -55,15 +55,13 @@ def _aliases_null_on_the_null_row(query: CypherQuery) -> Set[str]:
 def _earlier_optional_clause_can_lose_a_seed(query: CypherQuery) -> bool:
     return any(
         clause.optional
+        and _clause_aliases([clause]) <= _clause_aliases(query.matches[:index])
         and (
             clause.where is not None
-            or (
-                _clause_aliases([clause]) <= _clause_aliases(query.matches[:index])
-                and any(
-                    isinstance(element, NodePattern) and bool(element.labels or element.properties)
-                    for pattern in clause.patterns
-                    for element in pattern
-                )
+            or any(
+                isinstance(element, NodePattern) and bool(element.labels or element.properties)
+                for pattern in clause.patterns
+                for element in pattern
             )
         )
         for index, clause in enumerate(query.matches[:-1])
@@ -134,7 +132,8 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
     )
-    if has_group_keys or has_count_star or _earlier_optional_clause_can_lose_a_seed(query) or _where_on_more_than_one_clause(query):
+    where_is_misapplied = _earlier_optional_clause_can_lose_a_seed(query) or _where_on_more_than_one_clause(query)
+    if has_group_keys or has_count_star or where_is_misapplied:
         # This route applies one WHERE to the whole pattern: an earlier optional WHERE or a second WHERE would be misapplied.
         return True
     if not query.matches[-1].optional:

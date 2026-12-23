@@ -260,6 +260,8 @@ def test_earlier_optional_match_that_narrows_a_bound_alias_is_rejected(engine, q
         ("MATCH (a) MATCH (a {id: 1}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present", "present", 1),
         ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 0}), (c {id: 2}) MATCH (a)-->(c) RETURN count(c) AS n", "n", 1),
         ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}), (c {id: 2}) MATCH (a)-->(c) RETURN count(c) AS n", "n", 0),
+        ("OPTIONAL MATCH (a) WHERE a.id = 1 OPTIONAL MATCH (a)-->(b) RETURN count(b) AS c", "c", 1),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (b) WHERE b.id = 2 MATCH (a)-->(b) RETURN count(b) > 0 AS present", "present", 1),
     ],
 )
 def test_earlier_clauses_that_cannot_lose_a_seed_still_answer(engine, query, column, expected):
