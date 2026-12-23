@@ -15,6 +15,7 @@ import types
 from typing import cast
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -394,6 +395,56 @@ def test_cugraph_missing_source_and_repeated_requests_keep_pair_multiplicity(mon
         (result["__sp_source__"] == "a") & (result["__sp_target__"] == "c"),
         "__sp_hops__",
     ].tolist() == [2]
+
+
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_cugraph_unreachable_sentinel_is_null_for_each_distance_dtype(monkeypatch, dtype):
+    """cuGraph reports an unreachable vertex as the distance dtype's max; int32's is below 2**31."""
+    unique = pd.Series.unique
+    monkeypatch.setattr(pd.Series, "unique", lambda self: pd.Series(unique(self), dtype=self.dtype))
+    monkeypatch.setattr(pd.Series, "to_arrow", lambda self: _FakeArrow(self.tolist()), raising=False)
+    cudf_mod = types.ModuleType("cudf")
+    cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.concat = pd.DataFrame, pd.Series, pd.concat  # type: ignore[attr-defined]
+
+    class _Graph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(self, edges, source, destination):
+            self.edges = edges
+
+    def bfs(graph, start):
+        far = int(np.iinfo(dtype).max)
+        return pd.DataFrame({"vertex": pd.Series([0, 1, 2, 3], dtype=dtype),
+                             "distance": pd.Series([0, 1, far, far], dtype=dtype)})
+
+    cugraph_mod = types.ModuleType("cugraph")
+    cugraph_mod.Graph, cugraph_mod.bfs = _Graph, bfs  # type: ignore[attr-defined]
+    step_pairs = _step_pairs(pd.Series([0, 1, 2, 3], dtype=dtype), pd.Series([1, 0, 3, 2], dtype=dtype))
+    with patch.dict(sys.modules, {"cudf": cudf_mod, "cugraph": cugraph_mod}):
+        result = cugraph_shortest_path_distances(
+            step_pairs, pd.Series([0, 0], dtype=dtype), pd.Series([1, 3], dtype=dtype),
+            max_hops=None, directed=True,
+        )
+    assert _hops(result, 0, 1) == 1
+    assert _hops(result, 0, 3) is None
+
+
+@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_cugraph_unreachable_pair_has_null_hops_on_the_real_library(dtype):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({
+        WALK_FROM_COL: cudf.Series([0, 1, 2, 3], dtype=dtype),
+        WALK_TO_COL: cudf.Series([1, 0, 3, 2], dtype=dtype),
+    })
+    result = cugraph_shortest_path_distances(
+        step_pairs, cudf.Series([0, 0], dtype=dtype), cudf.Series([1, 3], dtype=dtype),
+        max_hops=None, directed=True,
+    ).to_pandas()
+    assert _hops(result, 0, 1) == 1
+    assert _hops(result, 0, 3) is None
 
 
 @pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")

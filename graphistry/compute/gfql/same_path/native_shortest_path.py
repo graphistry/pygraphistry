@@ -224,7 +224,7 @@ def cugraph_shortest_path_distances(
     result = cudf.concat(slabs, ignore_index=True)
 
     # Apply hop bounds: unreachable (sentinel 2**31-1 or NA), under min, over max → None
-    sentinel = 2 ** 31
+    sentinel = 2 ** 31 - 1
     hops = result["__sp_hops__"]
     out_of_range = hops.isna() | (hops >= sentinel)
     if min_hops > 0:
