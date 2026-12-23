@@ -598,12 +598,14 @@ def test_typed_csr_keeps_original_rows_on_skewed_input(engine: str, shuffle: boo
     pd.testing.assert_frame_equal(source, _skewed_edges(shuffle))
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu", "auto"])
 @pytest.mark.parametrize("initial", ["forward", "reverse", "both"])
 def test_typed_addition_reuses_each_valid_direction(monkeypatch, engine, initial):
     from graphistry.compute.gfql.index import api
 
     graph = _graph(engine)
+    resolved = api.resolve_index_engine(engine, graph)
+    assert resolved == (Engine.PANDAS if engine == "auto" else Engine(engine))
     calls = []
     build = api.build_adjacency_index
 
