@@ -338,7 +338,7 @@ def combine_steps(
             in_range &= df[label_col] >= out_min
         if out_max is not None:
             in_range &= df[label_col] <= out_max
-        return df[is_seed | in_range]
+        return df[(is_seed | in_range).fillna(True)]
 
     dfs_to_concat = []
     extra_step_dfs = []
