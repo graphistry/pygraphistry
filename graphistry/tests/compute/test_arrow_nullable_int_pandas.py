@@ -147,3 +147,51 @@ def test_df_to_engine_pandas_chunked_arrow_column() -> None:
     table = pa.table({"v": chunked})
     out = df_to_engine(table, Engine.PANDAS)
     _assert_exact_nullable_ints(out["v"], [2**53 + 1, None, -(2**53 + 1), 42])
+
+
+WIDE = 2**53 + 1
+
+
+@pytest.mark.parametrize("names", [["v", "v"], ["v", "v", "w"], ["w", "v", "v"], ["self", "w"], ["w", "self"]])
+@pytest.mark.parametrize("dtype", [pa.int64(), pa.uint64()])
+def test_df_to_engine_pandas_repeated_and_keyword_like_labels_keep_every_column(names: list, dtype: pa.DataType) -> None:
+    columns = [pa.array([WIDE + position, None, position], type=dtype) for position in range(len(names))]
+    table = pa.Table.from_arrays(columns, names=names)
+
+    out = df_to_engine(table, Engine.PANDAS)
+
+    assert list(out.columns) == names
+    for position in range(len(names)):
+        _assert_exact_nullable_ints(out.iloc[:, position], [WIDE + position, None, position])
+
+
+def test_df_to_engine_pandas_repairs_only_the_wide_column_among_repeated_labels() -> None:
+    table = pa.Table.from_arrays(
+        [pa.array([1, None, 3], type=pa.int64()), pa.array([WIDE, None, 5], type=pa.int64())],
+        names=["v", "v"],
+    )
+
+    out = df_to_engine(table, Engine.PANDAS)
+
+    assert list(out.columns) == ["v", "v"]
+    assert str(out.dtypes.iloc[0]) == str(table.slice(0, 3).select([0]).to_pandas().dtypes.iloc[0])
+    assert [None if pd.isna(value) else int(value) for value in out.iloc[:, 0]] == [1, None, 3]
+    _assert_exact_nullable_ints(out.iloc[:, 1], [WIDE, None, 5])
+
+
+@pytest.mark.parametrize("index_position", [0, 1, 2])
+def test_df_to_engine_pandas_wide_column_beside_a_stored_index(index_position: int) -> None:
+    frame = pd.DataFrame(
+        {"k": [10, 20, 30], "v": pd.array([WIDE, None, 7], dtype="Int64"), "w": pd.array([-WIDE, 2, None], dtype="Int64")}
+    )
+    order = [name for name in ["v", "w"]]
+    order.insert(index_position, "k")
+    table = pa.Table.from_pandas(frame[order].set_index("k"))
+
+    out = df_to_engine(table, Engine.PANDAS)
+
+    assert out.index.tolist() == [10, 20, 30]
+    assert list(out.columns) == ["v", "w"]
+    _assert_exact_nullable_ints(out["v"], [WIDE, None, 7])
+    _assert_exact_nullable_ints(out["w"], [-WIDE, 2, None])
+

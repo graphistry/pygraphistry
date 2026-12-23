@@ -383,15 +383,20 @@ def _arrow_to_pandas_exact(df: "pa.Table") -> pd.DataFrame:
         col = df.column(i)
         if col.null_count == 0 or col.null_count == len(col):
             continue
-        candidates.append((field.name, field.type, col))
+        candidates.append((i, field.type, col))
 
     out = df.to_pandas()
     if not candidates:
         return out
 
-    repairs = {}
-    for name, arrow_type, col in candidates:
-        if name not in out.columns:
+    index_fields = {name for name in (df.schema.pandas_metadata or {}).get("index_columns", []) if isinstance(name, str)}
+    data_fields = [i for i, name in enumerate(df.column_names) if name not in index_fields]
+    if len(data_fields) != out.shape[1]:
+        return out
+    frame_position = {field: position for position, field in enumerate(data_fields)}
+    labels = out.columns
+    for i, arrow_type, col in candidates:
+        if i not in frame_position:
             continue
         bounds = pc.min_max(col).as_py()
         if not isinstance(bounds, dict):
@@ -401,8 +406,11 @@ def _arrow_to_pandas_exact(df: "pa.Table") -> pd.DataFrame:
             target_dtype = pd.Int64Dtype() if pa.types.is_int64(arrow_type) else pd.UInt64Dtype()
             repaired = col.to_pandas(types_mapper={arrow_type: target_dtype}.get)
             repaired.index = out.index
-            repairs[name] = repaired
-    return out.assign(**repairs) if repairs else out
+            # Write by position: labels can repeat, and a label such as "self" is not a valid keyword.
+            out.columns = pd.RangeIndex(len(labels))
+            out[frame_position[i]] = repaired
+            out.columns = labels
+    return out
 
 
 def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = None, warn: bool = True):
