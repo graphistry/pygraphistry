@@ -33,7 +33,7 @@
       "graphistry/compute/gfql/cypher/parser.py": 24,
       "graphistry/compute/gfql/cypher/reentry/compiletime.py": 2,
       "graphistry/compute/gfql/cypher/reentry/execution.py": 5,
-      "graphistry/compute/gfql/cypher/reentry/flatten.py": 5,
+      "graphistry/compute/gfql/cypher/reentry/flatten.py": 4,
       "graphistry/compute/gfql/cypher/reentry/rewrite.py": 2,
       "graphistry/compute/gfql/cypher/reentry/scope.py": 1,
       "graphistry/compute/gfql/cypher/result_postprocess.py": 8,
