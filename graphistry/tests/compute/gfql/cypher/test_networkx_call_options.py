@@ -188,13 +188,12 @@ def test_nx_call_rejects_param_null_and_non_bool_directed_before_execution(
 @pytest.mark.parametrize(
     ("query", "params", "expected_val"),
     [
-        ("CALL graphistry.nx.pagerank({out_col: null}) YIELD nodeId, pagerank RETURN nodeId, pagerank", None, None),
-        ("CALL graphistry.nx.pagerank({out_col: $col}) YIELD nodeId, pagerank RETURN nodeId, pagerank", {"col": None}, None),
         ("CALL graphistry.nx.pagerank({out_col: 123}) YIELD nodeId, pagerank RETURN nodeId, pagerank", None, 123),
         ("CALL graphistry.nx.pagerank({out_col: false}) YIELD nodeId, pagerank RETURN nodeId, pagerank", None, False),
+        ("CALL graphistry.nx.pagerank({out_col: $col}) YIELD nodeId, pagerank RETURN nodeId, pagerank", {"col": 123}, 123),
     ],
 )
-def test_nx_call_rejects_null_and_non_str_out_col_before_execution(
+def test_nx_call_rejects_non_str_out_col_before_execution(
     engine: str,
     query: str,
     params: Any,

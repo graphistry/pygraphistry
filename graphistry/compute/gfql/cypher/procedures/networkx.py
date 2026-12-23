@@ -339,7 +339,7 @@ def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple
         if not isinstance(directed, bool):
             raise GFQLValidationError(
                 ErrorCode.E108,
-                "graphistry.nx.* directed must be a boolean when provided",
+                "graphistry.nx.* directed must be true or false when provided; omit it to use the default (true)",
                 field="call.args.directed",
                 value=directed,
                 line=compiled_call.line,
