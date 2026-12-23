@@ -959,7 +959,10 @@ def _order_by_covers_keys(
 
 
 def _group_by_order_covered(calls: "Sequence[ASTObject]", index: int, keys: "Sequence[str]") -> bool:
-    outputs = _group_by_outputs(calls[index])
+    op = calls[index]
+    if not isinstance(op, ASTCall):
+        return False
+    outputs = _group_by_outputs(op)
     if outputs is None:
         return False
     return _order_by_covers_keys(calls, index, keys, outputs)

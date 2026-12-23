@@ -105,16 +105,20 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
 
     i = 0
     filters: List[str] = []
-    while i < len(suffix) and isinstance(suffix[i], ASTCall) and suffix[i].function == "where_rows":
-        expr = (suffix[i].params or {}).get("expr")
+    while i < len(suffix):
+        op = suffix[i]
+        if not isinstance(op, ASTCall) or op.function != "where_rows":
+            break
+        expr = (op.params or {}).get("expr")
         if not isinstance(expr, str) or not expr.strip():
             return _decline("where_rows without an expression")
         filters.append(expr)
         i += 1
 
     aliases: List[Tuple[str, ColumnRef]] = []
-    if i < len(suffix) and isinstance(suffix[i], ASTCall) and suffix[i].function == "with_":
-        params = suffix[i].params or {}
+    with_op = suffix[i] if i < len(suffix) else None
+    if isinstance(with_op, ASTCall) and with_op.function == "with_":
+        params = with_op.params or {}
         items = params.get("items") or []
         if not params.get("extend") or not isinstance(items, list) or not items:
             return _decline("with_ is not an extending alias list")
@@ -128,9 +132,10 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
             aliases.append((alias, ref))
         i += 1
 
-    if i >= len(suffix) or not isinstance(suffix[i], ASTCall) or suffix[i].function != "group_by":
+    group_op = suffix[i] if i < len(suffix) else None
+    if not isinstance(group_op, ASTCall) or group_op.function != "group_by":
         return _decline("suffix does not reach a count-by-key group_by")
-    params = suffix[i].params or {}
+    params = group_op.params or {}
     keys = params.get("keys") or []
     raw_aggs = params.get("aggregations") or []
     if len(keys) != 1:
@@ -161,8 +166,9 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
 
     projection: Optional[Tuple[Tuple[str, ColumnRef], ...]] = None
     allowed: Set[str] = group_outputs
-    if i < len(suffix) and isinstance(suffix[i], ASTCall) and suffix[i].function in ("select", "return_"):
-        items = (suffix[i].params or {}).get("items") or []
+    proj_op = suffix[i] if i < len(suffix) else None
+    if isinstance(proj_op, ASTCall) and proj_op.function in ("select", "return_"):
+        items = (proj_op.params or {}).get("items") or []
         if not isinstance(items, list) or not items:
             return _decline("projection has no items")
         proj: List[Tuple[str, ColumnRef]] = []
@@ -194,9 +200,10 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
 
     if i >= len(suffix):
         return _decline("no final ORDER BY after the group_by")
-    if not isinstance(suffix[i], ASTCall) or suffix[i].function != "order_by":
+    order_op = suffix[i]
+    if not isinstance(order_op, ASTCall) or order_op.function != "order_by":
         return _decline("ops after the group_by are not a plain projection or final ORDER BY")
-    order_items = (suffix[i].params or {}).get("keys") or []
+    order_items = (order_op.params or {}).get("keys") or []
     if not isinstance(order_items, list) or not order_items:
         return _decline("order_by has no keys")
     order: List[Tuple[str, bool]] = []

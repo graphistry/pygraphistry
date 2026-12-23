@@ -3287,6 +3287,8 @@ def binding_rows_polars(
             overlap = (set(_names(oriented)) - {WALK_FROM_COL}) & set(_names(state))
             if overlap:
                 return None
+            path_order: Optional[str] = None
+            _new_trail: Optional[str] = None
             if sem.is_multihop:
                 # Same defaults as the pandas builder: a bare hops=k means exactly k.
                 min_hops_value = edge_op.min_hops if edge_op.min_hops is not None else (
@@ -3420,7 +3422,7 @@ def binding_rows_polars(
                 how="semi",
                 maintain_order="left" if sem.is_multihop else "none",
             )
-            if not sem.is_multihop and path_order is not None:
+            if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name
             if isinstance(next_alias, str):
