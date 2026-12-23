@@ -91,6 +91,7 @@ from .lowering_context import (
     NODE_ALIASES as _NODE_ALIASES,
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
     VALUE_COLUMNS as _VALUE_COLUMNS,
+    ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
     ValueColumnRead,
 )
 from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN as _NODE_ID_TOKEN
@@ -983,6 +984,18 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
                 from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
                 RowPipelineMixin._gfql_report_absent_property(f"{node.value.name}.{node.property}")
                 return pl.lit(None)
+            alias_prefix = f"{node.value.name}."
+            if (node.value.quoted or "." not in node.value.name) and any(
+                isinstance(col, str) and col.startswith(alias_prefix) for col in columns
+            ):
+                # A real property pruned from the projected state must decline; only report it absent when the source frame lacks it too.
+                source_columns = _ALIAS_FRAME_COLUMNS.get()
+                if source_columns is not None and node.property in source_columns.get(node.value.name, frozenset()):
+                    return None
+                # Known alias, absent property: same strictness report and null as the pandas row pipeline.
+                from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+                RowPipelineMixin._gfql_report_absent_property(f"{node.value.name}.{node.property}")
+                return pl.lit(None)
         return None
     if isinstance(node, BinaryOp):
         if node.op in {"contains", "starts_with", "ends_with"}:
@@ -1630,15 +1643,18 @@ def _is_reserved_row_column(name: str) -> bool:
 
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
-                           node_id: Optional[str] = None, node_aliases: Sequence[str] = ()) -> _LowerT:
+                           node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
     node_id_token = _NODE_ID.set(node_id)
     node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
+    frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)
     try:
         return fn()
     finally:
+        _ALIAS_FRAME_COLUMNS.reset(frame_columns_token)
         _NODE_ALIASES.reset(node_aliases_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
@@ -3335,9 +3351,13 @@ def binding_rows_polars(
                         pl.col(rhs_shadow).alias(right_ref) for _, right_ref, rhs_shadow in equi_keys
                     )
                     state = state.select(restore_exprs)
+                residual_alias_columns = {alias: frozenset(schema_thunk().keys()) for alias, schema_thunk in edge_schemas.items()}
                 for text in residual_exprs:
                     schema = state.collect_schema()
-                    lowered = _lower_with_schema_map(schema, lambda: lower_expr_str(text, list(schema)))
+                    lowered = _lower_with_schema_map(
+                        schema, lambda: lower_expr_str(text, list(schema)),
+                        alias_frame_columns=residual_alias_columns,
+                    )
                     if lowered is not None:
                         state = state.filter(lowered)
                 for _used in trail_cols_pl:
