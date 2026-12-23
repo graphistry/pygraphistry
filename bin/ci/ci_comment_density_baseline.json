@@ -12,7 +12,7 @@
       "graphistry/compute/ComputeMixin.py": 5,
       "graphistry/compute/ast.py": 14,
       "graphistry/compute/chain.py": 19,
-      "graphistry/compute/chain_fast_paths.py": 2,
+      "graphistry/compute/chain_fast_paths.py": 1,
       "graphistry/compute/chain_lean_combine.py": 4,
       "graphistry/compute/chain_let.py": 9,
       "graphistry/compute/chain_remote.py": 1,
