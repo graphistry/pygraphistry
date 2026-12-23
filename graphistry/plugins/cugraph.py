@@ -453,19 +453,135 @@ def from_cugraph(self,
 
     return g
 
+_CUGRAPH_INVALID_VERTEX = "A provided vertex was not valid"  # cuGraph bfs _ensure_args, line 51
+
+
+class _CuGraphInvalidVertexError(ValueError):
+    """Internal: a scalar integer BFS seed is not a vertex of the graph (public boundary: plain ValueError)."""
+
+
+def _is_cudf_or_pandas_frame(frame: Any) -> bool:  # hygiene-ok: explicit-any -- pandas or cuDF frame
+    """True for the frame types the numeric BFS self-loop builder can handle (pandas or cuDF)."""
+    if isinstance(frame, pd.DataFrame):
+        return True
+    try:
+        import cudf
+    except ImportError:
+        return False
+    return isinstance(frame, cudf.DataFrame)
+
+
+def _bfs_seed_values(params: Dict[str, Any]) -> List[Any]:  # hygiene-ok: explicit-any -- untyped cuGraph params dict
+    for key in ("start", "i_start"):
+        value = params.get(key)
+        if value is None:
+            continue
+        return [value]
+    return []
+
+
+def _any_equals(series: Any, value: Any) -> bool:  # hygiene-ok: explicit-any -- pandas or cuDF series and a node id
+    return bool((series == value).any())
+
+
+def _bfs_seed_adjustment(self: Plottable, params: Dict[str, Any]) -> Tuple[str, Optional[Any]]:  # hygiene-ok: explicit-any -- untyped cuGraph params dict
+    """Classify a scalar BFS start vertex for cuGraph's non-renumbered ``_ensure_args`` rule.
+
+    cuGraph 25.02 ``cugraph/traversal/bfs.py::_ensure_args`` (lines 50-51, 69-83) requires the start vertex
+    to appear in BOTH the edgelist source and destination columns when the Graph is not renumbered, and
+    single-column int32/int64 ids are never renumbered (``number_map.renumber_and_segment``). A valid seed
+    that is a source only or an isolated node-table node is therefore refused with
+    ``ValueError("A provided vertex was not valid")`` and the product would pay the numeric-to-string retry.
+    Returns:
+      ("ok", None)        seed appears in both edgelist columns, a list/Series of seeds, no seed given, or a
+                          non-integer id graph (renumbered on the string path, unchanged behaviour);
+      ("loop", seed)      valid vertex missing from the destination column: add a (seed, seed) self-loop;
+      ("invalid", None)   not a vertex of the graph (node table if present, else edge endpoints).
+    """
+    seeds = _bfs_seed_values(params)
+    if len(seeds) != 1:
+        return ("ok", None)
+    if self._edges is None or self._source is None or self._destination is None:
+        return ("ok", None)
+    seed = seeds[0]
+    if not isinstance(seed, (int, float, str, bytes, bool, np.integer, np.floating)):
+        return ("ok", None)
+    if is_dask_cudf_df(self._edges) or not _is_cudf_or_pandas_frame(self._edges):
+        return ("ok", None)
+    if not (
+        pd.api.types.is_integer_dtype(self._edges[self._source].dtype)
+        and pd.api.types.is_integer_dtype(self._edges[self._destination].dtype)
+    ):
+        return ("ok", None)
+    in_src = _any_equals(self._edges[self._source], seed)
+    in_dst = _any_equals(self._edges[self._destination], seed)
+    if self._nodes is not None and self._node is not None and self._node in list(self._nodes.columns):
+        valid = _any_equals(self._nodes[self._node], seed)
+    else:
+        valid = in_src or in_dst
+    if not valid:
+        return ("invalid", None)
+    if in_src and in_dst:
+        return ("ok", None)
+    return ("loop", seed)
+
+
+def _retry_bfs_with_numeric_seed(
+    self: Plottable,
+    cugraph: Any,  # hygiene-ok: explicit-any -- cuGraph module
+    alg: str,
+    params: Dict[str, Any],  # hygiene-ok: explicit-any -- untyped cuGraph params
+    kind: CuGraphKind,
+    directed: bool,
+    exc: ValueError,
+) -> Any:  # hygiene-ok: explicit-any -- cuGraph algorithm result
+    """Handle a scalar integer-id BFS seed after cuGraph refused the start vertex, without string coercion.
+
+    cuGraph 25.02 bfs _ensure_args refuses a start vertex that is missing from the edgelist source or
+    destination (fewer retries, no string coercion): a valid source-only or isolated node-table seed gets one
+    (seed, seed) self-loop and the BFS is retried on the numeric graph; a seed that is not a vertex of the graph
+    raises _CuGraphInvalidVertexError (converted to ValueError at the public boundary without the retry);
+    anything else re-raises the original error so the existing handling (string retry) applies.
+    """
+    if _CUGRAPH_INVALID_VERTEX not in str(exc):
+        raise exc
+    state, seed = _bfs_seed_adjustment(self, params)
+    if state == 'invalid':
+        raise _CuGraphInvalidVertexError(_CUGRAPH_INVALID_VERTEX)
+    if state != 'loop':
+        raise exc
+    graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
+    return _call_cugraph(getattr(cugraph, alg), graph, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+
+
 def to_cugraph(self: Plottable, 
     directed: bool = True,
     include_nodes: bool = True,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
     kind : CuGraphKind = 'Graph'
-):
+) -> Any:  # hygiene-ok: explicit-any -- cuGraph Graph object
     """Convert current graph to a cugraph.Graph object
 
     To assign an edge weight, use `g.bind(edge_weight='some_col').to_cugraph()`
 
     Load from pandas, cudf, or dask_cudf DataFrames
     """
+    return _to_cugraph_build(
+        self, directed=directed, include_nodes=include_nodes, node_attributes=node_attributes,
+        edge_attributes=edge_attributes, kind=kind,
+    )
+
+
+def _to_cugraph_build(self: Plottable, 
+    directed: bool = True,
+    include_nodes: bool = True,
+    node_attributes: Optional[List[str]] = None,
+    edge_attributes: Optional[List[str]] = None,
+    kind : CuGraphKind = 'Graph',
+    extra_self_loop: Optional[Any] = None  # hygiene-ok: explicit-any -- node id of any supported dtype
+) -> Any:  # hygiene-ok: explicit-any -- cuGraph Graph object
+    """Internal to_cugraph: optionally add one (seed, seed) edge so cuGraph's BFS start check accepts the seed."""
 
     import cudf, cugraph
     if kind == 'Graph':
@@ -490,7 +606,23 @@ def to_cugraph(self: Plottable,
     edges_df = self._edges[list(opts.values())]
     if edges_df is None:
         raise ValueError('No edges loaded')
-    elif isinstance(edges_df, cudf.DataFrame):
+    if extra_self_loop is not None:
+        # Seed missing from the destination column: one (seed, seed) self-loop passes cuGraph's check, no BFS change
+        source = self._source
+        destination = self._destination
+        if source is None or destination is None:
+            raise ValueError('Missing source/destination bindings')
+        loop_data: Dict[str, List[Any]] = {  # hygiene-ok: explicit-any -- node id or weight value
+            source: [extra_self_loop],
+            destination: [extra_self_loop],
+        }
+        if self._edge_weight is not None:
+            loop_data[self._edge_weight] = [0]
+        if isinstance(edges_df, cudf.DataFrame):
+            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data)], ignore_index=True)
+        elif isinstance(edges_df, pd.DataFrame):
+            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data)], ignore_index=True)
+    if isinstance(edges_df, cudf.DataFrame):
         _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):
         _call_cugraph(G.from_pandas_edgelist, edges_df, **opts)
@@ -845,6 +977,8 @@ def compute_cugraph_core(
 
     params = dict(params)
 
+    caller_supplied_G = G is not None
+    caller_supplied_G = G is not None
     if G is None:
         if (
             alg in _TRANSPOSED_ARC_ALGS
@@ -863,7 +997,12 @@ def compute_cugraph_core(
                 )
             out = _call_cugraph(distributed, G, **params)
         else:
-            out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+            try:
+                out = _call_cugraph(getattr(cugraph, alg), G, **params)  # hygiene-ok: dynamic-attr -- cuGraph algorithm selected by registry name
+            except CuGraphNumericRetryError as exc:
+                if alg != 'bfs' or caller_supplied_G:
+                    raise
+                out = _retry_bfs_with_numeric_seed(self, cugraph, alg, params, kind, directed, exc)
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
@@ -1009,6 +1148,8 @@ def compute_cugraph(
 ) -> Plottable:
     try:
         return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
+    except _CuGraphInvalidVertexError as e:
+        raise ValueError(str(e)) from e
     except CuGraphNumericRetryError as e:
         if _is_retryable_cugraph_call(self):
             try:

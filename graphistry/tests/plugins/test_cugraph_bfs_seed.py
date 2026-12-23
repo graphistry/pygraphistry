@@ -1,0 +1,339 @@
+"""Tests for the numeric BFS seed under cuGraph's non-renumbered _ensure_args rule."""
+from __future__ import annotations
+
+import sys
+import types
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.ast import call as gfql_call
+
+
+class _FakeCudfSeries(pd.Series):
+    __module__ = "cudf"
+
+    def to_pandas(self) -> pd.Series:
+        return pd.Series(self.array, index=self.index, name=self.name)
+
+
+class _FakeCudfFrame(pd.DataFrame):
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):  # type: ignore[override]
+        return _FakeCudfFrame
+
+    @property
+    def _constructor_sliced(self):  # type: ignore[override]
+        return _FakeCudfSeries
+
+    def to_pandas(self) -> pd.DataFrame:
+        return pd.DataFrame(self)
+
+
+def _fake_cudf() -> types.ModuleType:
+    module = types.ModuleType("cudf")
+    module.Series = _FakeCudfSeries  # type: ignore[attr-defined]
+    module.DataFrame = _FakeCudfFrame  # type: ignore[attr-defined]
+    module.from_pandas = lambda frame, **kwargs: _FakeCudfFrame(frame)  # type: ignore[attr-defined]
+    module.concat = lambda objs, **kwargs: _FakeCudfFrame(pd.concat(objs, **kwargs))  # type: ignore[attr-defined]
+    module.__version__ = "25.02.02"
+    api = types.ModuleType("cudf.api")
+    api_types = types.ModuleType("cudf.api.types")
+
+    def is_numeric_dtype(series: Any) -> bool:
+        return bool(pd.api.types.is_numeric_dtype(series.dtype))
+
+    api_types.is_numeric_dtype = is_numeric_dtype  # type: ignore[attr-defined]
+    module.api = api  # type: ignore[attr-defined]
+    api.types = api_types  # type: ignore[attr-defined]
+    return module
+
+
+class _Harness:
+    """Fake cuGraph modelling bfs _ensure_args for int (non-renumbered) and string (renumbered) ids."""
+
+    def __init__(self) -> None:
+        self.edge_dtypes: list = []
+        self.edge_kinds: list = []
+        self.solver_calls: list = []
+
+    def make_module(self) -> types.ModuleType:
+        harness = self
+        module = types.ModuleType("cugraph")
+
+        class Graph:
+            def __init__(self, directed: bool = True) -> None:
+                self.directed = directed
+                self.src: list = []
+                self.dst: list = []
+                self.vertices = None
+                self.edge_dtype = None
+
+            def from_cudf_edgelist(self, df: Any, source: str = "source", destination: str = "target", **kwargs: Any) -> None:
+                harness.edge_dtypes.append(str(df[source].dtype))
+                is_numeric = bool(pd.api.types.is_numeric_dtype(df[source].dtype))
+                is_string = bool(pd.api.types.is_string_dtype(df[source].dtype))
+                harness.edge_kinds.append("numeric" if is_numeric else ("string" if is_string else "other"))
+                self.edge_dtype = str(df[source].dtype)
+                self.src = list(df[source].tolist())
+                self.dst = list(df[destination].tolist())
+
+            def from_pandas_edgelist(self, df: Any, source: str = "source", destination: str = "target", **kwargs: Any) -> None:
+                self.from_cudf_edgelist(df, source, destination)
+
+            def add_nodes_from(self, values: Any) -> None:
+                self.vertices = list(values)
+
+            def is_multi_gpu(self) -> bool:
+                return False
+
+        def _start_values(value: Any) -> list:
+            if hasattr(value, "tolist"):
+                value = value.tolist()
+            if isinstance(value, (list, tuple, np.ndarray)):
+                return list(value)
+            return [value]
+
+        def bfs(graph: Any, start: Any = 0, **kwargs: Any) -> Any:
+            harness.solver_calls.append("bfs")
+            values = _start_values(start)
+            renumbered = graph.edge_dtype not in ("int32", "int64")
+
+            def key(value: Any) -> Any:
+                return str(value) if renumbered else value
+
+            keys = [key(v) for v in values]
+            if renumbered:
+                endpoints = {key(v) for v in (set(graph.src) | set(graph.dst))}
+                if any(k not in endpoints for k in keys):
+                    raise ValueError("A provided vertex was not valid")
+            else:
+                for k in keys:
+                    if k not in set(graph.src) or k not in set(graph.dst):
+                        raise ValueError("A provided vertex was not valid")
+            vertices = list(graph.vertices) if graph.vertices is not None else sorted(set(graph.src) | set(graph.dst))
+            adjacency: dict = {}
+            for s_edge, d_edge in zip(graph.src, graph.dst):
+                adjacency.setdefault(key(s_edge), []).append(key(d_edge))
+            first = keys[0]
+            dist = {first: 0}
+            queue = [first]
+            while queue:
+                node = queue.pop(0)
+                for other in adjacency.get(node, []):
+                    if other not in dist:
+                        dist[other] = dist[node] + 1
+                        queue.append(other)
+            out_vertices = [str(v) for v in vertices] if renumbered else vertices
+            return _FakeCudfFrame({
+                "vertex": out_vertices,
+                "distance": pd.array([dist.get(key(v)) for v in vertices], dtype="Int64"),
+                "predecessor": pd.array([None] * len(vertices), dtype="Int64"),
+            })
+
+        module.Graph = Graph  # type: ignore[attr-defined]
+        module.bfs = bfs  # type: ignore[attr-defined]
+        return module
+
+
+@pytest.fixture(autouse=True)
+def _fake_cudf_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cudf", _fake_cudf())
+    monkeypatch.setitem(sys.modules, "cudf.api", sys.modules["cudf"].api)
+    monkeypatch.setitem(sys.modules, "cudf.api.types", sys.modules["cudf"].api.types)
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, harness: _Harness) -> None:
+    monkeypatch.setitem(sys.modules, "cugraph", harness.make_module())
+
+
+def _graph(src: Any, dst: Any) -> Any:
+    nodes = _FakeCudfFrame({"id": np.arange(6, dtype=np.int64)})
+    edges = _FakeCudfFrame({"s": np.asarray(src, dtype=np.int64), "d": np.asarray(dst, dtype=np.int64)})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _distances(result: Any) -> dict:
+    return {int(i): d for i, d in zip(result._nodes["id"], result._nodes["bfs"])}
+
+
+def test_source_only_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])  # seed 0 is a source only
+    result = graph.compute_cugraph("bfs", params={"start": 0})
+    # one refused numeric attempt plus one numeric rebuild with the self-loop; no string coercion
+    assert harness.edge_dtypes == ["int64", "int64"]
+    assert harness.solver_calls == ["bfs", "bfs"]
+    assert list(result._nodes["id"]) == [0, 1, 2, 3, 4, 5]
+    dist = _distances(result)
+    assert dist[0] == 0 and dist[1] == 1 and dist[2] == 2 and dist[3] == 3
+
+
+def test_isolated_node_table_seed_works_on_the_numeric_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    graph = _graph([1, 2], [2, 1])  # seed 0 is in the node table only
+    result = graph.compute_cugraph("bfs", params={"start": 0})
+    assert harness.edge_dtypes == ["int64", "int64"]
+    assert harness.solver_calls == ["bfs", "bfs"]
+    dist = _distances(result)
+    assert dist[0] == 0 and pd.isna(dist[1]) and pd.isna(dist[2])
+
+
+def test_seed_absent_from_edges_and_nodes_raises_without_string_coercion(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1], [1, 2])
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("bfs", params={"start": 9})
+    assert "A provided vertex was not valid" in str(excinfo.value)
+    assert harness.edge_dtypes == ["int64"]  # one attempt, no rebuild, no string coercion
+    assert harness.solver_calls == ["bfs"]
+
+
+def test_gfql_route_bfs_seed_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    query = [gfql_call("compute_cugraph", {"alg": "bfs", "params": {"start": 0}})]
+    source_only = _graph([0, 1, 2, 3], [1, 2, 3, 2])
+    result = source_only.gfql(query, engine="cudf")
+    assert set(harness.edge_dtypes) == {"int64"}  # numeric path only, no string coercion
+    assert _distances(result)[3] == 3
+    isolated = _graph([1, 2], [2, 1])
+    result2 = isolated.gfql(query, engine="cudf")
+    assert set(harness.edge_dtypes) == {"int64"}
+    assert _distances(result2)[0] == 0
+    assert pd.isna(_distances(result2)[1])
+    from graphistry.compute.exceptions import GFQLCallExecutionError
+
+    with pytest.raises(GFQLCallExecutionError, match="A provided vertex was not valid"):
+        _graph([0, 1], [1, 2]).gfql([gfql_call("compute_cugraph", {"alg": "bfs", "params": {"start": 9}})],
+                                    engine="cudf")
+    assert set(harness.edge_dtypes) == {"int64"}  # one numeric attempt, no string coercion
+
+
+def test_isolated_seed_distance_zero_and_unreachable_matches_a_reachable_seed(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    reference = _graph([0, 1, 2, 3], [1, 0, 3, 2])  # seed 0 in both endpoints, component {2,3} unreachable
+    ref_dist = _distances(reference.compute_cugraph("bfs", params={"start": 0}))
+    assert ref_dist[0] == 0 and ref_dist[1] == 1
+    assert pd.isna(ref_dist[2]) and pd.isna(ref_dist[3])
+    isolated = _graph([1, 2], [2, 1])  # seed 0 in the node table only
+    dist = _distances(isolated.compute_cugraph("bfs", params={"start": 0}))
+    assert dist[0] == 0
+    assert pd.isna(dist[1]) and pd.isna(dist[2])
+    for key in (1, 2):
+        assert bool(pd.isna(dist[key])) == bool(pd.isna(ref_dist[2]))
+
+
+def test_list_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.plugins import cugraph as CG
+
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])  # scalar seed 0 is source-only
+    seen = []
+    original = CG._to_cugraph_build
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("extra_self_loop"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CG, "_to_cugraph_build", spy)
+    assert CG._bfs_seed_adjustment(graph, {"start": [0]}) == ("ok", None)
+    result = graph.compute_cugraph("bfs", params={"start": [0]})
+    assert seen == [None, None]  # initial build + string retry build; never a self-loop
+    assert harness.edge_dtypes[0] == "int64"
+    assert harness.edge_kinds == ["numeric", "string"]  # develop's numeric-to-string retry
+    assert _distances(result)[0] == 0
+
+
+def test_series_start_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.plugins import cugraph as CG
+
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    cudf = sys.modules["cudf"]
+    graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])
+    start = cudf.Series([0])
+    assert CG._bfs_seed_adjustment(graph, {"start": start}) == ("ok", None)
+    seen = []
+    original = CG._to_cugraph_build
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("extra_self_loop"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CG, "_to_cugraph_build", spy)
+    result = graph.compute_cugraph("bfs", params={"start": start})
+    assert seen == [None, None]
+    assert harness.edge_dtypes[0] == "int64"
+    assert harness.edge_kinds == ["numeric", "string"]
+    assert _distances(result)[0] == 0
+
+
+def test_caller_supplied_graph_behaves_as_on_develop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.plugins import cugraph as CG
+
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    cudf = sys.modules["cudf"]
+    cugraph = sys.modules["cugraph"]
+    graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])
+    edges = cudf.DataFrame({"s": np.asarray([0, 1, 2, 3], dtype=np.int64),
+                            "d": np.asarray([1, 2, 3, 2], dtype=np.int64)})
+    G = cugraph.Graph(directed=True)
+    G.from_cudf_edgelist(edges, source="s", destination="d")
+    G.add_nodes_from(list(range(6)))
+    with pytest.raises(ValueError, match="A provided vertex was not valid"):
+        graph.compute_cugraph("bfs", params={"start": 0}, G=G)
+
+
+def test_non_integer_id_graph_is_left_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.plugins import cugraph as CG
+
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    nodes = _FakeCudfFrame({"id": pd.Series(["a", "b", "c"], dtype=object)})
+    edges = _FakeCudfFrame({
+        "s": pd.Series(["a", "b"], dtype=object),
+        "d": pd.Series(["b", "c"], dtype=object),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert CG._bfs_seed_adjustment(graph, {"start": "a"}) == ("ok", None)
+    seen = []
+    original = CG._to_cugraph_build
+
+    def spy(self: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("extra_self_loop"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CG, "_to_cugraph_build", spy)
+    result = graph.compute_cugraph("bfs", params={"start": "a"})
+    assert seen == [None]
+    assert list(result._nodes["id"]) == ["a", "b", "c"]
+    dist = dict(zip(result._nodes["id"].tolist(), result._nodes["bfs"].tolist()))
+    assert dist["a"] == 0 and dist["b"] == 1 and dist["c"] == 2
+
+
+def test_foreign_or_dask_edge_frame_is_left_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.plugins import cugraph as CG
+
+    harness = _Harness()
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1, 2, 3], [1, 2, 3, 2])
+
+    class DaskLike:
+        pass
+
+    graph._edges = DaskLike()
+    assert CG._is_cudf_or_pandas_frame(graph._edges) is False
+    assert CG._bfs_seed_adjustment(graph, {"start": 0}) == ("ok", None)
+    assert CG._bfs_seed_adjustment(graph, {"start": 9}) == ("ok", None)
