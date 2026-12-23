@@ -117,3 +117,34 @@ def test_sparse_columns_keep_native_membership(values, options):
     column = pd.Series(pd.arrays.SparseArray(values))
     assert IsIn(options)(column).tolist() == [True, False]
 
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ([np.uint64(2**53 + 1)], [False, True, False]),
+        ([np.uint64(2**53 + 1), -1], [False, True, True]),
+        ([np.int64(2**53)], [True, False, False]),
+        ([np.uint64(2**63)], [False, False, False]),
+    ],
+)
+def test_numpy_integer_options_compare_by_value(options, expected):
+    column = pd.Series([2**53, 2**53 + 1, -1], dtype="int64")
+    assert IsIn(options)(column).tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "seeds, key_dtype, keys, expected",
+    [
+        ([-1, 2**63 + 1], "uint64", [2**63, 2**63 + 1], [2**63 + 1]),
+        ([-1, 2**53 + 1, 2**63], "int64", [2**53, 2**53 + 1], [-1, 2**53 + 1]),
+        ([1, 2], "int64", [1, 2], [1, 2]),
+        ([], "int64", [1, 2], []),
+    ],
+)
+def test_seed_list_spanning_signed_and_unsigned_keeps_exact_keys(seeds, key_dtype, keys, expected):
+    from graphistry.compute.chain_fast_paths import _ids_to_key_array
+
+    out = _ids_to_key_array(seeds, np.array(keys, dtype=key_dtype), np)
+    assert out is not None and str(out.dtype) == key_dtype
+    assert sorted(out.tolist()) == expected
+
