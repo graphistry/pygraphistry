@@ -987,7 +987,7 @@ def _try_native_row_op(
         # #1730 gate: only take the multi-alias bindings table when alias_endpoints is
         # absent (the alias-endpoints shape is handled elsewhere and must fall through).
         if op.params.get("alias_endpoints") is None:
-            # #1709 multi-alias table; a decline must fall through to the pattern handler below, not NIE.
+            # Multi-alias table: a decline must fall through to the pattern handler below, not NIE.
             bindings = _binding_rows_polars_outcome(
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
