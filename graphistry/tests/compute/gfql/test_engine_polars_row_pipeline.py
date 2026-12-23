@@ -493,6 +493,40 @@ def test_polars_unwind_list_column_semantics_unit():
     pd.testing.assert_frame_equal(_canon(got), _canon(oracle), check_dtype=False)
 
 
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("RETURN [1, 2] + [3, 4] AS v", [[1, 2, 3, 4]]),
+        ("RETURN [1, 2] + [3] AS v", [[1, 2, 3]]),
+        ("RETURN ['a'] + ['b'] AS v", [["a", "b"]]),
+        ("RETURN [true] + [false] AS v", [[True, False]]),
+        ("RETURN [1] + [2] + [3] AS v", [[1, 2, 3]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN [n.val] + [n.id] AS v", [[10, 0], [20, 1]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN size([n.val] + [3]) AS v", [2, 2]),
+        # collect() types as Int64 and an integer literal as Int32
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + xs AS v", [[1, 2, 1, 2]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + [3] AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + 3 AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN 3 + xs AS v", [[3, 1, 2]]),
+    ],
+)
+def test_list_plus_joins_and_never_adds_elementwise(engine, query, expected):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    values = BASE.gfql(query, engine=engine)._nodes["v"].to_list()
+    assert [list(v) if hasattr(v, "__len__") else v for v in values] == expected
+
+
+@pytest.mark.parametrize("expr", [
+    "[1] + [2.5]", "[1] + 2.5", "[true] + [1]", "[1] + null",
+    "[1, 2] - [1, 1]", "[1, 2] * [3, 4]", "2 * [1, 2]", "[1, 2] / 2", "[1, 2] % 2",
+])
+def test_polars_declines_other_list_arithmetic(expr):
+    """Each of these used to return an elementwise result, such as ``[3.5]`` for ``[1] + [2.5]``."""
+    with pytest.raises(NotImplementedError, match="select"):
+        BASE.gfql(f"RETURN {expr} AS v", engine="polars")
+
+
 def test_polars_unwind_declines_non_list_and_collisions():
     """Non-list column / name collision / unknown identifier UNWIND declines (None -> NIE),
     never a wrong-shape explode."""
