@@ -3351,7 +3351,10 @@ def binding_rows_polars(
                         pl.col(rhs_shadow).alias(right_ref) for _, right_ref, rhs_shadow in equi_keys
                     )
                     state = state.select(restore_exprs)
-                residual_alias_columns = {alias: frozenset(schema_thunk().keys()) for alias, schema_thunk in edge_schemas.items()}
+                residual_alias_columns = (
+                    {alias: frozenset(schema_thunk().keys()) for alias, schema_thunk in edge_schemas.items()}
+                    if residual_exprs else None
+                )
                 for text in residual_exprs:
                     schema = state.collect_schema()
                     lowered = _lower_with_schema_map(

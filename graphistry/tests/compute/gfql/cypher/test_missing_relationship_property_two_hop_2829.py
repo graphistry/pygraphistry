@@ -110,6 +110,13 @@ def test_absent_edge_property_two_hop_return_and_with_follow_strictness(engine: 
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+def test_absent_edge_property_two_hop_count_is_zero_with_one_warning(engine: str) -> None:
+    result, messages = _run(_graph(engine), "MATCH (a)-[r]->(b)-[s]->(c) RETURN count(r.x) AS n", engine, "warn")
+    assert _nullable_records(result) == [{"n": 0}]
+    assert len(messages) == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_present_edge_property_two_hop_return_and_with_do_not_warn(engine: str) -> None:
     graph = _graph(engine, x=[1, 2])
     returned, messages = _run(
