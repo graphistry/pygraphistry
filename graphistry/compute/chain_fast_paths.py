@@ -226,14 +226,20 @@ def _ids_to_key_array(
             raw = vals.to_numpy(dtype=f"{dtype.kind}{dtype.itemsize}") if dtype.kind in "iu" else vals.to_numpy()
         elif hasattr(vals, "to_numpy"):
             raw = vals.to_numpy()
-        elif keys.dtype.kind in "iu" and all(type(val) is int for val in vals):
-            # Left to inference, a list spanning int64 and uint64 becomes float64 and merges ids.
-            import numpy as np
-            bounds = np.iinfo(keys.dtype)
-            raw = xp.asarray([val for val in vals if bounds.min <= val <= bounds.max], dtype=keys.dtype)
         else:
             raw = vals
-        arr = xp.asarray(raw)
+        try:
+            arr = xp.asarray(raw)
+            inferred_integers = arr.dtype.kind in "iu"
+        except OverflowError:
+            inferred_integers = False
+        if not inferred_integers and raw is vals and keys.dtype.kind in "iu" and all(type(val) is int for val in vals):
+            # Inference turns a list spanning int64 and uint64 into float64 or object, which merges ids.
+            import numpy as np
+            bounds = np.iinfo(keys.dtype)
+            arr = xp.asarray([val for val in vals if bounds.min <= val <= bounds.max], dtype=keys.dtype)
+        elif not inferred_integers:
+            arr = xp.asarray(raw)
         if arr.dtype.kind == "f":
             arr = arr[~xp.isnan(arr)]
         if arr.dtype.kind not in "iuf" or keys.dtype.kind not in "iuf":
