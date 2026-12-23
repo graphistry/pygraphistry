@@ -11,6 +11,7 @@ from graphistry.util import setup_logger
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.node_dtypes_memo import memo_get, memo_put
 from .predicates.ASTPredicate import ASTPredicate
+from .predicates.is_in import integer_column_isin_options
 from .typing import DataFrameT, DType, FilterDict, FilterValue, NodeDtypes, SeriesT
 
 
@@ -422,7 +423,6 @@ def filter_mask_by_dict(df: DataFrameT, filter_dict: Dict[str, Any], *, engine: 
                 # NULL in the list cannot make a null cell match). `& notna()` excludes null cells —
                 # a no-op for pandas (its isin already excludes a NaN cell here) but fixes cuDF, which
                 # otherwise matches a null cell against a None/NaN list element.
-                from graphistry.compute.predicates.is_in import integer_column_isin_options
                 sparse = isinstance(df[resolved_col].dtype, pd.SparseDtype)
                 members = list(resolved_val) if sparse else integer_column_isin_options(df[resolved_col], list(resolved_val))
                 if not sparse and pd.api.types.is_float_dtype(df[resolved_col].dtype):
