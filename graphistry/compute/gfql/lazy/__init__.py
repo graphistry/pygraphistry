@@ -111,6 +111,10 @@ import os as _os
 _cpu_streaming_override: Optional[bool] = None
 _gpu_executor_override: "Optional[GpuExecutor]" = None
 _row_finish_streaming_min_edge_rows_override: Dict[RowFinishShape, int] = {}
+_register_exempt(
+    "_row_finish_streaming_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
 
 #: Valid cudf-polars GPU collect executors (public; see :func:`set_gpu_executor`).
 GPU_EXECUTORS = ("in-memory", "streaming")
