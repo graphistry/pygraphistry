@@ -47,6 +47,10 @@ from graphistry.Engine import is_polars_df as _is_polars
 def _empty_like(df: Any) -> Any:
     """Zero-row copy preserving schema, for pandas/cuDF and polars frames."""
     if _is_polars(df):
+        from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_lazy
+        if is_lazy(df):
+            import polars as pl
+            return pl.DataFrame(schema=df.collect_schema())
         return df.clear()
     return df.iloc[0:0]
 

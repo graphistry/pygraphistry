@@ -150,3 +150,11 @@ def test_node_only_query_without_bound_nodes_still_reads_lazy_edges(parquet_grap
     assert [row["id"] for row in want] == [0, 1, 2, 3, 9]
     got = _records(graphistry.edges(pl.scan_parquet(edges_path), "s", "d").gfql(query, engine=engine))
     assert got == want
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", sorted(set(NODE_ONLY_QUERIES) - {"grouped_count"}))
+def test_node_only_result_edges_are_eager_and_empty(parquet_graph, name, engine) -> None:
+    edges = _lazy_graph(parquet_graph).gfql(NODE_ONLY_QUERIES[name], engine=engine)._edges
+    assert isinstance(edges, pl.DataFrame)
+    assert edges.height == 0
