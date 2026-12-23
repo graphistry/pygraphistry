@@ -53,9 +53,12 @@ def _empty_like(df: Any) -> Any:
 
 def _drop_restore_columns(df: "DataFrameT") -> "DataFrameT":
     """``df`` without the hidden columns that keep user values beside an alias marker."""
+    from graphistry.compute.filter_by_dict import _lazy_frame_columns
     from graphistry.compute.gfql.identifiers import SHADOW_RESTORE_COLUMN_PREFIX
 
-    hidden = [col for col in df.columns if str(col).startswith(SHADOW_RESTORE_COLUMN_PREFIX)]
+    lazy_columns = _lazy_frame_columns(df)
+    columns = df.columns if lazy_columns is None else lazy_columns
+    hidden = [col for col in columns if str(col).startswith(SHADOW_RESTORE_COLUMN_PREFIX)]
     if not hidden:
         return df
     return df.drop(hidden) if _is_polars(df) else df.drop(columns=hidden)

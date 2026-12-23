@@ -67,6 +67,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL node-only Cypher queries on lazy Polars graphs** (#2686): a query with no relationship pattern, such as `MATCH (n) WHERE n.kind = "post" RETURN n.id AS id ORDER BY id LIMIT 1000`, collected the whole edge frame when edges were bound as a lazy scan such as `pl.scan_parquet(...)`. It now leaves the edge frame untouched. Queries with a relationship pattern are unchanged.
 - **GFQL grouped aggregates after `OPTIONAL MATCH p = shortestPath(...)`** (#2810): `RETURN a.id AS aid, count(*) AS c` raised an internal `UnboundLocalError` while compiling. It now returns one row per group, and no rows when the required `MATCH` is empty.
 - **`compute_networkx()` edge algorithms keep each edge once** (#2755): with edges that share endpoints, `g.compute_networkx("edge_betweenness_centrality", out_col="score")` joined the scores back on the endpoints, so k copies of a pair became k² rows. Scores are now assigned to the original edges in order, as `CALL graphistry.nx.edge_betweenness_centrality.write()` does. An output name that matches the bound node ID, source, destination or edge ID column now raises an error, here and in `CALL graphistry.nx.*.write()`, instead of overwriting it.
 - Tracing an indexed GFQL query such as `MATCH (a {id: 0})-[e]->(b)-[f]->(c) RETURN c.id` now reports the cost decision without retrying the rejected traversal. This avoids allocating rows just to explain why the planner chose a fallback.
