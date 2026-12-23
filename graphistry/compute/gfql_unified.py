@@ -93,6 +93,7 @@ from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
+    RowPipelineMixin,
     _RowPipelineAdapter,
     is_row_pipeline_call,
 )
@@ -3042,6 +3043,7 @@ def _gfql_with_strictness(
         # compiled-query memo cache below is owned by `self` either way.
         dispatch_self = self
         if self._gfql_shortest_path_backend != shortest_path_backend:
+            RowPipelineMixin._gfql_native_shortest_path_cache(self)  # shared by the copy, so native graphs are reused
             dispatch_self = self.bind()
             dispatch_self._gfql_shortest_path_backend = shortest_path_backend
         compiled_query = None
