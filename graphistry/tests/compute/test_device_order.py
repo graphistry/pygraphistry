@@ -350,3 +350,123 @@ def test_strict_fake_install_restore_on_sys_modules_restores_none_sentinel_and_a
     assert _sys.modules["cudf"] is None
     assert "cugraph" not in _sys.modules
     assert "cudf.api" not in _sys.modules and "cudf.api.types" not in _sys.modules
+
+
+def test_pandas_node_table_reaches_cugraph_as_cudf_and_matches_the_keyed_merge(strict, monkeypatch):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(4), [0, 1, 2, 0], [1, 2, 3, 3])
+    graph = graph.nodes(pd.DataFrame({"id": np.arange(4, dtype=np.int64), "meta": list(range(4))}), "id")
+    device = graph.compute_cugraph("pagerank")
+    monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.compute_cugraph("pagerank")
+    assert isinstance(device._nodes, cudf.DataFrame)
+    _assert_same_frame(device._nodes, merged._nodes)
+
+
+def test_float_node_ids_keep_the_keyed_merge(strict, monkeypatch):
+    cudf, _ = _modules()
+    nodes = cudf.DataFrame({"id": np.arange(4, dtype=np.float64)})
+    edges = cudf.DataFrame({"s": np.asarray([0, 1, 2], dtype=np.float64), "d": np.asarray([1, 2, 3], dtype=np.float64)})
+    calls = _counting_merge(monkeypatch)
+    result = graphistry.nodes(nodes, "id").edges(edges, "s", "d").compute_cugraph("pagerank")
+    assert calls, "merge should be used for non-integer node ids"
+    assert list(result._nodes["id"]) == [0.0, 1.0, 2.0, 3.0]
+
+
+def test_string_node_ids_keep_the_keyed_merge_in_get_degrees(strict, monkeypatch):
+    import importlib
+
+    CM = importlib.import_module("graphistry.compute.ComputeMixin")
+    cudf, _ = _modules()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("cuDF ordering reached for string ids")
+
+    monkeypatch.setattr(CM, "device_ordered_output", refuse)
+    nodes = cudf.DataFrame({"id": ["a", "b", "c"]})
+    edges = cudf.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").get_degrees()._nodes
+    assert list(out["id"]) == ["a", "b", "c"]
+    assert [int(value) for value in out["degree"]] == [1, 2, 1]
+
+
+def test_dense_ids_keep_nulls_and_dtypes_in_the_other_node_columns(strict, monkeypatch):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(4), [0, 1, 2, 0], [1, 2, 3, 3])
+    graph = graph.nodes(cudf.DataFrame({
+        "id": np.arange(4, dtype=np.int64),
+        "weight": [1.5, None, 3.0, None],
+        "name": ["a", None, "c", "d"],
+        "count": pd.array([1, None, 3, None], dtype="Int64"),
+    }), "id")
+    calls = _counting_merge(monkeypatch)
+    device = graph.compute_cugraph("pagerank")
+    assert calls == []
+    monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
+    merged = graph.compute_cugraph("pagerank")
+    _assert_same_frame(device._nodes, merged._nodes)
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_polars_get_degrees_never_enters_the_cudf_ordering(monkeypatch, lazy):
+    import importlib
+
+    pl = pytest.importorskip("polars")
+    CM = importlib.import_module("graphistry.compute.ComputeMixin")
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("cuDF ordering reached for a polars graph")
+
+    monkeypatch.setattr(CM, "ordered_vertex_ids", refuse)
+    monkeypatch.setattr(CM, "device_ordered_output", refuse)
+    nodes = pl.DataFrame({"id": [0, 1, 2]})
+    edges = pl.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0]})
+    graph = graphistry.nodes(nodes.lazy() if lazy else nodes, "id").edges(edges.lazy() if lazy else edges, "s", "d")
+    out = graph.get_degrees()._nodes
+    out = out.collect() if isinstance(out, pl.LazyFrame) else out
+    assert out["degree"].to_list() == [2, 2, 2]
+
+
+def _sized_columns(monkeypatch, module):
+    """Columns of every frame the module asks ``len`` of."""
+    sized = []
+
+    def recording_len(value):
+        if isinstance(value, pd.DataFrame):
+            sized.append(tuple(value.columns))
+        return len(value)
+
+    monkeypatch.setattr(module, "len", recording_len, raising=False)
+    return sized
+
+
+def test_get_degrees_does_not_size_a_node_table_it_cannot_reorder(monkeypatch):
+    """A Dask series is not a cuDF series, and ``len`` on a Dask frame computes the whole graph."""
+    import importlib
+
+    CM = importlib.import_module("graphistry.compute.ComputeMixin")
+    graph = graphistry.nodes(pd.DataFrame({"id": [0, 1, 2]}), "id").edges(
+        pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 0]}), "s", "d"
+    )
+    sized = _sized_columns(monkeypatch, CM)
+    graph.get_degrees()
+    assert ("id",) not in sized and ("id", "degree_in", "degree_out", "degree") not in sized
+
+
+def test_compute_cugraph_does_not_size_a_node_table_it_cannot_reorder(strict, monkeypatch):
+    import importlib
+
+    PL = importlib.import_module("graphistry.plugins.cugraph")
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(4), [0, 1, 2, 0], [1, 2, 3, 3])
+    monkeypatch.setattr(PL, "is_cudf_series", lambda series: False)
+    sized = _sized_columns(monkeypatch, PL)
+    result = graph.compute_cugraph("pagerank")
+    assert ("id", "meta") not in sized
+    assert list(result._nodes["id"]) == [0, 1, 2, 3]

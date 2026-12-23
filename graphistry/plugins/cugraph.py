@@ -898,6 +898,7 @@ def compute_cugraph_core(
         nodes_gdf = None
         if (
             node_col is not None
+            and is_cudf_series(nodes_base[node_col])
             and len(out) == len(nodes_base)
             and ordered_vertex_ids(nodes_base[node_col])
         ):
