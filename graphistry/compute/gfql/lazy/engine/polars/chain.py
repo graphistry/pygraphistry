@@ -835,8 +835,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                     reason=fused_reason,
                     engine="polars",
                 )
-                if fused_applied:
-                    assert suffix is not None
+                if fused_applied and suffix is not None:
                     skip_until = suffix.end_index - 1
         except (GFQLTypeError, GFQLUnsupportedError):
             raise

@@ -11,7 +11,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import graphistry
+pytest.importorskip("polars")
+
+import graphistry  # noqa: E402
 from graphistry.compute.ast import ASTCall
 from graphistry.compute.gfql.lazy.engine.polars import row_finish_suffix as suffix_mod
 from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
