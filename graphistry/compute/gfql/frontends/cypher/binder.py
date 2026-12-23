@@ -311,7 +311,7 @@ class FrontendBinder:
 
         for pattern_idx, pattern in enumerate(clause.patterns):
             pattern_alias = clause.pattern_aliases[pattern_idx] if pattern_idx < len(clause.pattern_aliases) else None
-            pattern_kind = clause.pattern_alias_kinds[pattern_idx] if pattern_idx < len(clause.pattern_alias_kinds) else "pattern"
+            pattern_kind = clause.resolved_pattern_alias_kinds[pattern_idx]
 
             path_hops = _path_hops(pattern)
 
