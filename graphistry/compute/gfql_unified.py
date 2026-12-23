@@ -10,7 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -68,6 +68,7 @@ from graphistry.compute.gfql.cypher.reentry.execution import (
     union_scalar_reentry_results as _union_scalar_reentry_results,
 )
 from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedureCall, execute_cypher_call
+from graphistry.compute.gfql.cypher.shortest_path_guards import RequiredBindingsExistencePlan
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
@@ -215,13 +216,49 @@ def _empty_reentry_output_frame(
     return df_cons(concrete_engine)(data)
 
 
+def _required_bindings_exist(
+    guard: RequiredBindingsExistencePlan,
+    base_graph: Plottable,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    context: ExecutionContext,
+) -> bool:
+    nodes = base_graph._nodes
+    if guard.independent_nodes and policy is None and (type(nodes) is pd.DataFrame or _is_cudf_frame(nodes)):
+        native = resolve_engine(EngineAbstract.AUTO, nodes)
+        abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
+        if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(abstract_engine, base_graph):
+            from graphistry.compute.filter_by_dict import filter_mask_by_dict
+
+            # Avoid building the Cartesian product just to test whether it is empty.
+            return all(
+                bool(filter_mask_by_dict(nodes, op.filter_dict, engine=native).any())
+                if op.filter_dict else len(nodes) > 0
+                for op in guard.independent_nodes
+            )
+    rows = _chain_dispatch(base_graph, guard.chain, engine, policy, context)._nodes
+    return rows is not None and len(rows) > 0
+
+
 def _apply_empty_result_row(
     result: Plottable,
     *,
     engine: Union[EngineAbstract, str],
     empty_result_row: Mapping[str, Any],
+    guard: Optional[RequiredBindingsExistencePlan] = None,
+    base_graph: Optional[Plottable] = None,
+    policy: Optional[PolicyDict] = None,
+    context: Optional[ExecutionContext] = None,
 ) -> Plottable:
     rows_df = result._nodes
+    if guard is not None and base_graph is not None and context is not None:
+        # Guard applies to synthesized rows too, not just null-extension.
+        if not _required_bindings_exist(guard, base_graph, engine, policy, context):
+            if rows_df is None or len(rows_df) == 0:
+                return result
+            out = result.bind()
+            out._nodes = _slice_rows(rows_df, 0, 0)
+            return out
     if rows_df is not None and len(rows_df) > 0:
         return result
     concrete_engine = resolve_engine(cast(Any, engine), result)
@@ -1927,6 +1964,10 @@ def _execute_compiled_query_chain_non_union(
             result,
             engine=engine,
             empty_result_row=compiled_query.empty_result_row,
+            guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+            base_graph=base_graph,
+            policy=policy,
+            context=context,
         )
     if compiled_query.result_projection is not None:
         row_guard_needs_single_column_entity_text = (
@@ -2201,6 +2242,10 @@ def _execute_compiled_query_with_reentry_impl(
                         combined_result,
                         engine=engine,
                         empty_result_row=compiled_query.empty_result_row,
+                        guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+                        base_graph=base_graph,
+                        policy=policy,
+                        context=context,
                     )
                 return combined_result
             compiled_base_graph, start_nodes = _compiled_query_freeform_reentry_state(
@@ -2279,6 +2324,10 @@ def _execute_compiled_query_with_reentry_impl(
                 empty_result,
                 engine=engine,
                 empty_result_row=compiled_query.empty_result_row,
+                guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+                base_graph=base_graph,
+                policy=policy,
+                context=context,
             )
         return empty_result
     result = _execute_compiled_query(

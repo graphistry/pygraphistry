@@ -280,6 +280,9 @@ def order_detect_native_temporal_mode(series: Any) -> Optional[str]:  # hygiene-
     dtype = getattr(series, "dtype", None)
     if dtype is None or not hasattr(series, "astype"):
         return None
+    # Arrow dates also report kind 'M', but compare as calendar dates, not instants.
+    if str(dtype).startswith(("date32[", "date64[")):
+        return "date"
     # pandas datetime64[ns] and DatetimeTZDtype both report kind 'M'; so does cuDF.
     if getattr(dtype, "kind", None) == "M":
         return "datetime_native"
