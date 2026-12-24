@@ -119,7 +119,8 @@ _NAN_GUARD_OPS = frozenset({"<", ">", "<=", ">=", "=", "==", "<>", "!="})
 _NAN_NE_OPS = frozenset({"<>", "!="})
 _ORDER_OPS = frozenset({"<", ">", "<=", ">="})
 # ops whose numeric-vs-string operands make polars raise (compare AND arithmetic)
-_NUMSTR_OPS = _NAN_GUARD_OPS | frozenset({"+", "-", "*", "/", "%"})
+_ARITH_OPS = frozenset({"+", "-", "*", "/", "%"})
+_NUMSTR_OPS = _NAN_GUARD_OPS | _ARITH_OPS
 
 
 def _parser():
@@ -717,6 +718,23 @@ def _case_branch_value_kind(dt: Optional[pl.DataType]) -> Optional[str]:
     return None
 
 
+def _align_list_operand_ints(
+    left: pl.Expr, right: pl.Expr, ldt: Optional[pl.DataType], rdt: Optional[pl.DataType],
+) -> Tuple[pl.Expr, pl.Expr]:
+    """Widen signed integers of differing width to Int64; at least one operand is a list.
+
+    An integer literal types as Int32 and a ``collect()`` output as Int64, so ``xs + 3``
+    matched neither the join nor the append case."""
+    import polars as pl
+
+    dtypes = [ldt, rdt]
+    scalars = [dt.inner if isinstance(dt, pl.List) else dt for dt in dtypes]
+    if scalars[0] == scalars[1] or not all(dt in (pl.Int8, pl.Int16, pl.Int32, pl.Int64) for dt in scalars):
+        return left, right
+    wide = [pl.List(pl.Int64) if isinstance(dt, pl.List) else pl.Int64 for dt in dtypes]
+    return left.cast(wide[0]), right.cast(wide[1])
+
+
 def _lower_list_literal(items: Sequence[ExprNode], columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower ``[e0, e1, ...]`` to a per-row list via ``pl.concat_list``, or None to defer.
 
@@ -1097,8 +1115,14 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if left is None or right is None:
             return None
         ldt = rdt = None
-        if node.op == "+":
+        if node.op in _ARITH_OPS:
             ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if isinstance(ldt, pl.List) or isinstance(rdt, pl.List):
+                left, right = _align_list_operand_ints(left, right, ldt, rdt)
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+        if node.op == "+":
+            if isinstance(ldt, pl.List) and rdt == ldt:
+                return left.list.concat(right)
             if isinstance(ldt, pl.List) and rdt == ldt.inner:
                 return left.list.concat(pl.concat_list(right))
             if isinstance(rdt, pl.List) and ldt == rdt.inner:
@@ -1109,11 +1133,15 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
             if isinstance(rdt, pl.List) and isinstance(node.left, Identifier):
                 if node.left.name in _ALL_NULL_COLUMNS.get():
                     return pl.concat_list(left.cast(rdt.inner)).list.concat(right)
+        # decline (NIE): polars list arithmetic is elementwise ([1] + [2] = [3]), never Cypher's join/append.
+        if node.op in _ARITH_OPS and (isinstance(ldt, pl.List) or isinstance(rdt, pl.List)):
+            return None
         if node.op in _NUMSTR_OPS:
             # decline (NIE): numeric-vs-string-like makes polars raise (compare AND arithmetic;
             # incl. AllOf-nested, all-null→String, Categorical). Output dtypes catch
             # int/int→Float division + function results AST inference missed.
-            ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if node.op not in _ARITH_OPS:
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
             if _is_cross_type(ldt, rdt):
                 return None
             # decline (NIE): Boolean modulo — pandas raises GFQLTypeError on n.flag % 2 while
