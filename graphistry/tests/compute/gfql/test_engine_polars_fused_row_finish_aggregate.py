@@ -535,3 +535,29 @@ def test_schema_error_the_per_op_path_also_hits_still_surfaces(monkeypatch):
     fused = _outcome(Q1)
     assert len(failed) > per_op_attempts >= 1  # the fused plan is tried, then everything the per-op path tries
     assert isinstance(fused, str) and fused == per_op
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_a_schema_only_table_never_classes_a_value_column_from_its_rows(monkeypatch):
+    """An empty frame has as many nulls as rows: every value column must stay a decline, not read as null."""
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    seen = []
+    lower = row_pipeline.lower_expr_str
+
+    def recording(expr, columns):
+        if "<>" in expr:
+            seen.append(dict(row_pipeline._VALUE_COLUMNS.get()))
+        return lower(expr, columns)
+
+    monkeypatch.setattr(row_pipeline, "lower_expr_str", recording)
+    _graph().gfql(RESIDUAL % "a <> c", engine="polars")
+    assert seen[0] and set(seen[0].values()) == {"decline"}
+
+
+@pytest.mark.parametrize("shape", ["v.nosuch IS NULL", "v IS NOT NULL", "v.nosuch IS NULL AND a <> c"])
+def test_reentry_carried_value_column_in_the_residual_where_matches_the_per_op_path(shape):
+    query = ("MATCH (a {airportId: '3'}) WITH a, a.airportId AS v MATCH (a)-[r1]->(b)-[r2]->(c) "
+             "WHERE %s WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month" % shape)
+    assert _outcome(query) == _outcome(query, off=True)
+
