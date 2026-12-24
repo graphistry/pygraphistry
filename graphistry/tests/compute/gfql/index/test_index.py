@@ -723,6 +723,49 @@ def _degcols(g_res):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_dtype", ["uint64", "int64"])
+@pytest.mark.parametrize("edge_dtype", ["int64", "uint64"])
+def test_get_degrees_exact_integer_ids(engine, node_dtype, edge_dtype, monkeypatch):
+    import graphistry.compute.gfql.index.degrees as index_degrees
+    from graphistry.compute.gfql.index.registry import EDGE_IN_ADJ, EDGE_OUT_ADJ
+
+    x = 2**53
+    high = 2**63 - 1
+    # Adapted from Torch4084 (#2804): maximum unsigned probe and real zero
+    # in both directions. Invalid probes must not match the zero placeholder.
+    limits = [2**63, 2**64 - 1] if node_dtype == "uint64" else [-1, -(2**63)]
+    ids = [x + 2, 0, x, x + 1, high, high - 1, *limits]
+    nodes = pd.DataFrame({"id": pd.Series(ids, dtype=node_dtype)})
+    edges = pd.DataFrame({
+        "src": pd.Series([x + 1, x + 1, x + 2, 0, x + 1, high], dtype=edge_dtype),
+        "dst": pd.Series([x + 2, x + 2, x + 2, x + 1, 0, 0], dtype=edge_dtype),
+    })
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    indexed = _to_engine_frames(g, engine).gfql_index_all(engine=engine)
+
+    served = set()
+    original = index_degrees._degree_for_nodes
+
+    def record(index, node_ids, xp):
+        result = original(index, node_ids, xp)
+        served.add(index.kind)
+        return result
+
+    monkeypatch.setattr(index_degrees, "_degree_for_nodes", record)
+    out = _degrees(indexed, engine)._nodes
+    assert served == {EDGE_IN_ADJ, EDGE_OUT_ADJ}
+    if engine != "pandas":
+        out = out.to_pandas()
+    assert out["id"].dtype == node_dtype
+    assert out["id"].tolist() == ids
+    for col in ("degree_in", "degree_out", "degree"):
+        assert out[col].dtype == "int32"
+    assert out["degree_in"].tolist() == [3, 2, 0, 1, 0, 0, 0, 0]
+    assert out["degree_out"].tolist() == [1, 1, 0, 3, 1, 0, 0, 0]
+    assert out["degree"].tolist() == [4, 3, 0, 4, 1, 0, 0, 0]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_get_degrees_index_parity(graph, engine):
     g = _to_engine_frames(graph, engine)
     base = _degcols(_degrees(g, engine))                       # group_by scan path
