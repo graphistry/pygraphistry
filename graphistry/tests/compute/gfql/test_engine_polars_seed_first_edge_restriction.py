@@ -33,13 +33,15 @@ def _graph(id_dtype: str = "int64") -> Any:
 
 
 @contextmanager
-def _thresholds(no_prefilter: int, with_prefilter: int) -> Iterator[None]:
+def _thresholds(no_prefilter: int, with_prefilter: int, max_share: float = 1.0) -> Iterator[None]:
+    """Row thresholds for the tiny fixtures; ``max_share`` lifts the seed-share limit they would all exceed."""
     saved = dict(row_pipeline._seed_first_min_edge_rows_override)
     row_pipeline._seed_first_min_edge_rows_override.clear()
     row_pipeline._seed_first_min_edge_rows_override.update(
         {"no_prefilter": no_prefilter, "with_prefilter": with_prefilter})
     try:
-        yield
+        with patch.object(row_pipeline, "CPU_SEED_FIRST_MAX_SEED_SHARE", max_share):
+            yield
     finally:
         row_pipeline._seed_first_min_edge_rows_override.clear()
         row_pipeline._seed_first_min_edge_rows_override.update(saved)
@@ -350,3 +352,21 @@ def test_lazy_frames_given_to_the_builder_decline_the_restriction(lazy_nodes: bo
     assert eager is not None and out is not None and eager._nodes.height > 0
     assert sorted(out._nodes.rows()) == sorted(eager._nodes.rows())
     assert [s.get("served") for s in steps if s.get("seam") == SEAM] == [False]
+
+
+@pytest.mark.parametrize("kept,served", [(2, True), (5, True), (6, False), (45, False)])
+def test_restriction_is_capped_by_the_share_of_nodes_the_first_filter_keeps(kept: int, served: bool) -> None:
+    """A weak first-node filter keeps the plain join: cutting the edges would cost a pass and remove little."""
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": list(range(50)), "rank": list(range(50))})
+    edges = pl.DataFrame({"s": [i % 50 for i in range(400)], "d": [(i * 7 + 1) % 50 for i in range(400)]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = f"MATCH (a)-[r1]->(b) WHERE a.rank < {kept} WITH b.id AS bid, count(*) AS n RETURN bid, n ORDER BY bid"
+    with _thresholds(*ENGAGE, max_share=row_pipeline.CPU_SEED_FIRST_MAX_SEED_SHARE):
+        with index_trace() as steps:
+            got = graph.gfql(query, engine="polars")._nodes.rows()
+        with routes_off(["polars-seed-first"]):
+            plain = graph.gfql(query, engine="polars")._nodes.rows()
+    assert got == plain and got
+    assert [s.get("served") for s in steps if s.get("seam") == SEAM] == [served]

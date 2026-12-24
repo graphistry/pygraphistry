@@ -165,8 +165,9 @@ def _answer(variant, query, engine, off=False, collision=False):
 
 
 @pytest.fixture
-def seed_first_at_any_size():
+def seed_first_at_any_size(monkeypatch):
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+    monkeypatch.setattr(row_pipeline, "CPU_SEED_FIRST_MAX_SEED_SHARE", 1.0)
     for key in ("no_prefilter", "with_prefilter"):
         row_pipeline.set_cpu_seed_first_min_edge_rows(key, 1)
     yield

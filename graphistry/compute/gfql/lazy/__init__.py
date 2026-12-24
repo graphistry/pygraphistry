@@ -179,7 +179,7 @@ _ROW_FINISH_STREAMING_SHAPES: FrozenSet[RowFinishShape] = frozenset({
     _ROW_FINISH_SHAPE_GROUP_COUNT,
 })
 _ROW_FINISH_THREAD_BAND_HIGH_MIN: int = 24
-# Calibrated on the l228v2 8-thread and 24-thread runs; see TUNING-CONSTANT.md.
+# Smallest resident edge table at which a streaming finish pays, per thread band and result shape.
 CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS: Dict[Tuple[RowFinishThreadBand, RowFinishShape], int] = {
     ("low", _ROW_FINISH_SHAPE_PROJECTION): 10_000_000,
     ("low", _ROW_FINISH_SHAPE_GROUP_COUNT): 3_000_000,

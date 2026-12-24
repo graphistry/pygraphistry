@@ -59,11 +59,13 @@ from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_pla
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
 
 SeedFirstPrefilterState = Literal["with_prefilter", "no_prefilter"]
-# Calibrated on l1303 + l1313: benefit follows resident edge rows, not seed count (TUNING notes).
+# Smallest resident edge table at which cutting the first hop to the seed ids pays.
 CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
     "no_prefilter": 1_000_000,
     "with_prefilter": 10_000_000,
 }
+# Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
+CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
 _seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
 register_exempt(
     "_seed_first_min_edge_rows_override",
@@ -1946,7 +1948,7 @@ def _origins_thunk(
 
 
 def _seed_first_restrict(
-    edges_f: "pl.LazyFrame", state: "pl.LazyFrame", from_col: str, node_count: int,
+    edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
     edge_rows: int, has_other_prefilter: bool,
 ) -> "Optional[pl.LazyFrame]":
     """Restrict first-hop edges to the current seed ids; return None to decline."""
@@ -1956,6 +1958,9 @@ def _seed_first_restrict(
     if not _seed_first_admits(edge_rows, has_other_prefilter):
         return None
     if edges_f.collect_schema().get(from_col) != state.collect_schema().get(WALK_CURRENT_COL):
+        return None
+    # Counting the filtered node rows is far cheaper than deduplicating their ids, and can only decline more.
+    if _lazy_collect_cpu(candidates.select(pl.len())).item() > node_count * CPU_SEED_FIRST_MAX_SEED_SHARE:
         return None
     seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
     if seeds.height >= node_count:
@@ -3493,7 +3498,8 @@ def _binding_rows_polars_outcome(
                 )
                 _restricted = (
                     _seed_first_restrict(
-                        edges_f, state, dst if sem.is_reverse else src, nodes.height, known_edge_rows, _other_prefilter,
+                        edges_f, state, seed_nodes, dst if sem.is_reverse else src, nodes.height, known_edge_rows,
+                        _other_prefilter,
                     )
                     if known_edge_rows is not None and isinstance(nodes, pl.DataFrame) else None  # counts need eager frames
                 )
@@ -3506,7 +3512,7 @@ def _binding_rows_polars_outcome(
                     reason=(
                         "restricted first-hop edges to the seed ids"
                         if _restricted is not None
-                        else "edge-row threshold or shape declined"
+                        else "edge-row threshold, seed share or shape declined"
                     ),
                     engine="polars",
                 )
