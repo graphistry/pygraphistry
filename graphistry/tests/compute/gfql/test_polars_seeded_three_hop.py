@@ -251,3 +251,43 @@ def test_text_results_are_not_read_for_every_node(monkeypatch):
     assert out["name"].to_list() == ["n3"]
     assert any(step.get("seam") == "seeded_three_hop" and step.get("served") for step in map(dict, trace))
     assert len(read) == 2 and "name" not in read[1], read
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_list_results_are_not_read_for_every_node(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import seeded_three_hop as route
+
+    read, real = [], route._read_up_to
+
+    def spy(frame, columns, limit):
+        read.append(list(dict.fromkeys(columns)))
+        return real(frame, columns, limit)
+
+    monkeypatch.setattr(route, "_read_up_to", spy)
+    nodes = pl.LazyFrame({"id": NODES, "tags": [[f"t{n}"] for n in NODES]})
+    edges = pl.LazyFrame({"s": [0, 1, 2], "d": [1, 2, 3]})
+    query = "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(z) WHERE a.id IN [0] RETURN DISTINCT z.tags AS tags"
+    with index_trace() as trace:
+        out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
+    out = out.collect() if isinstance(out, pl.LazyFrame) else out
+    assert out["tags"].to_list() == [["t3"]]
+    assert any(step.get("seam") == "seeded_three_hop" and step.get("served") for step in map(dict, trace))
+    assert len(read) == 2 and "tags" not in read[1], read
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.parametrize("split, query", [
+    (1, "MATCH (a)-[e1]->(b) MATCH (b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.id AS id ORDER BY id"),
+    (2, "MATCH (a)-[e1]->(b)-[e2]->(c) MATCH (c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.id AS id ORDER BY id"),
+], ids=["after_one", "after_two"])
+def test_a_relationship_may_serve_two_match_clauses_over_three_hops(split, query, lazy):
+    """A loop at the seed: reuse across the clause boundary reaches a node one clause cannot."""
+    edges = [(0, 0, "R"), (0, 1, "R"), (1, 0, "R")]
+    rows = [(i, s, d) for i, (s, d, _) in enumerate(edges)]
+    want = sorted({z for i, a, b in rows if a == 0
+                   for j, x, c in rows if x == b and (split == 1 or j != i)
+                   for k, y, z in rows if y == c and (split == 2 or k != j)})
+    assert want == [0, 1]
+    got, served = _run(_graph(edges, lazy), query)
+    assert got == want and not served
