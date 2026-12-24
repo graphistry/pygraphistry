@@ -1,8 +1,10 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Type, TypeVar, Union
 
 import numpy as np
 import pandas as pd
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import ModuleType
 from typing_extensions import ParamSpec
 
@@ -22,7 +24,8 @@ logger = setup_logger(__name__)
 
 P = ParamSpec('P')
 T = TypeVar('T')
-CuGraphCall = Callable[..., DataFrameT]
+# what a cuGraph entry point returns varies: a frame, a tuple, a graph or a distributed frame
+CuGraphCall = Callable[..., Any]
 CuGraphParam = Union[NodeId, None, List[NodeId], SeriesT]
 CuGraphParams = Mapping[str, CuGraphParam]
 
@@ -1085,11 +1088,29 @@ class CuGraphNumericRetryError(ValueError):
     """
 
 
+# set only while compute_cugraph or layout_cugraph runs: the callers that can retry and that unwrap the marker
+_RETRY_SCOPE: ContextVar[bool] = ContextVar('graphistry_cugraph_retry_scope', default=False)
+
+
+@contextmanager
+def _numeric_retry_scope() -> Iterator[None]:
+    token = _RETRY_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _RETRY_SCOPE.reset(token)
+
+
 def _call_cugraph(fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-    """Run a cuGraph call, marking a ValueError as raised by cuGraph itself."""
+    """Run a cuGraph call. Inside a retrying caller, mark its ValueError as raised by cuGraph itself.
+
+    Anywhere else (``to_cugraph``, the other builders, the ``*_core`` functions) the library's error passes as it is.
+    """
     try:
         return fn(*args, **kwargs)
     except ValueError as exc:
+        if not _RETRY_SCOPE.get():
+            raise
         raise CuGraphNumericRetryError(str(exc)) from exc
 
 
@@ -1171,17 +1192,21 @@ def compute_cugraph(
     kind : CuGraphKind = 'Graph', directed = True,
     G: Optional[Any] = None
 ) -> Plottable:
-    try:
-        return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
-    except CuGraphNumericRetryError as e:
-        original = _original_cugraph_error(e)
+    with _numeric_retry_scope():
+        try:
+            return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
+        except CuGraphNumericRetryError as e:
+            failed = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             except ValueError as e2:
                 logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
-                raise original
-        raise original
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 compute_cugraph.__doc__ = compute_cugraph_core.__doc__
@@ -1302,17 +1327,21 @@ def layout_cugraph(
     y_out_col: str = 'y',
     play: Optional[int] = 0,
 ) -> Plottable:
-    try:
-        return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
-    except CuGraphNumericRetryError as e:
-        original = _original_cugraph_error(e)
+    with _numeric_retry_scope():
+        try:
+            return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
+        except CuGraphNumericRetryError as e:
+            failed = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             except ValueError as e2:
                 logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
-                raise original
-        raise original
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 layout_cugraph.__doc__ = layout_cugraph_core.__doc__

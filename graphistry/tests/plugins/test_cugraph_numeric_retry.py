@@ -1,9 +1,11 @@
 """Tests for the scoped cuGraph numeric-id string-coercion retry (native cuGraph errors only)."""
 from __future__ import annotations
 
+import gc
 import logging
 import sys
 import types
+import weakref
 from typing import Any, List
 
 import numpy as np
@@ -275,3 +277,174 @@ def test_registry_lookup_finds_single_and_dask_functions_and_reports_absent_ones
     module.dask.pagerank = max  # type: ignore[attr-defined]
     assert CG._find_cugraph_entrypoint(module, "dask.pagerank") is max
     assert CG._find_cugraph_entrypoint(module, "dask.louvain") is None
+
+
+def _two_edges(dtype: Any = np.int64) -> Any:
+    return {"s": np.asarray([10, 20], dtype=dtype), "d": np.asarray([20, 30], dtype=dtype)}
+
+
+@pytest.mark.parametrize("call", [
+    lambda g: g.to_cugraph(),
+    lambda g: CG.to_cugraph_simple_graph(g),
+    lambda g: CG.to_cugraph_arc_graph(g),
+    lambda g: CG.compute_cugraph_core(g, "pagerank"),
+    lambda g: CG.layout_cugraph_core(g, "force_atlas2", bind_position=False, play=None),
+], ids=["to_cugraph", "simple_graph", "arc_graph", "compute_core", "layout_core"])
+def test_calls_that_never_retry_raise_the_librarys_own_error(monkeypatch: pytest.MonkeyPatch, call: Any) -> None:
+    raised = ValueError("first", "second")
+    harness = _Harness(fail_on_numeric=True, numeric_error=raised)
+    _install(monkeypatch, harness)
+
+    with pytest.raises(ValueError) as excinfo:
+        call(_graph(_two_edges()))
+
+    assert excinfo.value is raised and excinfo.value.args == ("first", "second")
+
+
+@pytest.mark.parametrize("fail_on_string, numeric_edges", [(True, True), (False, False)], ids=["retry-fails-too", "not-retryable"])
+def test_a_handled_error_frees_the_graphs_without_a_gc_pass(monkeypatch: pytest.MonkeyPatch, fail_on_string: bool, numeric_edges: bool) -> None:
+    """A caller that falls back to something smaller must not wait for the cycle collector to get device memory back."""
+    harness = _Harness(fail_on_numeric=True, fail_on_string=fail_on_string)
+    _install(monkeypatch, harness)
+    built: List[Any] = []
+    graph_class = sys.modules["cugraph"].Graph
+    original_init = graph_class.__init__
+
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        built.append(weakref.ref(self))
+
+    monkeypatch.setattr(graph_class, "__init__", tracked_init)
+    if numeric_edges:
+        graph = _graph(_two_edges())
+    else:
+        edges = pd.DataFrame(_two_edges())
+        graph = graphistry.nodes(pd.DataFrame({"id": [10, 20, 30]}), "id").edges(edges, "s", "d")
+        harness.fail_on_numeric = True
+    logging.disable(logging.CRITICAL)  # a captured log record would keep the traceback alive
+    gc.disable()
+    try:
+        try:
+            graph.compute_cugraph("pagerank")
+        except ValueError as exc:
+            assert exc.__context__ is None or type(exc.__context__) is ValueError  # no internal wrapper in the chain
+        else:
+            raise AssertionError("expected the cuGraph error")
+        assert built and [ref() for ref in built] == [None] * len(built)
+    finally:
+        gc.enable()
+        logging.disable(logging.NOTSET)
+
+
+def _raise_on_numeric_once(state: List[str], values: Any) -> None:
+    numeric = pd.api.types.is_numeric_dtype(pd.Series(list(values)))
+    state.append("numeric" if numeric else "string")
+    if numeric:
+        raise ValueError("numeric ids refused here")
+
+
+@pytest.mark.parametrize("step", ["constructor", "add_nodes_from", "algorithm"])
+def test_an_error_from_any_cugraph_call_is_retried(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    harness = _Harness(fail_on_numeric=False)
+    _install(monkeypatch, harness)
+    module = sys.modules["cugraph"]
+    seen: List[str] = []
+    if step == "constructor":
+        original_init = module.Graph.__init__
+
+        def init(self: Any, *args: Any, **kwargs: Any) -> None:
+            seen.append("call")
+            if len(seen) == 1:
+                raise ValueError("constructor refused")
+            original_init(self, *args, **kwargs)
+
+        monkeypatch.setattr(module.Graph, "__init__", init)
+    elif step == "add_nodes_from":
+        original_add = module.Graph.add_nodes_from
+
+        def add(self: Any, values: Any) -> None:
+            _raise_on_numeric_once(seen, values)
+            original_add(self, values)
+
+        monkeypatch.setattr(module.Graph, "add_nodes_from", add)
+    else:
+        original_solve = module.pagerank
+
+        def solve(graph: Any, **kwargs: Any) -> Any:
+            _raise_on_numeric_once(seen, graph.vertex_list())
+            return original_solve(graph, **kwargs)
+
+        monkeypatch.setattr(module, "pagerank", solve)
+
+    # "pagerank" builds its own arc graph; add_nodes_from is on the plain to_cugraph route
+    if step == "add_nodes_from":
+        module.betweenness_centrality = lambda graph, **kwargs: _FakeCudfFrame(  # type: ignore[attr-defined]
+            {"vertex": graph.vertex_list(), "betweenness_centrality": [0.0] * len(graph.vertex_list())})
+        result = _graph(_two_edges()).compute_cugraph("betweenness_centrality")
+    else:
+        result = _graph(_two_edges()).compute_cugraph("pagerank")
+
+    assert len(seen) == 2 and len(result._nodes) == 3
+
+
+def test_a_pandas_edgelist_error_is_the_librarys_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    raised = ValueError("pandas loader refused")
+    harness = _Harness(fail_on_numeric=False)
+    _install(monkeypatch, harness)
+
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(sys.modules["cugraph"].Graph, "from_pandas_edgelist", refuse, raising=False)
+    graph = graphistry.nodes(pd.DataFrame({"id": [10, 20, 30]}), "id").edges(pd.DataFrame(_two_edges()), "s", "d")
+
+    with pytest.raises(ValueError) as excinfo:
+        graph.compute_cugraph("betweenness_centrality")
+
+    assert excinfo.value is raised
+
+
+@pytest.mark.parametrize("branch", ["edge_algorithm", "graph_returning", "layout"])
+def test_our_own_post_processing_error_is_not_retried_on_any_branch(monkeypatch: pytest.MonkeyPatch, branch: str) -> None:
+    harness = _Harness(fail_on_numeric=False)
+    _install(monkeypatch, harness)
+    module = sys.modules["cugraph"]
+    calls: List[str] = []
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("our post-processing")
+
+    graph = _graph(_two_edges())
+    if branch == "edge_algorithm":
+        module.jaccard = lambda built, **kwargs: (calls.append("jaccard"), _FakeCudfFrame(  # type: ignore[attr-defined]
+            {"source": [10], "destination": [20], "jaccard_coeff": [1.0]}))[1]
+        monkeypatch.setattr(_FakeCudfFrame, "merge", fail)
+        method, args = graph.compute_cugraph, ("jaccard",)
+    elif branch == "graph_returning":
+        class _Returned:
+            source_columns = "src"
+            destination_columns = "dst"
+
+        module.minimum_spanning_tree = lambda built, **kwargs: (calls.append("mst"), _Returned())[1]  # type: ignore[attr-defined]
+        monkeypatch.setattr(CG, "from_cugraph", fail)
+        method, args = graph.compute_cugraph, ("minimum_spanning_tree",)
+    else:
+        original_layout = module.force_atlas2
+        module.force_atlas2 = lambda built, **kwargs: (calls.append("layout"), original_layout(built, **kwargs))[1]  # type: ignore[attr-defined]
+        monkeypatch.setattr(_FakeCudfFrame, "merge", fail)
+        method, args = graph.layout_cugraph, ("force_atlas2",)
+
+    with pytest.raises(ValueError, match="our post-processing"):
+        method(*args)
+
+    assert len(calls) == 1 and harness.edge_kinds == ["numeric"]
+
+
+def test_the_retry_restores_a_32_bit_id_dtype(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(fail_on_numeric=True)
+    _install(monkeypatch, harness)
+
+    result = _graph(_two_edges(np.int32), id_dtype=np.int32).compute_cugraph("pagerank")
+
+    assert harness.edge_dtypes[0] == "int32" and harness.edge_kinds == ["numeric", "string"]
+    assert str(result._nodes["id"].dtype) == "int32" and str(result._edges["s"].dtype) == "int32"
