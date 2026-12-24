@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- `from_networkx()` and `networkx2pandas()` no longer let attributes overwrite the graph structure: an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. A node that is itself named `n` no longer raises.
+
 ### Documentation
 
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).

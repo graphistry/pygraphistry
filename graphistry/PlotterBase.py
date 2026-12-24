@@ -2713,19 +2713,26 @@ class PlotterBase(Plottable):
 
     def networkx_checkoverlap(self, g: Any) -> None:
         """
-        Raise an error if the node attribute already exists in the graph
+        Raise an error if a node or edge attribute would overwrite a node id or an edge endpoint
+
+        Attributes under a bound column name are allowed when they repeat the value they replace
         """
 
-        import networkx as nx
-        [_major, _minor] = nx.__version__.split('.', 1)
+        if self._node is not None:
+            for node, data in g.nodes(data=True):
+                if self._node in data and (data[self._node],) != (node,):
+                    error('Vertex attribute "%s" already exists.' % self._node)
 
-        vattribs = None
-        if _major == '1':
-            vattribs = g.nodes(data=True)[0][1] if g.number_of_nodes() > 0 else []
-        else:
-            vattribs = g.nodes(data=True) if g.number_of_nodes() > 0 else []
-        if not (self._node is None) and self._node in vattribs:
-            error('Vertex attribute "%s" already exists.' % self._node)
+        src, dst = self._source, self._destination
+        if src is None or dst is None:
+            return
+        for u, v, data in g.edges(data=True):
+            ends = (data.get(src, u), data.get(dst, v))
+            if ends != (u, v) and (g.is_directed() or ends != (v, u)):
+                error(
+                    'Edge attribute "%s" or "%s" differs from the edge endpoints. '
+                    'Bind other names first, such as g.bind(source="from_id", destination="to_id").' % (src, dst)
+                )
 
     def networkx2pandas(self, G: Any) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
