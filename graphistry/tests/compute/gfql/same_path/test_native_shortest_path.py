@@ -714,3 +714,25 @@ def test_igraph_on_cudf_joins_hops_back_to_wide_and_string_ids(ids):
     )
 
     assert result._nodes["hops"].to_arrow().to_pylist() == [2]
+
+
+@pytest.mark.parametrize("unreachable", [False, True], ids=["all-reached", "one-unreached"])
+def test_a_nullable_hop_column_from_a_backend_ends_up_as_bfs_would_give_it(monkeypatch, unreachable):
+    """What cuDF 26.10 hands back: Int64, with the unreachable pairs as nulls."""
+    targets = [1, 2, 3] if unreachable else [1, 2]
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3], "wanted": [t in targets for t in range(4)]})
+    edges = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a {id: 0}), (b {wanted: true}), p = shortestPath((a)-[*1..]->(b)) RETURN b.id AS b, length(p) AS hops"
+    by_bfs = graph.gfql(query, shortest_path_backend="bfs")._nodes
+
+    def answer(step_pairs, sources, targets_, **kwargs):
+        hops = pd.array([None if t == 3 else t for t in targets_.tolist()], dtype="Int64")
+        return pd.DataFrame({"__sp_source__": sources.tolist(), "__sp_target__": targets_.tolist(), "__sp_hops__": hops})
+
+    monkeypatch.setattr(native_shortest_path, "try_native_shortest_path", answer)
+
+    result = graph.gfql(query)._nodes
+
+    assert str(result["hops"].dtype) == str(by_bfs["hops"].dtype) == ("float64" if unreachable else "int64")
+    assert sorted(zip(result["b"].tolist(), result["hops"].tolist())) == [(1, 1), (2, 2)]

@@ -6034,6 +6034,10 @@ class RowPipelineMixin:
             .assign(**{f"{end_alias}.{hop_column}": lambda df: df[hop_column]})
         )
         reachable_hops = reachable_hops[reachable_hops[hop_column].notna()]
+        if str(reachable_hops[hop_column].dtype) == "Int64":
+            # a cuDF conversion keeps the nullable type after its nulls are gone; the other backends give int64
+            hop_columns = (hop_column, f"{end_alias}.{hop_column}")
+            reachable_hops = reachable_hops.assign(**{c: reachable_hops[c].astype("int64") for c in hop_columns})
         return reachable_hops[[start_alias, end_alias, hop_column, f"{end_alias}.{hop_column}"]]
 
     def _gfql_shortest_path_scalar_bindings_row_table(
