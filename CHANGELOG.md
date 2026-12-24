@@ -11,7 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Performance
 
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
-
+- **GFQL Polars seeded hops**: when the seed frontier is at most 1/16 of the node table, a single hop's dangling-endpoint check hashes only the node ids the matched edges point to, not every node id (for example each hop of `MATCH (a {seed: 1})-[r1]->(b)-[r2]->(c) RETURN count(DISTINCT c.id)`). Rows are unchanged; the GPU target keeps the whole id set. `gfql_explain` reports the route as `hop_restricted_resolvable`.
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 
 - A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan when the graph and seed frame retain their identity. Converted or recollected inputs may require another decision.
