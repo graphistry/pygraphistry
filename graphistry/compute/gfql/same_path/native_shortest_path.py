@@ -12,24 +12,27 @@ Contract
 - max_hops   : Optional[int] — cap on search depth; None means unbounded
 - directed   : bool — whether to treat edges as directed
 
-Returns a DataFrame with columns:
+Returns a DataFrame in the caller's frame type (a cuDF answer for pandas frames stays cuDF), with columns:
   __sp_source__  — source node ID
   __sp_target__  — target node ID
   __sp_hops__    — int hop distance, or None/NaN if unreachable
 
 Backend selection (try_native_shortest_path):
   1. cugraph  — if engine == Engine.CUDF
-  2. igraph   — if engine == Engine.PANDAS and igraph is importable
+  2. igraph   — if engine == Engine.PANDAS and igraph is importable, or named by the caller on any engine
   3. None     — caller falls back to BFS
+
+igraph runs on the host: on cuDF frames it copies the whole filtered edge list and the seed pairs off the device.
 """
 
 import logging
 from typing import Any, Dict, Hashable, Optional, Tuple
 
-from graphistry.Engine import ShortestPathBackend
+from graphistry.Engine import Engine, ShortestPathBackend, df_to_engine, series_to_pylist
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.typing import DataFrameT, SeriesT
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +43,8 @@ NativeShortestPathCache = Dict[Hashable, Any]
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
     import igraph as ig
 
-    sp_frm = list(step_pairs[WALK_FROM_COL])
-    sp_to = list(step_pairs[WALK_TO_COL])
+    sp_frm = series_to_pylist(step_pairs[WALK_FROM_COL])
+    sp_to = series_to_pylist(step_pairs[WALK_TO_COL])
     all_nodes = list(dict.fromkeys(sp_frm + sp_to))
     node_index = {n: i for i, n in enumerate(all_nodes)}
     edges = [(node_index[f], node_index[t]) for f, t in zip(sp_frm, sp_to)]
@@ -80,8 +83,8 @@ def igraph_shortest_path_distances(
     Returns a pandas DataFrame with __sp_source__, __sp_target__, __sp_hops__.
     Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
     """
-    sources_list = list(sources)
-    targets_list = list(targets)
+    sources_list = series_to_pylist(sources)
+    targets_list = series_to_pylist(targets)
 
     graph_key = ("igraph", cache_key, directed) if cache_key is not None else None
     g, node_index, self_loop_nodes = _get_or_build_cached_state(
@@ -92,35 +95,31 @@ def igraph_shortest_path_distances(
     mode = "out" if directed else "all"
 
     # Group targets per source to batch igraph.distances() calls
-    source_to_targets: dict = {}
-    for src, tgt in zip(sources_list, targets_list):
-        source_to_targets.setdefault(src, []).append(tgt)
+    source_to_positions: dict = {}
+    for position, src in enumerate(sources_list):
+        source_to_positions.setdefault(src, []).append(position)
 
-    rows: list = []
-    for src, tgts in source_to_targets.items():
+    rows: list = [None] * len(sources_list)
+    for src, positions in source_to_positions.items():
+        tgts = [targets_list[position] for position in positions]
         if src not in node_index:
-            for tgt in tgts:
+            for position, tgt in zip(positions, tgts):
                 hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+                rows[position] = (src, tgt, hops)
             continue
 
         src_idx = node_index[src]
         tgt_idxs = [node_index.get(t, -1) for t in tgts]
-        valid_idxs = [i for i in tgt_idxs if i >= 0]
+        asked = list(dict.fromkeys(i for i in tgt_idxs if i >= 0))  # igraph refuses a target listed twice
+        # distances() returns [[d(src,t0), d(src,t1), ...]]
+        distance = dict(zip(asked, g.distances(source=src_idx, target=asked, mode=mode)[0])) if asked else {}
 
-        if valid_idxs:
-            # distances() returns [[d(src,t0), d(src,t1), ...]]
-            dist_row = g.distances(source=src_idx, target=valid_idxs, mode=mode)[0]
-        else:
-            dist_row = []
-
-        valid_iter = iter(dist_row)
-        for tgt, tgt_idx in zip(tgts, tgt_idxs):
+        for position, tgt, tgt_idx in zip(positions, tgts, tgt_idxs):
             if tgt_idx < 0:
                 hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+                rows[position] = (src, tgt, hops)
             else:
-                d = next(valid_iter)
+                d = distance[tgt_idx]
                 # igraph returns float('inf') for unreachable
                 if d == float("inf") or d >= 2**31:
                     hops = None
@@ -138,7 +137,7 @@ def igraph_shortest_path_distances(
                     hops = None
                 else:
                     hops = int(d)
-                rows.append((src, tgt, hops))
+                rows[position] = (src, tgt, hops)
 
     return pd.DataFrame(rows, columns=["__sp_source__", "__sp_target__", "__sp_hops__"])
 
@@ -236,6 +235,15 @@ def cugraph_shortest_path_distances(
     return result
 
 
+def _igraph_answer_in_cudf(result: pd.DataFrame, sources: SeriesT, targets: SeriesT) -> DataFrameT:
+    """The ids are the caller's own columns, so their dtypes and nulls survive; only the hops come from the host.
+    Relies on the answer having one row per requested pair, in request order."""
+    hops = df_to_engine(result[["__sp_hops__"]].astype("Int64"), Engine.CUDF)
+    return hops.assign(
+        __sp_source__=sources.reset_index(drop=True), __sp_target__=targets.reset_index(drop=True)
+    )[["__sp_source__", "__sp_target__", "__sp_hops__"]]
+
+
 def try_native_shortest_path(
     step_pairs: Any,
     sources: Any,
@@ -261,8 +269,6 @@ def try_native_shortest_path(
 
     Always logs at DEBUG which backend ran (or why it was skipped).
     """
-    from graphistry.Engine import Engine as _Engine
-
     if backend not in ("auto", "bfs", "cugraph", "igraph"):
         raise ValueError(f"unsupported shortest-path backend: {backend!r}")
 
@@ -270,7 +276,7 @@ def try_native_shortest_path(
         logger.debug("shortestPath: backend=bfs, skipping native dispatch")
         return None
 
-    if backend == "cugraph" or (backend == "auto" and engine == _Engine.CUDF):
+    if backend == "cugraph" or (backend == "auto" and engine == Engine.CUDF):
         try:
             result = cugraph_shortest_path_distances(
                 step_pairs, sources, targets,
@@ -298,7 +304,7 @@ def try_native_shortest_path(
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=igraph")
-            return result
+            return _igraph_answer_in_cudf(result, sources, targets) if engine == Engine.CUDF else result
         except ImportError:
             if backend == "igraph":
                 raise

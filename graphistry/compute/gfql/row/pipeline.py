@@ -5992,16 +5992,18 @@ class RowPipelineMixin:
             engine=engine,
         )
         edges_df = edge_result._edges
+        # each pair once: the caller joins the answers back onto its rows, and a repeated answer would multiply them
+        pairs = seed_table[[start_alias, end_alias]].drop_duplicates()
         if edges_df is None or len(edges_df) == 0:
             # No edges → all pairs are unreachable; return all-null result
-            base = seed_table[[start_alias, end_alias]]
+            base = pairs
             null_val = self._gfql_broadcast_scalar(base, None)
             return base.assign(**{hop_column: null_val, f"{end_alias}.{hop_column}": null_val})
 
         step_pairs = sem.orient_edges(edges_df, src_col, dst_col, dedupe=True)[[WALK_FROM_COL, WALK_TO_COL]]
 
-        sources = seed_table[start_alias]
-        targets = seed_table[end_alias]
+        sources = pairs[start_alias].reset_index(drop=True)
+        targets = pairs[end_alias].reset_index(drop=True)
 
         # Per-execution cache of the built native graph, shared across a query's pairwise
         # shortestPath ops. cache_key fully captures the edge pattern via the op's canonical
@@ -6034,6 +6036,10 @@ class RowPipelineMixin:
             .assign(**{f"{end_alias}.{hop_column}": lambda df: df[hop_column]})
         )
         reachable_hops = reachable_hops[reachable_hops[hop_column].notna()]
+        if str(reachable_hops[hop_column].dtype) == "Int64":
+            # a cuDF conversion keeps the nullable type after its nulls are gone; the built-in search gives int64
+            hop_columns = (hop_column, f"{end_alias}.{hop_column}")
+            reachable_hops = reachable_hops.assign(**{c: reachable_hops[c].astype("int64") for c in hop_columns})
         return reachable_hops[[start_alias, end_alias, hop_column, f"{end_alias}.{hop_column}"]]
 
     def _gfql_shortest_path_scalar_bindings_row_table(

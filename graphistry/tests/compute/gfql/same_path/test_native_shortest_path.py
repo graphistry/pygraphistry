@@ -10,14 +10,18 @@ Structure:
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import types
 from typing import cast
 from unittest.mock import patch
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
+import graphistry
+from graphistry.compute.gfql.same_path import native_shortest_path
 from graphistry.compute.gfql.same_path.native_shortest_path import (
     cugraph_shortest_path_distances,
     igraph_shortest_path_distances,
@@ -25,7 +29,7 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, requires_cudf
 from graphistry.tests.test_compute import CGFull
 
 # ---------------------------------------------------------------------------
@@ -562,3 +566,247 @@ class TestNativeShortestPathCacheWiring:
             # The original graph still yields the correct cached distance.
             assert self._run(g, "p0", "p4") == 4
             assert len(builds) == 2
+
+
+# a backend of the other library: the answer has to come back in the caller's frame type
+CROSS_ENGINE = [("igraph", Engine.CUDF), ("cugraph", Engine.PANDAS)]
+
+
+def _cross_engine_frames(engine):
+    edges = pd.DataFrame({"s": [0, 1, 3], "d": [1, 2, 0]})  # nothing leads to 3 from 0
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    if engine == Engine.CUDF:
+        cudf = pytest.importorskip("cudf")
+        return cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    return nodes, edges
+
+
+@requires_cudf
+def test_igraph_backend_answers_cudf_frames_in_cudf():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("igraph")
+    nodes, edges = _cross_engine_frames(Engine.CUDF)
+
+    result = try_native_shortest_path(
+        edges.rename(columns={"s": WALK_FROM_COL, "d": WALK_TO_COL}),
+        nodes["id"].iloc[[0, 0]].reset_index(drop=True), nodes["id"].iloc[[2, 3]].reset_index(drop=True),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="igraph",
+    )
+
+    assert isinstance(result, cudf.DataFrame) and result["__sp_hops__"].dtype.kind == "i"
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert hops == {2: 2, 3: None}
+
+
+@requires_cudf
+@pytest.mark.parametrize("backend,engine", CROSS_ENGINE)
+def test_other_library_backend_runs_a_named_graph_query(backend, engine):
+    pytest.importorskip("cudf")
+    pytest.importorskip(backend)
+    nodes, edges = _cross_engine_frames(engine)
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(
+        "GRAPH g1 = GRAPH { MATCH (x)-[r]->(y) } USE g1 "
+        "MATCH (a {id: 0}), (b {id: 2}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops",
+        engine="cudf" if engine == Engine.CUDF else "pandas", shortest_path_backend=backend,
+    )
+
+    hops = result._nodes["hops"]
+    assert (hops.to_arrow().to_pylist() if engine == Engine.CUDF else hops.tolist()) == [2]
+
+
+@requires_cudf
+def test_igraph_on_cudf_without_igraph_says_so():
+    """The RAPIDS images ship without igraph: the request fails on that, not on reading a cuDF series."""
+    pytest.importorskip("cudf")
+    if importlib.util.find_spec("igraph") is not None:
+        pytest.skip("igraph is installed")
+    nodes, edges = _cross_engine_frames(Engine.CUDF)
+
+    with pytest.raises(ImportError, match="igraph"):
+        try_native_shortest_path(
+            edges.rename(columns={"s": WALK_FROM_COL, "d": WALK_TO_COL}), nodes["id"], nodes["id"],
+            max_hops=None, directed=True, engine=Engine.CUDF, backend="igraph",
+        )
+
+
+class _NoIterationSeries:
+    """A cuDF series as far as this matters: it refuses iteration and offers to_arrow()."""
+
+    def __init__(self, values):
+        self.values = list(values)
+
+    def __iter__(self):
+        raise TypeError("Series object is not iterable")
+
+    def to_arrow(self):
+        return pa.array(self.values)
+
+
+def test_igraph_reads_columns_that_refuse_iteration():
+    pytest.importorskip("igraph")
+    step_pairs = {WALK_FROM_COL: _NoIterationSeries([0, 1]), WALK_TO_COL: _NoIterationSeries([1, 2])}
+
+    result = igraph_shortest_path_distances(
+        step_pairs, _NoIterationSeries([0, 0]), _NoIterationSeries([2, 9]), max_hops=None, directed=True,
+    )
+
+    assert result["__sp_hops__"].tolist()[0] == 2 and pd.isna(result["__sp_hops__"].tolist()[1])
+
+
+def test_igraph_answer_has_one_row_per_pair_in_request_order():
+    pytest.importorskip("igraph")
+    step_pairs = pd.DataFrame({WALK_FROM_COL: [0, 1, 5], WALK_TO_COL: [1, 2, 6]})
+
+    result = igraph_shortest_path_distances(
+        step_pairs, pd.Series([5, 0, 5, 0]), pd.Series([6, 2, 0, 1]), max_hops=None, directed=True,
+    )
+
+    assert result["__sp_source__"].tolist() == [5, 0, 5, 0] and result["__sp_target__"].tolist() == [6, 2, 0, 1]
+    assert [None if pd.isna(h) else int(h) for h in result["__sp_hops__"]] == [1, 2, None, 1]
+
+
+def test_a_pair_asked_for_twice_is_answered_twice():
+    """A node carried in several rows asks for the same target again; igraph refuses a repeated target."""
+    pytest.importorskip("igraph")
+    result = igraph_shortest_path_distances(
+        _step_pairs(["a", "b"], ["b", "c"]), pd.Series(["a", "a", "b", "a"]), pd.Series(["c", "c", "c", "b"]),
+        max_hops=None, directed=True,
+    )
+    assert result["__sp_hops__"].tolist() == [2, 2, 1, 1]
+
+
+_CARRIED_TWICE = ("MATCH (x:P)-[:K]->(a:P) WITH a, x.id AS xid "
+                  "MATCH p = shortestPath((a)-[:K*]->(b:P {id: 'p4'})) RETURN xid, length(p) AS hops")
+
+
+def _p3_is_carried_in_two_rows(frame):
+    nodes = frame({"id": ["p1", "p2", "p3", "p4"], "label__P": [True] * 4})
+    edges = frame({"s": ["p1", "p2", "p3"], "d": ["p3", "p3", "p4"], "type": ["K"] * 3})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("backend", ["auto", "bfs", "igraph"])
+def test_a_node_carried_in_two_rows_gives_one_answer_per_row(backend):
+    pytest.importorskip("igraph")
+    g = _p3_is_carried_in_two_rows(pd.DataFrame)
+    g._gfql_shortest_path_backend = backend  # the argument does not reach this form of query yet (#2868)
+
+    out = g.gfql(_CARRIED_TWICE)._nodes
+
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
+
+
+def test_the_default_backend_does_not_multiply_the_rows_of_a_carried_node():
+    """igraph is not asked about a node with no matching edge, so nothing refused the repeat: 17 rows for 5."""
+    pytest.importorskip("igraph")
+    nodes = pd.DataFrame({"id": ["p1", "p2", "p3", "p4"], "label__P": [True] * 4})
+    edges = pd.DataFrame({"s": ["p1", "p2", "p3", "p1"], "d": ["p3", "p3", "p4", "p2"], "type": ["K", "K", "K", "L"]})
+    query = ("MATCH (x:P)-[:K]->(a:P) WITH a, x.id AS xid "
+             "MATCH p = shortestPath((a)-[:L*0..]->(b:P)) RETURN xid, b.id AS bid, length(p) AS hops")
+
+    def rows(backend):
+        g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        g._gfql_shortest_path_backend = backend
+        out = g.gfql(query)._nodes
+        return sorted(zip(out["xid"], out["bid"], out["hops"]))
+
+    assert rows("auto") == rows("bfs")
+    assert set(rows("auto")) == {("p1", "p3", 0), ("p2", "p3", 0), ("p3", "p4", 0)}
+
+
+def test_a_node_listed_twice_with_no_matching_edge_gives_one_answer_per_row():
+    nodes = pd.DataFrame({"id": ["p3", "p3", "p4"], "label__P": [True] * 3})
+    edges = pd.DataFrame({"s": ["p3"], "d": ["p4"], "type": ["K"]})
+    query = ("MATCH (a:P {id: 'p3'}), (b:P {id: 'p4'}) OPTIONAL MATCH p = shortestPath((a)-[:L*]->(b)) "
+             "RETURN a.id AS aid, b.id AS bid, length(p) AS hops")
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query)._nodes
+
+    assert len(out) == 2 and out["hops"].isna().all()
+
+
+def test_a_native_backend_is_asked_for_each_pair_once(monkeypatch):
+    """cuGraph answers a repeated pair repeatedly, and each answer is joined back onto every row that asked."""
+    asked: list = []
+
+    def answer_each(step_pairs, sources, targets, **kwargs):
+        asked.append(sorted(zip(sources, targets)))
+        hops = [1 if source == "p3" else 0 for source in sources]
+        return pd.DataFrame({"__sp_source__": sources, "__sp_target__": targets, "__sp_hops__": hops})
+
+    monkeypatch.setattr(native_shortest_path, "try_native_shortest_path", answer_each)
+
+    out = _p3_is_carried_in_two_rows(pd.DataFrame).gfql(_CARRIED_TWICE)._nodes
+
+    assert asked == [[("p3", "p4"), ("p4", "p4")]]
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
+
+
+@requires_cudf
+def test_cudf_a_node_carried_in_two_rows_gives_one_answer_per_row():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+
+    out = _p3_is_carried_in_two_rows(cudf.DataFrame).gfql(_CARRIED_TWICE, engine="cudf")._nodes.to_arrow().to_pydict()
+
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
+
+
+@pytest.mark.parametrize("ids", [
+    pd.Series([2**63 + 1, 2**63 + 2], dtype="uint64"),
+    pd.Series([2**53 + 1, None], dtype="Int64"),
+    pd.Series([3, 4], dtype="int32"),
+    pd.Series(["a", "b"]),
+], ids=["uint64", "nullable", "int32", "string"])
+def test_the_cudf_answer_keeps_the_callers_id_columns(monkeypatch, ids):
+    monkeypatch.setattr(native_shortest_path, "df_to_engine", lambda frame, engine: frame)  # host stand-in for the copy
+    answer = pd.DataFrame({"__sp_source__": [0.0, 1.0], "__sp_target__": [0.0, 1.0], "__sp_hops__": [2.0, None]})
+
+    result = native_shortest_path._igraph_answer_in_cudf(answer, ids, ids)
+
+    assert list(result.columns) == ["__sp_source__", "__sp_target__", "__sp_hops__"]
+    pd.testing.assert_series_equal(result["__sp_source__"], ids, check_names=False)
+    pd.testing.assert_series_equal(result["__sp_target__"], ids, check_names=False)
+    assert str(result["__sp_hops__"].dtype) == "Int64" and result["__sp_hops__"].iloc[0] == 2
+
+
+@requires_cudf
+@pytest.mark.parametrize("ids", [
+    [2**63 + 1, 2**63 + 2, 2**63 + 3], [2**53 + 1, 2**53 + 2, 2**53 + 3], ["a", "b", "c"],
+], ids=["uint64", "above-float", "string"])
+def test_igraph_on_cudf_joins_hops_back_to_wide_and_string_ids(ids):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("igraph")
+    nodes = cudf.from_pandas(pd.DataFrame({"id": ids, "k": [0, 1, 2]}))
+    edges = cudf.from_pandas(pd.DataFrame({"s": ids[:2], "d": ids[1:]}))
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(
+        "GRAPH g1 = GRAPH { MATCH (x)-[r]->(y) } USE g1 "
+        "MATCH (a {k: 0}), (b {k: 2}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops",
+        engine="cudf", shortest_path_backend="igraph",
+    )
+
+    assert result._nodes["hops"].to_arrow().to_pylist() == [2]
+
+
+@pytest.mark.parametrize("unreachable", [False, True], ids=["all-reached", "one-unreached"])
+def test_a_nullable_hop_column_from_a_backend_ends_up_as_bfs_would_give_it(monkeypatch, unreachable):
+    """What cuDF 26.10 hands back: Int64, with the unreachable pairs as nulls."""
+    targets = [1, 2, 3] if unreachable else [1, 2]
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3], "wanted": [t in targets for t in range(4)]})
+    edges = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a {id: 0}), (b {wanted: true}), p = shortestPath((a)-[*1..]->(b)) RETURN b.id AS b, length(p) AS hops"
+    by_bfs = graph.gfql(query, shortest_path_backend="bfs")._nodes
+
+    def answer(step_pairs, sources, targets_, **kwargs):
+        hops = pd.array([None if t == 3 else t for t in targets_.tolist()], dtype="Int64")
+        return pd.DataFrame({"__sp_source__": sources.tolist(), "__sp_target__": targets_.tolist(), "__sp_hops__": hops})
+
+    monkeypatch.setattr(native_shortest_path, "try_native_shortest_path", answer)
+
+    result = graph.gfql(query)._nodes
+
+    assert str(result["hops"].dtype) == str(by_bfs["hops"].dtype) == ("float64" if unreachable else "int64")
+    assert sorted(zip(result["b"].tolist(), result["hops"].tolist())) == [(1, 1), (2, 2)]
