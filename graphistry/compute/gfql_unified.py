@@ -8,7 +8,7 @@ import re
 import threading
 import pandas as pd
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast, get_args
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
@@ -35,7 +35,7 @@ from graphistry.compute.gfql.same_path_types import (
     normalize_where_entries,
     parse_where_json,
 )
-from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.exceptions import ErrorCode, GFQLTypeError, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.parser import parse_cypher
@@ -93,6 +93,7 @@ from graphistry.compute.gfql.ir.logical_plan import LogicalPlan
 from graphistry.compute.gfql.physical_planner import PhysicalPlanner
 from graphistry.compute.gfql.passes import DEFAULT_LOGICAL_PASSES, DEFAULT_TIER2_PASSES, PassManager
 from graphistry.compute.gfql.row.pipeline import (
+    RowPipelineMixin,
     _RowPipelineAdapter,
     is_row_pipeline_call,
 )
@@ -2929,6 +2930,16 @@ def gfql(self: Plottable,
     from graphistry.compute.gfql.strictness import (
         resolve_strict_level, schema_declared_names, strictness_scope)
 
+    # checked here so that a bad value is refused for every query, before any work
+    if shortest_path_backend not in get_args(ShortestPathBackend):
+        raise GFQLTypeError(
+            ErrorCode.E201,
+            f"unsupported shortest-path backend: {shortest_path_backend!r}",
+            field="shortest_path_backend",
+            value=shortest_path_backend,
+            suggestion=f"Use one of {list(get_args(ShortestPathBackend))}.",
+        )
+
     with strictness_scope(
         resolve_strict_level(self, strict=strict), declared=schema_declared_names(self)
     ) as _strictness:
@@ -3050,12 +3061,10 @@ def _gfql_with_strictness(
                     e.query_type = policy_context.get('query_type')
                 raise
 
-        # #1786: `shortest_path_backend` is an argument to THIS call, not a property of
-        # the caller's graph, so it may not be written onto `self`. Copy only when the
-        # value actually differs: the default call then keeps `self`'s identity, and the
-        # compiled-query memo cache below is owned by `self` either way.
+        # the backend belongs to this call: never written onto `self`; the copy shares its native-graph cache
         dispatch_self = self
         if self._gfql_shortest_path_backend != shortest_path_backend:
+            RowPipelineMixin._gfql_native_shortest_path_cache(self)  # shared by the copy, so native graphs are reused
             dispatch_self = self.bind()
             dispatch_self._gfql_shortest_path_backend = shortest_path_backend
         compiled_query = None
@@ -3192,7 +3201,7 @@ def _gfql_with_strictness(
             if compiled_query is not None and not isinstance(query, Chain):
                 logger.debug('GFQL executing compiled string program')
                 return _execute_compiled_query_with_reentry(
-                    self,
+                    dispatch_self,
                     compiled_query=compiled_query,
                     engine=engine,
                     policy=expanded_policy,
@@ -3211,7 +3220,7 @@ def _gfql_with_strictness(
                     query = Chain(query.chain, where=where_param)
                 if compiled_query is not None:
                     return _execute_compiled_query_with_reentry(
-                        self,
+                        dispatch_self,
                         compiled_query=compiled_query,
                         engine=engine,
                         policy=expanded_policy,
