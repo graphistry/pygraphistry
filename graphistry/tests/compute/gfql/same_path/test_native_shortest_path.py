@@ -10,6 +10,8 @@ Structure:
 
 from __future__ import annotations
 
+import copy
+import pickle
 import sys
 import types
 from typing import cast
@@ -611,3 +613,104 @@ def test_cugraph_cached_graph_is_rebuilt_when_the_edge_pairs_change(directed):
         first.iloc[0, 1] = 9
         cugraph_shortest_path_distances(first, [], [], max_hops=None, directed=directed, cache=cache, cache_key="g1")
     assert len(build_log) == 3
+
+
+
+
+def _counting_igraph_builds(monkeypatch):
+    import graphistry.compute.gfql.same_path.native_shortest_path as nsp
+
+    builds: list = []
+    build = nsp._build_igraph_shortest_path_state
+
+    def counting_build(step_pairs, *, directed):
+        builds.append(1)
+        return build(step_pairs, directed=directed)
+
+    monkeypatch.setattr(nsp, "_build_igraph_shortest_path_state", counting_build)
+    return builds
+
+
+def _unbound_chain_graph():
+    """p0..p4 in a chain, as a plain Plottable with no edge id bound."""
+    import graphistry
+
+    nodes = pd.DataFrame({"id": ["p0", "p1", "p2", "p3", "p4"], "label__Person": [True] * 5})
+    edges = pd.DataFrame({"s": ["p0", "p1", "p2", "p3"], "d": ["p1", "p2", "p3", "p4"], "type": ["KNOWS"] * 4})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _dist(graph, a, b):
+    return graph.gfql(_SP_QUERY, params={"a": a, "b": b})._nodes["dist"].iloc[0]
+
+
+def test_graph_without_an_edge_id_builds_its_native_graph_once(monkeypatch):
+    pytest.importorskip("igraph")
+    builds = _counting_igraph_builds(monkeypatch)
+    g = _unbound_chain_graph()
+
+    assert [_dist(g, "p0", "p4") for _ in range(3)] == [4, 4, 4]
+
+    assert len(builds) == 1
+    assert "__gfql_edge_index_0__" not in g._edges.columns and g._edge is None
+
+
+def test_graph_without_an_edge_id_rebuilds_after_a_rebind_and_on_a_result_graph(monkeypatch):
+    pytest.importorskip("igraph")
+    builds = _counting_igraph_builds(monkeypatch)
+    g = _unbound_chain_graph()
+    assert _dist(g, "p0", "p4") == 4
+
+    shorter = g.edges(g._edges.iloc[:2], "s", "d")
+    assert _dist(shorter, "p0", "p4") == -1
+    assert len(builds) == 2
+
+    result = g.gfql("GRAPH { MATCH (x:Person)-[:KNOWS]->(y:Person {id: 'p1'}) }")
+    assert len(result._edges) == 1
+    assert _dist(result, "p0", "p1") == 1
+    assert len(builds) == 3
+
+    # the caller still answers from its own cached graph
+    assert _dist(g, "p0", "p4") == 4
+    assert len(builds) == 3
+
+
+def test_native_cache_on_an_unbound_graph_holds_only_edge_pairs():
+    """The temporary edge-index column must not be retained on the caller by the cache."""
+    pytest.importorskip("igraph")
+    g = _unbound_chain_graph()
+    assert _dist(g, "p0", "p4") == 4
+
+    cache = g._gfql_native_sp_cache
+    frames = [value for value in cache.values() if isinstance(value, pd.DataFrame)]
+    pairs = [value[0] for value in cache.values() if isinstance(value, tuple)]
+    assert [list(frame.columns) for frame in frames] == [["s", "d", "type"]]
+    assert [list(frame.columns) for frame in pairs] == [[WALK_FROM_COL, WALK_TO_COL]]
+
+
+def test_in_place_edge_edit_is_seen_on_a_graph_without_an_edge_id():
+    pytest.importorskip("igraph")
+    g = _unbound_chain_graph()
+    assert _dist(g, "p0", "p4") == 4
+    g._edges.loc[0, "d"] = "p4"
+    assert _dist(g, "p0", "p4") == 1
+    g._edges.loc[[0, 3], "d"] = ["p1", "p0"]
+    assert _dist(g, "p0", "p4") == -1
+
+
+@pytest.mark.parametrize("bound", [False, True], ids=["no-edge-id", "edge-id"])
+def test_graph_that_ran_shortest_path_still_pickles_and_copies(monkeypatch, bound):
+    """The native graphs cached on a graph are rebuilt on demand, never serialized."""
+    pytest.importorskip("igraph")
+    g = _unbound_chain_graph()
+    if bound:
+        g = g.bind(edge="type")
+    assert _dist(g, "p0", "p4") == 4
+    builds = _counting_igraph_builds(monkeypatch)
+
+    for clone in (pickle.loads(pickle.dumps(g)), copy.deepcopy(g)):
+        assert _dist(clone, "p0", "p4") == 4
+
+    assert len(builds) == 2
+    assert _dist(g, "p0", "p4") == 4
+    assert len(builds) == 2

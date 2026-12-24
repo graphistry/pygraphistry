@@ -761,13 +761,22 @@ class RowPipelineMixin:
         if edges is None:
             return None
         cache = getattr(base_graph, "_gfql_native_sp_cache", None)
-        if not isinstance(cache, dict) or cache.get("__edges_strong_ref__") is not edges:
-            cache = {"__edges_strong_ref__": edges}
+        indexed_copy = isinstance(cache, dict) and base_graph._edge is not None and cache.get("__edge_index_column__") == base_graph._edge
+        if not isinstance(cache, dict) or (cache.get("__edges_strong_ref__") is not edges and not indexed_copy):
+            from graphistry.compute.gfql.same_path.native_shortest_path import NativeGraphCache
+            cache = NativeGraphCache({"__edges_strong_ref__": edges})
             try:
                 base_graph._gfql_native_sp_cache = cache
             except Exception:
                 return None  # cannot attach (e.g. frozen/slots) -> skip caching
         return cache
+
+    @staticmethod
+    def _gfql_note_edge_index_column(base_graph: "Plottable", column: str) -> None:
+        """Let a copy of this graph that only adds the edge-index ``column`` use this graph's native cache."""
+        cache = RowPipelineMixin._gfql_native_shortest_path_cache(base_graph)
+        if cache is not None:
+            cache["__edge_index_column__"] = column
 
     @staticmethod
     def _gfql_fresh_col_name(columns: Any, prefix: str) -> str:

@@ -24,7 +24,7 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import Any, Dict, Hashable, Optional, Tuple, Callable, TypeVar
+from typing import Any, Dict, Hashable, Optional, Tuple, Callable, TypeVar, Type
 
 from graphistry.Engine import ShortestPathBackend
 import pandas as pd
@@ -37,6 +37,13 @@ logger = logging.getLogger(__name__)
 IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
 NativeShortestPathCache = Dict[Hashable, Any]
 NativeState = TypeVar('NativeState')
+
+
+class NativeGraphCache(NativeShortestPathCache):
+    """Native shortest-path graphs held on a graph; pickles and copies as empty, to be rebuilt on demand."""
+
+    def __reduce__(self) -> Tuple[Type["NativeGraphCache"], Tuple[()]]:
+        return (type(self), ())
 
 
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:

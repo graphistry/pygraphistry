@@ -66,6 +66,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+- **`shortestPath` on a graph with no bound edge id** rebuilt the igraph or cuGraph graph on every call; it is now built once and reused while the edges are unchanged. A graph that has run `shortestPath` now pickles and copies without that cached graph.
 - **`shortestPath` after an in-place edit of the edge table** could answer from the native graph cached before the edit (graphs with a bound edge id, igraph and cuGraph backends). The cached graph is now reused only while the edge pairs are unchanged.
 
 - **GFQL Polars absent relationship property in a multi-hop `WHERE`** (#2829): `MATCH (a)-[r]->(b)-[s]->(c) WHERE r.x <= s.y` with no `x` column on the edge table raised `NotImplementedError` on `engine="polars"`. It now follows the same `strict` contract as pandas: a `GFQLSchemaError` under `strict`, an empty result with one warning under `warn`, and an empty result under `quiet`.
