@@ -182,12 +182,16 @@ def try_execute_seeded_three_hop(
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
 
-    # A small lazy input is read once here; otherwise every hop below would scan it again.
+    # A small lazy input is read once, not once per hop; text and nested results are fetched for the targets only.
+    returned = [prop for _, prop in items]
+    matched = [node, *(key for op in node_ops for key in (op.filter_dict or {}))]
+    wide = [prop for prop in returned if prop not in matched
+            and (node_schema[prop] == pl.String or node_schema[prop].is_nested())]
+    every_column = nodes
     edges = _read_up_to(edges, [source, destination, *(key for match in matches for key in match)], _IN_MEMORY_ROWS)
     if isinstance(edges, pl.DataFrame):
         nodes = _read_up_to(
-            nodes, [node, *(key for op in node_ops for key in (op.filter_dict or {})),
-                    *(prop for _, prop in items)], _IN_MEMORY_ROWS)
+            nodes, [*matched, *(prop for prop in returned if prop not in wide)], _IN_MEMORY_ROWS)
 
     def eager_up_to(rows: int) -> bool:
         return all(isinstance(frame, pl.DataFrame) and frame.height <= rows for frame in (nodes, edges))
@@ -195,7 +199,8 @@ def try_execute_seeded_three_hop(
     output_frame = _three_hop_targets(
         nodes.lazy(), edges.lazy(), node_ops, matches, items, node, source, destination,
         set(node_schema.names()) | set(edge_schema.names()),
-        one_plan=eager_up_to(_SMALL_FRAME_ROWS), stream=not eager_up_to(_IN_MEMORY_ROWS))
+        one_plan=eager_up_to(_SMALL_FRAME_ROWS), stream=not eager_up_to(_IN_MEMORY_ROWS),
+        returnable=(every_column if wide else nodes).lazy())
     if output_frame is None:
         return None
     from graphistry.compute.chain import chain as chain_impl
@@ -222,7 +227,7 @@ def _read_up_to(
 def _three_hop_targets(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", node_ops: Sequence[ASTNode], matches: Sequence[_Match],
     items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]", *,
-    one_plan: bool, stream: bool,
+    one_plan: bool, stream: bool, returnable: "pl.LazyFrame",
 ) -> Optional["pl.DataFrame"]:
     """Target rows of every trail ``n0-e1->n1-e2->n2-e3->n3``; None when walk counts could pass int64.
 
@@ -273,7 +278,7 @@ def _three_hop_targets(
     def target_rows(kept: "pl.DataFrame") -> Optional["pl.DataFrame"]:
         columns = list(dict.fromkeys(prop for _, prop in items))
         rows = _collect(_filter_ids(
-            filter_by_dict_polars(nodes, node_ops[3].filter_dict), node, kept.get_column(head),
+            filter_by_dict_polars(returnable, node_ops[3].filter_dict), node, kept.get_column(head),
         ).select(columns), stream)
         if _columns_have_temporal_constructor_text(rows, [c for c in columns if rows.schema[c] == pl.String]):
             return None  # the general path normalizes or declines this text; never return it raw

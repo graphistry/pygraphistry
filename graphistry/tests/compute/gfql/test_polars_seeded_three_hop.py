@@ -229,3 +229,25 @@ def test_three_hop_nan_ids_never_connect(monkeypatch):
     assert _run(g, query) == ([], True)
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     assert _run(g, query) == ([], False)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_text_results_are_not_read_for_every_node(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import seeded_three_hop as route
+
+    read, real = [], route._read_up_to
+
+    def spy(frame, columns, limit):
+        read.append(list(dict.fromkeys(columns)))
+        return real(frame, columns, limit)
+
+    monkeypatch.setattr(route, "_read_up_to", spy)
+    nodes = pl.LazyFrame({"id": NODES, "name": [f"n{n}" for n in NODES]})
+    edges = pl.LazyFrame({"s": [0, 1, 2], "d": [1, 2, 3]})
+    query = "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(z) WHERE a.id IN [0] RETURN DISTINCT z.name AS name ORDER BY name"
+    with index_trace() as trace:
+        out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
+    out = out.collect() if isinstance(out, pl.LazyFrame) else out
+    assert out["name"].to_list() == ["n3"]
+    assert any(step.get("seam") == "seeded_three_hop" and step.get("served") for step in map(dict, trace))
+    assert len(read) == 2 and "name" not in read[1], read
