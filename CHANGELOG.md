@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `g.to_gexf()` no longer writes files that `graphistry.from_gexf()` and other XML parsers reject when text contains control characters. The characters are removed and a `UserWarning` reports how many.
+- `g.to_gexf()` no longer writes files that `graphistry.from_gexf()` and other XML parsers reject when text contains control characters. The characters are removed and a `UserWarning` reports how many. If that would make two node ids or column names equal, it raises `ValueError`.
 
 ### Documentation
 

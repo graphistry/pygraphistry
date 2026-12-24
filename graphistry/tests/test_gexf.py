@@ -565,5 +565,23 @@ def test_to_gexf_rejects_node_ids_that_collide_after_removal():
     nodes = pd.DataFrame({"id": ["a", "a\x01"]})
     edges = pd.DataFrame({"s": ["a"], "d": ["a\x01"]})
 
-    with pytest.raises(ValueError, match="unique node ids"):
+    with pytest.raises(ValueError, match="no longer unique"):
         graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
+
+
+@pytest.mark.parametrize("nodes,edges", [
+    ({"id": ["a", "b"]}, {"s": ["b"], "d": ["a\x01"]}),
+    ({"id": ["a", "b"], "x": ["1", "1"], "x\x01": ["2", "2"]}, {"s": ["b"], "d": ["a"]}),
+])
+def test_to_gexf_rejects_endpoints_and_columns_that_collide_after_removal(nodes, edges):
+    with pytest.raises(ValueError, match="no longer unique"):
+        graphistry.edges(pd.DataFrame(edges), "s", "d").nodes(pd.DataFrame(nodes), "id").to_gexf()
+
+
+def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
+    g = graphistry.edges(pd.DataFrame({"s": ["a\x01"], "d": ["b"]}), "s", "d").nodes(pd.DataFrame({"id": ["a\x01", "b"]}), "id")
+    with pytest.warns(UserWarning, match="GEXF export removed"):
+        xml = g.to_gexf()
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+    assert out._nodes[out._node].tolist() == ["a", "b"]
+    assert out._edges[out._source].tolist() == ["a"]

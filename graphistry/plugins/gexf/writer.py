@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Hashable, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Hashable, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Union
 import re
 import warnings
 import xml.etree.ElementTree as ET
@@ -101,20 +101,31 @@ def _write_attr_defs(graph_elem: ET.Element, gexf_ns: str, class_name: str, df: 
     for col, (attr_id, attr_type) in attr_defs.items():
         ET.SubElement(attrs_elem, f"{{{gexf_ns}}}attribute", attrib={"id": attr_id, "title": col, "type": attr_type})
     return attr_defs
+def _xml_identifiers(root: ET.Element, gexf_ns: str) -> Set[Tuple[str, str]]:
+    ids = {("id", node.attrib["id"]) for node in root.iter(f"{{{gexf_ns}}}node")}
+    for edge in root.iter(f"{{{gexf_ns}}}edge"):
+        ids.update((("id", edge.attrib["source"]), ("id", edge.attrib["target"])))
+    for attributes in root.iter(f"{{{gexf_ns}}}attributes"):
+        ids.update((attributes.attrib["class"], column.attrib["title"]) for column in attributes)
+    return ids
 def _strip_xml_invalid_chars(root: ET.Element, gexf_ns: str) -> None:
+    dirty = [
+        elem for elem in root.iter()
+        if any(map(_XML_INVALID_CHARS.search, elem.attrib.values())) or _XML_INVALID_CHARS.search(elem.text or "")
+    ]
+    if not dirty:
+        return
+    identifiers = _xml_identifiers(root, gexf_ns)
     removed = 0
-    for elem in root.iter():
+    for elem in dirty:
         for key, value in elem.attrib.items():
             elem.attrib[key], count = _XML_INVALID_CHARS.subn("", value)
             removed += count
         if elem.text:
             elem.text, count = _XML_INVALID_CHARS.subn("", elem.text)
             removed += count
-    if not removed:
-        return
-    node_ids = [node.attrib["id"] for node in root.iter(f"{{{gexf_ns}}}node")]
-    if len(set(node_ids)) != len(node_ids):
-        raise ValueError("GEXF export requires unique node ids after removing characters XML cannot store")
+    if len(_xml_identifiers(root, gexf_ns)) != len(identifiers):
+        raise ValueError("GEXF export: node ids or column names are no longer unique after removing characters XML cannot store")
     warnings.warn(f"GEXF export removed {removed} character(s) that XML cannot store", UserWarning, stacklevel=3)
 def _write_attvalues(elem: ET.Element, gexf_ns: str, row: Mapping[Hashable, object], attr_defs: AttrExportDef) -> None:
     if not attr_defs:
