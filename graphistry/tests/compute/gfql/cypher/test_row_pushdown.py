@@ -25,6 +25,7 @@ from graphistry.compute.gfql.cypher.row_pushdown import (
     _flatten_and_conjuncts,
     _strip_redundant_parens,
     apply_row_prefilter_pushdown,
+    carried_pre_collect_predicates,
 )
 
 
@@ -246,3 +247,36 @@ def test_cross_edge_or_and_not_are_not_join_hints():
     pushed = cypher_to_gfql(query)
     rows_op = next(op for op in pushed.chain if isinstance(op, ASTCall) and op.function == "rows")
     assert "edge_join_predicates" not in rows_op.params
+
+
+_HINT = [{"kind": "expr", "text": "(r1.t + 0) <= r2.t", "left_column": "r1.t", "right_column": "r2.t"}]
+
+
+def _hinted_steps(after=None, hint=_HINT, binding=True):
+    from graphistry.compute.ast import call, e_forward, n, serialize_binding_ops
+
+    params = {}
+    if binding:
+        params["binding_ops"] = serialize_binding_ops(
+            [n(name="a"), e_forward(name="r1"), n(name="b"), e_forward(name="r2"), n(name="c")])
+    if hint is not None:
+        params["pre_collect_predicates"] = hint
+    return [call("rows", params)] + ([] if after is None else [call("where_rows", {"expr": after})])
+
+
+@pytest.mark.parametrize("kwargs,carried", [
+    ({"after": "(r1.t + 0) <= r2.t AND r1.t > 0"}, True),
+    ({}, False),
+    ({"after": "NOT ((r1.t + 0) <= r2.t)"}, False),
+    ({"after": "(r1.t + 0) <= r2.t", "hint": None}, False),
+    ({"after": "(r1.t + 0) <= r2.t", "binding": False}, False),
+], ids=["carried", "no-where-rows", "negated", "no-hint", "no-binding-ops"])
+def test_a_pre_collect_hint_is_used_only_when_the_following_filter_carries_it(kwargs, carried):
+    assert carried_pre_collect_predicates(_hinted_steps(**kwargs), 0) == (_HINT if carried else None)
+
+
+def test_a_pre_collect_hint_is_only_read_from_a_call_step():
+    from graphistry.compute.ast import n
+
+    assert carried_pre_collect_predicates([n()], 0) is None
+
