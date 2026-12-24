@@ -560,9 +560,9 @@ _WHERE_PATTERN_ITEM_RE = re.compile(
     r"\([^)\n]*\)\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\)"
     r"(?:\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\))*"
 )
-class _ParserLike:
+class _ParserLike(Protocol):
     def parse(self, text: str) -> object:
-        raise NotImplementedError
+        ...
 
 
 class _TransformerLike(Protocol):
@@ -654,19 +654,19 @@ PARSER_OPTIONS: Dict[str, ParserOptions] = {
 
 @lru_cache(maxsize=1)
 def _parser_lalr() -> _ParserLike:
-    _lark_imports()  # the same error as before when lark is missing
+    _lark_imports()  # raises the install hint when lark is missing
     # Sole whole-query parser. The unified WHERE grammar is LALR(1)-parseable, so
     # this accepts every supported query (~80x faster than the former Earley
     # parser); generic_where_clause lifts the structured predicates back out.
     return load_or_build("query", _GRAMMAR, PARSER_OPTIONS["query"])
 
 
-register_process_singleton(_parser_lalr, "Lark LALR(1) tables for the whole-query grammar; function of the grammar, built once per process, and far dearer than any single parse it serves")
+register_process_singleton(_parser_lalr, "Lark LALR(1) tables for the whole-query grammar; function of the grammar, loaded or built once per process, and far dearer than any single parse it serves")
 
 
 @lru_cache(maxsize=1)
 def _pattern_parser() -> _ParserLike:
-    _lark_imports()  # the same error as before when lark is missing
+    _lark_imports()  # raises the install hint when lark is missing
     # Parses a single pattern fragment (e.g. ``(n)-[:R]->()``) for WHERE pattern
     # predicates. LALR(1) accepts the pattern grammar, so no Earley is needed here.
     return load_or_build("pattern", _GRAMMAR, PARSER_OPTIONS["pattern"])
@@ -677,7 +677,7 @@ register_process_singleton(_pattern_parser, "Lark LALR(1) tables for the pattern
 
 @lru_cache(maxsize=1)
 def _where_predicate_chain_parser() -> _ParserLike:
-    _lark_imports()  # the same error as before when lark is missing
+    _lark_imports()  # raises the install hint when lark is missing
     # Parses a flat ``where_predicate ("AND" where_predicate)*`` chain to lift a WHERE
     # body into structured (filter_dict) form. Parens / OR / XOR / NOT / arithmetic make
     # the body NOT a flat chain, so this parse fails and the clause stays on the
@@ -2278,7 +2278,7 @@ def clear_cypher_parser_caches() -> None:
     Clears ``_parse_cypher_cached`` ONLY. The three ``@lru_cache(maxsize=1)`` Lark parser
     objects (``_parser_lalr``, ``_pattern_parser``, ``_where_predicate_chain_parser``) are
     deliberately left alone: they hold the LALR(1) parse tables, which are a pure function
-    of the grammar rather than of any query, are built once per process, and cost far more
+    of the grammar rather than of any query, are loaded or built once per process, and cost far more
     to rebuild than any query parse. Emptying them would make a "cold" measurement include
     grammar construction -- a cost no caller can ever pay twice.
 

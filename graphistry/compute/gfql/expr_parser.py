@@ -329,11 +329,11 @@ PARSER_OPTIONS: Dict[str, ParserOptions] = {"expr": {"start": "start", "maybe_pl
 
 @lru_cache(maxsize=1)
 def _parser() -> _ParserLike:
-    _lark_imports()  # the same error as before when lark is missing
+    _lark_imports()  # raises the install hint when lark is missing
     return load_or_build("expr", _GRAMMAR, PARSER_OPTIONS["expr"])
 
 
-register_process_singleton(_parser, "Lark LALR(1) tables for the row-expression grammar; function of the grammar, built once per process")
+register_process_singleton(_parser, "Lark LALR(1) tables for the row-expression grammar; function of the grammar, loaded or built once per process")
 
 
 def _parse_string_token(token: str) -> str:
@@ -789,7 +789,7 @@ register_process_singleton(
 
 
 def _build_transformer() -> _TransformerLike:
-    """A fresh transformer instance, over a class built once per process.
+    """A fresh transformer instance, over a class loaded or built once per process.
 
     Instantiation is cheap -- ``_AstBuilder.__init__`` only forwards ``visit_tokens=True`` to
     Lark and assigns no attributes. Building the class is what was expensive; see
