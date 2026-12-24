@@ -417,3 +417,12 @@ def test_hypergraph_multi_level_column_names():
     events = pd.DataFrame({("a", "x"): ["1"], ("b", "y"): ["2"]})
     nodes = graphistry.hypergraph(events, direct=True, verbose=False)["graph"]._nodes
     assert sorted(nodes["nodeID"]) == ["('a', 'x')::1", "('b', 'y')::2"]
+
+
+def test_hypergraph_options_match_non_string_names_by_value():
+    events = pd.DataFrame({2020.0: ["x"], "a": ["1"], "b": ["2"]})
+    opts = {"SKIP": [2020]}
+    g = graphistry.hypergraph(events, direct=True, verbose=False, opts=opts)["graph"]
+    assert sorted(g._nodes["nodeID"]) == ["a::1", "b::2"]
+    assert "2020.0" in g._edges.columns and 2020.0 not in g._edges.columns
+    assert opts == {"SKIP": [2020]}

@@ -779,13 +779,18 @@ def stringify_column_names(
     names = [str(c) for c in events.columns]
     if len(set(names)) != len(names):
         raise ValueError('hypergraph(): column names must stay unique when converted to strings, got %s' % list(events.columns))
-    defs.skip = [str(c) for c in defs.skip]
-    defs.categories = {k: [str(c) for c in cols] for k, cols in defs.categories.items()}
+    renamed = dict(zip(events.columns, names))
+
+    def to_names(columns: Sequence[Hashable]) -> List[str]:
+        return [renamed.get(c, str(c)) for c in columns]
+
+    defs.skip = to_names(defs.skip)
+    defs.categories = {k: to_names(cols) for k, cols in defs.categories.items()}
     if defs.edges is not None:
-        defs.edges = {str(k): [str(c) for c in cols] for k, cols in defs.edges.items()}
+        defs.edges = {renamed.get(k, str(k)): to_names(cols) for k, cols in defs.edges.items()}
     events = shallow_copy(events, engine)
     events.columns = names
-    return events, None if entity_types is None else [str(c) for c in entity_types]
+    return events, None if entity_types is None else to_names(entity_types)
 
 
 def hypergraph(
