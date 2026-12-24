@@ -1959,7 +1959,7 @@ def _seed_first_restrict(
         return None
     if edges_f.collect_schema().get(from_col) != state.collect_schema().get(WALK_CURRENT_COL):
         return None
-    # Counting the filtered node rows is far cheaper than deduplicating their ids, and can only decline more.
+    # Counted before the ids are deduplicated; a repeated id can only make this decline more.
     if _lazy_collect_cpu(candidates.select(pl.len())).item() > node_count * CPU_SEED_FIRST_MAX_SEED_SHARE:
         return None
     seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())

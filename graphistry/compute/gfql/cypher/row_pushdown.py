@@ -324,7 +324,9 @@ def carried_pre_collect_predicates(
     """The hint on the ``rows`` step, only if the ``where_rows`` after it carries every predicate in it:
     the hint filters early and must never add a filter of its own."""
     op = steps[rows_idx]
-    specs = op.params.get("pre_collect_predicates") if isinstance(op, ASTCall) else None
+    if not isinstance(op, ASTCall):
+        return None
+    specs = op.params.get("pre_collect_predicates")
     if not specs:
         return None
     targets = _binding_alias_targets(op.params["binding_ops"])

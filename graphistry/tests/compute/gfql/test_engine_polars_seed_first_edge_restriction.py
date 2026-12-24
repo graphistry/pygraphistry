@@ -354,6 +354,7 @@ def test_lazy_frames_given_to_the_builder_decline_the_restriction(lazy_nodes: bo
     assert [s.get("served") for s in steps if s.get("seam") == SEAM] == [False]
 
 
+@pytest.mark.route_engaged("polars-seed-first")
 @pytest.mark.parametrize("kept,served", [(2, True), (5, True), (6, False), (45, False)])
 def test_restriction_is_capped_by_the_share_of_nodes_the_first_filter_keeps(kept: int, served: bool) -> None:
     """A weak first-node filter keeps the plain join: cutting the edges would cost a pass and remove little."""
