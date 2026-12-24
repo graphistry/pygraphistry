@@ -603,6 +603,7 @@ def test_multihop_reversed_operand_order(frame_engine):
 
 
 def _cycle(frame_engine, **node_props):
+    # Every edge of 1->2->3->1 lies on a passing path, so graph pruning alone cannot drop a failing one.
     return _graph(
         frame_engine,
         {"id": [1, 2, 3], "v": ["x", "y", "z"], "t": [1, 2, None], **node_props},
@@ -626,3 +627,78 @@ def test_match_where_between_aliases_accepts_any_property_name(frame_engine, nam
         f"MATCH (a)-[r]->(b) WHERE a.`{name}` < b.`{name}` RETURN a.id AS a, b.id AS b ORDER BY a",
     )
     assert rows == [(1, 2), (2, 3)]
+
+
+@pytest.mark.parametrize("name", _PROPERTY_NAMES)
+def test_optional_match_where_between_aliases_accepts_any_property_name(frame_engine, name):
+    rows = _rows(
+        _cycle(frame_engine, **{name: [1, 2, 3]}), frame_engine,
+        f"MATCH (a) OPTIONAL MATCH (a)-[r]->(b)-[q]->(c) WHERE a.`{name}` < b.`{name}` "
+        "RETURN a.id AS a, c.id AS c ORDER BY a",
+    )
+    assert rows == [(1, 3), (2, 1), (3, None)]
+
+
+@pytest.mark.parametrize(
+    "pattern,predicate,expected",
+    [
+        ("(a)-[r]->(b)-[q]->(c)", "a.id < b.id", [(1, 2, 3), (2, 3, 1), (3, None, None)]),
+        ("(a)-[r]->(b)-[q]->(c)", "b.id < c.id", [(1, 2, 3), (2, None, None), (3, 1, 2)]),
+        ("(a)-[r]->(b)-[q]->(c)", "a.v < b.v", [(1, 2, 3), (2, 3, 1), (3, None, None)]),
+        ("(a)-[r]->(b)-[q]->(c)", "a.t <> b.t", [(1, 2, 3), (2, None, None), (3, None, None)]),
+        ("(a)-[r]->(b)-[q]->(c)", "r.w < q.w", [(1, 2, 3), (2, 3, 1), (3, None, None)]),
+        ("(a)-[r]->(b)-[q]->(c)", "a.id < b.id AND a.v <> c.v", [(1, 2, 3), (2, 3, 1), (3, None, None)]),
+        ("(c)<-[q]-(b)<-[r]-(a)", "b.id > a.id", [(1, 2, 3), (2, 3, 1), (3, None, None)]),
+        ("(a)-[r]-(b)-[q]-(c)", "a.id < b.id", [(1, 2, 3), (1, 3, 2), (2, 3, 1), (3, None, None)]),
+    ],
+)
+def test_optional_match_where_checks_each_path(frame_engine, pattern, predicate, expected):
+    rows = _rows(
+        _cycle(frame_engine), frame_engine,
+        f"MATCH (a) OPTIONAL MATCH {pattern} WHERE {predicate} "
+        "RETURN a.id AS a, b.id AS b, c.id AS c ORDER BY a, b, c",
+    )
+    assert rows == expected
+
+
+@pytest.mark.parametrize(
+    "predicate,expected",
+    [
+        ("a.id < b.id", [(1, 2, 3, 1), (2, 3, 1, 2)]),
+        ("r.w < q.w", [(1, 2, 3, 1), (2, 3, 1, 2)]),
+        ("a.t <> b.t", [(1, 2, 3, 1)]),
+    ],
+)
+def test_match_where_before_optional_match_removes_failing_paths(frame_engine, predicate, expected):
+    rows = _rows(
+        _cycle(frame_engine), frame_engine,
+        f"MATCH (a)-[r]->(b)-[q]->(c) WHERE {predicate} OPTIONAL MATCH (c)-[t]->(d) "
+        "RETURN a.id AS a, b.id AS b, c.id AS c, d.id AS d ORDER BY a",
+    )
+    assert rows == expected
+
+
+def test_optional_match_where_aggregate_counts_only_passing_paths(frame_engine):
+    rows = _rows(
+        _cycle(frame_engine), frame_engine,
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b)-[q]->(c) WHERE a.id < b.id "
+        "RETURN a.id AS a, count(*) AS n, count(c.id) AS c ORDER BY a",
+    )
+    assert rows == [(1, 1, 1), (2, 1, 1), (3, 1, 0)]
+
+
+def test_each_optional_match_applies_its_own_where(frame_engine):
+    rows = _rows(
+        _cycle(frame_engine), frame_engine,
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b)-[q]->(c) WHERE a.id < b.id "
+        "OPTIONAL MATCH (c)-[u]->(x)-[w]->(y) WHERE c.id < x.id "
+        "RETURN a.id AS a, c.id AS c, x.id AS x, y.id AS y ORDER BY a",
+    )
+    assert rows == [(1, 3, None, None), (2, 1, 2, 3), (3, None, None, None)]
+
+
+def test_native_polars_still_declines_where_between_aliases_in_optional_match():
+    pytest.importorskip("polars")
+    query = "MATCH (a) OPTIONAL MATCH (a)-[r]->(b)-[q]->(c) WHERE a.id < b.id RETURN a.id AS a, c.id AS c"
+    with pytest.raises(NotImplementedError, match="cross-entity"):
+        _cycle("polars").gfql(query, engine="polars")

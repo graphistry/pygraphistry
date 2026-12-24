@@ -34,6 +34,7 @@ from graphistry.compute.gfql.same_path_types import (
     WhereComparison,
     normalize_where_entries,
     parse_where_json,
+    where_to_row_expr,
 )
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
@@ -547,10 +548,14 @@ def _apply_connected_optional_match(
        accumulated result on shared node aliases.
     3. Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     """
-    from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, serialize_binding_ops
+    from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, serialize_binding_ops, where_rows
 
     if base_graph._edges is None:
         base_graph = _bind_empty_edges_like_node_ids(base_graph)
+
+    def _path_checks(where: Sequence[WhereComparison]) -> List[ASTObject]:
+        # Graph pruning is not enough: each edge of a failing path can also lie on a passing path.
+        return [where_rows(expr=where_to_row_expr(clause)) for clause in where]
 
     def _split_binding_and_post_ops(ops: Sequence[ASTObject]) -> Tuple[List[ASTObject], List[ASTObject]]:
         """Split ops into contiguous binding path ops and post-row ops."""
@@ -701,7 +706,8 @@ def _apply_connected_optional_match(
     base_binding_chain, base_post_ops = _split_binding_and_post_ops(plan.base_chain.chain)
     base_binding_ops = serialize_binding_ops(base_binding_chain)
     base_with_rows = Chain(
-        list(base_binding_chain) + [ASTCall("rows", {"binding_ops": base_binding_ops})] + base_post_ops,
+        list(base_binding_chain) + [ASTCall("rows", {"binding_ops": base_binding_ops})]
+        + _path_checks(plan.base_chain.where) + base_post_ops,
         where=plan.base_chain.where,
     )
     base_rows_result = _chain_dispatch(base_graph, base_with_rows, engine, policy, context)
@@ -734,7 +740,8 @@ def _apply_connected_optional_match(
                 )
         opt_binding_ops = serialize_binding_ops(opt_binding_chain)
         opt_with_rows = Chain(
-            list(opt_binding_chain) + [ASTCall("rows", {"binding_ops": opt_binding_ops})] + opt_post_ops,
+            list(opt_binding_chain) + [ASTCall("rows", {"binding_ops": opt_binding_ops})]
+            + _path_checks(arm.chain.where) + opt_post_ops,
             where=arm.chain.where,
         )
         opt_rows_result = _chain_dispatch(
