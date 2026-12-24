@@ -26,6 +26,7 @@ def attach_row_exec_context(
     start_nodes: Optional["DataFrameT"] = None,
     rows_base_graph: Optional["Plottable"] = None,
     preserve_start_node_multiplicity: bool = False,
+    start_alias: Optional[str] = None,
 ) -> "Plottable":
     """Return an internal copy of ``g`` carrying this execution's row context.
 
@@ -37,6 +38,7 @@ def attach_row_exec_context(
     if start_nodes is not None:
         out._gfql_start_nodes = start_nodes
         out._gfql_preserve_start_node_multiplicity = preserve_start_node_multiplicity
+        out._gfql_start_alias = start_alias  # part of the seed, so set with it and never on its own
     if rows_base_graph is not None:
         out._gfql_rows_base_graph = rows_base_graph
     return out
@@ -78,6 +80,7 @@ def clear_row_exec_context(g: "Plottable") -> "Plottable":
         return g
     out = g.bind()
     out._gfql_start_nodes = None
+    out._gfql_start_alias = None
     out._gfql_rows_base_graph = None
     out._gfql_preserve_start_node_multiplicity = False
     return out

@@ -913,7 +913,7 @@ def _handle_boundary_calls(
             # graph -- assigning here left the WITH re-entry seed on the user's object and
             # the next, unrelated query was answered against it (silent wrong count).
             g_temp = attach_row_exec_context(
-                g_temp, start_nodes=start_nodes, rows_base_graph=suffix_base_graph
+                g_temp, start_nodes=start_nodes, rows_base_graph=suffix_base_graph, start_alias=g_temp._gfql_start_alias
             )
             if named_middle_rows_rewrite_applies(middle, suffix):
                 # ADD binding_ops to the call the caller wrote; do not build a fresh one. The

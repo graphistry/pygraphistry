@@ -1934,6 +1934,7 @@ def _execute_compiled_query_chain_non_union(
                 dispatch_graph,
                 start_nodes=start_nodes,
                 preserve_start_node_multiplicity=not compiled_query.optional_reentry,
+                start_alias=None if compiled_query.reentry_plan is None else compiled_query.reentry_plan.reentry_alias_name,
             )
 
     result = _chain_dispatch(dispatch_graph, compiled_query.chain, engine, policy, context, start_nodes=start_nodes)

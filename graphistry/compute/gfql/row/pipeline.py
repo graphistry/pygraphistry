@@ -639,6 +639,7 @@ class RowPipelineMixin:
 
     _g: Optional["Plottable"] = None
     _gfql_start_nodes: Optional["DataFrameT"] = None
+    _gfql_start_alias: Optional[str] = None
     _gfql_rows_base_graph: Optional["Plottable"] = None
     _gfql_rows_edge_aliases: Optional[Iterable[str]] = None
     _gfql_rows_node_aliases: Optional[Iterable[str]] = None
@@ -6065,6 +6066,7 @@ class RowPipelineMixin:
                 out = seed_table.copy()
                 out[hop_column] = self._gfql_broadcast_scalar(out, None)
                 out[f"{end_alias}.{hop_column}"] = self._gfql_broadcast_scalar(out, None)
+                out[f"{start_alias}.{hop_column}"] = out[f"{end_alias}.{hop_column}"]
                 return self._gfql_row_table(out)
 
             reachable = self._gfql_connected_bindings_row_frame_from_state(ops, state_df, alias_frames)
@@ -6101,6 +6103,8 @@ class RowPipelineMixin:
                 null_mask = merged[col].isna()
                 if bool(null_mask.any()):
                     merged[col] = merged[col].astype(object).where(~null_mask, None)
+        # length(path) may name either end: a WITH re-entry turns the pattern round after that was written
+        merged[f"{start_alias}.{hop_column}"] = merged[f"{end_alias}.{hop_column}"]
         return self._gfql_row_table(merged)
 
     def _gfql_cartesian_node_bindings_row_table(
@@ -6135,9 +6139,10 @@ class RowPipelineMixin:
                 self._gfql_bindings_error(
                     "Cypher disconnected row bindings currently require node steps"
                 )
+            carried = self._gfql_start_alias is None or node_op._name == self._gfql_start_alias
             matched_nodes = node_op.execute(
                 g=base_graph,
-                prev_node_wavefront=start_nodes,
+                prev_node_wavefront=start_nodes if carried else None,
                 target_wave_front=None,
                 engine=engine,
             )._nodes
@@ -7408,6 +7413,7 @@ class _RowPipelineAdapter(RowPipelineMixin):
 
         self._g = g
         self._gfql_start_nodes = g._gfql_start_nodes
+        self._gfql_start_alias = g._gfql_start_alias
         self._gfql_rows_base_graph = g._gfql_rows_base_graph
         self._gfql_rows_edge_aliases = g._gfql_rows_edge_aliases
         self._gfql_rows_node_aliases = g._gfql_rows_node_aliases
