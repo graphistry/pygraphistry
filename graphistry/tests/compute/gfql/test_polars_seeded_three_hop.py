@@ -158,7 +158,7 @@ def test_only_small_eager_inputs_leave_the_streaming_engine(monkeypatch, lazy):
 ])
 def test_three_hop_cuts_rows_only_under_a_total_order(monkeypatch, tail, routed):
     edges = [(0, 1, "R"), (1, 2, "R"), (2, 3, "R"), (2, 4, "R"), (2, 5, "R")]
-    query = _query([0], R3).split(" RETURN ")[0] + " RETURN DISTINCT " + tail
+    query = _query([0], R3).split("d.id AS id")[0] + tail
     got, served = _run(_graph(edges, False), query)
     assert served == routed
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
