@@ -613,3 +613,27 @@ class TestNativeShortestPathCacheWiring:
             # The original graph still yields the correct cached distance.
             assert self._run(g, "p0", "p4") == 4
             assert len(builds) == 2
+
+
+@pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "int64", "uint32", "uint64", "str"])
+def test_cudf_unreachable_pair_is_null_whatever_the_id_dtype(dtype):
+    """cuGraph marks an unreached vertex with a number, and ids it renumbers may change which number."""
+    if not CUDF_LANE:
+        pytest.skip("cuDF lane off: set TEST_CUDF=1")
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    ids = [f"n{i}" for i in range(4)] if dtype == "str" else [0, 1, 2, 3]
+
+    def series(values):
+        return cudf.Series([ids[v] for v in values], dtype="object" if dtype == "str" else dtype)
+
+    # 0 and 1 reach each other (cuGraph 25.02 wants an incoming edge on the start); nothing leads to 3 from 0
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: series([0, 1, 2]), WALK_TO_COL: series([1, 0, 3])})
+
+    result = try_native_shortest_path(
+        step_pairs, series([0, 0]), series([1, 3]),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph",  # explicit: no silent fallback
+    )
+
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert hops == {ids[1]: 1, ids[3]: None}
