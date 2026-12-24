@@ -12,6 +12,7 @@ import pytest
 import graphistry
 from graphistry.compute import device_order as DO
 from graphistry.compute.ast import call as gfql_call
+from graphistry.tests.gpu_lanes import requires_cudf
 import strict_fake_cugraph as SF
 
 
@@ -117,6 +118,31 @@ def test_one_distinct_count_per_write_back(strict, monkeypatch, alg):
     counted = _counting_distinct(monkeypatch, cudf)
     graph.compute_cugraph(alg, params={"start": 0} if alg == "bfs" else {})
     assert counted == [4]
+
+
+@requires_cudf
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_the_scatter_and_attach_on_real_cudf(dtype):
+    cudf = pytest.importorskip("cudf")
+    nodes = cudf.DataFrame({"id": cudf.Series([0, 1, 2, 3], dtype=dtype), "meta": [10, 11, 12, 13]})
+    out = cudf.DataFrame({
+        "id": cudf.Series([2, 0, 3, 1], dtype=dtype),
+        "score": [0.2, 0.0, 0.3, 0.1],
+        "part": cudf.Series([7, 5, 8, 6], dtype=dtype),
+    })
+    assert DO.ordered_vertex_ids(nodes["id"]) and not DO.ordered_vertex_ids(out["id"])
+
+    ordered = DO.device_ordered_output(out, "id")
+    attached = DO.attach_ordered_node_columns(nodes, ordered, "id")
+
+    assert attached.to_pandas().to_dict("list") == {
+        "id": [0, 1, 2, 3], "meta": [10, 11, 12, 13], "score": [0.0, 0.1, 0.2, 0.3], "part": [5, 6, 7, 8]}
+    assert str(attached["part"].dtype) == dtype
+
+    holes = out.assign(score=cudf.Series([0.2, None, 0.3, 0.1]))
+    by_sort = DO.device_ordered_output(holes, "id").to_pandas()
+    assert by_sort["id"].tolist() == [0, 1, 2, 3] and by_sort["score"].isna().tolist() == [True, False, False, False]
+    assert DO.device_ordered_output(out.assign(part=cudf.Series(["a", "b", "c", "d"])), "id") is None
 
 
 def test_attach_ordered_node_columns_never_uses_to_numpy_copy_false(strict):
