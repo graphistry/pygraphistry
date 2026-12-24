@@ -68,3 +68,12 @@ def test_answer_is_independent_of_the_edge_index(engine, frame, query):
 def test_empty_edge_frame(engine, query):
     edges = BOTH.iloc[0:0]
     assert _answer(edges, query, engine)[1] == []
+
+
+def test_row_order_and_the_input_frame_are_unchanged():
+    edges = pd.DataFrame({"s": [3, 1, 2], "d": [4, 2, 3]}, index=[9, 4, 7])
+    before = edges.copy()
+    g = graphistry.nodes(NODES, "id").edges(edges, "s", "d")
+    for out in (g.gfql([n(), e_forward(), n()], engine="pandas"), g.hop(hops=2, engine="pandas")):
+        assert out._edges[["s", "d"]].values.tolist() == [[3, 4], [1, 2], [2, 3]]
+    pd.testing.assert_frame_equal(edges, before)
