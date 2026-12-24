@@ -79,6 +79,20 @@ def test_grouped_aggregates_over_a_matched_leading_optional_match_keep_working(r
     assert run(query) == [{"x": 0, "c": 1, "s": 1, "t": 1}, {"x": 5, "c": 2, "s": 2, "t": 2}]
 
 
+@pytest.mark.parametrize("keyword,edges,count", [
+    ("OPTIONAL MATCH", [(1, 2), (1, 3), (2, 3), (3, 2)], 4),
+    ("OPTIONAL MATCH", [(1, 2), (1, 3)], 1),
+    ("MATCH", [(1, 2), (1, 3)], 0),
+])
+def test_two_hop_count_star_counts_matches_or_the_null_row(keyword, edges, count):
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(pd.DataFrame(edges, columns=["s", "d"]), "s", "d")
+    assert g.gfql(f"{keyword} (a)-->(b)-->(c) RETURN count(*) AS c", engine="pandas")._nodes.to_dict("records") == [{"c": count}]
+
+
+def test_a_null_empty_row_does_not_affect_a_plain_match(run):
+    assert run("MATCH (a) RETURN NOT (max(a.x) > 9) AS v") == [{"v": True}]
+
+
 def test_match_after_a_leading_optional_match_drops_the_null_row(run):
     assert run("OPTIONAL MATCH (a {id: 1}) MATCH (a)-->(b) RETURN count(*) AS c") == [{"c": 2}]
     assert run("OPTIONAL MATCH (a {id: 99}) MATCH (a)-->(b) RETURN count(*) AS c") == [{"c": 0}]
