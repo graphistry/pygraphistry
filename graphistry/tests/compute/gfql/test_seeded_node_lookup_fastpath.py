@@ -669,3 +669,30 @@ def test_two_alias_projection_gathers_columns_without_select(shape, kind, monkey
     assert_frame_equal(actual.sort(order), expected.sort(order))
     for frame, original in zip((seed, tail, edges), saved):
         assert_frame_equal(frame, original)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize(
+    "query,expected_route",
+    [
+        ("MATCH (p {id: 1}) RETURN p.v AS v", "seeded_node_lookup"),
+        ("MATCH (a {id: 0})-[:T]->(p) RETURN p.v AS v", "seeded_typed_hop"),
+    ],
+)
+def test_polars_fast_paths_coerce_nan_to_null(query: str, expected_route: str) -> None:
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({"id": [0, 1], "v": [1.0, float("nan")]})
+    edges = pl.DataFrame({"s": [0], "d": [1], "type": ["T"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    decisions = fast_path_decisions(g, query, engine="polars")
+    assert decisions[expected_route] is True
+    actual = g.gfql(query, engine="polars")._nodes
+    assert actual.to_dicts() == [{"v": None}]
+    assert actual.get_column("v").null_count() == 1
+    assert actual.get_column("v").is_nan().sum() == 0
+
+    clean_nodes = pl.DataFrame({"id": [0, 1], "v": [1.0, 2.0]})
+    g_clean = graphistry.nodes(clean_nodes, "id").edges(edges, "s", "d")
+    clean_actual = g_clean.gfql(query, engine="polars")._nodes
+    assert clean_actual.to_dicts() == [{"v": 2.0}]

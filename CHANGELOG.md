@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars fast paths**: Coerce float `NaN` to `null` in `seeded_node_lookup` and `seeded_typed_hop` results to match the general Polars path (#2989).
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs

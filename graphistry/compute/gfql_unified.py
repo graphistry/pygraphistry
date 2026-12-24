@@ -1612,6 +1612,17 @@ def _execute_compiled_query_via_physical_plan(
 
         def _try_fast(path_name: _FastPathName, run: Callable[[], Optional[Plottable]]) -> Optional[Plottable]:
             out, reason = _run_fast_path_on_requested_target(engine, run)
+            if (
+                out is not None
+                and path_name in ("seeded_typed_hop", "seeded_node_lookup")
+                and out._nodes is not None
+                and is_polars_df(out._nodes)
+            ):
+                from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+
+                cleaned_nodes = _pl_nan_to_null(out._nodes)
+                if cleaned_nodes is not out._nodes:
+                    out = out.bind(nodes=cleaned_nodes)
             record_fast_path_decision(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
