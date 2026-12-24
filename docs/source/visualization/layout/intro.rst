@@ -76,8 +76,8 @@ These help with several scenarios, including:
   .. code-block:: python
 
       g.time_ring_layout('my_timestamp').plot()
-      g.categorical_ring_layout('my_type').plot()
-      g.continuous_ring_layout('my_score').plot()
+      g.ring_categorical_layout('my_type').plot()
+      g.ring_continuous_layout('my_score').plot()
 
   For further details, refer to the :ref:`Ring Layout API <ring-api>` (`notebook <../../demos/more_examples/graphistry_features/layout_categorical_ring.ipynb>`__).
 
@@ -100,7 +100,7 @@ These help with several scenarios, including:
 
   .. code-block:: python
 
-    g.gib_layout().plot()
+    g.group_in_a_box_layout().plot()
 
   Learn more in the :ref:`Group-in-a-Box Layout API <gib-api>` (`notebook <../../demos/more_examples/graphistry_features/layout_group_in_a_box.ipynb>`__).
 
@@ -110,7 +110,7 @@ These help with several scenarios, including:
 
   .. code-block:: python
 
-    g.cugraph_force_layout().plot()
+    g.layout_cugraph().plot()
 
   See the :ref:`cuGraph Plugin <cugraph-plugin>` for more details.
 
@@ -118,7 +118,7 @@ These help with several scenarios, including:
 
   .. code-block:: python
 
-    g.graphviz_layout(engine='dot').plot()
+    g.layout_graphviz('dot').plot()
 
   Find more details in the :ref:`GraphViz Plugin <graphviz-plugin>`.
 
@@ -126,7 +126,7 @@ These help with several scenarios, including:
 
   .. code-block:: python
 
-    g.igraph_layout('kamada_kawai').plot()
+    g.layout_igraph('kamada_kawai').plot()
 
   See the :ref:`iGraph Plugin <igraph-plugin>` for more information.
 
