@@ -363,3 +363,30 @@ class TestHypergraphPlain(NoAuthTestCase):
         edges_err = pa.Table.from_pandas(hg["graph"]._edges)
         assert len(hg["graph"]._edges) == 9
         assert len(edges_err) == 9
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_hypergraph_integer_column_names_match_string_names(direct):
+    rows = [["a", "b"], ["c", "d"]]
+    by_int = graphistry.hypergraph(pd.DataFrame(rows), direct=direct, verbose=False)
+    by_str = graphistry.hypergraph(pd.DataFrame(rows, columns=["0", "1"]), direct=direct, verbose=False)
+    for key, columns in (("nodes", ["nodeID", "type"]), ("edges", ["edgeType", "src", "dst"] if direct else ["edgeType", "attribID"])):
+        pd.testing.assert_frame_equal(by_int[key][columns], by_str[key][columns])
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_hypergraph_mixed_column_names_and_categories(direct):
+    events = pd.DataFrame({0: ["a", "c"], "name": ["b", "d"]})
+    out = graphistry.hypergraph(events, direct=direct, verbose=False, opts={"CATEGORIES": {"k": [0, "name"]}})
+    assert {"k::a", "k::b", "k::c", "k::d"} <= set(out["nodes"]["nodeID"])
+
+
+def test_hypergraph_integer_column_names_work_with_edges_option():
+    events = pd.DataFrame([["a", "b", "c"]])
+    out = graphistry.hypergraph(events, direct=True, verbose=False, opts={"EDGES": {0: [2]}})
+    assert out["edges"][["src", "dst"]].values.tolist() == [["0::a", "2::c"]]
+
+
+def test_hypergraph_rejects_column_names_that_collide_as_strings():
+    with pytest.raises(ValueError, match="unique"):
+        graphistry.hypergraph(pd.DataFrame({0: ["a"], "0": ["b"]}), verbose=False)
