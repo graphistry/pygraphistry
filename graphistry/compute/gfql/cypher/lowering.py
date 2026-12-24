@@ -2137,6 +2137,7 @@ class _SyntheticRowGraph:
         # Full GFQL execution context (see Plottable): this stand-in flows through
         # the same row pipeline, so every field must exist or typed access breaks.
         self._gfql_start_nodes = None
+        self._gfql_start_alias = None
         self._gfql_rows_base_graph = None
         self._gfql_rows_edge_aliases = self._gfql_rows_node_aliases = None
         self._gfql_indexed_bindings_handoff = None

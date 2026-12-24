@@ -326,9 +326,12 @@ def test_no_execution_frame_inherits_a_context_it_did_not_set(
         start_nodes: Any = None,
         rows_base_graph: Any = None,
         preserve_start_node_multiplicity: bool = False,
+        start_alias: Any = None,
     ) -> Plottable:
         if start_nodes is None and g._gfql_start_nodes is not None:
             inherited.append("start_nodes")
+        if start_nodes is None and g._gfql_start_alias is not None:
+            inherited.append("start_alias")
         if rows_base_graph is None and g._gfql_rows_base_graph is not None:
             inherited.append("rows_base_graph")
         return real_attach(
@@ -336,6 +339,7 @@ def test_no_execution_frame_inherits_a_context_it_did_not_set(
             start_nodes=start_nodes,
             rows_base_graph=rows_base_graph,
             preserve_start_node_multiplicity=preserve_start_node_multiplicity,
+            start_alias=start_alias,
         )
 
     # Both bindings: the two chain surfaces import it inside the function (module attribute),
