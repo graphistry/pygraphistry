@@ -511,3 +511,27 @@ def test_indexed_bindings_route_fuses_to_the_per_op_answer(monkeypatch):
     with routes_off([ROUTE]):
         per_op = graph.gfql(query, engine="polars", index_policy="force")._nodes
     assert fused.height > 0 and fused.schema == per_op.schema and fused.rows() == per_op.rows()
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_schema_error_the_per_op_path_also_hits_still_surfaces(monkeypatch):
+    """The fallback must hand a real error to the per-op path, not turn it into an answer."""
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import CpuCollectSite
+
+    collect = lazy.collect
+    failed = []
+
+    def failing(frame, *args, **kwargs):
+        if kwargs.get("site") is CpuCollectSite.ROW_FINISH:
+            failed.append(1)
+            raise pl.exceptions.SchemaError("the row table cannot be built")
+        return collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", failing)
+    per_op = _outcome(Q1, off=True)
+    per_op_attempts = len(failed)
+    del failed[:]
+    fused = _outcome(Q1)
+    assert len(failed) > per_op_attempts >= 1  # the fused plan is tried, then everything the per-op path tries
+    assert isinstance(fused, str) and fused == per_op
