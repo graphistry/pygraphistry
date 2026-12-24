@@ -157,10 +157,15 @@ def _break_ipython(monkeypatch, error):
     monkeypatch.setattr(sys, "meta_path", [_BrokenIPythonFinder(error), *sys.meta_path])
 
 
+def _stub_graphviz(monkeypatch, g, svg):
+    # By module object: a test that removes graphistry from sys.modules breaks patching by dotted name.
+    monkeypatch.setattr(sys.modules[type(g).plot_static.__module__], "render_graphviz", lambda *_, **__: svg)
+
+
 @pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
 def test_a_static_plot_returns_its_bytes_when_ipython_is_broken(monkeypatch, error):
-    monkeypatch.setattr("graphistry.PlotterBase.render_graphviz", lambda *_, **__: b"<svg/>")
     g = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    _stub_graphviz(monkeypatch, g, b"<svg/>")
     _break_ipython(monkeypatch, error)
 
     assert g.plot_static(format="svg", engine="graphviz-svg") == b"<svg/>"
@@ -168,8 +173,8 @@ def test_a_static_plot_returns_its_bytes_when_ipython_is_broken(monkeypatch, err
 
 def test_a_static_plot_still_reports_bad_svg(monkeypatch):
     pytest.importorskip("IPython")
-    monkeypatch.setattr("graphistry.PlotterBase.render_graphviz", lambda *_, **__: b"<svg")
     g = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+    _stub_graphviz(monkeypatch, g, b"<svg")
 
     with pytest.raises(Exception, match="no element found|unclosed|not well-formed"):
         g.plot_static(format="svg", engine="graphviz-svg")
