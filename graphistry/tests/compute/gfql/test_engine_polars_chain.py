@@ -1402,3 +1402,66 @@ def test_consecutive_forward_steps_keep_all_edges_polars():
     g = graphistry.edges(edges, 's', 'd').nodes(nodes, 'id')
     out = g.gfql([n({'id': 1}), e_forward(), e_forward()], engine='polars')
     assert sorted(out._edges['eid'].to_list()) == [10, 11]
+
+
+def _graph_with_id_beyond_node_dtype(node_dtype, endpoint_dtype, missing, wraps_to):
+    """10 -> an id no node can have, and 10 -> 12. What a wrapping cast makes of that id is a real
+    node here, so a wrapped match cannot pass as a miss."""
+    nodes = pl.DataFrame({"id": pl.Series([10, 12, wraps_to], dtype=node_dtype)})
+    edges = pl.DataFrame({"s": pl.Series([10, 10], dtype=endpoint_dtype),
+                          "d": pl.Series([missing, 12], dtype=endpoint_dtype), "eid": [1, 2]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+_IDS_BEYOND_NODE_DTYPE = pytest.mark.parametrize("ids", [
+    (pl.UInt32, pl.UInt64, 2**32, 0),
+    (pl.UInt32, pl.Int64, -1, 2**32 - 1),
+    (pl.Int64, pl.UInt64, 2**64 - 1, -1),
+    (pl.UInt64, pl.Int64, -1, 2**64 - 1),
+], ids=["u32-u64", "u32-i64", "i64-u64", "u64-i64"])
+_ON_BOTH_POLARS_ENGINES = pytest.mark.parametrize("engine", ["polars", pytest.param("polars-gpu", marks=pytest.mark.skipif(
+    not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars"))])
+
+
+@_ON_BOTH_POLARS_ENGINES
+@_IDS_BEYOND_NODE_DTYPE
+@pytest.mark.parametrize("ch", [
+    [n({"id": 10}), e_forward(), n()],
+    [n({"id": 12}), e_reverse(), n()],
+    [n({"id": 10}), e_undirected(), n()],
+    [n({"id": 10}), e_forward(max_hops=2), n()],
+], ids=["forward", "reverse", "undirected", "two-hops"])
+def test_chain_edge_to_id_beyond_node_dtype_matches_no_node_polars(ids, ch, engine):
+    """Endpoints wider than the node ids: an id they cannot hold is a miss, as on pandas."""
+    g = _graph_with_id_beyond_node_dtype(*ids)
+    out = g.gfql(ch, engine=engine)
+    assert _nset(out) == _nset(g.gfql(ch, engine="pandas")) == {10, 12}
+    assert out._edges["eid"].to_list() == [2]
+    assert out._edges.select("s", "d").schema == g._edges.select("s", "d").schema
+
+
+@_ON_BOTH_POLARS_ENGINES
+@_IDS_BEYOND_NODE_DTYPE
+def test_chain_start_node_beyond_node_dtype_starts_nowhere_polars(ids, engine):
+    g = _graph_with_id_beyond_node_dtype(*ids)
+    start_nodes = pl.DataFrame({"id": pl.Series([10, ids[2]], dtype=ids[1])})
+    out = g.chain([n(), e_forward(), n()], start_nodes=start_nodes, engine=engine)
+    assert _nset(out) == {10, 12}
+    assert out._edges["eid"].to_list() == [2]
+
+
+@_IDS_BEYOND_NODE_DTYPE
+@pytest.mark.parametrize("selection", [n(), n(query="id > 0")], ids=["plain", "query"])
+def test_node_selection_never_returns_a_start_node_as_null_polars(ids, selection):
+    """A node selection returns the start nodes themselves, so there an id that does not fit still raises."""
+    start_nodes = pl.DataFrame({"id": pl.Series([10, ids[2]], dtype=ids[1])})
+    with pytest.raises(pl.exceptions.InvalidOperationError):
+        _graph_with_id_beyond_node_dtype(*ids).chain([selection], start_nodes=start_nodes, engine="polars")
+
+
+def test_chain_text_endpoint_still_raises_for_integer_node_ids_polars():
+    """Only an integer the node-id dtype cannot hold is a miss; any other bad id is an error."""
+    nodes = pl.DataFrame({"id": [10, 12]})
+    edges = pl.DataFrame({"s": ["10"], "d": ["twelve"]})
+    with pytest.raises(pl.exceptions.InvalidOperationError):
+        graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql([n(), e_forward(), n()], engine="polars")
