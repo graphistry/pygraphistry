@@ -294,7 +294,7 @@ def _demote_secondary_whole_row_aliases(
     *,
     prefix_stage: ProjectionStage,
     primary_alias: Optional[str],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[Mapping[str, object]] = None,
 ) -> Tuple[CypherQuery, ProjectionStage, Tuple[str, ...], Mapping[str, Tuple[str, ...]]]:
     """Demote secondary whole-row aliases in a reentry prefix into scalar carries."""
     if not query.reentry_matches:
