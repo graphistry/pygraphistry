@@ -446,7 +446,7 @@ def _gpu_raise(exc: Exception) -> "NotImplementedError":
 def _accepted_engine(
     target: ExecutionTarget, engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
 ) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
-    """``engine`` as this Polars release accepts it: names are dropped below 1.29."""
+    """``engine`` as this Polars release accepts it: names are dropped where they are not accepted."""
     if not isinstance(engine, str) or named_collect_engines_supported_here():
         return engine
     return None if target == ExecutionTarget.CPU else _engine_for(target)

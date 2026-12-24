@@ -54,7 +54,7 @@ from graphistry.compute.gfql.agg_types import (
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
-from graphistry.compute.gfql.polars_compat import round_mode_supported_here
+from graphistry.compute.gfql.polars_compat import literal_replace_many_broadcasts_here, round_mode_supported_here
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
     is_float as _dtype_is_float,
@@ -373,6 +373,8 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         ).then(pl.lit(None, dtype=pl.Int64)).otherwise(parsed.cast(pl.Int64, strict=False))
         text = args[0].cast(pl.String, strict=False).str.strip_chars()
         normalized_text = text.str.replace_many(_UNICODE_DECIMAL_DIGIT_REPLACEMENTS)
+        if not literal_replace_many_broadcasts_here() and not text.meta.root_names():
+            normalized_text = normalized_text.first()
         return pl.when(
             normalized_text.str.contains(ASCII_EXACT_INT64_PATTERN)
         ).then(

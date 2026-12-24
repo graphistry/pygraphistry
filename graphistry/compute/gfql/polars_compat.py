@@ -48,15 +48,23 @@ def enum_absent_equality_supported(version: str) -> bool:
 
 
 def named_collect_engines_supported(version: str) -> bool:
-    """``collect(engine="streaming")`` and the other engine names are passed only at 1.29+."""
+    """``collect(engine="streaming")`` and the other engine names shipped in 1.25.0."""
     try:
-        return Version(version) >= Version("1.29.0")
+        return Version(version) >= Version("1.25.0")
     except InvalidVersion:
         return False
 
 
 def round_mode_supported(version: str) -> bool:
     """``Expr.round(mode=...)`` shipped in 1.29.0."""
+    try:
+        return Version(version) >= Version("1.29.0")
+    except InvalidVersion:
+        return False
+
+
+def literal_replace_many_broadcasts(version: str) -> bool:
+    """``pl.lit(...).str.replace_many(...)`` broadcasts like other scalars at 1.29.0+."""
     try:
         return Version(version) >= Version("1.29.0")
     except InvalidVersion:
@@ -96,6 +104,11 @@ def named_collect_engines_supported_here() -> bool:
 @lru_cache(maxsize=1)
 def round_mode_supported_here() -> bool:
     return round_mode_supported(installed_polars_version())
+
+
+@lru_cache(maxsize=1)
+def literal_replace_many_broadcasts_here() -> bool:
+    return literal_replace_many_broadcasts(installed_polars_version())
 
 
 @lru_cache(maxsize=1)
@@ -145,4 +158,8 @@ register_process_singleton(
 register_process_singleton(
     round_mode_supported_here,
     "The installed Polars release is fixed for this process; the rounding gate is environment-only.",
+)
+register_process_singleton(
+    literal_replace_many_broadcasts_here,
+    "The installed Polars release is fixed for this process; the literal replace_many gate is environment-only.",
 )

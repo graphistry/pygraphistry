@@ -13,6 +13,7 @@ from graphistry.compute.ast import n, e, e_forward, e_reverse, e_undirected
 pl = pytest.importorskip("polars")
 
 from graphistry.tests.compute.gfql.polars_test_utils import (  # noqa: E402
+    skip_unless_collect_engine_names,
     node_id_set as _nset,
     edge_pair_set as _eset,
     edge_pair_multiset as _emult,
@@ -991,6 +992,7 @@ def test_gpu_collect_all_uses_individual_collects(monkeypatch):
 
 
 def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
+    skip_unless_collect_engine_names()
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
 
@@ -1017,6 +1019,7 @@ def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
 
 def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     """Former direct CPU input materialization must not inherit the GPU engine."""
+    skip_unless_collect_engine_names()
     import polars as pl
     from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
