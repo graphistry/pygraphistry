@@ -2364,7 +2364,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         return None
     from graphistry.compute.gfql.index import get_index_policy
     if edge_alias is not None and (policy or get_index_policy(base_graph) == "force"):
-        return None  # the caller asked for the indexed traversal
+        return None  # the caller asked for policy hooks or the indexed traversal
     # Without this list the binding builder attaches every alias, and duplicate ids multiply at both ends.
     if edge_alias is not None and rows_call.params.get("attach_prop_aliases") is None:
         return None
