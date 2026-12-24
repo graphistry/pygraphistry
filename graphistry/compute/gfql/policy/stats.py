@@ -1,11 +1,12 @@
 """Graph statistics extraction for policy decisions."""
 
-from typing import TypedDict, TYPE_CHECKING
+from typing import Optional, TypedDict, TYPE_CHECKING
 
 from graphistry.compute.lazy_frames import frame_columns, frame_row_count, is_lazy
 
 if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
+    from graphistry.compute.typing import DataFrameT
 
 
 class GraphStats(TypedDict, total=False):
@@ -56,7 +57,7 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
                 pass
         return 0
 
-    def safe_memory(df, rows: int) -> int:
+    def safe_memory(df: "Optional[DataFrameT]", rows: int) -> int:
         """Get memory usage safely, with estimates for dask."""
         if df is None:
             return 0
@@ -67,11 +68,7 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
         try:
             # pandas/cudf have memory_usage
             if hasattr(df, 'memory_usage'):
-                mem = df.memory_usage(deep=True)
-                # memory_usage returns Series, sum it
-                if hasattr(mem, 'sum'):
-                    return int(mem.sum())
-                return int(mem)
+                return int(df.memory_usage(deep=True).sum())
         except Exception:
             pass
 

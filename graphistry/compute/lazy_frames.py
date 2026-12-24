@@ -1,5 +1,5 @@
 """Frame probes that are safe on a Polars ``LazyFrame``; eager frames keep their own calls."""
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Union
 
 from graphistry.Engine import ensure_eager_df as ensure_eager, is_polars_df
 
@@ -10,8 +10,11 @@ if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
     from graphistry.compute.typing import DataFrameT
 
+    AnyFrame = Union[DataFrameT, pl.LazyFrame]
+
 __all__ = [
-    "check_size_limits", "ensure_eager", "frame_columns", "frame_row_count", "is_lazy", "with_eager_frames",
+    "check_size_limits", "collect_columns", "ensure_eager", "frame_columns", "frame_row_count", "is_lazy",
+    "with_eager_frames",
 ]
 
 
@@ -23,19 +26,24 @@ def is_lazy(frame: object) -> "TypeIs[pl.LazyFrame]":
     return isinstance(frame, pl.LazyFrame)
 
 
-def frame_columns(frame: "DataFrameT") -> List[str]:
+def frame_columns(frame: "AnyFrame") -> List[str]:
     """Column names; a LazyFrame reads its schema and no data."""
     if is_lazy(frame):
         return list(frame.collect_schema().names())
     return list(frame.columns)
 
 
-def frame_row_count(frame: "DataFrameT") -> int:
+def frame_row_count(frame: "AnyFrame") -> int:
     """``len(frame)``; a LazyFrame runs a count-only query."""
     if is_lazy(frame):
         import polars as pl
         return int(frame.select(pl.len()).collect().item())
     return len(frame)
+
+
+def collect_columns(frame: "pl.LazyFrame", columns: List[str]) -> "DataFrameT":
+    """Collect only ``columns``; repeated names are read once."""
+    return frame.select(list(dict.fromkeys(columns))).collect()  # type: ignore[return-value]
 
 
 def with_eager_frames(g: "Plottable") -> "Plottable":

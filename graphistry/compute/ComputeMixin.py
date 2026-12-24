@@ -3,7 +3,7 @@ import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
-from graphistry.compute.lazy_frames import ensure_eager, frame_row_count, is_lazy
+from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -260,7 +260,7 @@ class ComputeMixin(Plottable):
         node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
         edges = g._edges
         if is_lazy(edges):
-            edges = ensure_eager(edges.select(list(dict.fromkeys([g._source, g._destination]))))
+            edges = collect_columns(edges, [g._source, g._destination])
         if _safe_len(edges) == 0:
             if engine_concrete in POLARS_ENGINES:
                 empty_nodes_df = edges.select(g._source).rename({g._source: node_id})
