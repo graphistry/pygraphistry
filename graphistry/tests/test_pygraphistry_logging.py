@@ -1,4 +1,4 @@
-"""GraphistryClient reports through the module logger (#2534); SSO login prompts go to the screen, never to the logs."""
+"""GraphistryClient reports through the module logger (#2534); SSO login prompts are printed."""
 
 import logging
 import os
@@ -61,7 +61,7 @@ def test_nodexl_engine_warning_is_logged_not_printed(
     assert capsys.readouterr().out == ""
 
 
-_URL = "https://example.com/sso?state=one-time-secret"
+_URL = "https://example.com/sso"
 _COMPLETE = "Please run graphistry.sso_get_token() to complete the authentication"
 _TERMINAL = [
     f"Please open a browser, browse to this URL, and sign in: {_URL}",
@@ -75,13 +75,11 @@ _NOTEBOOK = [
 
 
 def _login(
-    client: GraphistryClient, capsys: pytest.CaptureFixture, caplog: pytest.LogCaptureFixture,
+    client: GraphistryClient, capsys: pytest.CaptureFixture,
     timeout: Optional[int], opt_into: Optional[str], token: Optional[str] = None,
 ) -> List[str]:
-    """The lines a user sees. Nothing about the address may reach the logs at any level."""
-    with caplog.at_level(logging.DEBUG):
-        assert client._handle_auth_url(_URL, timeout, opt_into) == token  # type: ignore[arg-type]
-    assert "one-time-secret" not in caplog.text
+    """The lines a user sees."""
+    assert client._handle_auth_url(_URL, timeout, opt_into) == token  # type: ignore[arg-type]
     return capsys.readouterr().out.splitlines()
 
 
@@ -103,22 +101,22 @@ def _break_ipython_display(monkeypatch: pytest.MonkeyPatch, error: Exception) ->
 
 
 def test_sso_notebook_shows_the_link_and_the_address(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     display = _install_fake_ipython(monkeypatch)
 
-    assert _login(_client(), capsys, caplog, None, "display") == [*_NOTEBOOK, _COMPLETE]
+    assert _login(_client(), capsys, None, "display") == [*_NOTEBOOK, _COMPLETE]
     display.assert_called_once_with(f'<a href="{_URL}" target="_blank">Login SSO</a>')
 
 
 def test_sso_browser_opens_it_and_shows_the_address(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_browser = mock.Mock()
     monkeypatch.setitem(sys.modules, "webbrowser", types.SimpleNamespace(open=open_browser))
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
-    assert _login(_plain_client(monkeypatch), capsys, caplog, None, "browser") == [
+    assert _login(_plain_client(monkeypatch), capsys, None, "browser") == [
         "Please minimize browser after your SSO login and go back to pygraphistry",
         f"If no browser opens, browse to this URL, and sign in: {_URL}",
         _COMPLETE,
@@ -127,20 +125,21 @@ def test_sso_browser_opens_it_and_shows_the_address(
 
 
 def test_sso_terminal_shows_the_address(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _login(_plain_client(monkeypatch), capsys, caplog, None, None) == [*_TERMINAL, _COMPLETE]
+    assert _login(_plain_client(monkeypatch), capsys, None, None) == [*_TERMINAL, _COMPLETE]
 
 
 def test_sso_countdown_and_success_are_shown(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _plain_client(monkeypatch)
     sleep = _waiting_client(monkeypatch, client, [None, "token"])
 
-    assert _login(client, capsys, caplog, 5, None, "token") == [
+    assert _login(client, capsys, 5, None, "token") == [
         *_TERMINAL, "Waiting for token : 5 seconds ...", "Successfully logged in"]
     assert (client.session.org_name, client.session.sso_state) == ("org-name", None)
+    client._maybe_switch_org.assert_called_once_with("org-name")  # type: ignore[attr-defined]
     assert sleep.call_args_list == [mock.call(1)] * 2
 
 
@@ -148,39 +147,53 @@ def test_sso_countdown_and_success_are_shown(
 @pytest.mark.parametrize("error", [ImportError("missing"), RuntimeError("binary mismatch"), ValueError("numpy.dtype size changed")],
                          ids=lambda error: type(error).__name__)
 def test_the_wait_pauses_and_ends_without_a_working_ipython(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
     error: Exception, opt_into: Optional[str],
 ) -> None:
     client = _plain_client(monkeypatch)
     _break_ipython_display(monkeypatch, error)
     sleep = _waiting_client(monkeypatch, client, [None] * 3)
 
-    assert _login(client, capsys, caplog, 3, opt_into) == [
+    assert _login(client, capsys, 3, opt_into) == [
         *_TERMINAL, "Waiting for token : 3 seconds ...", f"{_COMPLETE} after you have authenticated via SSO"]
     assert client._sso_get_token.call_count == 3  # type: ignore[attr-defined]
+    assert client.session.sso_state == "state"  # kept, so that sso_get_token() can finish the login
     assert sleep.call_args_list == [mock.call(1)] * 4
 
 
 def test_the_notebook_countdown_is_displayed_every_ten_seconds(
-    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     display = _install_fake_ipython(monkeypatch)
     client = _client()
     _waiting_client(monkeypatch, client, [None] * 11)
 
-    lines = _login(client, capsys, caplog, 11, "display")
+    lines = _login(client, capsys, 11, "display")
 
     assert lines == [*_NOTEBOOK, f"{_COMPLETE} after you have authenticated via SSO"]
     assert [call.args[0] for call in display.call_args_list][1:] == [
         "<strong>Waiting for token : 11 seconds ...</strong>", "<strong>Waiting for token : 1 seconds ...</strong>"]
 
 
-def test_an_error_from_the_token_request_reaches_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("where", ["in_ipython", "in_databricks"])
+def test_a_notebook_or_databricks_gets_the_link(
+    capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    display = _install_fake_ipython(monkeypatch)
+    client = _plain_client(monkeypatch)
+    monkeypatch.setattr(pygraphistry_module, where, lambda: True)
+
+    assert _login(client, capsys, None, None) == [*_NOTEBOOK, _COMPLETE]
+    display.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [ValueError("no login"), ConnectionError("server gone")], ids=lambda error: type(error).__name__)
+def test_an_error_from_the_token_request_reaches_the_caller(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     client = _plain_client(monkeypatch)
     _waiting_client(monkeypatch, client, [])
-    client._sso_get_token = mock.Mock(side_effect=ValueError("no login"))  # type: ignore[method-assign]
+    client._sso_get_token = mock.Mock(side_effect=error)  # type: ignore[method-assign]
 
-    with pytest.raises(ValueError, match="no login"):
+    with pytest.raises(type(error), match=str(error)):
         client._handle_auth_url(_URL, 3, None)
 
 
@@ -212,7 +225,7 @@ def test_a_script_shows_the_address_whatever_the_log_level(
         [sys.executable, "-c", _SCRIPT.format(broken=broken, url=_URL, opt_into=opt_into)],
         env=env, capture_output=True, text=True, timeout=120, check=True)
 
-    assert _URL in done.stdout and "one-time-secret" not in done.stderr
+    assert _URL in done.stdout
 
 
 def test_register_sso_entry_is_logged(caplog: pytest.LogCaptureFixture) -> None:

@@ -32,7 +32,7 @@ from .io.metadata import deserialize_plottable_metadata
 from . import util
 from . import bolt_util
 from .plotter import Plotter
-from .util import display_html, in_databricks, prompt_user, setup_logger, in_ipython
+from .util import display_in_notebook, in_databricks, prompt_user, setup_logger, in_ipython
 from .exceptions import TokenExpireException, SsoStateInvalidException
 
 from .messages import (
@@ -279,9 +279,8 @@ class GraphistryClient(AuthManagerProtocol):
         SSO Login logic.
 
         """
-        # Constraint: the address is a login credential. Print it for the person at the screen; never log it.
         in_notebook = in_ipython() or in_databricks() or sso_opt_into_type == 'display'
-        if in_notebook and display_html(f'<a href="{auth_url}" target="_blank">Login SSO</a>'):
+        if in_notebook and display_in_notebook(f'<a href="{auth_url}" target="_blank">Login SSO</a>'):
             prompt_user("Please click the above URL to open browser to login")
             prompt_user(f"If you cannot see the URL, please open browser, browse to this URL: {auth_url}")
             prompt_user("Please close browser tab after SSO login to back to notebook")
@@ -306,7 +305,7 @@ class GraphistryClient(AuthManagerProtocol):
                     break
                 if elapsed_time % 10 == 1:
                     count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                    if not (in_notebook and display_html(f'<strong>{count_down}</strong>')):
+                    if not (in_notebook and display_in_notebook(f'<strong>{count_down}</strong>')):
                         prompt_user(count_down)
                 time.sleep(1)
                 elapsed_time = elapsed_time + 1

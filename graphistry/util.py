@@ -225,11 +225,11 @@ def in_ipython() -> bool:
 
 
 def prompt_user(message: str) -> None:
-    """Tell the person at the screen what to do next, whatever the logging setup, and leave it out of the logs."""
-    print(message, flush=True)  # noqa: T201 -- an interactive prompt, not a log message
+    """Show a step the user has to take; unlike a log message, no logging setup hides it."""
+    print(message)  # noqa: T201 -- an interactive prompt, not a log message
 
 
-def display_html(html: str) -> bool:
+def display_in_notebook(html: str) -> bool:
     """Show ``html`` through IPython. False when IPython is missing or broken; a front end may still draw nothing."""
     try:
         from IPython.core.display import HTML
