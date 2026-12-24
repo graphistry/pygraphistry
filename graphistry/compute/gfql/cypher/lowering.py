@@ -2537,6 +2537,60 @@ def _starts_from_one_empty_row(query: CypherQuery) -> bool:
     return _sole_leading_optional_match(query) and not query.is_reentry_suffix
 
 
+def _node_property_expr_aliases(
+    expr_text: str,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],
+    line: int,
+    column: int,
+) -> Optional[Set[str]]:
+    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
+
+    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
+    property chains, or expressions that do not parse here. Those keep the
+    conservative source-table path.
+    """
+    try:
+        node = _parse_row_expr(
+            expr_text,
+            params=params,
+            alias_targets=alias_targets,
+            allow_missing_params=True,
+            field="RETURN",
+            line=line,
+            column=column,
+        )
+    except (GFQLValidationError, GFQLExprParseError, ImportError):
+        return None
+    aliases: Set[str] = set()
+    valid = True
+
+    def _visit(current: ExprNode) -> None:
+        nonlocal valid
+        if not valid:
+            return
+        if isinstance(current, PropertyAccessExpr):
+            if (
+                isinstance(current.value, Identifier)
+                and current.value.name in alias_targets
+                and isinstance(alias_targets[current.value.name], ASTNode)
+            ):
+                aliases.add(current.value.name)
+                return
+            valid = False
+            return
+        if isinstance(current, Identifier):
+            if current.name in alias_targets:
+                valid = False
+            return
+        for child in iter_expr_children(current):
+            _visit(child)
+
+    _visit(node)
+    return aliases if valid else None
+
+
 def _forces_relationship_multiplicity_projection_bindings(
     query: CypherQuery,
     *,
@@ -2544,15 +2598,17 @@ def _forces_relationship_multiplicity_projection_bindings(
     relationship_count: int,
     items: Sequence[ReturnItem],
     order_by: Optional[OrderByClause],
+    params: Optional[Mapping[str, Any]] = None,
     bag_preserving_whole_row_aliases: AbstractSet[str] = frozenset(),
 ) -> bool:
     """Non-aggregate projections over relationship patterns run on binding rows:
     the per-alias node table collapses row multiplicity (bag semantics).
 
-    Scope: every projected/ordered expression must be either alias-free or a
-    bare ``alias.prop`` ref -- whole-row refs and
-    function-wrapped alias refs (``keys(r)``, entity markers) keep the
-    conservative source-table path; variable-length arms are excluded."""
+    Scope: every projected/ordered expression must be alias-free, a bare
+    ``alias.prop`` ref, or a scalar expression reading node properties
+    (``b.k + 1``) -- whole-row refs and function-wrapped alias refs
+    (``keys(r)``, entity markers) keep the conservative source-table path;
+    variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
         return False
     if any(clause.optional for clause in query.matches) and not _sole_leading_optional_match(query):
@@ -2561,12 +2617,15 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    texts = [item.expression.text for item in items]
+    texts = [(item.expression.text, item.span.line, item.span.column) for item in items]
     if order_by is not None:
-        texts.extend(order_item.expression.text for order_item in order_by.items)
+        texts.extend(
+            (order_item.expression.text, order_item.span.line, order_item.span.column)
+            for order_item in order_by.items
+        )
     saw_node_prop_ref = False
     referenced_aliases: Set[str] = set()
-    for text in texts:
+    for text, line, column in texts:
         stripped = text.strip()
         if stripped in bag_preserving_whole_row_aliases and isinstance(alias_targets.get(stripped), ASTNode):
             referenced_aliases.add(stripped)
@@ -2581,11 +2640,24 @@ def _forces_relationship_multiplicity_projection_bindings(
         if not tokens:
             continue
         bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
-        if bare is None or bare.group(1) not in alias_targets:
+        if bare is not None and bare.group(1) in alias_targets:
+            if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
+                return False
+            if not isinstance(alias_targets[bare.group(1)], (ASTNode, ASTEdge)):
+                return False
+            referenced_aliases.add(bare.group(1))
+            saw_node_prop_ref = True
+            continue
+        prop_aliases = _node_property_expr_aliases(
+            stripped,
+            alias_targets=alias_targets,
+            params=params,
+            line=line,
+            column=column,
+        )
+        if not prop_aliases:
             return False
-        if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
-            return False
-        referenced_aliases.add(bare.group(1))
+        referenced_aliases.update(prop_aliases)
         saw_node_prop_ref = True
     if not saw_node_prop_ref:
         return False
@@ -4664,6 +4736,7 @@ def _build_initial_row_scope(
             relationship_count=relationship_count,
             items=stage_clause.items,
             order_by=stage_order_by,
+            params=params,
             bag_preserving_whole_row_aliases=(
                 {
                     item.expression.text
@@ -7251,6 +7324,7 @@ def _lower_general_row_projection(
             relationship_count=relationship_count,
             items=query.return_.items,
             order_by=query.order_by,
+            params=params,
         )
     ):
         binding_row_aliases = set(alias_targets.keys())
@@ -9827,6 +9901,7 @@ def compile_cypher_query(
                         relationship_count=_match_relationship_count(merged_match),
                         items=query.return_.items,
                         order_by=query.order_by,
+                        params=params,
                     ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2
