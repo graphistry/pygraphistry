@@ -29,7 +29,6 @@ from graphistry.compute.gfql.cypher.ast import (
     ExpressionText,
     MatchClause,
     NodePattern,
-    PathPatternKind,
     PatternElement,
     ProjectionStage,
     RelationshipPattern,
@@ -91,19 +90,6 @@ def _normalized_aliases(
         return aliases
     return tuple(None for _ in patterns)
 
-
-def _normalized_kinds(
-    kinds: Tuple[PathPatternKind, ...],
-    patterns: Tuple[Tuple[PatternElement, ...], ...],
-) -> Tuple[PathPatternKind, ...]:
-    # ``MatchClause.pattern_alias_kinds`` defaults to ``()`` per ``ast.py``;
-    # the parser populates it for every pattern when present. When absent we
-    # back-fill ``"pattern"`` since that is the implicit kind for unaliased
-    # comma-separated patterns.
-    if kinds:
-        return kinds
-    default: PathPatternKind = "pattern"
-    return tuple(default for _ in patterns)
 
 
 def flatten_pure_carry_optional_reentry(query: CypherQuery) -> Optional[CypherQuery]:
@@ -168,6 +154,8 @@ def flatten_pure_carry_optional_reentry(query: CypherQuery) -> Optional[CypherQu
     return replace(
         query,
         matches=(prefix_match, *trailing_matches),
+        # As the parser does for the WITH-less form: the last clause's WHERE is the query's.
+        where=next((m.where for m in reversed(trailing_matches) if m.where is not None), query.where),
         with_stages=(),
         reentry_matches=(),
         reentry_wheres=(),
@@ -259,8 +247,8 @@ def flatten_carried_endpoint_rebind(query: CypherQuery) -> Optional[CypherQuery]
         + _normalized_aliases(trailing_match.pattern_aliases, trailing_match.patterns)
     )
     new_pattern_alias_kinds = (
-        _normalized_kinds(prefix_match.pattern_alias_kinds, prefix_match.patterns)
-        + _normalized_kinds(trailing_match.pattern_alias_kinds, trailing_match.patterns)
+        prefix_match.resolved_pattern_alias_kinds
+        + trailing_match.resolved_pattern_alias_kinds
     )
     merged = MatchClause(
         patterns=new_patterns,

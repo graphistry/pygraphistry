@@ -5,6 +5,7 @@ answer matches the same engine's general path (all routes off) on node/edge valu
 node/edge sets match the pandas general path (the cross-engine oracle). Filed divergences are
 strict expected failures keyed by their tag, so they flip when fixed.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import math
 import os
 from typing import Callable, Dict, List, NamedTuple, Tuple
@@ -143,7 +144,7 @@ def _served(case: Case, monkeypatch):
 
 def _skip_unavailable(engine: str) -> None:
     if engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF lane runs with TEST_CUDF=1")
         pytest.importorskip("cudf")
     if engine == "polars":

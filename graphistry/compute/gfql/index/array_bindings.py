@@ -151,7 +151,7 @@ def _filtered_positions(
         )
         if coded is not None:
             return coded
-    narrow = frame.select(list(filter_dict))  # type: ignore[operator]
+    narrow = frame.select(list(filter_dict))
     narrow = take_rows(narrow, positions, engine)
     narrow = frame_bindings._with_positions(narrow, marker, positions, engine)
     kept = frame_bindings._filter_frame(narrow, filter_dict, engine)
@@ -233,7 +233,7 @@ def _admits(base_graph: Plottable, ops: Sequence["ASTObject"], engine: Engine) -
 
 
 def _integer_column(frame: DataFrameT, column: str) -> bool:
-    series = frame.get_column(column)  # type: ignore[operator]
+    series = frame.get_column(column)
     return bool(series.dtype.is_integer()) and not series.null_count()
 
 
@@ -273,7 +273,8 @@ def try_array_path_bag(
     direction_indexes: Dict[int, Sequence[AdjacencyIndex]] = {}
     for edge_position in range(1, len(ops), 2):
         edge_step = ops[edge_position]
-        assert isinstance(edge_step, ASTEdge)  # _admits checked every odd position
+        if not isinstance(edge_step, ASTEdge):  # pragma: no cover - _admits checked every odd position
+            raise TypeError(f"array bindings: expected an edge step at position {edge_position}")
         indexes = frame_bindings._indices_for_direction(
             registry, edge_step.direction, edges, (src, dst), engine,
         )
@@ -283,7 +284,8 @@ def try_array_path_bag(
 
     xp, _ = array_namespace(engine)
     first_op = ops[0]
-    assert isinstance(first_op, ASTNode) and first_op.filter_dict is not None  # _admits
+    if not isinstance(first_op, ASTNode) or first_op.filter_dict is None:  # pragma: no cover - _admits
+        raise TypeError("array bindings: expected a filtered node step first")
     seed_rows = _seed_rows(
         base_graph, nodes, node_id, node_index, first_op.filter_dict, engine, xp,
     )
@@ -310,7 +312,8 @@ def try_array_path_bag(
 
     for edge_position in range(1, len(ops), 2):
         edge_op, next_op = ops[edge_position], ops[edge_position + 1]
-        assert isinstance(edge_op, ASTEdge) and isinstance(next_op, ASTNode)  # _admits
+        if not isinstance(edge_op, ASTEdge) or not isinstance(next_op, ASTNode):  # pragma: no cover - _admits
+            raise TypeError(f"array bindings: expected edge/node steps at position {edge_position}")
         reverse = edge_op.direction == "reverse"
         hop_indexes = direction_indexes[edge_position]
         frontier = sorted_unique(xp, current_ids)
@@ -441,14 +444,16 @@ def project_array_path_bag(
             # `pl.lit`, not a Python list: `lit` types a Python int as Int32, a list as Int64.
             columns.append(pl.repeat(pl.lit(value), bag.height, eager=True).alias(name))
             continue
-        assert isinstance(alias, str)  # every non-literal item names an alias
+        if not isinstance(alias, str):  # pragma: no cover - every non-literal item names an alias
+            raise TypeError(f"array bindings: projection item {name!r} has no alias")
         if kind == "node_id":
             source, rows, column = nodes, bag.node_rows[alias], node_id
         else:
-            assert isinstance(value, str)  # a column item names its column
+            if not isinstance(value, str):  # pragma: no cover - a column item names its column
+                raise TypeError(f"array bindings: projection item {name!r} has no column")
             if kind == "node_column":
                 source, rows, column = nodes, bag.node_rows[alias], value
             else:
                 source, rows, column = edges, bag.edge_rows[alias], value
-        columns.append(source.get_column(column).gather(rows).rename(name))  # type: ignore[operator]
+        columns.append(source.get_column(column).gather(rows).rename(name))
     return pl.DataFrame(columns)

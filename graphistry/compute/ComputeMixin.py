@@ -1,8 +1,9 @@
 import numpy as np
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 from graphistry.utils.json import JSONVal
@@ -100,6 +101,17 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
             return 'polars' in type_mod
         return True
 
+    source_categorical_columns: Optional[Dict[str, FrozenSet[str]]] = None
+    if engine in POLARS_ENGINES:
+        from graphistry.compute.gfql.lazy.engine.polars.search import pandas_categorical_columns
+
+        source_categorical_columns = {
+            "nodes": g._gfql_search_any_categorical_columns["nodes"]
+            | pandas_categorical_columns(g._nodes),
+            "edges": g._gfql_search_any_categorical_columns["edges"]
+            | pandas_categorical_columns(g._edges),
+        }
+
     if g._edges is not None and not _is_already_correct(g._edges):
         g = g.edges(df_to_engine(g._edges, engine), g._source, g._destination)
     if g._nodes is not None and not _is_already_correct(g._nodes):
@@ -116,6 +128,11 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
             g = g.edges(_pl_nan_to_null(g._edges), g._source, g._destination)
         if g._nodes is not None and is_polars_df(g._nodes):
             g = g.nodes(_pl_nan_to_null(g._nodes), g._node)
+        # Restore source category names cleared by table rebinding.
+        if source_categorical_columns is not None:
+            result = g.bind()
+            result._gfql_search_any_categorical_columns = source_categorical_columns
+            return result
     return g
 
 
@@ -237,7 +254,7 @@ class ComputeMixin(Plottable):
             raise ValueError(
                 "Missing source/destination bindings; set via .bind() or .edges()"
             )
-        node_id = g._node if g._node is not None else "id"
+        node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
         if _safe_len(g._edges) == 0:
             if engine_concrete in POLARS_ENGINES:
                 empty_nodes_df = g._edges.select(g._source).rename({g._source: node_id})
@@ -428,10 +445,9 @@ class ComputeMixin(Plottable):
         }
 
         hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[g._node]
-        for c in hits.columns:
-            if c != g._node:
-                hits_s = hits_s & hits[c]
+        hits_s = hits[hits.columns[0]]
+        for c in hits.columns[1:]:
+            hits_s = hits_s & hits[c]
         new_nodes = g._nodes[hits_s]
         new_node_ids = new_nodes[g._node].to_numpy()
         new_edges_hits_df = (

@@ -7,7 +7,8 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 (no silent pandas fallback). Deferred: variable-length/multi-hop edge sub-cases, some
 undirected multi-edge combos, node query=.
 """
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Tuple, Type, cast
+from dataclasses import dataclass
+from typing import Any, Dict, List, Literal, Optional, Sequence, Set, TYPE_CHECKING, Tuple, Type, cast
 
 from typing_extensions import TypedDict
 
@@ -17,7 +18,8 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge
+from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_json as ast_from_json
+from .row_finish_suffix import RowFinishAggregate, RowFinishSuffix, RowFinishSuffixDecline, parse_row_finish_suffix
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
@@ -25,7 +27,9 @@ from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _pla
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.Engine import Engine
     from graphistry.compute.gfql.index.bindings import IndexedBindingsState
+    from .row_pipeline import RowFinishFusion
     from .dtypes import PolarsFrame, PolarsT
 from .hop_eager import ensure_nodes_polars
 from .dtypes import is_lazy, colnames, endpoint_ids
@@ -91,6 +95,66 @@ def _align_edge_endpoints(g, node_col, src, dst):
         return g, None
     aligned = g.edges(g._edges.with_columns([pl.col(src).cast(ndt), pl.col(dst).cast(ndt)]), src, dst)
     return aligned, (sdt, ddt)
+
+
+def _is_str_dtype(dtype: "pl.DataType") -> bool:
+    import polars as pl
+    return dtype == pl.String or isinstance(dtype, (pl.Categorical, pl.Enum))
+
+
+def _string_vs_nonstring_endpoints(g: Plottable) -> List[Tuple[str, "pl.DataType"]]:
+    """Endpoint ``(column, dtype)`` pairs that are string while the node id is not, or the reverse.
+    polars cannot join (or ``is_in``) keys across that divergence; numeric/null mismatches are
+    aligned by casting elsewhere and are not reported."""
+    if g._nodes is None or g._edges is None or g._node is None or g._source is None or g._destination is None:
+        return []
+    import polars as pl
+
+    edge_schema = g._edges.collect_schema()
+    ndt = g._nodes.collect_schema().get(g._node)
+    if ndt is None or ndt == pl.Null:
+        return []
+    return [
+        (col, edge_schema[col]) for col in dict.fromkeys([g._source, g._destination])
+        if col in edge_schema and edge_schema[col] != pl.Null and _is_str_dtype(edge_schema[col]) != _is_str_dtype(ndt)
+    ]
+
+
+def _validate_rows_endpoint_dtypes(g: Plottable, ops: Sequence[ASTObject]) -> None:
+    """Raise GFQLSchemaError(E302) when a rows() query traverses edges whose endpoint columns are
+    string while the node id is not (or the reverse). The rows builder's endpoint<->node-id
+    joins cannot match across that divergence and used to decline with an unrelated NIE; checking
+    the bound schema up front names the columns and the cast before any rows work starts."""
+    from graphistry.compute.ast import ASTCall
+    calls = [op for op in ops if isinstance(op, ASTCall)]
+    if not any(call.function == "rows" for call in calls):
+        return
+    # Edges are traversed by the chain itself or by a call's binding_ops (rows, semi_apply_mark, ...).
+    if not any(isinstance(op, ASTEdge) for op in ops) and not any(
+        isinstance(b, dict) and b.get("type") == "Edge"
+        for call in calls for b in ((call.params or {}).get("binding_ops") or [])
+    ):
+        return
+    bad = _string_vs_nonstring_endpoints(g)
+    if not bad:
+        return
+    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError
+    ndt = g._nodes.collect_schema()[g._node]
+    cast_target = "String" if _is_str_dtype(ndt) else str(ndt)
+    described = ", ".join(f'"{col}" ({dt})' for col, dt in bad)
+    casts = ", ".join(f'pl.col("{col}").cast(pl.{cast_target})' for col, _ in bad)
+    raise GFQLSchemaError(
+        ErrorCode.E302,
+        f'Type mismatch: edge endpoint column(s) {described} cannot join node id column '
+        f'"{g._node}" ({ndt})',
+        field=bad[0][0],
+        column_type=str(bad[0][1]),
+        node_id_type=str(ndt),
+        suggestion=(
+            f'Cast the edge endpoints to the node id dtype, e.g. '
+            f'edges.with_columns({casts}), or cast node id "{g._node}" to match the endpoints'
+        ),
+    )
 
 
 def _restore_edge_dtypes(edges, src, dst, restore):
@@ -169,7 +233,13 @@ def _step_edges_with_source_columns(g: Plottable, g_step: Plottable, edge_id: st
     name with a column the step filters on must not be re-filtered as that column."""
     import polars as pl
     edges = g._edges
-    assert edges is not None and g_step._edges is not None
+    if edges is None or g_step._edges is None:  # pragma: no cover - chain steps always carry edges
+        raise RuntimeError("chain step edge lookup requires edges on the graph and the step")
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    edge_ids = g_step._edges.select(pl.col(edge_id))
+    if isinstance(edges, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+        return collect(edges.lazy().join(edge_ids.lazy(), on=edge_id, how="semi"))
     return edges.join(g_step._edges.select(pl.col(edge_id)), on=edge_id, how="semi")
 
 
@@ -177,7 +247,15 @@ def _with_source_column_instead_of_marker(frame: "PolarsT", g: Plottable, node_c
     """``frame`` with ``column`` re-read from the graph's node table: an alias marker stamped by
     an earlier pass must not be what the step's own filter on that column sees."""
     import polars as pl
-    return frame.drop(column).join(g._nodes.select(pl.col(node_col), pl.col(column)), on=node_col, how="left")
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    source_column = g._nodes.select(pl.col(node_col), pl.col(column))
+    plan = frame.drop(column).lazy().join(source_column.lazy(), on=node_col, how="left")
+    if isinstance(frame, pl.DataFrame) and active_target() == ExecutionTarget.GPU:
+        return collect(plan)
+    return plan if isinstance(frame, pl.LazyFrame) else frame.drop(column).join(
+        g._nodes.select(pl.col(node_col), pl.col(column)), on=node_col, how="left"
+    )
 
 
 def _exec(op: ASTObject, g: Plottable, prev_wf: Optional[Any], target_wf: Optional[Any],
@@ -188,7 +266,8 @@ def _exec(op: ASTObject, g: Plottable, prev_wf: Optional[Any], target_wf: Option
     import polars as pl
 
     node_col = g._node
-    assert node_col is not None
+    if node_col is None:  # pragma: no cover - chain_polars checks the node binding first
+        raise RuntimeError("chain step requires a node binding")
     if isinstance(op, ASTNode):
         if op.query is not None:
             raise NotImplementedError("polars chain engine does not yet support node query=")
@@ -344,9 +423,9 @@ def _combine_edges(g: "_LazyShim",
     edge is tagged only when it survives path pruning."""
     import polars as pl
     src, dst, node_col, edge_id = g._source, g._destination, g._node, g._edge
-    assert src is not None and dst is not None and node_col is not None and edge_id is not None
     all_edges = g._edges
-    assert all_edges is not None  # the shim's edge frame is the thing being combined
+    if src is None or dst is None or node_col is None or edge_id is None or all_edges is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("edge combine requires edges plus node, source, destination and edge bindings")
 
     frames: List["pl.LazyFrame"] = []
     for idx, (op, g_step) in enumerate(steps):
@@ -367,12 +446,21 @@ def _combine_edges(g: "_LazyShim",
             frames.append(edges_df.select(pl.col(edge_id)))
             continue
         prev_nodes = label_steps[idx - 1][1]._nodes if idx > 0 else g._nodes
-        next_nodes = label_steps[idx + 1][1]._nodes if idx + 1 < len(label_steps) else None
+        # An adjacent edge step's _nodes are its far endpoints, not this step's, so only node steps bound the next side
+        next_nodes = (
+            label_steps[idx + 1][1]._nodes
+            if idx + 1 < len(label_steps) and isinstance(label_steps[idx + 1][0], ASTNode)
+            else None
+        )
         direction = op.direction if isinstance(op, ASTEdge) else "forward"
 
         if direction == "undirected" and prev_nodes is not None and next_nodes is not None:
             fwd = _semi(_semi(edges_df, prev_nodes, src, node_col), next_nodes, dst, node_col)
             rev = _semi(_semi(edges_df, prev_nodes, dst, node_col), next_nodes, src, node_col)
+            edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
+        elif direction == "undirected" and prev_nodes is not None:
+            fwd = _semi(edges_df, prev_nodes, src, node_col)
+            rev = _semi(edges_df, prev_nodes, dst, node_col)
             edges_df = pl.concat([fwd, rev], how="vertical_relaxed").unique(subset=[edge_id])
         else:
             prev_col, next_col = (dst, src) if direction == "reverse" else (src, dst)
@@ -418,9 +506,9 @@ def _combine_node_ids(g: "_LazyShim",
     (by node id, over rows) and is still required."""
     import polars as pl
     node_col = g._node
-    assert node_col is not None
     all_nodes = g._nodes
-    assert all_nodes is not None
+    if node_col is None or all_nodes is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("node id combine requires nodes and a node binding")
     frames = [
         g_step._nodes.select(pl.col(node_col))
         for _, g_step in steps
@@ -466,7 +554,8 @@ def _apply_node_names(out: "pl.LazyFrame", g: "_LazyShim",
     tag nodes absent from the final graph."""
     import polars as pl
     node_col, src, dst = g._node, g._source, g._destination
-    assert node_col is not None and src is not None and dst is not None
+    if node_col is None or src is None or dst is None:  # pragma: no cover - the shim is built from a fully bound graph
+        raise RuntimeError("node alias tagging requires node, source and destination bindings")
     step_list: List[Tuple[ASTObject, "_LazyShim"]] = list(steps)
     for idx, (op, g_step) in enumerate(step_list):
         if op._name is None or not isinstance(op, ASTNode) or g_step._nodes is None:
@@ -529,6 +618,94 @@ def _call_native_on_polars(op) -> bool:
     return True
 
 
+_POLARS_NATIVE_ROW_OPS = frozenset({
+    "rows", "semi_apply_mark", "anti_semi_apply", "search_any",
+    "select", "return_", "with_", "where_rows", "order_by", "group_by",
+    "unwind", "skip", "limit", "distinct", "fill_empty_row", "drop_cols",
+    "count_table", "get_degrees", "get_indegrees", "get_outdegrees",
+})
+
+
+def _cypher_aggregate_edge_aliases(calls: Sequence[ASTObject]) -> Set[str]:
+    aliases: Set[str] = set()
+    for op in calls:
+        if not isinstance(op, ASTCall) or op.function != "with_":
+            continue
+        for item in op.params.get("items", []):
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+            ):
+                aliases.add(item[1])
+    return aliases
+
+
+def _validate_polars_post_match_calls(
+    calls: Sequence[ASTObject], edge_aliases: Set[str]
+) -> None:
+    """Reject unsupported suffix calls and expressions before MATCH materializes bindings."""
+    for op in calls:
+        if not isinstance(op, ASTCall):
+            continue
+        if op.function == "rows" and op.params.get("binding_ops") is not None:
+            continue
+        from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
+        if is_row_pipeline_call(op.function) and op.function not in _POLARS_NATIVE_ROW_OPS:
+            raise NotImplementedError(
+                f"polars engine does not yet natively support cypher row op "
+                f"{op.function!r}; use engine='pandas' or engine='cudf' for this "
+                f"query (no silent fallback; parity-or-error by design)"
+            )
+        if op.function != "with_":
+            continue
+        from .row_pipeline import preflight_polars_with_items
+        items = op.params.get("items")
+        if not isinstance(items, list):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
+        has_ungrouped_relationship_count = (
+            any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_group__" and item[1] == 1
+                for item in items
+            )
+            and any(
+                isinstance(item, (list, tuple)) and len(item) == 2
+                and item[0] == "__cypher_agg__" and item[1] in edge_aliases
+                for item in items
+            )
+        )
+        if has_ungrouped_relationship_count:
+            raise NotImplementedError(
+                "polars engine does not yet natively support ungrouped relationship count; "
+                "group by a bound node ID (for example, a.id) or use engine='pandas'/'cudf'"
+            )
+        if not preflight_polars_with_items(items):
+            raise NotImplementedError(
+                "polars engine does not yet natively support this cypher WITH expression"
+            )
+
+
+_ROW_TABLE_ONLY_CALLS = frozenset({
+    "select", "return_", "with_", "where_rows", "order_by", "skip", "limit", "distinct",
+    "unwind", "group_by", "fill_empty_row", "drop_cols",
+})
+
+
+def _call_needs_edges(op: ASTCall) -> bool:
+    if op.function == "rows":
+        return (
+            op.params.get("table") != "nodes"
+            or op.params.get("binding_ops") is not None
+            or op.params.get("alias_endpoints") is not None
+        )
+    return op.function not in _ROW_TABLE_ONLY_CALLS
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -537,7 +714,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     ``_try_native_row_op``; a row op with no native impl raises NotImplementedError (no pandas
     fallback) rather than secretly running the pandas row pipeline.
     """
-    from graphistry.compute.ast import ASTCall, ASTNode as _ASTNode, ASTEdge as _ASTEdge, rows as rows_fn
+    from graphistry.compute.ast import rows as rows_fn
     from graphistry.compute.chain import serialize_binding_ops, select_attach_prop_columns
     from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 
@@ -550,31 +727,31 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     # left the WITH re-entry seed behind for the next, unrelated query.
     g_cur = attach_row_exec_context(g_cur, start_nodes=start_nodes, rows_base_graph=base_graph)
 
-    if (
-        middle
-        and any(op._name is not None for op in middle)
-        and isinstance(calls[0], ASTCall)
-        and calls[0].function == "rows"
-        and calls[0].params.get("binding_ops") is None
-        and calls[0].params.get("source") is None
-        and calls[0].params.get("alias_endpoints") is None
-        # See the twin guard in compute/chain.py: a NON-DEFAULT `table` names the table the
-        # caller wants, so the bindings rewrite must not override it. Both surfaces need
-        # the check — this one is the native polars chain, that one the generic chain.
-        # `== "nodes"`, not `is None`: `rows()` defaults table to "nodes" and always emits
-        # it, so an `is None` test disables the rewrite entirely.
-        and calls[0].params.get("table", "nodes") == "nodes"
-        and all(isinstance(op, (_ASTNode, _ASTEdge)) for op in middle)
-    ):
+    from graphistry.compute.gfql.rows_skip_traversal import named_middle_rows_rewrite_applies
+    if named_middle_rows_rewrite_applies(middle, calls):
         # See the twin in compute/chain.py: ADD binding_ops to the caller's call rather
         # than building a fresh one, so the params the rewrite has no opinion about
         # (`attach_prop_aliases`, `alias_prefilters`) reach the binding_ops builder.
         prev_params = calls[0].params
         attach_prop_columns = prev_params.get("attach_prop_columns")
-        if attach_prop_columns is None and base_graph._nodes is not None:
-            attach_prop_columns = select_attach_prop_columns(
+        node_attach_prop_columns = (
+            select_attach_prop_columns(
                 middle, calls, list(base_graph._nodes.columns), base_graph._node,
             )
+            if base_graph._nodes is not None
+            else None
+        )
+        if node_attach_prop_columns is not None:
+            if attach_prop_columns is None:
+                attach_prop_columns = node_attach_prop_columns
+            else:
+                edge_aliases = {
+                    op._name
+                    for op in middle
+                    if isinstance(op, ASTEdge) and isinstance(op._name, str)
+                }
+                if not any(alias not in edge_aliases for alias in attach_prop_columns):
+                    attach_prop_columns = {**attach_prop_columns, **node_attach_prop_columns}
         calls = [rows_fn(
             binding_ops=serialize_binding_ops(middle),
             alias_prefilters=prev_params.get("alias_prefilters"),
@@ -593,8 +770,17 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     #    the generic chain routes schema-changers straight to execute_call.)
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.gfql.row.pipeline import is_row_pipeline_call
-    from graphistry.compute.exceptions import ErrorCode, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError
-    for op in calls:
+    from graphistry.compute.exceptions import (
+        ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
+    )
+    from .row_pipeline import PropertyOfValueError
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
+    edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
+    unobserved_until = -1
+    skip_until = -1
+    for index, op in enumerate(calls):
+        if index <= skip_until:
+            continue
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
                 f"polars engine does not yet natively support cypher row op "
@@ -602,7 +788,67 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"query (no silent fallback; parity-or-error by design)"
             )
         try:
-            native = _try_native_row_op(g_cur, op)
+            next_op = calls[index + 1] if index + 1 < len(calls) else None
+            maintain_order = True
+            if (
+                op.function == "group_by"
+                and isinstance(next_op, ASTCall)
+                and next_op.function == "order_by"
+                and set((op.params or {}).get("keys") or [])
+                and {str(key) for key, _ in next_op.params.get("keys", [])}
+                >= set((op.params or {}).get("keys") or [])
+            ):
+                maintain_order = False
+            elif op.function == "group_by" and index < unobserved_until:
+                maintain_order = False
+            rows_order_unobserved = False
+            suffix: Optional[RowFinishAggregate] = None
+            suffix_decline: Optional[str] = None
+            gpu_target = False
+            fusion_suffix: Optional[RowFinishAggregate] = None
+            if op.function == "rows" and op.params.get("binding_ops") is not None:
+                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+                gpu_target = active_target() == ExecutionTarget.GPU
+                parsed = parse_row_finish_suffix(calls, index)
+                if isinstance(parsed, RowFinishSuffixDecline):
+                    suffix_decline = parsed.reason
+                else:
+                    suffix = parsed
+                rows_order_unobserved = bool(_rows_order_unobserved(calls, index, parsed))
+                if rows_order_unobserved and suffix is not None:
+                    unobserved_until = suffix.end_index
+                if suffix is not None and not gpu_target:
+                    fusion_suffix = _fused_row_finish_aggregate(calls, index, parsed)
+            outcome = _try_native_row_op(
+                g_cur, op, edge_alias_markers=edge_alias_markers,
+                group_maintain_order=maintain_order,
+                rows_order_unobserved=rows_order_unobserved,
+                fused_aggregate=fusion_suffix,
+            )
+            native = outcome.graph
+            if op.function == "rows" and op.params.get("binding_ops") is not None:
+                fusion = outcome.fusion
+                fused_applied = fusion is not None and fusion.applied
+                if fused_applied:
+                    fused_reason = fusion.reason
+                elif gpu_target:
+                    fused_reason = "GPU target keeps per-op lowering"
+                elif suffix is None:
+                    fused_reason = f"suffix declined: {suffix_decline}"
+                elif fusion_suffix is None:
+                    fused_reason = "polars-row-finish-aggregate route disabled"
+                elif fusion is not None:
+                    fused_reason = fusion.reason
+                else:
+                    fused_reason = "rows op deferred before the fused frame"
+                record_fast_path_decision(
+                    path="row_finish_aggregate_fused",
+                    served=fused_applied,
+                    reason=fused_reason,
+                    engine="polars",
+                )
+                if fused_applied and suffix is not None:
+                    skip_until = suffix.end_index - 1
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -621,6 +867,18 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 field="function",
                 value=op.function,
             ) from validation_error
+        except PropertyOfValueError as value_error:
+            from graphistry.Engine import Engine as _Engine
+            from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
+            raise GFQLCallExecutionError(  # the E306 wrapping `execute_call` gives the pandas twin
+                ErrorCode.E306,
+                f"Call execution failed in '{op.function}': {value_error}",
+                field="function",
+                value=op.function,
+                suggestion="The query passed validation; inspect the chained engine error and engine compatibility.",
+                engine=(_Engine.POLARS_GPU if active_target() == ExecutionTarget.GPU else _Engine.POLARS).value,
+                original_exception="ValueError",
+            ) from value_error
         except _polars_error_types() as polars_error:
             # A THIRD-PARTY exception must never be the GFQL surface. On the pandas/cuDF side
             # `execute_call` already wraps any kernel exception as GFQLTypeError(E303) — the
@@ -662,20 +920,70 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
-def _try_native_row_op(g_cur, op):
-    """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
+def _rows_order_unobserved(
+    calls: "Sequence[ASTObject]", index: int,
+    parsed: "Optional[RowFinishSuffix]" = None,
+) -> bool:
+    """True when the ops after a ``rows(binding_ops=...)`` op consume its row order only
+    through an order-insensitive single-key count with a covering final ORDER BY.
+
+    Reads the shared count-by-key suffix descriptor -- the same parse the fused ROW_FINISH
+    aggregate route consumes -- so the two routes cannot disagree about one suffix.
+    """
+    suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
+    return isinstance(suffix, RowFinishAggregate)
+
+
+def _fused_row_finish_aggregate(
+    calls: "Sequence[ASTObject]", index: int,
+    parsed: "Optional[RowFinishSuffix]" = None,
+) -> "Optional[RowFinishAggregate]":
+    """Named seam for the fused ROW_FINISH aggregate route (polars-row-finish-aggregate).
+
+    Returns the shared suffix descriptor when it qualifies; the route switch replaces this
+    with a None-returning stub so the general per-op path replays the same query.
+    """
+    suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
+    return suffix if isinstance(suffix, RowFinishAggregate) else None
+
+
+@dataclass(frozen=True)
+class NativeRowOpOutcome:
+    """One native row-op attempt: the graph (None = defer to the generic path) and, for
+    binding-rows ops, the frozen ROW_FINISH fusion outcome returned alongside it."""
+    graph: Optional[Plottable]
+    fusion: Optional["RowFinishFusion"] = None
+
+
+def _native_out(graph: Optional[Plottable]) -> "NativeRowOpOutcome":
+    return NativeRowOpOutcome(graph=graph)
+
+
+def _try_native_row_op(
+    g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
+    group_maintain_order: bool = True,
+    rows_order_unobserved: bool = False,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> "NativeRowOpOutcome":
+    """Run a row-pipeline call natively on polars, or return graph=None to defer (NIE)."""
     from graphistry.Engine import Engine
     from .row_pipeline import (
         select_polars, with_columns_polars, order_by_polars, group_by_polars,
-        unwind_polars, where_rows_polars, binding_rows_polars,
+        unwind_polars, where_rows_polars, _binding_rows_polars_outcome, binding_rows_order_kept_reason,
     )
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     from .pattern_apply import (
         rows_binding_ops_polars, semi_apply_mark_polars, anti_semi_apply_polars,
     )
     from .search import search_any_polars
 
     fn = op.function
+    if fn not in _POLARS_NATIVE_ROW_OPS:
+        return _native_out(None)
     if fn == "rows" and op.params.get("binding_ops") is not None:
+        def _record_order(served: bool, reason: str) -> None:
+            record_fast_path_decision(path="binding_order_insensitive", served=served, reason=reason, engine="polars")
+
         # #1731: single-entity boundary rows (MATCH (n) / EXISTS seeds) are handled by
         # the pattern-apply helper; try that narrow shape first. alias_prefilters
         # thread through — a helper that ignored them would silently drop the filter.
@@ -685,96 +993,103 @@ def _try_native_row_op(g_cur, op):
                 alias_prefilters=op.params.get("alias_prefilters"),
             )
             if out is not None:
-                return out
+                _record_order(False, "single-entity rows keep order")
+                return _native_out(out)
         # #1730 gate: only take the multi-alias bindings table when alias_endpoints is
         # absent (the alias-endpoints shape is handled elsewhere and must fall through).
         if op.params.get("alias_endpoints") is None:
-            # Multi-alias bindings table (#1709): native for fixed-length connected
-            # patterns. A decline must fall through to the pre-existing correlated
-            # pattern handler below (EXISTS/searchAny); returning None here would turn
-            # those already-native shapes into an NIE.
-            bindings_result = binding_rows_polars(
+            # Multi-alias table: a decline must fall through to the pattern handler below, not NIE.
+            bindings = _binding_rows_polars_outcome(
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
+                edge_alias_markers=edge_alias_markers,
+                edge_join_predicates=op.params.get("edge_join_predicates"),
+                preserve_order=not rows_order_unobserved,
+                fused_aggregate=fused_aggregate,
             )
-            if bindings_result is not None:
-                return bindings_result
+            if bindings.graph is not None:
+                if not rows_order_unobserved:
+                    _record_order(False, "order observed or shape declined")
+                else:
+                    kept = binding_rows_order_kept_reason(
+                        [ast_from_json(o, validate=False) for o in op.params["binding_ops"]],
+                        has_start_nodes=g_cur._gfql_start_nodes is not None,
+                    )
+                    _record_order(kept is None, kept or "order-insensitive count suffix with covering ORDER BY")
+                return NativeRowOpOutcome(graph=bindings.graph, fusion=bindings.fusion)
     if _call_native_on_polars(op):
         # frame ops (rows/limit/skip/distinct/drop_cols) — engine-polymorphic
-        return op.execute(g=g_cur, prev_node_wavefront=None, target_wave_front=None, engine=Engine.POLARS)
+        return _native_out(op.execute(g=g_cur, prev_node_wavefront=None, target_wave_front=None, engine=Engine.POLARS))
     if fn == "semi_apply_mark":
         # required params are safelist-validated — direct indexing (an or-default
         # here could only mask an unvalidated call); neq is the optional one.
-        return semi_apply_mark_polars(
+        return _native_out(semi_apply_mark_polars(
             g_cur, op.params["binding_ops"], op.params["join_aliases"],
             op.params["out_col"], neq=op.params.get("neq"),
-        )
+        ))
     if fn == "search_any":
-        return search_any_polars(
+        return _native_out(search_any_polars(
             g_cur, op.params["alias"], op.params["term"], op.params["out_col"],
             case_sensitive=op.params.get("case_sensitive", False),
             regex=op.params.get("regex", False),
             columns=op.params.get("columns"),
-        )
+        ))
     if fn == "anti_semi_apply":
-        return anti_semi_apply_polars(
+        return _native_out(anti_semi_apply_polars(
             g_cur, op.params["binding_ops"], op.params["join_aliases"],
             neq=op.params.get("neq"),
-        )
+        ))
     if fn in ("select", "return_"):
-        return select_polars(g_cur, op.params.get("items", []))
+        return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "with_":
         # extend=True (WITH keeping existing columns) -> with_columns; extend=False (full
         # re-projection) -> select. Both decline (NIE) on an unlowerable item.
         if op.params.get("extend", False):
-            return with_columns_polars(g_cur, op.params.get("items", []))
-        return select_polars(g_cur, op.params.get("items", []))
+            return _native_out(with_columns_polars(g_cur, op.params.get("items", [])))
+        return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "where_rows":
-        return where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr"))
+        return _native_out(where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr")))
     if fn == "fill_empty_row":
         from .row_pipeline import fill_empty_row_polars
-        return fill_empty_row_polars(g_cur, op.params["row"])
+        return _native_out(fill_empty_row_polars(g_cur, op.params["row"]))
     if fn == "order_by":
-        return order_by_polars(g_cur, op.params.get("keys", []))
+        return _native_out(order_by_polars(g_cur, op.params.get("keys", [])))
     if fn == "group_by":
         # ASTCall.params is a wire-format Dict[str, Any] whose schema is keyed by the
         # RUNTIME value of op.function, so precise typing lives in per-function
         # TypedDicts narrowed at dispatch (full tagged-union ASTCall is a larger AST
         # refactor). The cast is sound: validate() has already checked these shapes.
         gb = cast(_GroupByParams, op.params)
-        return group_by_polars(
+        return _native_out(group_by_polars(
             g_cur,
             gb.get("keys", []),
             gb.get("aggregations", []),
             key_prefixes=gb.get("key_prefixes"),
-        )
+            maintain_order=group_maintain_order,
+        ))
     if fn == "unwind":
-        return unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value"))
+        return _native_out(unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value")))
     if fn == "get_degrees":
-        return get_degrees_polars(
+        return _native_out(get_degrees_polars(
             g_cur,
             col=op.params.get("col", "degree"),
             degree_in=op.params.get("degree_in", "degree_in"),
             degree_out=op.params.get("degree_out", "degree_out"),
-        )
+        ))
     if fn == "get_indegrees":
-        return get_indegrees_polars(g_cur, col=op.params.get("col", "degree_in"))
+        return _native_out(get_indegrees_polars(g_cur, col=op.params.get("col", "degree_in")))
     if fn == "get_outdegrees":
-        return get_outdegrees_polars(g_cur, col=op.params.get("col", "degree_out"))
-    return None
+        return _native_out(get_outdegrees_polars(g_cur, col=op.params.get("col", "degree_out")))
+    return _native_out(None)
 
 
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
-
-    # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
-    # traversal joins user frames against eager wavefronts throughout.
-    if self._nodes is not None and is_lazy(self._nodes):
-        self = self.nodes(self._nodes.collect(), self._node)
-    if self._edges is not None and is_lazy(self._edges):
-        self = self.edges(self._edges.collect(), self._source, self._destination)
+    from graphistry.compute.gfql.lazy import (
+        CpuCollectSite, ExecutionTarget, PolarsCollectEngine, active_target, collect, collect_cpu,
+    )
 
     if isinstance(ops, Chain):
         ops = ops.chain
@@ -782,6 +1097,58 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
 
     if len(ops) == 0:
         return self
+
+    has_call = any(isinstance(op, ASTCall) for op in ops)
+    has_traversal = any(isinstance(op, (ASTNode, ASTEdge)) for op in ops)
+    edge_aliases = {
+        op._name for op in ops if isinstance(op, ASTEdge) and isinstance(op._name, str)
+    }
+    for row_op in ops:
+        if not isinstance(row_op, ASTCall) or row_op.function != "rows":
+            continue
+        binding_ops = row_op.params.get("binding_ops")
+        if not isinstance(binding_ops, list):
+            continue
+        for binding_op in binding_ops:
+            if (
+                isinstance(binding_op, dict)
+                and binding_op.get("type") == "Edge"
+                and isinstance(binding_op.get("name"), str)
+            ):
+                edge_aliases.add(binding_op["name"])
+    if has_call and has_traversal:
+        _, _, early_suffix = _get_boundary_calls(ops)
+        _validate_polars_post_match_calls(early_suffix, edge_aliases)
+    elif has_call:
+        binding_rows_index = next(
+            (index for index, op in enumerate(ops)
+             if isinstance(op, ASTCall) and op.function == "rows"
+             and op.params.get("binding_ops") is not None),
+            None,
+        )
+        if binding_rows_index is not None:
+            _validate_polars_post_match_calls(
+                ops[binding_rows_index + 1:], edge_aliases
+            )
+
+    needs_edges = self._nodes is None or any(isinstance(op, ASTEdge) for op in ops) or any(
+        isinstance(op, ASTCall) and _call_needs_edges(op)
+        for op in ops
+    )
+
+    collect_engine: Optional[PolarsCollectEngine] = None if active_target() == ExecutionTarget.GPU else "streaming"
+
+    if self._nodes is not None and is_lazy(self._nodes):
+        self = self.nodes(
+            collect(self._nodes, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._node,
+        )
+    if needs_edges and self._edges is not None and is_lazy(self._edges):
+        self = self.edges(
+            collect(self._edges, site=CpuCollectSite.CHAIN, engine=collect_engine),
+            self._source,
+            self._destination,
+        )
 
     # Reject duplicate alias names (node/edge aliases scoped separately; mirrors the pandas
     # combine_steps E201 guard). A reused name like [n(name='a'), e(), n(name='a')] would
@@ -818,6 +1185,8 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
         result = self.nodes(out._nodes)
         result._node = out._node
         return result
+
+    _validate_rows_endpoint_dtypes(self, ops)
 
     point_rows = _try_point_rows_polars(self, ops, start_nodes)
     if point_rows is not None:
@@ -856,6 +1225,9 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
         )
 
     from graphistry.compute.chain import serialize_binding_ops
+    from graphistry.compute.gfql.rows_skip_traversal import (
+        may_skip_unread_middle_traversal, run_without_traversal,
+    )
     from graphistry.compute.gfql.index.handoff import (
         IndexedBindingsHandoff, attach_handoff,
     )
@@ -863,7 +1235,13 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
     if projected is not None:
         from .chain_specializations.bindings_select import rewrap_projected_polars
         from graphistry.compute.gfql.exec_context import clear_row_exec_context
-        g_cur = rewrap_projected_polars(self, middle, projected)
+        projection = suffix[1]
+        if not isinstance(projection, ASTCall):
+            raise AssertionError("bindings-select specialization requires a projection call")
+        items = projection.params.get("items")
+        if not isinstance(items, list):
+            raise AssertionError("bindings-select specialization requires projection items")
+        g_cur = rewrap_projected_polars(self, middle, projected, items)
         rest = list(suffix[2:])
         if rest:
             return _run_calls_polars(g_cur, rest, start_nodes, base_graph=self, middle=middle)
@@ -884,15 +1262,26 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
             ),
         ))
     else:
-        g_cur = _chain_traversal_polars(self, middle, start_nodes)
-        if indexed_attempted:
+        def with_declined_index(g_mid: Plottable) -> Plottable:
             # Record the exact declined plan so the rows materializer does not
             # re-attempt (and re-record) the same decision. Attach, never mutate:
             # the pandas twin does the same, so neither boundary can write onto a
             # graph it does not own.
-            g_cur = attach_handoff(g_cur, IndexedBindingsHandoff(
-                binding_ops=serialize_binding_ops(middle),
-            ))
+            if not indexed_attempted:
+                return g_mid
+            return attach_handoff(g_mid, IndexedBindingsHandoff(binding_ops=serialize_binding_ops(middle)))
+
+        engine = _active_polars_engine()
+        if may_skip_unread_middle_traversal(self, middle, suffix, engine):
+            twin_answer = run_without_traversal(
+                self, middle, engine,
+                traverse=lambda empty: _chain_traversal_polars(empty, middle, None),
+                run_suffix=lambda twin: _run_calls_polars(
+                    with_declined_index(twin), suffix, start_nodes, base_graph=self, middle=middle),
+            )
+            if twin_answer is not None:
+                return twin_answer
+        g_cur = with_declined_index(_chain_traversal_polars(self, middle, start_nodes))
     if suffix:
         g_cur = _run_calls_polars(g_cur, suffix, start_nodes, base_graph=self, middle=middle)
     return g_cur
@@ -912,42 +1301,28 @@ def _try_indexed_middle_polars(
     ops. Everything else (prefiltered/seeded/aliased-endpoint rows, unnamed middle
     without binding ops, non-traversal middle) keeps the canonical path.
     """
-    from graphistry.compute.ast import ASTCall
-    from graphistry.compute.chain import serialize_binding_ops
+    from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call
 
-    if (
-        not middle
-        or not suffix
-        or start_nodes is not None
-        or not isinstance(suffix[0], ASTCall)
-        or suffix[0].function != "rows"
-        or suffix[0].params.get("source") is not None
-        or suffix[0].params.get("alias_endpoints") is not None
-        or suffix[0].params.get("alias_prefilters")
-        # See the twin guard in chain._plan_indexed_middle: serving the bypass skips the
-        # canonical traversal, so a non-default `table` would read the PRE-traversal edge
-        # table (the whole graph) instead of the narrowed one. "nodes", not None — `rows()`
-        # always emits `table`.
-        or suffix[0].params.get("table", "nodes") != "nodes"
-        or not all(isinstance(op, (ASTNode, ASTEdge)) for op in middle)
-    ):
-        return None, False
-    binding_ops = suffix[0].params.get("binding_ops")
-    if not (
-        binding_ops == serialize_binding_ops(middle)
-        or (
-            binding_ops is None
-            and any(op._name is not None for op in middle)
-        )
-    ):
+    # Alias prefilters are not index-servable (twin gate: chain._plan_indexed_middle).
+    call = bindings_rows_call(middle, suffix) if start_nodes is None else None
+    if call is None or call.params.get("alias_prefilters"):
         return None, False
 
-    from graphistry.Engine import Engine
     from graphistry.compute.gfql.index.bindings import try_indexed_connected_bindings_state
+
+    return try_indexed_connected_bindings_state(
+        g,
+        middle,
+        engine=_active_polars_engine(),
+        attach_prop_columns=call.params.get("attach_prop_columns"),
+    ), True
+
+
+def _active_polars_engine() -> "Engine":
+    from graphistry.Engine import Engine
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
 
-    engine = Engine.POLARS_GPU if active_target() == ExecutionTarget.GPU else Engine.POLARS
-    return try_indexed_connected_bindings_state(g, middle, engine=engine), True
+    return Engine.POLARS_GPU if active_target() == ExecutionTarget.GPU else Engine.POLARS
 
 
 def _bound_edge_endpoints(g: Plottable) -> Tuple[str, str]:
@@ -1023,11 +1398,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
             )
 
     edge_ops = [op for op in ops if isinstance(op, ASTEdge)]
-    # Undirected edges in multi-edge chains: NATIVE for single-hop (backward pass threads BOTH
-    # endpoints — see override below) and fixed-length multi-hop (generic backward hop +
-    # path-aware recompute, same as directed). decline (NIE): undirected carrying
-    # include_zero_hop_seed / *_query (unverified combine semantics); undirected to_fixed_point
-    # is NIE'd upstream by _is_native_multihop (needs components/2-core).
+    # Undirected multi-edge chains decline (NIE) zero-hop seeds and *_query matchers: their combine semantics are unverified.
     if len(edge_ops) > 1:
         _undirected = [op for op in edge_ops if op.direction == "undirected"]
         _undirected_unsupported = any(
@@ -1053,14 +1424,17 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         if seeded is not None:
             return seeded
     if plain_shape is not None:
-        return _plain_single_hop_polars(self, ops)
+        direct = _plain_single_hop_polars(self, ops)
+        if direct is not None:
+            return direct
 
     if start_nodes is not None:
         from graphistry.Engine import Engine, df_to_engine
         start_nodes = df_to_engine(start_nodes, Engine.POLARS)
 
     g = ensure_nodes_polars(self)
-    assert g._node is not None and g._source is not None and g._destination is not None
+    if g._node is None or g._source is None or g._destination is None:
+        raise ValueError("Must set node id, source and destination bindings; set via .bind(), .nodes() or .edges()")
     start_nodes = _align_seed_dtype(start_nodes, g._node, g._nodes)
     if len(ops) == 1 and isinstance(ops[0], ASTNode):
         # A node selection retains source rows, including duplicate and null IDs.
@@ -1081,7 +1455,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         added_edge_index = False
 
     node_col, src, dst = g._node, g._source, g._destination
-    assert node_col is not None and src is not None and dst is not None
+    if node_col is None or src is None or dst is None:  # pragma: no cover - checked above; rebinding keeps them
+        raise RuntimeError("chain requires node, source and destination bindings")
 
     # Resolve the #1741 auto hop-label column against the user's node columns ONCE, so it can't
     # collide with a real column (a clash would clobber user data and crash the int/str gate).
@@ -1118,17 +1493,6 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 _step_edges_with_source_columns(g, g_step, EID), src, dst, edge=EID)
         rev = _exec(op.reverse(), g_step_full, prev_wf, target_wf, intermediate_universe=_iu,
                     auto_hop_col=auto_hop_col)
-        # Undirected single-hop backward threading: the generic hop returns a ONE-SIDED
-        # (TO-side) wavefront; pandas' fast backward branch (chain.py:1090-1098) threads BOTH
-        # endpoints of surviving edges. One-sided drops an intermediate node reachable only as
-        # the frontier-side endpoint of a sibling edge, and the combine then drops its incident
-        # edge (fuzz seed-18: >1 undirected edge + intermediate node filters loses a node vs
-        # pandas). Edge set already matches (both orientations joined), so override ONLY the
-        # node frame — with FULL node columns so the next backward node step can still filter.
-        if (isinstance(op, ASTEdge) and op.direction == "undirected"
-                and op.is_simple_single_hop() and rev._edges is not None):
-            _both = endpoint_ids(rev._edges, src, dst, node_col).unique(subset=[node_col])
-            rev = rev.nodes(g._nodes.join(_both, on=node_col, how="semi"), node_col)
         g_rev.append(rev)
 
     steps: List[Tuple[ASTObject, Plottable]] = list(zip(ops, list(reversed(g_rev))))
@@ -1171,7 +1535,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     # materialized). Stable order columns restore the eager g._nodes/g._edges order (lazy joins
     # don't preserve it) so a trailing row pipeline's LIMIT/SKIP is unaffected.
     from graphistry.compute.util import generate_safe_column_name
-    from graphistry.compute.gfql.lazy import collect_all
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect_all
     NORD = generate_safe_column_name("__gfql_norder__", g._nodes, prefix="__gfql_", suffix="__")
     if added_edge_index:
         # EID was attached above as `with_row_index` over THIS frame in THIS order, so it
@@ -1190,7 +1554,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     node_ids = _combine_node_ids(g_lz, steps_lz)
     final_edges = _combine_edges(g_lz, edge_steps_lz, label_lz, has_multihop)
     all_nodes_lz = g_lz._nodes
-    assert all_nodes_lz is not None  # constructed from g._nodes two statements above
+    if all_nodes_lz is None:  # pragma: no cover - constructed from g._nodes just above
+        raise RuntimeError("lazy chain shim lost its node frame")
     final_nodes = _materialize_node_rows(
         all_nodes_lz, node_ids, endpoint_ids(final_edges, src, dst, node_col), node_col)
     final_nodes = _apply_node_names(final_nodes, g_lz, steps_lz, auto_hop_col=auto_hop_col)
@@ -1203,14 +1568,18 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     # Distinct names on the eager side: `final_nodes` is statically a LazyFrame all the way
     # down this block, and `collect_all` hands back DataFrames — rebinding would be a type
     # error, and silencing it would cost the lazy/eager distinction the shim exists to keep.
-    final_edges_eager, final_nodes_eager = collect_all([final_edges, final_nodes])
+    final_edges_eager, final_nodes_eager = collect_all([final_edges, final_nodes], site=CpuCollectSite.CHAIN)
     final_edges_eager = _restore_edge_dtypes(final_edges_eager, src, dst, _endpoint_restore)
     seed_carry_cols = [
         col for col in (start_nodes.columns if start_nodes is not None else [])
         if isinstance(col, str) and col.startswith("__cypher_reentry_")
     ]
     if seed_carry_cols:
+        from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
         carry_map = start_nodes.select([node_col, *seed_carry_cols])
+        if active_target() == ExecutionTarget.GPU:
+            carry_map = carry_map.lazy()
         from graphistry.compute.gfql.cypher.reentry.naming import (
             REENTRY_ROW_TOKEN_OUTPUT,
             _reentry_hidden_column_name,
@@ -1235,11 +1604,12 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 edge_parts.append((edge_src, edge_dst))
             if edge_op.direction != "forward":
                 edge_parts.append((edge_dst, edge_src))
+            edge_projection = edge_step._edges.lazy() if isinstance(carry_map, pl.LazyFrame) else edge_step._edges
             next_carry_frames = []
             for from_col, to_col in edge_parts:
                 next_carry_frames.append(
                     carry_map.join(
-                        edge_step._edges.select([from_col, to_col]),
+                        edge_projection.select([from_col, to_col]),
                         left_on=node_col, right_on=from_col, how="inner")
                     .drop(node_col)
                     .rename({to_col: node_col})
@@ -1263,6 +1633,8 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
                 subset=[node_col, occurrence_token_col],
                 maintain_order=True,
             )
+        if active_target() == ExecutionTarget.GPU:
+            carries_to_attach = collect(carries_to_attach.lazy())
         final_nodes_eager = final_nodes_eager.drop(seed_carry_cols).join(
             carries_to_attach, on=node_col, how="left"
         )

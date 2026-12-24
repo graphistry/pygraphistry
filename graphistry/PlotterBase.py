@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -15,7 +15,7 @@ from graphistry.models.surfaces.graphistry_frontend.url_params import URLParamsD
 from graphistry.validate.validate_react_encodings import parse_apply_encodings_ops
 from graphistry.plugins_types.hypergraph import HypergraphResult
 from graphistry.render.resolve_render_mode import resolve_render_mode
-from graphistry.Engine import Engine, EngineAbstractType, df_to_engine
+from graphistry.Engine import Engine, EngineAbstractType, ShortestPathBackend, df_to_engine
 from graphistry.graph_bridge import bridge_polars_graph
 import copy, hashlib, inspect, numpy as np, pandas as pd, pyarrow as pa, sys, uuid, warnings
 from functools import lru_cache, partialmethod
@@ -31,6 +31,11 @@ from graphistry.client_session import (
 
 from .constants import SRC, DST, NODE
 from .plugins.igraph import to_igraph, from_igraph, compute_igraph, layout_igraph
+from .plugins.scipy import to_scipy, compute_scipy
+from .plugins.graphblas import to_graphblas, compute_graphblas
+from .plugins.networkit import to_networkit, compute_networkit
+from .plugins.dispatch import compute_pagerank
+from .plugins.backends import available_backends
 from .plugins.gexf import from_gexf, to_gexf
 from .plugins.graphviz import layout_graphviz, render_graphviz
 from .plugins.networkx import compute_networkx
@@ -256,7 +261,10 @@ class PlotterBase(Plottable):
     _gfql_preserve_start_node_multiplicity: bool = False
     _gfql_rows_edge_aliases: Optional[Iterable[str]] = None
     _gfql_rows_node_aliases: Optional[Iterable[str]] = None
-    _gfql_shortest_path_backend: str = "auto"
+    _gfql_search_any_categorical_columns: Dict[str, FrozenSet[str]] = {
+        "nodes": frozenset(), "edges": frozenset(),
+    }
+    _gfql_shortest_path_backend: ShortestPathBackend = "auto"
     _g: Optional["Plottable"] = None  # set only on row-pipeline adapters
 
     _defaultNodeId = NODE
@@ -289,6 +297,9 @@ class PlotterBase(Plottable):
         self._cypher_entity_projection_kinds = None
         self._cypher_entity_projection_presence = {}
         self._cypher_entity_projection_meta = {}
+        self._gfql_search_any_categorical_columns = {
+            "nodes": frozenset(), "edges": frozenset(),
+        }
 
         # Bindings
         self._edges : Any = None
@@ -874,14 +885,14 @@ class PlotterBase(Plottable):
             raise ValueError(_TEXT_MAPPING_ERROR.format(method=method))
         return self.bind(**{_TEXT_BINDING_METHODS[method]: column})
 
-    encode_edge_size = partialmethod(_encode_mapped_property_method, "encode_edge_size")  # type: ignore[assignment]
-    encode_edge_weight = partialmethod(_encode_mapped_property_method, "encode_edge_weight")  # type: ignore[assignment]
-    encode_point_opacity = partialmethod(_encode_mapped_property_method, "encode_point_opacity")  # type: ignore[assignment]
-    encode_edge_opacity = partialmethod(_encode_mapped_property_method, "encode_edge_opacity")  # type: ignore[assignment]
-    encode_point_label = partialmethod(_encode_text_binding_method, "encode_point_label")  # type: ignore[assignment]
-    encode_edge_label = partialmethod(_encode_text_binding_method, "encode_edge_label")  # type: ignore[assignment]
-    encode_point_title = partialmethod(_encode_text_binding_method, "encode_point_title")  # type: ignore[assignment]
-    encode_edge_title = partialmethod(_encode_text_binding_method, "encode_edge_title")  # type: ignore[assignment]
+    encode_edge_size = partialmethod(_encode_mapped_property_method, "encode_edge_size")  # type: ignore[assignment, unused-ignore]
+    encode_edge_weight = partialmethod(_encode_mapped_property_method, "encode_edge_weight")  # type: ignore[assignment, unused-ignore]
+    encode_point_opacity = partialmethod(_encode_mapped_property_method, "encode_point_opacity")  # type: ignore[assignment, unused-ignore]
+    encode_edge_opacity = partialmethod(_encode_mapped_property_method, "encode_edge_opacity")  # type: ignore[assignment, unused-ignore]
+    encode_point_label = partialmethod(_encode_text_binding_method, "encode_point_label")  # type: ignore[assignment, unused-ignore]
+    encode_edge_label = partialmethod(_encode_text_binding_method, "encode_edge_label")  # type: ignore[assignment, unused-ignore]
+    encode_point_title = partialmethod(_encode_text_binding_method, "encode_point_title")  # type: ignore[assignment, unused-ignore]
+    encode_edge_title = partialmethod(_encode_text_binding_method, "encode_edge_title")  # type: ignore[assignment, unused-ignore]
 
 
     def encode_point_icon(
@@ -1914,6 +1925,9 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('nodes', 'nodes', args, kwargs)
             res = copy.copy(base)
             res._nodes = nodes
+            res._gfql_search_any_categorical_columns = {
+                **self._gfql_search_any_categorical_columns, "nodes": frozenset(),
+            }
         # for use in text_utils.py search index
         if hasattr(res, 'search_index'):
             delattr(res, 'search_index')  # reset so that g.search will rebuild index
@@ -2036,6 +2050,9 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('edges', 'edges', args, kwargs)
             res = copy.copy(base)
             res._edges = edges
+            res._gfql_search_any_categorical_columns = {
+                **self._gfql_search_any_categorical_columns, "edges": frozenset(),
+            }
 
         if res._dataset_id is not None:
             res._dataset_id = None
@@ -2088,6 +2105,9 @@ class PlotterBase(Plottable):
         res = copy.copy(self)
         res._edges = ig
         res._nodes = None
+        res._gfql_search_any_categorical_columns = {
+            "nodes": frozenset(), "edges": frozenset(),
+        }
         if res._dataset_id is not None:
             res._dataset_id = None
             res._url = None
@@ -2536,7 +2556,7 @@ class PlotterBase(Plottable):
         assert uploader is not None
         if skip_upload:
             return uploader
-        uploader.token = self.session.api_token  # type: ignore[assignment]
+        uploader.token = self.session.api_token  # type: ignore[assignment, unused-ignore]
         uploader.post(
             as_files=as_files,
             memoize=memoize,
@@ -2594,8 +2614,16 @@ class PlotterBase(Plottable):
     from_gexf = from_gexf
     to_gexf = to_gexf
     to_igraph = to_igraph
-    compute_igraph = bridge_polars_graph(Engine.PANDAS)(compute_igraph)
-    layout_igraph = bridge_polars_graph(Engine.PANDAS)(layout_igraph)
+    compute_igraph = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_igraph)
+    layout_igraph = bridge_polars_graph(Engine.PANDAS, native_polars=True)(layout_igraph)
+    to_scipy = to_scipy
+    compute_scipy = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_scipy)
+    to_graphblas = to_graphblas
+    compute_graphblas = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_graphblas)
+    to_networkit = to_networkit
+    compute_networkit = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_networkit)
+    compute_pagerank = bridge_polars_graph(Engine.PANDAS, native_polars=True)(compute_pagerank)
+    available_backends = staticmethod(available_backends)  # type: ignore[assignment, unused-ignore]
 
 
     def pandas2igraph(self, edges: pd.DataFrame, directed: bool = True) -> Any:
@@ -2974,10 +3002,10 @@ class PlotterBase(Plottable):
             nodes_df = g_render._nodes
             edges_df = g_render._edges
             # Add edges
-            for _, row in edges_df.iterrows():
+            for row in edges_df.to_dict("records"):
                 lines.append(f"    {row[g_render._source]} --> {row[g_render._destination]}")
             if use_positions and x_col and y_col:
-                for _, row in nodes_df.iterrows():
+                for row in nodes_df.to_dict("records"):
                     lines.append(f"    %% pos {row[g_render._node]}: {row[x_col]},{row[y_col]}")
             mermaid_text = "\n".join(lines)
             if path is not None:
@@ -3122,7 +3150,7 @@ class PlotterBase(Plottable):
             if df[col].dtype == object:
                 try:
                     if is_cudf:
-                        df[[col]].to_arrow()  # type: ignore[union-attr]
+                        df[[col]].to_arrow()
                     else:
                         pa.array(df[col], from_pandas=True)
                 except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid):
@@ -3146,7 +3174,7 @@ class PlotterBase(Plottable):
             if df[col].dtype == object:
                 try:
                     if is_cudf:
-                        df[[col]].to_arrow()  # type: ignore[union-attr]
+                        df[[col]].to_arrow()
                     else:
                         pa.array(df[col], from_pandas=True)
                 except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid):
@@ -3494,7 +3522,7 @@ class PlotterBase(Plottable):
                     raise ArrowConversionError(columns=bad_cols, original_error=e)
                 logger.debug('cuDF Arrow conversion failed, auto-coercing: %s', e)
                 table_fixed = self._coerce_mixed_type_columns(table, is_cudf=True, emit_warning=emit_warnings)
-                out = table_fixed.to_arrow()  # type: ignore[union-attr]
+                out = table_fixed.to_arrow()
 
             if memoize:
                 w = WeakValueWrapper(out)
@@ -3697,7 +3725,7 @@ class PlotterBase(Plottable):
                 'usertag': self.session._tag,
                 'agent': 'pygraphistry',
                 'apiversion' : '3',
-                'agentversion': sys.modules['graphistry'].__version__,  # type: ignore
+                'agentversion': sys.modules['graphistry'].__version__,
                 **(metadata or {})
             },
             certificate_validation=self._pygraphistry.certificate_validation())
@@ -3901,7 +3929,7 @@ class PlotterBase(Plottable):
     def nodexl(self, xls_or_url, source='default', engine=None, verbose=False):
         
         if not (engine is None):
-            print('WARNING: Engine currently ignored, please contact if critical')
+            logger.warning('Engine currently ignored, please contact if critical')
         
         return NodeXLGraphistry(self, engine).xls(xls_or_url, source, verbose)
 

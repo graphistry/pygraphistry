@@ -90,10 +90,16 @@ Accelerated interop via `Apache Arrow <https://arrow.apache.org/>`_ or Parquet:
 Graph layout and analytics
 ---------------------------
 
+See :doc:`api/plugins/compute/cpu_backends` to choose a CPU graph algorithm backend.
+
 * :ref:`cugraph <cugraph>`: GPU-accelerated graph analytics
+* :doc:`api/plugins/compute/dispatch`: engine-aware PageRank backend selection
 * :ref:`graphviz <graphviz>`: CPU graph analytics and layouts
+* :ref:`graphblas <graphblas>`: sparse CPU PageRank and triangle counts
 * :ref:`igraph <igraph>`: CPU graph analytics and layouts
+* :ref:`networkit <networkit>`: CPU graph analytics with upstream NetworKit
 * :ref:`networkx <networkx>`: CPU graph analytics and layouts
+* :ref:`scipy <scipy>`: CPU PageRank with SciPy sparse matrices
 
 
 Tools

@@ -1,7 +1,11 @@
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 from dataclasses import fields as dataclass_fields
 from collections import Counter
+import builtins
+from importlib import metadata
 from pathlib import Path
 import os
 
@@ -109,7 +113,7 @@ def _mk_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGrap
 
 def _mk_engine_graph(engine: str, nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGraph:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes_df, edges_df)
     if engine == "polars":
         return _mk_polars_graph(nodes_df, edges_df)
@@ -124,13 +128,15 @@ def _mk_cudf_graph(nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTes
     )
 
 
-def _require_cudf_runtime() -> Any:
-    cudf = pytest.importorskip("cudf")
+
+
+def _skip_if_cudf_older_than(cudf: Any, major: int, minor: int, reason: str) -> None:
     try:
-        _ = cudf.Series([1, 2, 3])
-    except Exception as exc:  # pragma: no cover - environment-dependent
-        pytest.skip(f"cudf installed but runtime is unavailable: {exc}")
-    return cudf
+        have = tuple(int(part) for part in str(cudf.__version__).split(".")[:2])
+    except ValueError:
+        return
+    if have < (major, minor):
+        pytest.skip(f"cudf {cudf.__version__} < {major}.{minor:02d}: {reason}")
 
 
 def _mk_simple_path_data() -> Tuple[pd.DataFrame, pd.DataFrame]:
@@ -887,6 +893,21 @@ def _assert_query_rows(
     assert result._nodes.to_dict(orient="records") == expected_rows
 
 
+def _assert_rows_with_missing_values(
+    actual_rows: list[dict[str, object]], expected_rows: list[dict[str, object]]
+) -> None:
+    """Compare rows exactly while accepting any pandas-recognized null sentinel."""
+    assert len(actual_rows) == len(expected_rows)
+    for actual_row, expected_row in zip(actual_rows, expected_rows):
+        assert actual_row.keys() == expected_row.keys()
+        for key, expected_value in expected_row.items():
+            actual_value = actual_row[key]
+            if expected_value is None:
+                assert pd.isna(actual_value), f"{key} should be missing, got {actual_value!r}"
+            else:
+                assert actual_value == expected_value
+
+
 def _to_pandas_df(df: Any) -> pd.DataFrame:
     if isinstance(df, pd.DataFrame):
         return df
@@ -1478,7 +1499,7 @@ def test_issue_1490_distinct_and_grouping_use_bound_identity_not_user_id() -> No
 
 
 def test_issue_1490_custom_identity_user_id_property_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     nodes = pd.DataFrame(
         {
             "__node_id__": ["node-a", "node-b"],
@@ -1580,7 +1601,7 @@ def test_pattern_where_aggregates_use_alias_id_keys(
     if engine == "polars":
         pytest.importorskip("polars")
     elif engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     if empty_edges:
         expected = [] if query.endswith("RETURN n.id AS id") else [{"c": 0}]
@@ -1599,7 +1620,7 @@ def test_pattern_where_aggregates_use_alias_id_keys(
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
         graph = cast(_CypherTestGraph, _CypherTestGraph().nodes(nodes, "id").edges(edges, "s", "d"))
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
         graph = cast(_CypherTestGraph, _CypherTestGraph().nodes(nodes, "id").edges(edges, "s", "d"))
     else:
@@ -1702,7 +1723,7 @@ def test_pattern_where_aggregate_preserves_property_scope(
             .edges(pl.from_pandas(edges), "s", "d"),
         )
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         graph = cast(
             _CypherTestGraph,
             _CypherTestGraph()
@@ -1751,7 +1772,7 @@ def test_pattern_where_aggregate_strict_missing_property_raises(
             .edges(pl.from_pandas(edges), "s", "d"),
         )
     elif engine == "cudf":
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         graph = cast(
             _CypherTestGraph,
             _CypherTestGraph()
@@ -2137,7 +2158,7 @@ def test_string_cypher_count_non_active_node_alias_matches_count_star() -> None:
 
 def test_string_cypher_count_non_active_node_alias_cudf() -> None:
     """#1708: bindings-route count of a non-active node alias also runs on cudf."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes = pd.DataFrame({"id": [0, 1, 2, 3, 8, 9]})
     edges = pd.DataFrame({"s": [0, 1, 2, 3], "d": [9, 9, 9, 8]})
     result = _mk_cudf_graph(nodes, edges).gfql(
@@ -2909,7 +2930,7 @@ def test_whole_node_distinct_keys_on_projected_values(
     edges = pd.DataFrame({"s": ["a", "c", "d"], "d": ["b", "b", "b"]})
     query = "MATCH (a)-[e]->(b)<-[f]-(c) WHERE a.id = 'a' RETURN DISTINCT b, c.v AS v"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     elif engine == "polars":
         graph = _mk_polars_graph(nodes, edges)
@@ -2942,7 +2963,7 @@ def test_whole_node_distinct_preserves_bag_or_set_semantics(
     distinct_sql = " DISTINCT" if distinct else ""
     query = f"MATCH (a)-[e]->(b)<-[f]-(c) WHERE a.id = 'a' AND c.id = 'c' RETURN{distinct_sql} b, c.id AS cid"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     elif engine == "polars":
         graph = _mk_polars_graph(nodes, edges)
@@ -3061,7 +3082,7 @@ def test_graph_constructor_single_node_residual_alias_marker_overrides_property_
 
 
 def test_graph_constructor_applies_single_node_residual_row_predicate_as_graph_mask_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes = pd.DataFrame({
         "id": ["a", "b", "c", "d"],
         "score": [0.3, 0.1, None, 0.5],
@@ -3245,7 +3266,7 @@ def test_cypher_to_gfql_supports_standalone_graph_constructor() -> None:
 
 
 _requires_test_cudf = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 
 @pytest.mark.parametrize("engine", ["pandas", pytest.param("cudf", marks=_requires_test_cudf)])
@@ -5495,7 +5516,7 @@ def _rows_for_issue_1219_engine(result: Any, engine: str | None) -> List[Dict[st
 
 def _engine_kwargs_for_issue_1219(engine: str | None) -> Dict[str, Any]:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return {"engine": "cudf"}
     return {}
 
@@ -7014,7 +7035,7 @@ def _mk_ic6_two_stage_graph() -> _CypherTestGraph:
         pytest.param(
             "polars-gpu",
             marks=pytest.mark.skipif(
-                os.environ.get("TEST_POLARS_GPU") != "1", reason="requires actual polars-gpu"
+                not POLARS_GPU_LANE, reason="requires actual polars-gpu"
             ),
         ),
         "cudf",
@@ -7133,13 +7154,17 @@ def test_string_cypher_two_stage_collect_reentry_empty_global_aggregate_identity
         f"RETURN {aggregate}"
     )
     result = graph.gfql(query, params=params, engine=engine)
-    output = _to_pandas_df(result._nodes)
+    output = (
+        result._nodes.to_pandas()
+        if engine == "cudf" and aggregate.startswith("collect(")
+        else _to_pandas_df(result._nodes)
+    )
     [output_alias] = output.columns
     [expected_alias] = expected_row
     assert list(output.columns) == list(expected_row)
     assert len(output) == 1
     if output_alias == "postIds":
-        assert list(output.iloc[0][output_alias]) == []
+        assert list(output[output_alias].iloc[0]) == []
     elif expected_row[expected_alias] is None:
         assert pd.isna(output.iloc[0][output_alias])
     else:
@@ -7454,7 +7479,7 @@ def test_string_cypher_exact_multihop_keeps_self_loop_endpoint_paths(engine: str
         }
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7494,7 +7519,7 @@ def test_string_cypher_bounded_multihop_counts_parallel_edges(engine: str) -> No
         {"s": ["a", "a", "b"], "d": ["b", "b", "c"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7515,7 +7540,7 @@ def test_string_cypher_bounded_multihop_counts_self_loop_and_branch(engine: str)
         {"s": ["a", "a", "b"], "d": ["a", "b", "c"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7536,7 +7561,7 @@ def test_string_cypher_bounded_multihop_counts_edge_simple_cycle_once(engine: st
         {"s": ["a", "b", "c"], "d": ["b", "c", "a"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7556,7 +7581,7 @@ def test_string_cypher_bounded_multihop_counts_undirected_paths(engine: str) -> 
         {"s": ["a", "b", "c"], "d": ["b", "c", "a"], "type": ["R"] * 3}
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -7735,6 +7760,31 @@ def test_string_cypher_failfast_rejects_variable_length_relationship_alias_path_
     ],
 )
 def test_string_cypher_failfast_rejects_variable_length_named_path_alias_references(
+    query: str,
+) -> None:
+    graph = _mk_empty_graph()
+
+    with pytest.raises(GFQLValidationError) as exc_info:
+        graph.gfql(query)
+
+    assert exc_info.value.code == ErrorCode.E108
+    assert "named path aliases" in exc_info.value.message
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH p = (a)-[r]->(b) RETURN count(p) AS c",
+        "MATCH p = (a)-[r]->(b) RETURN count(DISTINCT p) AS c",
+        "MATCH p = (a)-[r]->(b) RETURN collect(p) AS paths",
+        "MATCH p = (a)-[r]->(b) RETURN length(p) AS n",
+        "MATCH p = (a)-[r]->(b) RETURN nodes(p) AS ns",
+        "MATCH p = (a)-[r]->(b) WHERE length(p) = 1 RETURN b.id AS id",
+        "MATCH (a) OPTIONAL MATCH p = (a)-[r]->(b) RETURN count(p) AS c",
+        "MATCH p = (a)-[r]->(b) WITH p, a RETURN count(p) AS c",
+    ],
+)
+def test_string_cypher_failfast_rejects_fixed_length_named_path_alias_references(
     query: str,
 ) -> None:
     graph = _mk_empty_graph()
@@ -7925,7 +7975,7 @@ def _mk_tck_pattern_predicate_graph(engine: str | None = None) -> _CypherTestGra
         }
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes, edges)
     return _mk_graph(nodes, edges)
 
@@ -9041,7 +9091,9 @@ def test_string_cypher_supports_top_level_optional_match_null_rows_for_labels_on
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [{"ln": None, "nn": None}]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(result._nodes).to_dict(orient="records"), [{"ln": None, "nn": None}]
+    )
 
 
 def test_string_cypher_supports_optional_match_inline_missing_label_on_cudf() -> None:
@@ -9065,7 +9117,7 @@ def test_string_cypher_supports_optional_match_inline_missing_label_on_cudf() ->
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [{"r": None}]
+    _assert_rows_with_missing_values(_to_pandas_df(result._nodes).to_dict(orient="records"), [{"r": None}])
 
 
 def test_string_cypher_supports_top_level_optional_match_null_rows_for_property_access() -> None:
@@ -9281,18 +9333,22 @@ def test_string_cypher_supports_property_access_on_list_wrapped_node_and_relatio
         "MATCH (n) WITH [123, n] AS list RETURN (list[1]).missing, (list[1]).missingToo, (list[1]).existing",
         engine="cudf",
     )
-    assert _to_pandas_df(node_result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": None},
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(node_result._nodes).to_dict(orient="records"),
+        [
+            {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
+            {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": None},
+        ],
+    )
 
     rel_result = graph.gfql(
         "MATCH ()-[r]->() WITH [123, r] AS list RETURN (list[1]).missing, (list[1]).missingToo, (list[1]).existing",
         engine="cudf",
     )
-    assert _to_pandas_df(rel_result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42},
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(rel_result._nodes).to_dict(orient="records"),
+        [{"(list[1]).missing": None, "(list[1]).missingToo": None, "(list[1]).existing": 42}],
+    )
 
 
 def test_string_cypher_supports_property_access_on_list_wrapped_map_values() -> None:
@@ -9327,9 +9383,10 @@ def test_string_cypher_supports_property_access_on_list_wrapped_map_values_on_cu
         engine="cudf",
     )
 
-    assert _to_pandas_df(result._nodes).to_dict(orient="records") == [
-        {"(list[1]).missing": None, "(list[1]).notMissing": None, "(list[1]).existing": 42}
-    ]
+    _assert_rows_with_missing_values(
+        _to_pandas_df(result._nodes).to_dict(orient="records"),
+        [{"(list[1]).missing": None, "(list[1]).notMissing": None, "(list[1]).existing": 42}],
+    )
 
 
 @pytest.mark.parametrize("bad_literal", ["0", "1.0", "true"])
@@ -9489,6 +9546,7 @@ def test_cypher_to_gfql_rejects_union_programs() -> None:
     [
         ("CALL graphistry.degree()", "graphistry.degree", "rows"),
         ("CALL graphistry.igraph.pagerank()", "graphistry.igraph.pagerank", "rows"),
+        ("CALL graphistry.scipy.pagerank()", "graphistry.scipy.pagerank", "rows"),
         ("CALL graphistry.igraph.spanning_tree.write()", "graphistry.igraph.spanning_tree.write", "graph"),
         ("CALL graphistry.cugraph.louvain()", "graphistry.cugraph.louvain", "rows"),
         ("CALL graphistry.cugraph.edge_betweenness_centrality()", "graphistry.cugraph.edge_betweenness_centrality", "rows"),
@@ -9516,11 +9574,263 @@ def test_compile_cypher_call_returns_procedure_program(query: str, procedure: st
     assert compiled.logical_plan_defer_reason is None
 
 
+@pytest.mark.parametrize(
+    ("algorithm", "row_kind"),
+    [
+        ("all_pairs_shortest_path_length", "edge"),
+        ("floyd_warshall", "edge"),
+        ("floyd_warshall_predecessor_and_distance", "edge"),
+        ("all_pairs_bellman_ford_path_length", "edge"),
+        ("complement", "graph_only"),
+        ("k_truss", "graph_only"),
+    ],
+)
+def test_compile_graphblas_call_uses_registered_result_family(algorithm: str, row_kind: str) -> None:
+    compiled = _compile_query(f"CALL graphistry.graphblas.{algorithm}()")
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == row_kind
+
+
 def test_cypher_to_gfql_rejects_call_programs() -> None:
     with pytest.raises(GFQLValidationError) as exc_info:
         cypher_to_gfql("CALL graphistry.degree()")
 
     assert exc_info.value.code == ErrorCode.E108
+
+
+def test_compile_cypher_call_rejects_unsupported_scipy_algorithm():
+    with pytest.raises(GFQLValidationError, match="Unsupported graphistry.scipy.* procedure"):
+        _compile_query("CALL graphistry.scipy.triangles()")
+
+
+def test_compile_cypher_call_preserves_scipy_reserved_output_option():
+    compiled = _compile_query("CALL graphistry.scipy.pagerank({out_col: 'pr'})")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {"alg": "pagerank", "out_col": "pr"}
+
+
+def test_compile_cypher_scipy_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot specify weights both at top level and in params"):
+        _compile_query(
+            "CALL graphistry.scipy.pagerank({weights: 'outer', params: {weights: 'inner'}})"
+        )
+
+
+def test_string_cypher_scipy_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_scipy(name, *args, **kwargs):
+        if name == "scipy" or name.startswith("scipy."):
+            raise ImportError("SciPy is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_scipy)
+    with pytest.raises(GFQLValidationError, match="requires the optional 'scipy' dependency") as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.scipy.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == "Install SciPy or use graphistry.igraph.* procedures."
+
+
+def test_compile_cypher_call_rejects_unknown_graphblas_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Unsupported graphistry.graphblas",
+    ):
+        _compile_query("CALL graphistry.graphblas.no_such_algorithm()")
+
+
+def test_compile_cypher_call_preserves_graphblas_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.graphblas.pagerank({directed: false, weights: 'strength', params: {max_iter: 25}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "weights": "strength",
+        "params": {"max_iter": 25},
+    }
+
+
+def test_compile_cypher_graphblas_call_rejects_repeated_weights_option():
+    with pytest.raises(GFQLValidationError, match="cannot repeat the same algorithm parameter in params and at top level"):
+        _compile_query("CALL graphistry.graphblas.pagerank({weights: 'outer', params: {weights: 'inner'}})")
+
+
+def test_string_cypher_graphblas_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_graphblas(name, *args, **kwargs):
+        if name == "graphblas" or name.startswith("graphblas."):
+            raise ImportError("python-graphblas is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_graphblas)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'python-graphblas' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.graphblas.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install python-graphblas or use graphistry.scipy.pagerank."
+    )
+
+
+def test_compile_cypher_call_rejects_unsupported_networkit_algorithm():
+    with pytest.raises(
+        GFQLValidationError,
+        match="Supported graphistry.networkit procedures are",
+    ):
+        _compile_query("CALL graphistry.networkit.not_a_real_algorithm()")
+
+
+def test_compile_cypher_call_preserves_networkit_reserved_options():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.pagerank({directed: false, out_col: 'pr', params: {tol: 0.0001}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "pagerank",
+        "directed": False,
+        "out_col": "pr",
+        "params": {"tol": 0.0001},
+    }
+
+
+def test_compile_cypher_call_accepts_normalized_networkit_core_decomposition():
+    compiled = _compile_query("CALL graphistry.networkit.normalized_core_number()")
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "normalized_core_number"
+
+
+def test_compile_cypher_call_accepts_networkit_forest_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.forest_centrality({params: {eps: 0.05, kappa: 0.3}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params == {
+        "alg": "forest_centrality",
+        "params": {"eps": 0.05, "kappa": 0.3},
+    }
+
+
+def test_compile_cypher_call_accepts_networkit_cut_clustering():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.cut_clustering({directed: false, params: {alpha: 0.5}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "cut_clustering"
+    assert compiled.procedure_call.call_params["params"] == {"alpha": 0.5}
+
+
+def test_compile_cypher_call_accepts_networkit_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spanning_edge_centrality({directed: false, params: {tol: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "spanning_edge_centrality"
+
+
+def test_compile_cypher_call_accepts_networkit_approx_spanning_edge_centrality():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approx_spanning_edge_centrality({directed: false, params: {eps: 0.05}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.row_kind == "edge"
+    assert compiled.procedure_call.call_params["alg"] == "approx_spanning_edge_centrality"
+
+
+def test_compile_cypher_call_accepts_networkit_gedwalk():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.gedwalk({directed: false, params: {k: 2, epsilon: 0.05}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "gedwalk"
+
+
+def test_compile_cypher_call_accepts_networkit_approximate_pagerank():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.approximate_pagerank({params: {seed: 'n1', alpha: 0.98, epsilon: 0.0001}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "approximate_pagerank"
+
+
+@pytest.mark.parametrize(
+    "algorithm",
+    ["clique_detect", "gce", "lfm_local", "local_t", "local_tightness_expansion", "page_rank_nibble", "tce", "two_phase_l"],
+)
+def test_compile_cypher_call_accepts_networkit_selective_community_algorithms(algorithm):
+    compiled = _compile_query(
+        f"CALL graphistry.networkit.{algorithm}({{directed: false, params: {{seed: 'a'}}}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == algorithm
+
+
+def test_compile_cypher_call_accepts_networkit_stable_partition_nodes():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.stable_partition_nodes({directed: false, params: {partition: [0, 0, 1]}})"
+    )
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "stable_partition_nodes"
+
+
+def test_compile_cypher_call_accepts_networkit_articulation_points():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.articulation_points({directed: false})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "articulation_points"
+
+
+def test_compile_cypher_call_accepts_networkit_louvain_map_equation():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.louvain_map_equation({directed: false, params: {parallelizationStrategy: 'none'}})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "louvain_map_equation"
+
+
+def test_compile_cypher_call_accepts_networkit_spectral_coloring():
+    compiled = _compile_query(
+        "CALL graphistry.networkit.spectral_coloring({directed: false})"
+    )
+
+    assert compiled.procedure_call is not None
+    assert compiled.procedure_call.call_params["alg"] == "spectral_coloring"
+
+
+def test_string_cypher_networkit_call_reports_missing_optional_dependency(monkeypatch):
+    original_import = builtins.__import__
+
+    def import_without_networkit(name, *args, **kwargs):
+        if name == "networkit" or name.startswith("networkit."):
+            raise ImportError("upstream NetworKit is not installed in this coverage environment")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_networkit)
+    with pytest.raises(
+        GFQLValidationError,
+        match="requires the optional 'networkit' dependency",
+    ) as exc_info:
+        _mk_simple_path_graph().gfql("CALL graphistry.networkit.pagerank()")
+
+    assert exc_info.value.context["suggestion"] == (
+        "Install upstream NetworKit or use graphistry.igraph.* procedures."
+    )
 
 
 @pytest.mark.parametrize(
@@ -9631,6 +9941,46 @@ def test_string_cypher_executes_bare_pagerank_call_in_row_state() -> None:
     assert result._edges.empty
     assert set(result._nodes["nodeId"]) == {"a", "b", "c"}
     assert result._nodes["pagerank"].gt(0).all()
+
+
+def test_string_cypher_bare_igraph_pagerank_keeps_polars_rows_native() -> None:
+    pytest.importorskip("igraph")
+    pl = pytest.importorskip("polars")
+
+    graph = _mk_simple_path_graph()
+    polars_graph = graph.nodes(pl.from_pandas(graph._nodes), graph._node).edges(
+        pl.from_pandas(graph._edges), graph._source, graph._destination
+    )
+    result = polars_graph.gfql(
+        "CALL graphistry.igraph.pagerank() YIELD nodeId, pagerank RETURN nodeId, pagerank",
+        engine="polars",
+    )
+
+    assert isinstance(result._nodes, pl.DataFrame)
+    assert list(result._nodes.columns) == ["nodeId", "pagerank"]
+    assert sorted(result._nodes["nodeId"].to_list()) == ["a", "b", "c"]
+    assert all(score > 0 for score in result._nodes["pagerank"].to_list())
+
+
+def test_cypher_row_projection_helpers_support_polars_frames() -> None:
+    pl = pytest.importorskip("polars")
+    import graphistry
+    from graphistry.compute.gfql.cypher.call_procedures import (
+        ProcedureOutputColumn,
+        _node_rows,
+        _project_outputs,
+    )
+
+    graph = graphistry.nodes(pl.DataFrame({"id": ["a", "b"], "rank": [0.4, 0.6]}), "id")
+    rows = _node_rows(graph, value_columns=("rank",))
+    projected = _project_outputs(rows, (
+        ProcedureOutputColumn("nodeId", "nodeId"),
+        ProcedureOutputColumn("rank", "score"),
+    ))
+
+    assert isinstance(projected, pl.DataFrame)
+    assert projected.columns == ["nodeId", "score"]
+    assert projected.to_dict(as_series=False) == {"nodeId": ["a", "b"], "score": [0.4, 0.6]}
 
 
 def test_string_cypher_executes_graph_preserving_degree_call() -> None:
@@ -9931,6 +10281,10 @@ def test_string_cypher_executes_networkx_strongly_connected_components_row_call(
 
 def test_string_cypher_executes_networkx_hits_row_and_write_calls() -> None:
     pytest.importorskip("networkx")
+    try:
+        metadata.version("scipy")
+    except metadata.PackageNotFoundError:
+        pytest.skip("NetworkX HITS requires the optional SciPy dependency")
 
     rows = _mk_simple_path_graph().gfql(
         "CALL graphistry.nx.hits() "
@@ -10652,7 +11006,7 @@ def test_string_cypher_temporal_comparison_cases_cudf(
     query: str,
     expected: dict[str, bool],
 ) -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_cudf_graph(
         pd.DataFrame({"id": []}),
         pd.DataFrame({"s": [], "d": []}),
@@ -10726,7 +11080,7 @@ def test_string_cypher_temporal_property_order_by_cases_on_engine(
     edges_df = pd.DataFrame({"s": [], "d": []})
     query = "MATCH (n) RETURN n.id AS id, n.v AS v ORDER BY v ASC"
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes_df, edges_df)
         assert type(graph._nodes).__module__.startswith("cudf")
         assert type(graph._edges).__module__.startswith("cudf")
@@ -11276,7 +11630,7 @@ def test_string_cypher_rejects_reentry_with_parameterized_non_int_limit_and_orde
 
 
 def test_string_cypher_executes_with_match_reentry_limit_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -11306,7 +11660,7 @@ def test_string_cypher_executes_with_match_reentry_limit_shape_on_cudf() -> None
 
 
 def test_string_cypher_executes_with_match_reentry_ordered_topk_multi_row_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -11346,7 +11700,7 @@ def test_string_cypher_executes_with_match_reentry_ordered_topk_multi_row_shape_
 
 
 def test_string_cypher_executes_with_match_reentry_parameterized_limit_shape_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
 
     nodes = cudf.from_pandas(
         pd.DataFrame(
@@ -12153,7 +12507,7 @@ def test_string_cypher_executes_intermediate_reentry_match_with_carried_property
         "WHERE c.id = x.id OR c.id = 'c' "
         "RETURN d.id AS did"
     )
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     result = _mk_multi_stage_reentry_graph_cudf().gfql(query, engine="cudf")
     records = _to_pandas_df(result._nodes).to_dict(orient="records")
     assert records == [{"did": "d"}]
@@ -12654,7 +13008,7 @@ def test_string_cypher_executes_with_match_reentry_secondary_alias_null_property
     expected_null: bool,
 ) -> None:
     """cuDF parity for demoted secondary alias null filtering."""
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     nodes = cudf.from_pandas(
         pd.DataFrame(
             {
@@ -12890,7 +13244,7 @@ def test_string_cypher_executes_ic1_shortest_path_with_carried_endpoints_rebound
         "ORDER BY friendId"
     )
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         result = _mk_cudf_graph(nodes, edges).gfql(query, engine="cudf")
         assert type(result._nodes).__module__.startswith("cudf")
         rows_df = result._nodes
@@ -13402,7 +13756,7 @@ def test_string_cypher_executes_job_referral_employment_company_row_join_shape()
 
 
 def test_string_cypher_executes_job_referral_employment_company_row_join_shape_on_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     nodes, edges, query, expected = _job_referral_employment_company_shape()
 
     result = _mk_cudf_graph(nodes, edges).gfql(query, engine="cudf")
@@ -14914,7 +15268,11 @@ def test_gfql_executes_top_level_membership_nested_null_propagates_unknown() -> 
 @pytest.mark.parametrize("engine", [None, "cudf"], ids=["pandas", "cudf"])
 def test_gfql_executes_top_level_list_map_nan_comparisons_on_engines(engine: str | None) -> None:
     if engine == "cudf":
-        _require_cudf_runtime()
+        _skip_if_cudf_older_than(
+            pytest.importorskip("cudf"), 25, 4,
+            "libcudf aborts the process (uncatchable) on a struct column with NaN after earlier cudf tests; "
+            "fixed in 25.04 by rapidsai/cudf#18117",
+        )
 
     g = _mk_graph(pd.DataFrame({"id": []}), pd.DataFrame({"s": [], "d": []}))
 
@@ -14932,15 +15290,18 @@ def test_gfql_executes_top_level_list_map_nan_comparisons_on_engines(engine: str
     rows = _to_pandas_df(result._nodes).to_dict(orient="records") if engine == "cudf" else result._nodes.to_dict(orient="records")
     if engine == "cudf":
         # cuDF currently canonicalizes arithmetic NaN to null in this path.
-        assert rows == [
-            {
-                "list_eq": None,
-                "list_neq": None,
-                "list_in": None,
-                "map_eq": None,
-                "map_neq": None,
-            }
-        ]
+        _assert_rows_with_missing_values(
+            rows,
+            [
+                {
+                    "list_eq": None,
+                    "list_neq": None,
+                    "list_in": None,
+                    "map_eq": None,
+                    "map_neq": None,
+                }
+            ],
+        )
     else:
         assert rows == [
             {
@@ -15015,7 +15376,7 @@ def test_gfql_executes_top_level_xor_expression_and_precedence() -> None:
 
 
 def test_gfql_executes_top_level_xor_literal_expression_on_cudf() -> None:
-    cudf = _require_cudf_runtime()
+    cudf = pytest.importorskip("cudf")
     graph = _mk_graph(
         cudf.from_pandas(pd.DataFrame({"id": pd.Series(dtype="object")})),
         cudf.from_pandas(pd.DataFrame({"s": pd.Series(dtype="object"), "d": pd.Series(dtype="object")})),
@@ -15216,7 +15577,7 @@ def test_gfql_executes_with_where_null_filter_over_mixed_type_compare_on_pandas(
 
 
 def test_gfql_executes_with_where_null_filter_over_mixed_type_compare_on_cudf() -> None:
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15297,7 +15658,7 @@ def test_gfql_executes_with_where_is_null_over_mixed_null_sentinels_on_engines(
     engine: str | None,
 ) -> None:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15403,7 +15764,7 @@ def test_gfql_executes_with_where_cross_type_comparison_conformance_on_engines(
     expected_ids: list[str],
 ) -> None:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
 
     nodes = pd.DataFrame(
         {
@@ -15644,7 +16005,7 @@ def test_issue_1496_ic4_unlabeled_has_tag_destination_disambiguates_colliding_id
     """Official IC4 shape: HAS_TAG should bind the tag row when ids collide across labels."""
     nodes, edges = _mk_ic4_id_collision_data()
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -19839,7 +20200,7 @@ def _t6b_require_cudf_kernel_runtime() -> None:
     """GPU gate for the dense-kernel cudf lanes: beyond ``_require_cudf_runtime``,
     the kernel's cupy ``bincount`` needs a working NVRTC (JIT) -- probe the exact
     primitive so a cudf-ok / JIT-broken host (e.g. CPU-only CI) SKIPS, not fails."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     cupy = pytest.importorskip("cupy")
     try:
         _ = cupy.bincount(cupy.asarray([0, 1, 1], dtype="int64"), minlength=2)
@@ -19877,7 +20238,7 @@ def _t6b_helper_frames(engine: str, nodes_pd: pd.DataFrame, edges_pd: pd.DataFra
         return pl.from_pandas(nodes_pd), pl.from_pandas(edges_pd), Engine.POLARS
     if engine == "cudf":
         _t6b_require_cudf_kernel_runtime()
-        cudf = _require_cudf_runtime()
+        cudf = pytest.importorskip("cudf")
         return cudf.from_pandas(nodes_pd), cudf.from_pandas(edges_pd), Engine.CUDF
     return nodes_pd, edges_pd, Engine.PANDAS
 
@@ -20160,7 +20521,7 @@ def _require_polars_gpu() -> None:
 
 def _mk_h3_graph(engine: str, nodes_df: pd.DataFrame, edges_df: pd.DataFrame) -> _CypherTestGraph:
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         return _mk_cudf_graph(nodes_df, edges_df)
     if engine == "polars-gpu":
         _require_polars_gpu()
@@ -20254,11 +20615,13 @@ def test_h3_fused_two_hop_count_serves_distinct_edge_domains(engine: str, monkey
     assert _h3_records(result) == oracle
 
 
-@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
-def test_h3_fused_two_hop_count_never_reached_by_equal_domain_shape(engine: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """EQUAL-DOMAIN NO-REGRESSION GUARD (structural). The equal-domain shape is served by the
-    dense kernel or the semi-join degree-count branch, both cheaper than the fused lane's
-    replan. Assert the fused lane is not even CALLED."""
+@pytest.mark.parametrize("engine,fused_calls", [("polars", []), ("polars-gpu", [True])])
+def test_h3_equal_domain_two_hop_count_uses_fused_lane_only_on_gpu_target(
+    engine: str, fused_calls: List[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EQUAL-DOMAIN ROUTING GUARD (structural). On CPU the dense kernel or the semi-join
+    degree-count branch answers and the fused lane is not even CALLED. On the GPU target those
+    eager arms never collect, so the fused lane serves instead."""
     nodes, edges = _mk_h3_base_data()
     oracle = _h3_records(_mk_graph(nodes, edges).gfql(_H3_EQUAL_DOMAIN_QUERY, engine="pandas"))
     graph = _mk_h3_graph(engine, nodes, edges)
@@ -20266,7 +20629,7 @@ def test_h3_fused_two_hop_count_never_reached_by_equal_domain_shape(engine: str,
     calls = _probe_fused_two_hop(monkeypatch)
     result = graph.gfql(_H3_EQUAL_DOMAIN_QUERY, engine=engine)
 
-    assert calls == [], "equal-domain shape must keep the cached degree-count branch"
+    assert calls == fused_calls
     assert _h3_records(result) == oracle == [{"numPaths": 7}]
 
 
@@ -20351,7 +20714,8 @@ def _mk_h3_case_data(fixture: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
 def test_h3_fused_two_hop_count_matches_eager_twin_and_pandas(
     engine: str, label: str, fixture: str, query: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DIFFERENTIAL: fused lane == eager twin == pandas oracle, and the fused lane really ran.
+    """DIFFERENTIAL: fused lane == CPU eager twin == pandas oracle, and the fused lane really ran.
+    The eager twin runs on CPU Polars only: it never collects, so the GPU target does not serve it.
     Multiplicity (parallel edges, self-loops, duplicate node rows), empty matches and non-numeric
     ids are all in the corpus -- the degree-product algebra is where a fused rewrite would
     silently lose or double-count paths."""
@@ -20360,13 +20724,13 @@ def test_h3_fused_two_hop_count_matches_eager_twin_and_pandas(
 
     with monkeypatch.context() as eager_ctx:
         _force_eager_two_hop(eager_ctx)
-        eager = _h3_records(_mk_h3_graph(engine, nodes, edges).gfql(query, engine=engine))
+        eager = _h3_records(_mk_h3_graph("polars", nodes, edges).gfql(query, engine="polars"))
 
     calls = _probe_fused_two_hop(monkeypatch)
     fused = _h3_records(_mk_h3_graph(engine, nodes, edges).gfql(query, engine=engine))
 
     assert calls == [True], f"{label}: fused lane did not serve -- differential is vacuous"
-    assert fused == eager, f"{label}: fused lane diverged from the eager twin"
+    assert fused == eager, f"{label}: fused lane diverged from the CPU eager twin"
     assert fused == oracle, f"{label}: fused lane diverged from the pandas oracle"
 
 
@@ -22717,7 +23081,7 @@ def test_issue_1461_optional_reentry_preserves_multiple_carried_scalars_on_null_
     )
     edges = pd.DataFrame({"s": ["a", "c"], "d": ["d", "b"], "type": ["R", "R"]})
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_cudf_graph(nodes, edges)
     else:
         graph = _mk_graph(nodes, edges)
@@ -22733,15 +23097,15 @@ def test_issue_1461_optional_reentry_preserves_multiple_carried_scalars_on_null_
     if engine == "cudf":
         assert type(result._nodes).__module__.startswith("cudf")
     frame = _to_pandas_df(result._nodes)
-    rows = sorted(
-        frame.where(pd.notna(frame), None).to_dict(orient="records"),
-        key=lambda row: row["aid"],
+    rows = sorted(frame.to_dict(orient="records"), key=lambda row: row["aid"])
+    _assert_rows_with_missing_values(
+        rows,
+        [
+            {"aid": "a", "bucket": "alpha", "bid": "d"},
+            {"aid": "b", "bucket": "beta", "bid": None},
+            {"aid": "c", "bucket": "gamma", "bid": "b"},
+        ],
     )
-    assert rows == [
-        {"aid": "a", "bucket": "alpha", "bid": "d"},
-        {"aid": "b", "bucket": "beta", "bid": None},
-        {"aid": "c", "bucket": "gamma", "bid": "b"},
-    ]
 
 
 def test_issue_1461_optional_reentry_matched_single_prefix_remains_native_semantics() -> None:
@@ -22872,7 +23236,7 @@ def test_issue_983_large_upper_bound_stops_at_graph_depth() -> None:
 def test_issue_1369_zero_zero_hop_returns_seed_engine_parity(engine: Optional[str]) -> None:
     """`*0..0` is a valid zero-length path and returns the seed node."""
     if engine == "cudf":
-        _require_cudf_runtime()
+        pytest.importorskip("cudf")
         graph = _mk_simple_path_graph_cudf()
     else:
         graph = _mk_simple_path_graph()
@@ -22913,7 +23277,7 @@ def test_issue_1369_empty_graph_post_aggregate_multiple_expressions() -> None:
 
 def test_issue_1369_empty_graph_post_aggregate_boolean_projection_on_cudf() -> None:
     """cuDF empty global aggregates match pandas post-aggregate projection semantics."""
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_cudf_graph(
         pd.DataFrame({"id": pd.Series(dtype="object")}),
         pd.DataFrame({"s": pd.Series(dtype="object"), "d": pd.Series(dtype="object")}),
@@ -23412,7 +23776,7 @@ def test_issue_2252_convergent_destination_suffix_filters_stay_path_scoped(engin
 def test_issue_2252_convergent_destination_keeps_carry_on_cudf() -> None:
     """cuDF parity for path-scoped carries entering the same destination (#2252)."""
     pytest.importorskip("cudf")
-    _require_cudf_runtime()
+    pytest.importorskip("cudf")
     graph = _mk_connected_reentry_carried_scalar_graph_cudf()
 
     positive = graph.gfql(
@@ -23556,3 +23920,18 @@ def test_issue_2252_typed_carried_scalar_survives_match_on_pandas_and_polars(eng
         {"event": pd.Timestamp("2020-01-01"), "messageCount": 2},
         {"event": pd.Timestamp("2020-01-02"), "messageCount": 2},
     ]
+
+
+def test_cypher_cpu_igraph_procedure_declines_polars_gpu():
+    from graphistry.compute.gfql.cypher.call_procedures import _execute_backend_call
+
+    graph = graphistry.edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    call = CompiledCypherProcedureCall(
+        procedure="graphistry.igraph.pagerank",
+        backend="igraph",
+        algorithm="pagerank",
+        call_function="compute_igraph",
+    )
+
+    with pytest.raises(NotImplementedError, match="no native polars-gpu capability"):
+        _execute_backend_call(graph, call, Engine.POLARS_GPU)

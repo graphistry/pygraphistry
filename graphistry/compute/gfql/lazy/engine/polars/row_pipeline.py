@@ -17,15 +17,18 @@ import inspect
 import operator
 import re
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
-    from graphistry.compute.gfql.expr_parser import ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTObject
+    from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
+    from graphistry.compute.ast import ASTEdge, ASTObject
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
+    from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
 
     # Within ONE call the path bag and its per-alias frames are the same polars
     # flavour — the generic builder works in LazyFrames, the indexed one in eager
@@ -50,7 +53,9 @@ from graphistry.compute.gfql.agg_types import (
     raise_non_numeric_aggregation,
 )
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
+from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
+from graphistry.compute.gfql.polars_compat import literal_replace_many_broadcasts_here, round_mode_supported_here
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
     is_float as _dtype_is_float,
@@ -59,6 +64,15 @@ from .dtypes import (
     is_stringlike as _dtype_is_stringlike,
     is_unsigned as _dtype_is_unsigned,
 )
+from .literal_inference import (
+    admit_equi_keys as _admit_equi_keys,
+    derive_equality_prefilters as _derive_equality_prefilters,
+    simple_unique_binding_names as _simple_unique_binding_names,
+    edge_match_equality_literals as _edge_match_equality_literals,
+    equality_literal_prefilters as _equality_literal_prefilters,
+    lazy_schema as _lazy_schema,
+)
+from .membership import is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
 # `varlen_rows` has no runtime module-level imports of its own (polars and the pandas
 # mixin are both function-local there), so it cannot cycle back through this module.
@@ -66,6 +80,7 @@ from .varlen_rows import (
     _directed_varlen_reachable_polars,
     _directed_fixed_point_binding_rows_polars,
 )
+from .row_finish_suffix import RowFinishAggregate
 
 
 # Active row-table schema (col -> dtype), set around lowering so lower_expr can infer FLOAT
@@ -74,11 +89,20 @@ from .varlen_rows import (
 # shared cypher-lowering constant, NOT a local literal.
 from .lowering_context import (
     SCHEMA as _SCHEMA,
+    ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
+    NODE_ALIASES as _NODE_ALIASES,
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
+    VALUE_COLUMNS as _VALUE_COLUMNS,
+    ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
+    ValueColumnRead,
 )
 from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN as _NODE_ID_TOKEN
 from graphistry.compute.gfql.identifiers import (
+    HIDDEN_ALIAS_COLUMN_PREFIX,
+    is_internal_column,
+    is_shortest_path_hops_column,
+    is_walk_scratch_column,
     shadow_restore_column,
     WALK_CURRENT_COL,
     WALK_FROM_COL,
@@ -97,7 +121,8 @@ _NAN_GUARD_OPS = frozenset({"<", ">", "<=", ">=", "=", "==", "<>", "!="})
 _NAN_NE_OPS = frozenset({"<>", "!="})
 _ORDER_OPS = frozenset({"<", ">", "<=", ">="})
 # ops whose numeric-vs-string operands make polars raise (compare AND arithmetic)
-_NUMSTR_OPS = _NAN_GUARD_OPS | frozenset({"+", "-", "*", "/", "%"})
+_ARITH_OPS = frozenset({"+", "-", "*", "/", "%"})
+_NUMSTR_OPS = _NAN_GUARD_OPS | _ARITH_OPS
 
 
 def _parser():
@@ -180,20 +205,24 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
                 # Bare binding rows may store the graph's native ID under the alias.
                 return pl.col(alias.name)
         return None
-    if name == "__node_entity__" and node.args:
+    if (name == "__node_entity__" and node.args) or (name == "labels" and len(node.args) == 1):
         from graphistry.compute.gfql.expr_parser import Identifier, Literal
         alias_node = node.args[0]
         if not isinstance(alias_node, Identifier) or alias_node.name not in columns:
             return None
+        if name == "labels" and not _is_node_binding(alias_node.name, columns):
+            return None
         schema = dict(_SCHEMA.get())
         if not schema:
             return None
-        from .projection import _alias_view_polars, _native_node_entity_text_expr
+        from .projection import _alias_view_polars, _native_node_entity_text_expr, _native_node_labels_text_expr
         view = _alias_view_polars(
             pl.DataFrame(schema=schema), alias_node.name, _NODE_ID.get()
         )
         if view is None:
             return None
+        if name == "labels":
+            return _native_node_labels_text_expr(view)
         excluded = []
         for arg in node.args[1:]:
             if isinstance(arg, Identifier):
@@ -269,7 +298,9 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         if ndigits == 0:
             fl = x.floor()
             return fl + ((x - fl) >= 0.5).cast(pl.Float64)  # ties toward +inf
-        return x.round(ndigits, mode="half_away_from_zero") + 0.0
+        if round_mode_supported_here():
+            return x.round(ndigits, mode="half_away_from_zero") + 0.0
+        return x.round(ndigits) + 0.0
     if name in {"tolower", "toupper", "lower", "upper"} and len(args) == 1:
         # toLower/toUpper + GQL-conformance aliases lower/upper (as neo4j accepts both).
         # String-only like neo4j (type error there); a non-string column must decline —
@@ -345,6 +376,8 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         ).then(pl.lit(None, dtype=pl.Int64)).otherwise(parsed.cast(pl.Int64, strict=False))
         text = args[0].cast(pl.String, strict=False).str.strip_chars()
         normalized_text = text.str.replace_many(_UNICODE_DECIMAL_DIGIT_REPLACEMENTS)
+        if not literal_replace_many_broadcasts_here() and not text.meta.root_names():
+            normalized_text = normalized_text.first()
         return pl.when(
             normalized_text.str.contains(ASCII_EXACT_INT64_PATTERN)
         ).then(
@@ -462,9 +495,8 @@ def _is_iso_temporal_literal(node: ExprNode) -> bool:
 def _utc_z_iso_temporal_literal_text(node: ExprNode) -> Optional[str]:
     """The literal text when ``node`` is an ISO temporal literal carrying a UTC 'Z'."""
     from graphistry.compute.gfql.expr_parser import Literal
-    if not _is_iso_temporal_literal(node):
+    if not (isinstance(node, Literal) and _is_iso_temporal_literal(node)):
         return None
-    assert isinstance(node, Literal)
     text = node.value
     if not isinstance(text, str):
         return None
@@ -484,7 +516,7 @@ def _is_utc_z_iso_temporal_text(value: object) -> bool:
 
 
 def _lower_utc_z_normalized_comparison(
-    node: ExprNode,
+    node: BinaryOp,
     columns: Sequence[str],
 ) -> Optional[tuple[pl.Expr, pl.Expr]]:
     """Z-normalized operands for ``<String column> <cmp> <Z-suffixed ISO literal>``.
@@ -499,15 +531,14 @@ def _lower_utc_z_normalized_comparison(
     above and ordinary string comparisons are untouched.
     """
     import polars as pl
-    from graphistry.compute.gfql.expr_parser import BinaryOp
-    assert isinstance(node, BinaryOp)
     left_text = _utc_z_iso_temporal_literal_text(node.left)
     right_text = _utc_z_iso_temporal_literal_text(node.right)
-    if (left_text is None) == (right_text is None):
+    if left_text is not None and right_text is None:
+        literal_text, other_node = left_text, node.right
+    elif right_text is not None and left_text is None:
+        literal_text, other_node = right_text, node.left
+    else:
         return None
-    literal_text = left_text if right_text is None else right_text
-    assert literal_text is not None
-    other_node = node.right if right_text is None else node.left
     other = lower_expr(other_node, columns)
     if other is None or _expr_output_dtype(other) != pl.String:
         return None
@@ -526,6 +557,8 @@ def _is_temporal_column_ref(node: ExprNode, columns: Sequence[str]) -> bool:
     from graphistry.compute.gfql.expr_parser import Identifier, PropertyAccessExpr
     name: Optional[str] = None
     if isinstance(node, PropertyAccessExpr) and isinstance(node.value, Identifier):
+        if _projected_value_read(node.value.name, node.property, columns) is not None:
+            return False
         name = _resolve_property(node.value.name, node.property, columns)
     elif isinstance(node, Identifier) and node.name in columns:
         name = node.name
@@ -533,6 +566,37 @@ def _is_temporal_column_ref(node: ExprNode, columns: Sequence[str]) -> bool:
         return False
     dt = _SCHEMA.get().get(name)
     return dt is not None and (isinstance(dt, pl.Datetime) or dt == pl.Date or dt == pl.Time)
+
+
+def _lower_temporal_literal_comparison(node: BinaryOp, columns: Sequence[str]) -> Optional[pl.Expr]:
+    """``<temporal column> <cmp> <ISO literal>`` (``r.ts = date('2020-03-12')``) with the literal
+    parsed as pandas parses it, so both engines compare the same instant; None to decline."""
+    import polars as pl
+    from graphistry.compute.gfql.expr_parser import Literal
+    from .predicates import _parse_temporal_filter_scalar
+    literal_on_left = _is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns)
+    literal_on_right = _is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns)
+    if literal_on_left == literal_on_right:
+        return None
+    literal, column_node = (node.left, node.right) if literal_on_left else (node.right, node.left)
+    if not (isinstance(literal, Literal) and isinstance(literal.value, str)):  # pragma: no cover - _is_iso_temporal_literal already checked both
+        raise TypeError(f"temporal comparison expected an ISO string literal, got {literal!r}")
+    column = lower_expr(column_node, columns)
+    dtype = _expr_output_dtype(column) if column is not None else None
+    if column is None or dtype is None:
+        return None
+    parsed = _parse_temporal_filter_scalar(literal.value, dtype)
+    if parsed is None:
+        return None
+    if isinstance(dtype, pl.Datetime):
+        import datetime as _dt
+
+        if not isinstance(parsed, _dt.datetime):
+            return None
+        if dtype.time_unit == "ms" and parsed.microsecond % 1000:
+            return None
+    value = pl.lit(parsed, dtype=dtype)
+    return _apply_binop(node.op, value, column) if literal_on_left else _apply_binop(node.op, column, value)
 
 
 def _expr_output_dtype(expr: pl.Expr) -> Optional[pl.DataType]:
@@ -641,6 +705,38 @@ def _value_category(v: Any) -> Optional[str]:
     return None
 
 
+def _case_branch_value_kind(dt: Optional[pl.DataType]) -> Optional[str]:
+    """Coarse Cypher value family for CASE branches; unknown families stay fail-open."""
+    import polars as pl
+
+    if dt is None or dt == pl.Null:
+        return None
+    if dt == pl.Boolean:
+        return "bool"
+    if _dtype_is_int(dt) or _dtype_is_float(dt):
+        return "number"
+    if _dtype_is_stringlike(dt):
+        return "str"
+    return None
+
+
+def _align_list_operand_ints(
+    left: pl.Expr, right: pl.Expr, ldt: Optional[pl.DataType], rdt: Optional[pl.DataType],
+) -> Tuple[pl.Expr, pl.Expr]:
+    """Widen signed integers of differing width to Int64; at least one operand is a list.
+
+    An integer literal types as Int32 and a ``collect()`` output as Int64, so ``xs + 3``
+    matched neither the join nor the append case."""
+    import polars as pl
+
+    dtypes = [ldt, rdt]
+    scalars = [dt.inner if isinstance(dt, pl.List) else dt for dt in dtypes]
+    if scalars[0] == scalars[1] or not all(dt in (pl.Int8, pl.Int16, pl.Int32, pl.Int64) for dt in scalars):
+        return left, right
+    wide = [pl.List(pl.Int64) if isinstance(dt, pl.List) else pl.Int64 for dt in dtypes]
+    return left.cast(wide[0]), right.cast(wide[1])
+
+
 def _lower_list_literal(items: Sequence[ExprNode], columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower ``[e0, e1, ...]`` to a per-row list via ``pl.concat_list``, or None to defer.
 
@@ -672,36 +768,154 @@ def _lower_list_literal(items: Sequence[ExprNode], columns: Sequence[str]) -> Op
 def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower ``x IN [literals]`` to a 3-valued membership test, or None to defer.
 
-    SAFE subset: non-empty, non-null literals, single category matching the lhs dtype category.
-    Cypher IN is 3-valued (NULL lhs -> NULL, not False): mask explicitly, independent of the
-    polars version's ``is_in`` null handling; with no null elements the null lhs is the only
-    unknown source, so the masked result is parity-equal to pandas. Null element, cross-type
-    list (``is_in`` would raise), or non-literal element -> decline (NIE)."""
+    SAFE subset: non-empty, non-null literals; one category matching the lhs dtype category, or
+    an all-numeric (int/float mixed) list against a numeric lhs (``is_in_values`` normalizes each
+    member losslessly). Cypher IN is 3-valued (NULL lhs -> NULL, not False): mask explicitly,
+    independent of the polars version's ``is_in`` null handling; with no null elements the null
+    lhs is the only unknown source, so the masked result is parity-equal to pandas. Null element,
+    bool/string mixed with number, or non-literal element -> decline (NIE)."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import Literal
     if not items or not all(isinstance(it, Literal) and it.value is not None for it in items):
         return None
     literals: List[Literal] = [it for it in items if isinstance(it, Literal)]
     cats = {_value_category(it.value) for it in literals}
-    if len(cats) != 1 or None in cats:
-        return None
-    if _dtype_category(_expr_output_dtype(left)) != next(iter(cats)):
+    lhs_dtype = _expr_output_dtype(left)
+    lhs_cat = _dtype_category(lhs_dtype)
+    cross_numeric = cats <= {"int", "float"} and lhs_cat in ("int", "float")
+    if not cross_numeric and (len(cats) != 1 or None in cats or lhs_cat != next(iter(cats))):
         return None
     values = [it.value for it in literals]
     member_expr = left
-    if _expr_output_dtype(left) == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
+    if lhs_dtype == pl.String and any(_is_utc_z_iso_temporal_text(v) for v in values):
         # Same Z-normalization as the comparison path: otherwise
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]
         member_expr = _strip_utc_z_expr(left)
-    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(member_expr.is_in(values))
+    result = pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
+        is_in_values(member_expr, values, lhs_dtype))
+    return result if left.meta.root_names() else result.first()
+
+
+def _is_node_binding(alias: str, columns: Sequence[str]) -> bool:
+    """Require both declared node provenance and a surviving physical identity shape."""
+    import polars as pl
+
+    node_id = _NODE_ID.get()
+    return alias in _NODE_ALIASES.get() and alias in columns and node_id is not None and (
+        (_SCHEMA.get().get(alias) == pl.Boolean and node_id in columns)
+        or f"{alias}.{node_id}" in columns
+    )
+
+
+class PropertyOfValueError(ValueError):
+    """A dotted property read of a projected non-entity value; the polars chain wraps it as pandas'
+    ``execute_call`` wraps the same ValueError."""
+
+
+def _projected_value_read(name: str, prop: str, columns: Sequence[str]) -> Optional[ValueColumnRead]:
+    """How ``name.prop`` lowers when ``name`` is a projected value column; None for an alias, a binding-row
+    alias (``name.*`` columns) or a hidden reentry property, which resolve as before."""
+    from graphistry.compute.gfql.cypher.reentry.naming import _is_hidden_reentry_property
+    value_columns = _VALUE_COLUMNS.get()
+    if value_columns is None or name not in value_columns or _is_hidden_reentry_property(prop):
+        return None
+    if any(col.startswith(f"{name}.") for col in columns):
+        return None
+    return value_columns[name]
+
+
+def _polars_static_property_subscript_key(key_node: ExprNode) -> Optional[str]:
+    """Return the static property name admitted by the native projection lowerer."""
+    from graphistry.compute.gfql.expr_parser import BinaryOp, Literal
+    if isinstance(key_node, Literal) and isinstance(key_node.value, str):
+        return key_node.value
+    if isinstance(key_node, BinaryOp) and key_node.op == "+":
+        left_operand, right_operand = key_node.left, key_node.right
+        if (isinstance(left_operand, Literal) and isinstance(left_operand.value, str)
+                and isinstance(right_operand, Literal) and isinstance(right_operand.value, str)):
+            return left_operand.value + right_operand.value
+    return None
+
+
+def _has_frame_independent_polars_decline(node: ExprNode) -> bool:
+    """Find expression forms the shared projection lowerer always declines."""
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, CaseWhen, FunctionCall, IsNullOp, ListComprehension, ListLiteral,
+        MapLiteral, PropertyAccessExpr, QuantifierExpr, SliceExpr, SubscriptExpr, UnaryOp,
+    )
+    if isinstance(node, SubscriptExpr):
+        if _polars_static_property_subscript_key(node.key) is None:
+            return True
+        return (_has_frame_independent_polars_decline(node.value)
+                or _has_frame_independent_polars_decline(node.key))
+    if isinstance(node, SliceExpr):
+        return True
+    if isinstance(node, BinaryOp):
+        return (_has_frame_independent_polars_decline(node.left)
+                or _has_frame_independent_polars_decline(node.right))
+    if isinstance(node, UnaryOp):
+        return _has_frame_independent_polars_decline(node.operand)
+    if isinstance(node, IsNullOp):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, FunctionCall):
+        return any(_has_frame_independent_polars_decline(arg) for arg in node.args)
+    if isinstance(node, CaseWhen):
+        return (_has_frame_independent_polars_decline(node.condition)
+                or _has_frame_independent_polars_decline(node.when_true)
+                or _has_frame_independent_polars_decline(node.when_false))
+    if isinstance(node, ListLiteral):
+        return any(_has_frame_independent_polars_decline(item) for item in node.items)
+    if isinstance(node, MapLiteral):
+        return any(_has_frame_independent_polars_decline(value) for _, value in node.items)
+    if isinstance(node, PropertyAccessExpr):
+        return _has_frame_independent_polars_decline(node.value)
+    if isinstance(node, QuantifierExpr):
+        return (_has_frame_independent_polars_decline(node.source)
+                or _has_frame_independent_polars_decline(node.predicate))
+    if isinstance(node, ListComprehension):
+        return (_has_frame_independent_polars_decline(node.source)
+                or (node.predicate is not None
+                    and _has_frame_independent_polars_decline(node.predicate))
+                or (node.projection is not None
+                    and _has_frame_independent_polars_decline(node.projection)))
+    return False
+
+
+
+def preflight_polars_with_items(items: Sequence[SelectItem]) -> bool:
+    """Reject only WITH items the shared expression lowerer must decline without frame data.
+
+    Entity/label identity and column-type decisions need traversal schemas, so those items are
+    deferred to the ordinary projection path instead of being guessed here.
+    """
+    from graphistry.compute.gfql.expr_parser import GFQLExprParseError, parse_expr
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return False
+        alias, expression = item
+        if not isinstance(alias, str):
+            return False
+        if not isinstance(expression, str):
+            if isinstance(expression, (bool, int, float, type(None))):
+                continue
+            return False
+        try:
+            node = parse_expr(expression)
+        except GFQLExprParseError:
+            continue
+        if _has_frame_independent_polars_decline(node):
+            return False
+    return True
 
 
 def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
     """Lower a parsed cypher ExprNode to a polars expression, or None to defer."""
     import polars as pl
     from graphistry.compute.gfql.expr_parser import (
-        Identifier, Literal, BinaryOp, UnaryOp, IsNullOp, PropertyAccessExpr, FunctionCall, CaseWhen,
+        Identifier, Literal, BinaryOp, UnaryOp, IsNullOp, PropertyAccessExpr, SubscriptExpr, FunctionCall, CaseWhen,
         ListLiteral,
     )
 
@@ -713,6 +927,17 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         wf = lower_expr(node.when_false, columns)
         if cond is None or wt is None or wf is None:
             return None
+        true_kind = _case_branch_value_kind(_expr_output_dtype(wt))
+        false_kind = _case_branch_value_kind(_expr_output_dtype(wf))
+        if true_kind is not None and false_kind is not None and true_kind != false_kind:
+            from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError
+            raise GFQLUnsupportedError(
+                ErrorCode.E110,
+                "CASE branches return incompatible Cypher value types",
+                field="expression",
+                value=sorted([true_kind, false_kind]),
+                suggestion="Use an explicit cast so both branches have the same value type.",
+            )
         # cast cond to Boolean: a Null-dtype/3-valued WHEN takes the ELSE branch (Cypher,
         # matching pandas); no-op on a real Boolean.
         return pl.when(cond.cast(pl.Boolean)).then(wt).otherwise(wf)
@@ -720,6 +945,26 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         return _lower_function(node, columns)
     if isinstance(node, ListLiteral):
         return _lower_list_literal(node.items, columns)
+    if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
+        key = _polars_static_property_subscript_key(node.key)
+        if key is None:
+            return None
+        alias = node.value.name
+        # Bare-property fallback is safe only for Boolean entity markers, not map columns.
+        if (
+            f"{alias}.{key}" not in columns
+            and key != _NODE_ID_TOKEN
+            and not (
+                key == alias
+                and (
+                    shadow_restore_column(alias) in columns
+                    or (alias in _NODE_ALIASES.get() and alias in columns)
+                )
+            )
+            and _SCHEMA.get().get(alias) != pl.Boolean
+        ):
+            return None
+        return lower_expr(PropertyAccessExpr(node.value, key), columns)
     if isinstance(node, Identifier):
         if node.name in columns:
             return pl.col(node.name)
@@ -733,6 +978,16 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         return None
     if isinstance(node, PropertyAccessExpr):
         if isinstance(node.value, Identifier):
+            value_read = _projected_value_read(node.value.name, node.property, columns)
+            if value_read == "null":
+                return pl.lit(None, dtype=pl.Null)  # a property of null is null; no property type to infer
+            if value_read == "decline":
+                return None
+            if value_read == "type_error":
+                raise PropertyOfValueError(  # same type error as the pandas row evaluator
+                    "unsupported row expression: property access requires a graph element alias, entity value, "
+                    f"or map in {'ast property access .' + node.property!r}"
+                )
             if (
                 node.value.name == node.property
                 and shadow_restore_column(node.value.name) not in columns
@@ -755,8 +1010,42 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
                 from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
                 RowPipelineMixin._gfql_report_absent_property(f"{node.value.name}.{node.property}")
                 return pl.lit(None)
+            alias_prefix = f"{node.value.name}."
+            if (node.value.quoted or "." not in node.value.name) and any(
+                isinstance(col, str) and col.startswith(alias_prefix) for col in columns
+            ):
+                # A real property pruned from the projected state must decline; only report it absent when the source frame lacks it too.
+                source_columns = _ALIAS_FRAME_COLUMNS.get()
+                if source_columns is not None and node.property in source_columns.get(node.value.name, frozenset()):
+                    return None
+                # Known alias, absent property: same strictness report and null as the pandas row pipeline.
+                from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+                RowPipelineMixin._gfql_report_absent_property(f"{node.value.name}.{node.property}")
+                return pl.lit(None)
         return None
     if isinstance(node, BinaryOp):
+        if node.op in {"contains", "starts_with", "ends_with"}:
+            left = lower_expr(node.left, columns)
+            right = lower_expr(node.right, columns)
+            if left is None or right is None:
+                return None
+            left_dtype = _expr_output_dtype(left)
+            right_dtype = _expr_output_dtype(right)
+            if left_dtype is None or right_dtype is None:
+                return None  # unknown dtype: decline rather than answer null
+            if left_dtype in (pl.Categorical, pl.Enum):  # categorical strings match like strings, as in WHERE
+                left, left_dtype = left.cast(pl.String), pl.String()
+            if right_dtype in (pl.Categorical, pl.Enum):
+                right, right_dtype = right.cast(pl.String), pl.String()
+            if left_dtype not in (pl.String, pl.Null) or right_dtype not in (pl.String, pl.Null):
+                return pl.lit(None, dtype=pl.Boolean)
+            if left_dtype == pl.Null or right_dtype == pl.Null:
+                return pl.lit(None, dtype=pl.Boolean)
+            if node.op == "contains":
+                return left.str.contains(right, literal=True)
+            if node.op == "starts_with":
+                return left.str.starts_with(right)
+            return left.str.ends_with(right)
         if node.op == "in" and isinstance(node.right, ListLiteral):
             # x IN [literals] on the row-expression surface (distinct from the WHERE/IsIn
             # predicate path); 3-valued, parity-checked. Non-literal/non-list RHS falls
@@ -788,6 +1077,19 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         # ('PT6M'), so +/- would become string concatenation (silent wrong answer); pandas handles it.
         if node.op in ("+", "-") and (_is_iso_duration_literal(node.left) or _is_iso_duration_literal(node.right)):
             return None
+        if node.op == "^":
+            lhs = lower_expr(node.left, columns)
+            rhs = lower_expr(node.right, columns)
+            if lhs is None or rhs is None:
+                return None
+            ldt, rdt = _expr_output_dtype(lhs), _expr_output_dtype(rhs)
+            if ldt == pl.Boolean or rdt == pl.Boolean or _is_cross_type(ldt, rdt):
+                return None
+            # decline (NIE) unless both operands are numeric (or a null literal): a same-type string pair would
+            # otherwise be cast to Float64 and answer where pandas rejects it.
+            if any(dt is not None and dt != pl.Null and not _dtype_is_numeric(dt) for dt in (ldt, rdt)):
+                return None
+            return lhs.cast(pl.Float64) ** rhs.cast(pl.Float64)
         # decline (NIE): ORDERING two ISO temporal constructor-string literals = lexicographic
         # (wrong across timezones). Only literal-vs-literal ordering declines: =/<> are
         # lexicographically correct, and literal-vs-real-string-column must NOT decline.
@@ -798,6 +1100,10 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         # InvalidOperationError; pandas compares temporally. A String column holding ISO text is NOT
         # temporal here and still computes lexicographically. (The chain p.gt(date(...)) predicate
         # carries a typed value + schema dtype and IS lowered natively in predicates.py.)
+        if node.op in _NAN_GUARD_OPS:
+            temporal = _lower_temporal_literal_comparison(node, columns)
+            if temporal is not None:
+                return temporal
         if node.op in _NAN_GUARD_OPS and (
             (_is_iso_temporal_literal(node.left) and _is_temporal_column_ref(node.right, columns))
             or (_is_iso_temporal_literal(node.right) and _is_temporal_column_ref(node.left, columns))
@@ -812,11 +1118,33 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if left is None or right is None:
             return None
         ldt = rdt = None
+        if node.op in _ARITH_OPS:
+            ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if isinstance(ldt, pl.List) or isinstance(rdt, pl.List):
+                left, right = _align_list_operand_ints(left, right, ldt, rdt)
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+        if node.op == "+":
+            if isinstance(ldt, pl.List) and rdt == ldt:
+                return left.list.concat(right)
+            if isinstance(ldt, pl.List) and rdt == ldt.inner:
+                return left.list.concat(pl.concat_list(right))
+            if isinstance(rdt, pl.List) and ldt == rdt.inner:
+                return pl.concat_list(left).list.concat(right)
+            if isinstance(ldt, pl.List) and isinstance(node.right, Identifier):
+                if node.right.name in _ALL_NULL_COLUMNS.get():
+                    return left.list.concat(pl.concat_list(right.cast(ldt.inner)))
+            if isinstance(rdt, pl.List) and isinstance(node.left, Identifier):
+                if node.left.name in _ALL_NULL_COLUMNS.get():
+                    return pl.concat_list(left.cast(rdt.inner)).list.concat(right)
+        # decline (NIE): polars list arithmetic is elementwise ([1] + [2] = [3]), never Cypher's join/append.
+        if node.op in _ARITH_OPS and (isinstance(ldt, pl.List) or isinstance(rdt, pl.List)):
+            return None
         if node.op in _NUMSTR_OPS:
             # decline (NIE): numeric-vs-string-like makes polars raise (compare AND arithmetic;
             # incl. AllOf-nested, all-null→String, Categorical). Output dtypes catch
             # int/int→Float division + function results AST inference missed.
-            ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if node.op not in _ARITH_OPS:
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
             if _is_cross_type(ldt, rdt):
                 return None
             # decline (NIE): Boolean modulo — pandas raises GFQLTypeError on n.flag % 2 while
@@ -1122,6 +1450,89 @@ def _rewrap(g: Plottable, table_df: Any) -> Plottable:
     return frame_ops.row_table(_RowPipelineAdapter(g), table_df)
 
 
+@dataclass(frozen=True)
+class RowFinishFusion:
+    """Outcome of fusing the count-by-key suffix into the ROW_FINISH collect."""
+    applied: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class FusedRowFinishFrame:
+    """The fused lazy frame (None = declined) plus the outcome reason."""
+    frame: Optional["pl.LazyFrame"]
+    reason: str
+
+
+@dataclass(frozen=True)
+class BindingRowsOutcome:
+    """The bindings-row graph (None = declined) plus the frozen ROW_FINISH fusion outcome."""
+    graph: Optional[Plottable]
+    fusion: Optional[RowFinishFusion] = None
+
+
+_BINDING_ROWS_DECLINED = BindingRowsOutcome(graph=None)
+
+
+def _fused_row_finish_frame(
+    joined_state: "pl.LazyFrame",
+    fused: RowFinishAggregate,
+    rows_graph: Plottable,
+) -> FusedRowFinishFrame:
+    """Apply a fused count-by-key suffix on the lazy binding rows.
+
+    The counts conform through ``polars_conform_agg_dtype`` (Int64 like pandas and
+    cuDF, not Polars' UInt32 kernel dtype) and the final sort is the suffix's own
+    ORDER BY, which the shared suffix parse has already checked covers the group key.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
+
+    aliases: Dict[str, str] = {alias: ref.text for alias, ref in fused.aliases}
+    source_col = aliases.get(fused.key.text, fused.key.text)
+    if source_col not in set(joined_state.collect_schema().names()):
+        return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
+    state = joined_state
+    for text in fused.filters:
+        lowered = _lower_row_predicate(rows_graph, _active_table(rows_graph), text, data_known=False)
+        if lowered is None:
+            return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
+        state = state.filter(lowered)
+    state_schema = state.collect_schema()
+    state_names = set(state_schema.names())
+    aggs: List[pl.Expr] = []
+    for agg in fused.aggregates:
+        if agg.input_column is None:
+            aggs.append(polars_conform_agg_dtype(pl.len().fill_null(0), agg.kind, None, agg.output))
+            continue
+        src = aliases.get(agg.input_column.text, agg.input_column.text)
+        if src not in state_names:
+            return FusedRowFinishFrame(None, f"count input column {src!r} is not a binding-rows column")
+        aggs.append(polars_conform_agg_dtype(
+            pl.col(src).count().fill_null(0), agg.kind, state_schema.get(src), agg.output))
+    grouped = state.group_by(pl.col(source_col).alias(fused.key.text)).agg(aggs)
+    grouped_names = set(grouped.collect_schema().names())
+    if fused.projection is not None:
+        exprs: List[pl.Expr] = []
+        for alias, ref in fused.projection:
+            if ref.text not in grouped_names:
+                return FusedRowFinishFrame(None, f"projection column {ref.text!r} is missing after group_by")
+            exprs.append(pl.col(ref.text).alias(alias))
+        grouped = grouped.select(exprs)
+        grouped_names = set(grouped.collect_schema().names())
+    by: List[str] = []
+    desc: List[bool] = []
+    nulls_last: List[bool] = []
+    for col_name, asc in fused.order:
+        if col_name not in grouped_names:
+            return FusedRowFinishFrame(None, f"order column {col_name!r} is missing after the projection")
+        by.append(col_name)
+        desc.append(not asc)
+        nulls_last.append(asc)
+    grouped = grouped.sort(by, descending=desc, nulls_last=nulls_last)
+    return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
+
+
 def _finish_binding_rows_polars(
     g: Plottable,
     ops: "Sequence[ASTObject]",
@@ -1132,7 +1543,9 @@ def _finish_binding_rows_polars(
     *,
     decline_on_schema_error: bool,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
-) -> Optional[Plottable]:
+    preserve_order: bool = True,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
 
     ``decline_on_schema_error`` reflects WHOSE state this is. The generic builder
@@ -1143,7 +1556,7 @@ def _finish_binding_rows_polars(
     """
     import polars as pl
     from graphistry.compute.ast import ASTEdge, ASTNode
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect
     from graphistry.compute.gfql.cypher.reentry.naming import (
         REENTRY_HIDDEN_COLUMN_PREFIX,
         REENTRY_ROW_TOKEN_OUTPUT,
@@ -1157,11 +1570,14 @@ def _finish_binding_rows_polars(
             else list(frame.columns)
         )
 
+    fusion: Optional[RowFinishFusion] = None
     try:
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
         binding_order = generate_safe_column_name_from("__gfql_binding_order__", names(state) + property_names)
-        joined_state = state.lazy().with_row_index(binding_order)
+        joined_state = state.lazy()
+        if preserve_order:
+            joined_state = joined_state.with_row_index(binding_order)
         attach_set = (
             None if attach_prop_aliases is None else set(attach_prop_aliases)
         )
@@ -1170,6 +1586,19 @@ def _finish_binding_rows_polars(
             for op in ops[::2]
             if isinstance(op, (ASTNode, ASTEdge)) and isinstance(op._name, str)
         ]
+        edge_aliases = {
+            op._name
+            for op in ops
+            if isinstance(op, ASTEdge) and isinstance(op._name, str)
+        }
+        node_attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None
+        if attach_prop_columns is not None:
+            filtered_attach = {
+                alias: list(cols)
+                for alias, cols in attach_prop_columns.items()
+                if alias not in edge_aliases
+            }
+            node_attach_prop_columns = filtered_attach or None
         reentry_token_col = _reentry_hidden_column_name(REENTRY_ROW_TOKEN_OUTPUT)
         has_reentry_token = reentry_token_col in names(state)
         state_hidden_cols = [
@@ -1180,11 +1609,11 @@ def _finish_binding_rows_polars(
             if attach_set is not None and alias not in attach_set:
                 continue
             lookup_src = alias_frames[alias]
-            if attach_prop_columns is None:
+            if node_attach_prop_columns is None:
                 attach_cols = [node_id] + [col for col in alias_columns[alias] if col != node_id]
             else:
                 # projection pushdown: only the property columns the next select reads
-                wanted = set(attach_prop_columns.get(alias) or ())
+                wanted = set(node_attach_prop_columns.get(alias) or ())
                 attach_cols = [col for col in alias_columns[alias] if col in wanted]
                 if not attach_cols:
                     continue
@@ -1220,7 +1649,7 @@ def _finish_binding_rows_polars(
                     ).unique(subset=[node_id], keep="first", maintain_order=True)
             intentional_join_keys = {node_id, reentry_token_col} if tokenized_start_alias else {node_id}
             if (set(names(lookup)) - intentional_join_keys) & set(names(joined_state)):
-                return None
+                return _BINDING_ROWS_DECLINED
             if tokenized_start_alias:
                 token_join_col = generate_safe_column_name_from(
                     "__gfql_reentry_token_join__", names(joined_state) + names(lookup)
@@ -1252,50 +1681,256 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
-        out_df = _lazy_collect(joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order]))
+        out_df: Optional["pl.DataFrame"] = None
+        if fused_aggregate is not None:
+            hidden = {WALK_CURRENT_COL, binding_order}
+            table_schema = {k: v for k, v in joined_state.collect_schema().items() if k not in hidden}
+            rows_graph = _binding_rows_graph(g, ops, pl.DataFrame(schema=table_schema))
+            fused = _fused_row_finish_frame(joined_state, fused_aggregate, rows_graph)
+            fusion = RowFinishFusion(applied=fused.frame is not None, reason=fused.reason)
+            if fused.frame is not None:
+                try:
+                    out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+                except pl.exceptions.SchemaError:  # the per-op path must raise or answer, not be declined away
+                    fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
+        if out_df is None:
+            if preserve_order:
+                joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+            else:
+                joined_state = joined_state.drop([WALK_CURRENT_COL])
+            out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
-        return None
+        return _BINDING_ROWS_DECLINED
 
-    out = _rewrap(g, out_df)
-    edge_aliases = {
-        alias
-        for op in ops[1::2]
-        for alias in [op._name]
-        if isinstance(alias, str)
-    }
-    out._gfql_rows_edge_aliases = edge_aliases
-    out._gfql_rows_node_aliases = {
-        op._name
-        for op in ops
-        if isinstance(op, ASTNode) and isinstance(op._name, str)
-    }
+    return BindingRowsOutcome(graph=_binding_rows_graph(g, ops, out_df), fusion=fusion)
+
+
+def _binding_rows_graph(g: Plottable, ops: "Sequence[ASTObject]", table: "pl.DataFrame") -> Plottable:
+    """``table`` as the active bindings-row table of ``ops``, with their declared aliases."""
+    from graphistry.compute.ast import ASTNode
+
+    out = _rewrap(g, table)
+    out._gfql_rows_edge_aliases = {op._name for op in ops[1::2] if isinstance(op._name, str)}
+    out._gfql_rows_node_aliases = {op._name for op in ops if isinstance(op, ASTNode) and isinstance(op._name, str)}
     return out
 
 
+def _lower_row_predicate(
+    g: Plottable, table: "pl.DataFrame", expr: str, *, data_known: bool = True
+) -> "Optional[pl.Expr]":
+    """A ``where_rows`` expression over ``table``, lowered with the row graph's identity and aliases.
+    ``data_known=False``: ``table`` only carries a schema, its rows say nothing."""
+    columns = list(table.columns)
+    return _lower_with_schema(
+        table, lambda: lower_expr_str(expr, columns), node_id=_active_node_id(g),
+        node_aliases=_declared_node_aliases(g), g=g, data_known=data_known,
+    )
+
+
 _LowerT = TypeVar("_LowerT")
+_MemoT = TypeVar("_MemoT")
+
+
+def _declared_node_aliases(g: Plottable) -> Tuple[str, ...]:
+    return tuple(g._gfql_rows_node_aliases or ())
+
+
+def _active_node_id(g: Plottable) -> Optional[str]:
+    """Use the binding base's ID identity after a row table detaches from graph nodes."""
+    if g._node is not None:
+        return g._node
+    base_graph = g._gfql_rows_base_graph
+    return None if base_graph is None else base_graph._node
 
 
 def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
-                       node_id: Optional[str] = None) -> _LowerT:
-    """Run a lowering callable with the table schema published to ``_SCHEMA`` (float-operand
-    inference for the NaN guard) and the graph node-id column published to ``_NODE_ID`` (bare
-    ``__gfql_node_id__`` identity-sentinel resolution)."""
-    return _lower_with_schema_map(dict(table.schema), fn, node_id=node_id)
+                       node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
+                       g: Optional[Plottable] = None, data_known: bool = True) -> _LowerT:
+    """Run a lowering callable with schema, node identity/aliases and projected value columns in context."""
+    value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
+    try:
+        return _lower_with_schema_map(
+            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
+        )
+    finally:
+        _VALUE_COLUMNS.reset(value_token)
+
+
+def _projected_value_columns(
+    g: Plottable, table: "Union[pl.DataFrame, pl.LazyFrame]", data_known: bool = True
+) -> Optional[Dict[str, ValueColumnRead]]:
+    """Columns that are neither a carried MATCH alias (pandas ``_gfql_alias_marker_like``) nor internal,
+    mapped to how pandas answers a dotted read of them: a type error for a boolean, number or list, null when
+    every value is null, and a decline where the pandas answer depends on the values (strings, maps, temporals)."""
+    import polars as pl
+    node_aliases, edge_aliases = g._gfql_rows_node_aliases, g._gfql_rows_edge_aliases
+    if node_aliases is None and edge_aliases is None:
+        return None
+    aliases = set(node_aliases or ()) | set(edge_aliases or ())
+    schema = table.schema if isinstance(table, pl.DataFrame) else table.collect_schema()
+    out: Dict[str, ValueColumnRead] = {}
+    for name, dtype in schema.items():
+        if name in aliases or _is_reserved_row_column(name):
+            continue
+        eager = isinstance(table, pl.DataFrame) and data_known
+        if eager and table.get_column(name).null_count() == table.height:
+            out[name] = "null"
+        elif eager and (dtype == pl.Boolean or _dtype_is_numeric(dtype) or isinstance(dtype, (pl.List, pl.Array))):
+            out[name] = "type_error"
+        else:
+            out[name] = "decline"  # value-dependent on pandas, or the nulls are not known without a collect
+    return out
+
+
+def _is_reserved_row_column(name: str) -> bool:
+    from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
+    return (
+        is_internal_column(name) or name.startswith((REENTRY_HIDDEN_COLUMN_PREFIX, HIDDEN_ALIAS_COLUMN_PREFIX))
+        or is_walk_scratch_column(name) or is_shortest_path_hops_column(name)
+    )
 
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
-                           node_id: Optional[str] = None) -> _LowerT:
+                           node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
     node_id_token = _NODE_ID.set(node_id)
+    node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
+    frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)
     try:
         return fn()
     finally:
+        _ALIAS_FRAME_COLUMNS.reset(frame_columns_token)
+        _NODE_ALIASES.reset(node_aliases_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
+
+
+def _source_categorical_columns(g: Plottable, entity_kind: str) -> FrozenSet[str]:
+    base_graph = g._gfql_rows_base_graph if g._gfql_rows_base_graph is not None else g
+    return base_graph._gfql_search_any_categorical_columns.get(entity_kind, frozenset())
+
+
+def _has_label_destination_probe_col(edge_op: "ASTEdge", next_op: "ASTObject", node_columns: Collection[str], is_multihop: bool) -> Optional[str]:
+    """Label column when this hop narrows an unlabeled forward ``HAS_<Label>`` destination by the endpoints its edges reach, else None."""
+    from graphistry.compute.ast import ASTNode
+    from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+
+    if is_multihop or edge_op.direction != "forward" or not isinstance(next_op, ASTNode):
+        return None
+    if RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict):
+        return None
+    return RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, node_columns)
+
+
+def _memoized(thunk: "Callable[[], _MemoT]") -> "Callable[[], _MemoT]":
+    """Evaluate ``thunk`` at most once."""
+    cache: "List[_MemoT]" = []
+
+    def value() -> "_MemoT":
+        if not cache:
+            cache.append(thunk())
+        return cache[0]
+
+    return value
+
+
+def _alias_payload_renames(names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str) -> Dict[str, str]:
+    """``raw payload column -> oriented qualified name``; the alias marker's shadow-restore column is the user's ``alias.alias``."""
+    restore = shadow_restore_column(edge_alias)
+    shadowed = restore in names
+    return {
+        col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
+        for col in names
+        if col not in (src, dst, ident_col) and not (shadowed and col == edge_alias)
+    }
+
+
+def _alias_column_origins(
+    names: Sequence[str], edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> Dict[str, str]:
+    """``oriented qualified name -> raw edge column`` it is copied from, by the same renames the binding join applies.
+
+    An alias prefilter text reads the RAW column of that name, so a literal may travel only through a qualified name whose origin is that same raw column."""
+    origins = {target: col for col, target in _alias_payload_renames(names, edge_alias, src, dst, ident_col).items()}
+    for source_col, target in edge_alias_endpoint_plan(names, alias=edge_alias, src=src, dst=dst, attach_prop_columns=attach_prop_columns).values():
+        origins[target] = source_col
+    return origins
+
+
+def _origins_thunk(
+    frame: "PolarsFrameT", edge_alias: str, src: str, dst: str, ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> "Callable[[], Mapping[str, str]]":
+    """Memoized ``_alias_column_origins`` bound to THIS alias's frame (a function scope, so later hops cannot rebind it)."""
+    return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
+
+
+def _orient_alias_edges(
+    edges_f: "PolarsFrameT",
+    edge_alias: Optional[str],
+    edge_op: "ASTEdge",
+    sem: "EdgeSemantics",
+    src: str,
+    dst: str,
+    ident_col: str,
+    attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+) -> "Tuple[PolarsFrameT, PolarsFrameT]":
+    """``(edges frame with endpoint copies, oriented frame)`` exactly as the binding join consumes them (qualified payload and endpoint names).
+
+    Shared with the literal derivation, which probes it on an empty frame to learn the oriented schema without re-deriving the renames."""
+    import polars as pl
+
+    if isinstance(edge_alias, str):
+        payload_renames = _alias_payload_renames(edges_f.collect_schema().names(), edge_alias, src, dst, ident_col)
+        endpoint_renames: Dict[str, str] = {}
+        endpoint_plan = edge_alias_endpoint_plan(
+            edges_f.collect_schema().names(),
+            alias=edge_alias,
+            src=src,
+            dst=dst,
+            attach_prop_columns=attach_prop_columns,
+        )
+        endpoint_exprs = [
+            pl.col(source_col).alias(temp_col)
+            for temp_col, (source_col, _) in endpoint_plan.items()
+        ]
+        endpoint_renames = {
+            temp_col: target
+            for temp_col, (_, target) in endpoint_plan.items()
+        }
+        if endpoint_exprs:
+            edges_f = edges_f.with_columns(endpoint_exprs)
+    else:
+        # Unaliased edge payload is unaddressable downstream and unprefixed carrying only risks collisions.
+        edges_f = edges_f.select([src, dst, ident_col])
+        payload_renames = {}
+        endpoint_renames = {}
+    if sem.is_undirected:
+        fwd = edges_f.rename({src: WALK_FROM_COL, dst: WALK_TO_COL})
+        rev = edges_f.rename({dst: WALK_FROM_COL, src: WALK_TO_COL})
+        oriented = pl.concat([fwd, rev.select(fwd.collect_schema().names())], how="vertical")
+        # A self-loop's two undirected orientations are the SAME binding: dedupe the flip twin.
+        oriented = oriented.unique(
+            subset=[WALK_FROM_COL, WALK_TO_COL, ident_col],
+            keep="first",
+            maintain_order=True,
+        )
+    else:
+        join_col, result_col = (dst, src) if edge_op.direction == "reverse" else (src, dst)
+        oriented = edges_f.rename({join_col: WALK_FROM_COL, result_col: WALK_TO_COL})
+    if payload_renames:
+        oriented = oriented.rename(payload_renames)
+    if endpoint_renames:
+        oriented = oriented.rename(endpoint_renames)
+
+
+    return edges_f, oriented
 
 
 def _apply_alias_prefilters_polars(
@@ -1304,6 +1939,7 @@ def _apply_alias_prefilters_polars(
     alias_prefilters: "Optional[AliasPrefilters]",
     *,
     reserved: Sequence[str] = (),
+    categorical_columns: Collection[str] = (),
 ) -> "PolarsFrameT":
     """Native twin of the pandas ``_gfql_apply_alias_prefilter`` (L4 single-alias predicate
     pushdown): pre-filter ONE alias's frame before the binding join. Same evaluator
@@ -1383,7 +2019,9 @@ def _apply_alias_prefilters_polars(
                     )
                 chosen = list(columns)
             else:
-                auto = auto_search_columns(schema, pool, term)
+                auto = auto_search_columns(
+                    schema, pool, term, categorical_columns=categorical_columns,
+                )
                 if auto is None:
                     raise _decline(f"searchAny prefilter spans an unrenderable dtype: {term!r}")
                 chosen = auto
@@ -1395,6 +2033,7 @@ def _apply_alias_prefilters_polars(
                 schema, chosen, term,
                 case_sensitive=bool(spec.get("case_sensitive", False)),
                 regex=bool(spec.get("regex", False)),
+                categorical_columns=categorical_columns,
             )
             if match is None:
                 raise _decline(f"searchAny prefilter not natively lowerable: {term!r}")
@@ -1472,26 +2111,137 @@ def _project_polars(g: Plottable, items: Sequence[SelectItem], extend: bool) -> 
     """Shared body of ``select_polars`` / ``with_columns_polars``; None if any item isn't
     lowerable (honest NIE, no pandas bridge)."""
     table = _active_table(g)
-    exprs = _lower_with_schema(table, lambda: lower_select_items(items, list(table.columns)), node_id=g._node)
+    context_node_aliases = _declared_node_aliases(g)
+    import polars as pl
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    projection_items = items
+    edge_aliases = g._gfql_rows_edge_aliases or set()
+    if extend and edge_aliases:
+        lowered_items: List[SelectItem] = []
+        for item in items:
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) == 2
+                and isinstance(item[0], str)
+                and item[0].startswith("__cypher_agg__")
+                and isinstance(item[1], str)
+                and item[1] in edge_aliases
+            ):
+                marker = _edge_alias_presence_column(item[1])
+                if marker not in table.columns:
+                    marker = item[1]
+                if marker not in table.columns:
+                    return None
+                lowered_items.append((item[0], marker))
+            else:
+                lowered_items.append(item)
+        projection_items = lowered_items
+
+    all_null_columns: FrozenSet[str] = frozenset()
+    if active_target() == ExecutionTarget.GPU and table.height > 0 and any(
+        isinstance(dtype, (pl.List, pl.Array)) for dtype in table.schema.values()
+    ):
+        all_null_columns = frozenset(
+            name for name, dtype in table.schema.items()
+            if dtype == pl.String and table.get_column(name).null_count() == table.height
+        )
+    null_columns_token = _ALL_NULL_COLUMNS.set(all_null_columns)
+    try:
+        exprs = _lower_with_schema(
+            table, lambda: lower_select_items(projection_items, list(table.columns)),
+            node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
+        )
+    finally:
+        _ALL_NULL_COLUMNS.reset(null_columns_token)
     if exprs is None:
         return None
     out = None if extend else _lower_with_schema(
-        table, lambda: _project_eager_columns(table, items, exprs), node_id=g._node,
+        table, lambda: _project_eager_columns(table, items, exprs),
+        node_id=_active_node_id(g), node_aliases=context_node_aliases, g=g,
     )
     if out is None:
         out = table.with_columns(exprs) if extend else _project_preserving_height(table, exprs)
-    if _select_emits_temporal_constructor_text(out):
+    if _select_emits_temporal_constructor_text(out, items):
         # decline (NIE): projected String column holds temporal-constructor text (date({...})
         # etc.) that pandas normalizes to ISO, not yet native — don't leak the raw text.
         # Only String columns are scanned, so numeric/bool projections pay nothing.
         return None
-    return _rewrap(g, out)
+    result = _rewrap(g, out)
+    projected_node_aliases, projected_edge_aliases = _projected_row_alias_sets(
+        g, items, extend=extend
+    )
+    if projected_node_aliases is not None and projected_edge_aliases is not None:
+        result._gfql_rows_node_aliases = projected_node_aliases
+        result._gfql_rows_edge_aliases = projected_edge_aliases
+    return result
 
 
-def _select_emits_temporal_constructor_text(out: Any) -> bool:
+def _edge_alias_presence_column(alias: str) -> str:
+    return f"{HIDDEN_ALIAS_COLUMN_PREFIX}edge_{alias}"
+
+
+def _projected_row_alias_sets(
+    g: Plottable, items: Sequence[SelectItem], *, extend: bool,
+) -> Tuple[Optional[Set[str]], Optional[Set[str]]]:
+    """Track entity aliases that projections carry unchanged, matching pandas row projections."""
+    node_aliases, edge_aliases = g._gfql_rows_node_aliases, g._gfql_rows_edge_aliases
+    if node_aliases is None and edge_aliases is None:
+        return None, None
+    from graphistry.compute.gfql.expr_parser import GFQLExprParseError, Identifier
+    parse = _parser()
+    node_sources, edge_sources = set(node_aliases or ()), set(edge_aliases or ())
+    projected: Dict[str, Optional[str]] = {}
+
+    def source_identifier(expression: str) -> Optional[str]:
+        if expression in node_sources or expression in edge_sources:
+            return expression
+        if parse is None:
+            return None
+        try:
+            parsed = parse(expression)
+        except GFQLExprParseError:
+            return None
+        return parsed.name if isinstance(parsed, Identifier) else None
+
+    for item in items:
+        if isinstance(item, str):
+            projected[item] = source_identifier(item)
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            expression = item[1]
+            projected[str(item[0])] = source_identifier(expression) if isinstance(expression, str) else None
+        else:
+            continue  # invalid items are rejected by lower_select_items before this helper
+
+    kept_nodes = set(node_sources) if extend else set()
+    kept_edges = set(edge_sources) if extend else set()
+    for name, source in projected.items():
+        kept_nodes.discard(name)
+        kept_edges.discard(name)
+        if source in node_sources:
+            kept_nodes.add(name)
+        if source in edge_sources:
+            kept_edges.add(name)
+    return kept_nodes, kept_edges
+
+
+def _select_emits_temporal_constructor_text(
+    out: PolarsFrameT, items: Optional[Sequence[SelectItem]] = None,
+) -> bool:
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
-    columns = [name for name, dtype in out.schema.items() if dtype == pl.String]
+
+    if items is None:
+        columns = [name for name, dtype in out.schema.items() if dtype == pl.String]
+    else:
+        projected = {
+            item if isinstance(item, str) else item[0]
+            for item in items if isinstance(item, (str, list, tuple))
+        }
+        columns = [
+            name for name, dtype in out.schema.items()
+            if dtype == pl.String and name in projected
+        ]
     return _columns_have_temporal_constructor_text(out, columns)
 
 
@@ -1515,7 +2265,8 @@ def fill_empty_row_polars(g: Plottable, row: Dict[str, Any]) -> Plottable:  # hy
     from .dtypes import is_lazy
     table = _active_table(g)
     if is_lazy(table):
-        table = table.collect()
+        from graphistry.compute.gfql.lazy import collect_cpu
+        table = collect_cpu(table)
     if table.height > 0:
         return g
     return _rewrap(g, pl.DataFrame({key: [value] for key, value in row.items()}))
@@ -1544,6 +2295,7 @@ def where_rows_polars(
     columns = list(table.columns)
     preds: List[Any] = []
     if filter_dict:
+        table_schema = table.collect_schema() if isinstance(table, pl.LazyFrame) else table.schema
         for col, val in filter_dict.items():
             if col not in columns or isinstance(val, dict):
                 return None  # missing column / nested-struct value -> defer (NIE)
@@ -1553,7 +2305,7 @@ def where_rows_polars(
                 # IN: `is_in` on a null cell -> null -> filter drops it, i.e. openCypher 3VL
                 # (`null IN [...]` = null -> excluded), matching the filter_by_dict membership
                 # fix. (Equality below also drops nulls: `null == v` -> null -> dropped.)
-                preds.append(pl.col(col).is_in(list(val)))
+                preds.append(is_in_values(pl.col(col), list(val), table_schema.get(col)))
             else:
                 try:
                     preds.append(pl.col(col) == val)
@@ -1564,7 +2316,7 @@ def where_rows_polars(
     if expr is not None:
         if not isinstance(expr, str):
             return None
-        lowered = _lower_with_schema(table, lambda: lower_expr_str(expr, columns), node_id=g._node)
+        lowered = _lower_row_predicate(g, table, expr)
         if lowered is None:
             return None
         preds.append(lowered)
@@ -1620,7 +2372,10 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     """Native polars sort; None if any key isn't lowerable OR holds list-like values whose
     legacy ordering semantics a plain sort can't reproduce (see the sniff helper)."""
     table = _active_table(g)
-    lowered = _lower_with_schema(table, lambda: lower_order_by_keys(keys, list(table.columns)), node_id=g._node)
+    lowered = _lower_with_schema(
+        table, lambda: lower_order_by_keys(keys, list(table.columns)), node_id=_active_node_id(g),
+        node_aliases=_declared_node_aliases(g), g=g,
+    )
     if lowered is None:
         return None
     exprs, descending = lowered
@@ -1638,7 +2393,8 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
 # etc. return None → caller declines (NIE).
 def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str,
               schema: Optional[Mapping[str, "pl.DataType"]] = None,
-              is_all_null: Optional[Callable[[str], bool]] = None) -> Optional[pl.Expr]:
+              is_all_null: Optional[Callable[[str], bool]] = None,
+              gpu: bool = False) -> Optional[pl.Expr]:
     import polars as pl
     func = func.lower()
     if func == "count" and (expr is None or expr == "*"):
@@ -1678,6 +2434,8 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
             # and pandas already did (an all-None pandas object column arrives here typed
             # `String`). Both would otherwise raise -- `sum`/`mean` are unsupported on `str`.
             if is_all_null is not None and is_all_null(expr):
+                if gpu and numeric_agg_all_null_value(func) is None:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
+                    return pl.lit(None, dtype=pl.Float64).alias(alias)
                 return polars_all_null_agg_literal(func, alias)
             # Raise, don't return None: None is an NIE-decline that falls back to the pandas
             # kernel, which would then ANSWER the same wrong-typed query.
@@ -1697,8 +2455,29 @@ def _agg_expr(func: str, expr: Optional[str], columns: Sequence[str], alias: str
         # null, so drop_nulls first.
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
-        distinct_count = (col.n_unique() - (col.null_count() > 0).cast(pl.UInt32)
-                          if active_target() == ExecutionTarget.GPU else col.drop_nulls().n_unique())
+        if active_target() == ExecutionTarget.GPU:
+            from graphistry.compute.gfql.cudf_compat import cudf_version
+
+            if cudf_version() >= (26, 10):
+                # RAPIDS 26.10 cudf-polars rejects HasNulls in grouped
+                # aggregations. Polars 1.32 also undercounts grouped n_unique,
+                # so count its null-free unique list on that release only.
+                from graphistry.compute.gfql.polars_compat import polars_132_distinct_aggregation_here
+
+                if polars_132_distinct_aggregation_here():
+                    distinct_count = col.drop_nulls().unique().len()
+                else:
+                    distinct_count = col.drop_nulls().n_unique()
+            else:
+                distinct_count = col.n_unique() - (col.null_count() > 0).cast(pl.UInt32)
+        else:
+            from graphistry.compute.gfql.polars_compat import polars_132_distinct_aggregation_here
+
+            if polars_132_distinct_aggregation_here():
+                # Polars 1.32.x undercounts grouped n_unique(); count a per-group unique list.
+                distinct_count = col.drop_nulls().unique().len()
+            else:
+                distinct_count = col.drop_nulls().n_unique()
         return polars_conform_agg_dtype(distinct_count.fill_null(0), func, dtype, alias)
     if func == "collect":
         # collect(x) drops nulls, keeps within-group row order (pandas row/pipeline.py:4552-4582:
@@ -1719,7 +2498,7 @@ def _group_by_decline(cause: Optional[NotImplementedError] = None) -> None:
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     from graphistry.compute.exceptions import ErrorCode, GFQLUnsupportedError
 
-    if active_target() == ExecutionTarget.GPU:
+    if active_target() == ExecutionTarget.GPU:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
         raise GFQLUnsupportedError(
             ErrorCode.E110,
             "The requested GPU backend cannot execute this aggregation",
@@ -1806,6 +2585,7 @@ def group_by_polars(
     keys: Sequence[str],
     aggregations: Sequence[AggSpec],
     key_prefixes: Optional[Sequence[str]] = None,
+    maintain_order: bool = True,
 ) -> Optional[Plottable]:
     """Native polars group-by; None if a key/agg isn't lowerable. Matches pandas dropna=False
     (null keys kept) + non-null agg semantics; output order is first-occurrence (maintain_order),
@@ -1832,6 +2612,15 @@ def group_by_polars(
     import polars as pl
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
 
+    if active_target() == ExecutionTarget.GPU:
+        categorical_columns = [
+            name for name, dtype in table.schema.items()
+            if _dtype_is_stringlike(dtype) and dtype != pl.String
+        ]
+        if categorical_columns:  # pragma: no cover - polars-gpu only; hosted coverage lane is CPU-only
+            table = table.with_columns(
+                [pl.col(name).cast(pl.String).alias(name) for name in categorical_columns]
+            )
     if any(dtype == pl.Null for dtype in table.schema.values()):
         # GPU scans cannot ingest Null storage. Its schema proves every value is null;
         # allocate typed input buffers without evaluating an aggregate or mutating g.
@@ -1859,7 +2648,10 @@ def group_by_polars(
         expr = spec[2] if len(spec) == 3 else None
         if isinstance(expr, str) and expr not in cols and not (func.lower() == "count" and expr == "*"):
             source_expr = expr
-            operand = _lower_with_schema(table, lambda: lower_expr_str(source_expr, cols), node_id=g._node)
+            operand = _lower_with_schema(
+                table, lambda: lower_expr_str(source_expr, cols), node_id=_active_node_id(g),
+                node_aliases=_declared_node_aliases(g), g=g,
+            )
             if operand is None:
                 _group_by_decline()
                 return None
@@ -1881,7 +2673,10 @@ def group_by_polars(
             return table.height > 0 and null_count == table.height
 
         try:
-            lowered = _agg_expr(func, expr, list(operand_schema), alias, operand_schema, _is_all_null)
+            lowered = _agg_expr(
+                func, expr, list(operand_schema), alias, operand_schema, _is_all_null,
+                gpu=active_target() == ExecutionTarget.GPU,
+            )
         except NotImplementedError as exc:
             _group_by_decline(exc)
             return None
@@ -1889,7 +2684,8 @@ def group_by_polars(
             _group_by_decline()
             return None
         if active_target() == ExecutionTarget.GPU and func.lower() in ("collect", "collect_distinct"):
-            assert isinstance(expr, str)
+            if not isinstance(expr, str):  # pragma: no cover - _agg_expr returns None (declined above) for a non-str operand
+                raise TypeError(f"collect aggregate {alias!r} expected a column operand, got {expr!r}")
             collections.append((alias, expr, func.lower() == "collect_distinct"))
             continue
         if not key_cols and func.lower() in ("collect", "collect_distinct"):
@@ -1898,30 +2694,54 @@ def group_by_polars(
 
     if collections:
         try:
-            return _rewrap(g, _gpu_collection_aggregates(
+            out = _gpu_collection_aggregates(
                 operand_plan, key_cols, aggs, collections, operand_schema, output_aliases,
-            ))
-        except NotImplementedError as exc:
-            _group_by_decline(exc)
-            return None
-    if active_target() == ExecutionTarget.GPU or has_projected_operands or not key_cols:
-        plan = (operand_plan.group_by(key_cols, maintain_order=True).agg(aggs)
-                if key_cols else operand_plan.select(aggs))
-        try:
-            out = collect(plan)
+            )
         except NotImplementedError as exc:
             _group_by_decline(exc)
             return None
     else:
-        out = table.group_by(key_cols, maintain_order=True).agg(aggs)
-    return _rewrap(g, out)
+        if active_target() == ExecutionTarget.GPU or has_projected_operands or not key_cols:
+            plan = (operand_plan.group_by(key_cols, maintain_order=maintain_order).agg(aggs)
+                    if key_cols else operand_plan.select(aggs))
+            try:
+                out = collect(plan)
+            except NotImplementedError as exc:
+                _group_by_decline(exc)
+                return None
+        else:
+            out = table.group_by(key_cols, maintain_order=maintain_order).agg(aggs)
+    result = _rewrap(g, out)
+    node_aliases, edge_aliases = g._gfql_rows_node_aliases, g._gfql_rows_edge_aliases
+    if node_aliases is not None or edge_aliases is not None:
+        shadowed = set(output_aliases)
+        result._gfql_rows_node_aliases = (set(node_aliases or ()) & set(key_cols)) - shadowed
+        result._gfql_rows_edge_aliases = (set(edge_aliases or ()) & set(key_cols)) - shadowed
+    return result
+
+
+def _unwind_literal_column(name: str, values: Sequence[Union[None, bool, int, float, str]]) -> Optional[pl.Series]:
+    """Literal UNWIND values as one column, or None when no single dtype keeps each as written.
+
+    Polars takes the dtype from the first value, so ``[1, 2.5]`` raised while ``[2.5, true]``
+    became ``[2.5, 1.0]``. Integers widen to Float64 only where that is exact."""
+    import polars as pl
+
+    cats = {_value_category(v) for v in values if v is not None}
+    if cats == {"int", "float"}:
+        if any(isinstance(v, int) and int(float(v)) != v for v in values):
+            return None
+        return pl.Series(name, [None if v is None else float(v) for v in values], dtype=pl.Float64)
+    if len(cats) > 1:
+        return None
+    return pl.Series(name, values)
 
 
 def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plottable]:
     """Native UNWIND for two shapes; None → caller NIEs.
 
     1. Literal scalar list (``UNWIND [1, 2] AS x``): cross-join each row with the values
-       (cypher per-row expansion; empty list → 0 rows).
+       (cypher per-row expansion; empty list → 0 rows). Values no one dtype holds exactly decline.
     2. Carried list column (``WITH collect(x) AS xs UNWIND xs AS y``, i.e. a ``collect()``
        output or any List-dtype binding): explode the list column. Mirrors the pandas oracle
        (``RowPipelineMixin.unwind`` list-column branch) exactly — an empty-list or null cell
@@ -1948,8 +2768,15 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
         return None
     if isinstance(node, ListLiteral) and all(isinstance(it, Literal) for it in node.items):
         values = [it.value for it in node.items if isinstance(it, Literal)]
-        rhs = pl.DataFrame({as_: values})
-        return _rewrap(g, table.join(rhs, how="cross"))
+        column = _unwind_literal_column(as_, values)
+        if column is None:
+            return None
+        rhs = column.to_frame()
+        result = _rewrap(g, table.join(rhs, how="cross", maintain_order="left_right"))
+        if g._gfql_rows_node_aliases is None and g._gfql_rows_edge_aliases is None:
+            result._gfql_rows_node_aliases = set()
+            result._gfql_rows_edge_aliases = set()
+        return result
     if isinstance(node, Identifier) and node.name in table.columns:
         col = node.name
         if not isinstance(table.schema[col], pl.List):
@@ -1964,7 +2791,11 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
         out = table.with_columns(pl.col(col).alias(as_))
         out = out.filter(pl.col(as_).list.len() > 0)
         out = out.explode(as_)
-        return _rewrap(g, out)
+        result = _rewrap(g, out)
+        if g._gfql_rows_node_aliases is None and g._gfql_rows_edge_aliases is None:
+            result._gfql_rows_node_aliases = set()
+            result._gfql_rows_edge_aliases = set()
+        return result
     return None
 
 
@@ -1974,13 +2805,21 @@ def select_extend_polars(g: Plottable, items: Sequence[SelectItem]) -> Optional[
     the bindings-path aggregate lowering (pre-aggregation group keys / agg args),
     so it is required for binding-row queries (#1709). None → NIE."""
     table = _active_table(g)
-    exprs = _lower_with_schema(table, lambda: lower_select_items(items, list(table.columns)), node_id=g._node)
+    exprs = _lower_with_schema(
+        table, lambda: lower_select_items(items, list(table.columns)), node_id=_active_node_id(g),
+        node_aliases=_declared_node_aliases(g), g=g,
+    )
     if exprs is None:
         return None
     out = table.with_columns(exprs)
-    if _select_emits_temporal_constructor_text(out):
+    if _select_emits_temporal_constructor_text(out, items):
         return None
-    return _rewrap(g, out)
+    result = _rewrap(g, out)
+    node_aliases, edge_aliases = _projected_row_alias_sets(g, items, extend=True)
+    if node_aliases is not None and edge_aliases is not None:
+        result._gfql_rows_node_aliases = node_aliases
+        result._gfql_rows_edge_aliases = edge_aliases
+    return result
 
 
 def _cartesian_node_bindings_polars(
@@ -2053,16 +2892,20 @@ def _cartesian_node_bindings_polars(
         except Exception:  # pragma: no cover - defensive: unexpected filter failure declines
             return None
         # L4 pushdown twin of pandas `_gfql_cartesian_node_bindings_row_table`
-        matched = _apply_alias_prefilters_polars(matched, alias, alias_prefilters)  # honoured, never dropped (#1804)
+        matched = _apply_alias_prefilters_polars(
+            matched, alias, alias_prefilters,
+            categorical_columns=_source_categorical_columns(g, "nodes"),
+        )  # honoured, never dropped (#1804)
         cols = matched.collect_schema().names()
         # prop_cols excludes node_id and any real column named == alias; that column is
         # emitted once below as ``alias.alias``: the real user values when the column
-        # exists (unshadow parity with pandas), else the flag ``True``.
+        # exists (unshadow parity with pandas), else a typed null (``pl.Boolean`` preserves
+        # object ``None`` across pandas 2.x/3.x and avoids ``cudf_polars`` Null-dtype failure).
         prop_cols = [c for c in cols if c != node_id and c != alias]
         exprs = [
             pl.col(node_id).alias(alias),
             pl.col(node_id).alias(f"{alias}.{node_id}"),
-            (pl.col(alias) if alias in cols else pl.lit(None)).alias(f"{alias}.{alias}"),
+            (pl.col(alias) if alias in cols else pl.lit(None, dtype=pl.Boolean)).alias(f"{alias}.{alias}"),
         ]
         exprs.extend(pl.col(c).alias(f"{alias}.{c}") for c in prop_cols)
         per_alias.append(matched.select(exprs))
@@ -2072,21 +2915,48 @@ def _cartesian_node_bindings_polars(
     state = per_alias[0]
     for frame in per_alias[1:]:
         # Left-major cross join → same row order as the pandas constant-key merge.
-        state = state.join(frame, how="cross")
+        state = state.join(frame, how="cross", maintain_order="left_right")
     try:
         out_df = _lazy_collect(state)
     except pl.exceptions.SchemaError:  # pragma: no cover - defensive: cross-join schema clash declines
         return None
-    return _rewrap(g, out_df)
+    out = _rewrap(g, out_df)
+    out._gfql_rows_node_aliases = set(named)
+    out._gfql_rows_edge_aliases = set()
+    return out
 
 
-def binding_rows_polars(
+def binding_rows_order_kept_reason(ops: Sequence[ASTObject], *, has_start_nodes: bool) -> Optional[str]:
+    """Why this binding-rows plan keeps row order although its consumer cannot see it, or None.
+
+    The one decision the builder executes and ``gfql_explain`` reports.
+    """
+    from graphistry.compute.ast import ASTEdge
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+    if has_start_nodes:
+        return "start nodes seed the first alias"
+    if RowPipelineMixin._gfql_binding_ops_mode(ops) == "node_cartesian":
+        return "node cartesian product"
+    if any(isinstance(op, ASTEdge) and EdgeSemantics.from_edge(op).is_multihop for op in ops):
+        return "variable-length edge"
+    if active_target() == ExecutionTarget.GPU:
+        return "GPU target preserves order"
+    return None
+
+
+def _binding_rows_polars_outcome(
     g: Plottable,
     binding_ops: Sequence[Dict[str, JSONVal]],
     attach_prop_aliases: Optional[Sequence[str]] = None,
     alias_prefilters: "Optional[AliasPrefilters]" = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
-) -> Optional[Plottable]:
+    edge_alias_markers: Optional[Set[str]] = None,
+    edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
+    preserve_order: bool = True,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
     Materializes one row per matched path for an alternating ``n/e/n/...`` pattern
@@ -2119,7 +2989,7 @@ def binding_rows_polars(
     """
     import polars as pl
     from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, from_json as ast_from_json
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.lazy import collect as _lazy_collect, collect_cpu as _lazy_collect_cpu
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from .predicates import filter_by_dict_polars
@@ -2149,14 +3019,14 @@ def binding_rows_polars(
         try:
             base_graph = base_graph.materialize_nodes()
         except Exception:
-            return None
+            return _BINDING_ROWS_DECLINED
         nodes = base_graph._nodes
         node_id = base_graph._node
         from graphistry.Engine import Engine as _MatEngine, df_to_engine as _mat_to_engine, is_polars_df as _mat_is_polars
         if nodes is not None and not _mat_is_polars(nodes):
             nodes = _mat_to_engine(nodes, _MatEngine.POLARS)
     if nodes is None or edges is None or node_id is None or src is None or dst is None:
-        return None
+        return _BINDING_ROWS_DECLINED
     seed_ids_lf: Optional[Any] = None  # LazyFrame; Any avoids the union-typed seed_nodes.join mismatch
     seed_row_col: Optional[str] = None
     start_nodes = g._gfql_start_nodes
@@ -2170,11 +3040,11 @@ def binding_rows_polars(
             REENTRY_ROW_TOKEN_OUTPUT,
             _reentry_hidden_column_name,
         )
-        sn = start_nodes.collect() if isinstance(start_nodes, pl.LazyFrame) else start_nodes
+        sn = _lazy_collect_cpu(start_nodes) if isinstance(start_nodes, pl.LazyFrame) else start_nodes
         if not _is_polars(sn):
             sn = _df_to_engine(sn, _Engine.POLARS)
         if node_id not in sn.columns:
-            return None
+            return _BINDING_ROWS_DECLINED
         candidate_token_col = _reentry_hidden_column_name(REENTRY_ROW_TOKEN_OUTPUT)
         if candidate_token_col in sn.columns and candidate_token_col in nodes.columns:
             reentry_token_col = candidate_token_col
@@ -2183,7 +3053,7 @@ def binding_rows_polars(
             seed_ids = sn.select(pl.col(node_id)).drop_nulls()
         # eager by construction (a LazyFrame start_nodes is collected above), but the polars
         # guard narrows to the eager-or-lazy union and cannot express "eager only"
-        if reentry_token_col is None and seed_ids.height != seed_ids.unique().height:  # type: ignore[union-attr]
+        if reentry_token_col is None and seed_ids.height != seed_ids.unique().height:
             seed_row_col = generate_safe_column_name_from(
                 "__gfql_seed_row__", [node_id, *sn.columns]
             )
@@ -2194,17 +3064,19 @@ def binding_rows_polars(
     # Shared validation (engine-agnostic): raises the canonical GFQLValidationError
     # for malformed op sequences / duplicate aliases — same error as pandas.
     RowPipelineMixin._gfql_validate_binding_ops(ops)
+    preserve_order = preserve_order or binding_rows_order_kept_reason(
+        ops, has_start_nodes=start_nodes is not None) is not None
     if RowPipelineMixin._gfql_binding_ops_mode(ops) == "node_cartesian":
         if seed_ids_lf is not None:
             # A WITH->MATCH seed constrains the FIRST alias, but the cartesian builder
             # below does not thread it; running it would silently ignore the seed
             # (wrong cross-product). Decline honestly (the alternating-path seed is
             # applied at seed_nodes; node-cartesian re-entry stays pandas-only).
-            return None
+            return _BINDING_ROWS_DECLINED
         # MATCH (a), (b), ... disconnected node aliases: native cross-product.
-        return _cartesian_node_bindings_polars(g, ops, node_id, alias_prefilters)
+        return BindingRowsOutcome(graph=_cartesian_node_bindings_polars(g, ops, node_id, alias_prefilters))
     if RowPipelineMixin._gfql_is_shortest_path_scalar_binding_ops(ops):
-        return None  # shortestPath scalar contract: BFS/native backends, pandas-only
+        return _BINDING_ROWS_DECLINED  # shortestPath scalar contract: BFS/native backends, pandas-only
 
     from graphistry.compute.gfql.index import bindings as indexed_bindings
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
@@ -2248,20 +3120,22 @@ def binding_rows_polars(
             attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
+            preserve_order=preserve_order,
+            fused_aggregate=fused_aggregate,
         )
 
     for idx, op in enumerate(ops):
         if idx % 2 == 0:
             if not isinstance(op, ASTNode) or op.query is not None:
-                return None
+                return _BINDING_ROWS_DECLINED
         else:
             if not isinstance(op, ASTEdge):
-                return None
+                return _BINDING_ROWS_DECLINED
             sem = EdgeSemantics.from_edge(op)
             if sem.is_multihop:
                 # Served: bounded fwd/rev/undirected windows and the unbounded DIRECTED fixed point.
                 if isinstance(op._name, str):
-                    return None
+                    return _BINDING_ROWS_DECLINED
                 _resolved_max = op.max_hops if op.max_hops is not None else op.hops
                 if bool(op.to_fixed_point) and _resolved_max is not None:
                     #  - `to_fixed_point` COMBINED WITH an explicit bound. Master declined
@@ -2274,22 +3148,22 @@ def binding_rows_polars(
                     #    None for `*` / `*k..`), so it is reachable through the AST /
                     #    `rows(binding_ops=...)` wire surface only — but "hard to reach" is
                     #    not "correct", and declining it merely restores what master did.
-                    return None
+                    return _BINDING_ROWS_DECLINED
                 if _resolved_max is None:
                     if not bool(op.to_fixed_point) or op.direction == "undirected":
-                        return None
+                        return _BINDING_ROWS_DECLINED
                     # Unbounded serves min_hops 0 and 1 only; >= 2 is the divergence above.
                     _resolved_min_unbounded = op.min_hops if op.min_hops is not None else (
                         op.hops if op.hops is not None else 1
                     )
                     if _resolved_min_unbounded > 1:
-                        return None
+                        return _BINDING_ROWS_DECLINED
                 if op.direction == "undirected":
                     _resolved_min = op.min_hops if op.min_hops is not None else (
                         op.hops if op.hops is not None else 1
                     )
                     if _resolved_min != 1:
-                        return None
+                        return _BINDING_ROWS_DECLINED
             # Residual decline: pandas' `max_reached_hop` is a dedup-by-node eccentricity, not a
             # longest-trail length, so a DIRECTED min_hops window under-reports on the pandas lane.
             if op.min_hops is not None or op.max_hops is not None:
@@ -2303,9 +3177,9 @@ def binding_rows_polars(
                 if op.direction != "undirected" and (
                     _vl_min >= 3 or (_vl_min >= 2 and _seeded_start)
                 ):
-                    return None
+                    return _BINDING_ROWS_DECLINED
             if op.direction not in ("forward", "reverse", "undirected"):
-                return None
+                return _BINDING_ROWS_DECLINED
             if any(
                 value is not None
                 for value in (
@@ -2315,9 +3189,9 @@ def binding_rows_polars(
                     op.output_min_hops, op.output_max_hops,
                 )
             ):
-                return None
+                return _BINDING_ROWS_DECLINED
             if bool(op.label_seeds) or bool(op.include_zero_hop_seed):
-                return None
+                return _BINDING_ROWS_DECLINED
 
     node_id = str(node_id)
     src = str(src)
@@ -2345,12 +3219,12 @@ def binding_rows_polars(
                 _endpoint_casts.append(pl.col(_endpoint).cast(_node_dtype))
             elif _dtype_is_float(_e_dtype) and _dtype_is_int(_node_dtype):
                 _nonintegral = bool(
-                    edges_lf.select(
+                    _lazy_collect_cpu(edges_lf.select(
                         (
                             pl.col(_endpoint).is_not_null()
                             & (pl.col(_endpoint) != pl.col(_endpoint).round(0))
                         ).any()
-                    ).collect().item()
+                    )).item()
                 )
                 if not _nonintegral:
                     _endpoint_casts.append(pl.col(_endpoint).cast(_node_dtype))
@@ -2365,46 +3239,67 @@ def binding_rows_polars(
         previous_relationship_scope = 0
         first_op = ops[0]
         if not isinstance(first_op, ASTNode):
-            return None
+            return _BINDING_ROWS_DECLINED
         seed_nodes = filter_by_dict_polars(nodes_lf, first_op.filter_dict)
         if reentry_token_col is not None:
             # Require a unique entity/token key for each reentry occurrence.
-            seed_identity = seed_nodes.select([node_id, reentry_token_col]).collect()
+            seed_identity = _lazy_collect_cpu(seed_nodes.select([node_id, reentry_token_col]))
             if seed_identity.height != seed_identity.unique().height:
-                return None
+                return _BINDING_ROWS_DECLINED
         if seed_row_col is not None:
-            _duplicate_source_ids = bool(
-                seed_nodes.select(pl.col(node_id).is_duplicated().any()).collect().item()
-            )
+            _duplicate_source_ids = bool(_lazy_collect_cpu(
+                seed_nodes.select(pl.col(node_id).is_duplicated().any())
+            ).item())
             if _duplicate_source_ids:
-                return None
-        if seed_ids_lf is not None and seed_row_col is None:
-            # WITH->MATCH re-entry seed: constrain the first alias to the carried ids.
+                return _BINDING_ROWS_DECLINED
+        if seed_ids_lf is not None:
+            # WITH->MATCH re-entry seed: constrain the first alias to the carried ids, keeping seed_nodes unique on node_id.
             seed_nodes = seed_nodes.join(seed_ids_lf, on=node_id, how="semi")
-        elif seed_ids_lf is not None:
-            seed_nodes = seed_nodes.join(seed_ids_lf, on=node_id, how="inner")
 
         # L4 pushdown twin of pandas `_gfql_connected_bindings_state`'s seed prefilter
-        seed_nodes = _apply_alias_prefilters_polars(seed_nodes, first_op._name, alias_prefilters)  # honoured, never dropped (#1804)
+        seed_nodes = _apply_alias_prefilters_polars(
+            seed_nodes, first_op._name, alias_prefilters,
+            categorical_columns=_source_categorical_columns(g, "nodes"),
+        )  # honoured, never dropped (#1804)
         if reentry_token_col is not None:
             hidden_cols = [
                 col for col in _names(seed_nodes)
                 if isinstance(col, str) and col.startswith("__cypher_reentry_")
             ]
+            # The reentry token encodes the carried WITH row order, so sort by it; the unique() ahead of it is a no-op.
             state = seed_nodes.select(
                 [pl.col(col) for col in hidden_cols]
                 + [pl.col(node_id).alias(WALK_CURRENT_COL)]
-            ).unique(subset=[reentry_token_col, WALK_CURRENT_COL], maintain_order=True)
-        elif seed_row_col is not None:
-            state = seed_nodes.select(
-                pl.col(seed_row_col), pl.col(node_id).alias(WALK_CURRENT_COL)
-            ).unique(subset=[seed_row_col, WALK_CURRENT_COL], maintain_order=True)
+            ).unique(subset=[reentry_token_col, WALK_CURRENT_COL]).sort(reentry_token_col)  #2370
+        elif seed_row_col is not None and seed_ids_lf is not None:
+            # Polars semi joins always keep the LEFT frame's order, so the carried seed frame goes on the left.
+            state = seed_ids_lf.join(
+                seed_nodes.select(pl.col(node_id)),
+                on=node_id,
+                how="semi",
+                maintain_order="left",
+            ).select(pl.col(seed_row_col), pl.col(node_id).alias(WALK_CURRENT_COL))
+        elif seed_ids_lf is not None:
+            # seed_ids_lf already holds the carried WITH row order, so no row index and no sort are needed.
+            state = seed_ids_lf.join(
+                seed_nodes.select(pl.col(node_id)),
+                on=node_id,
+                how="semi",
+                maintain_order="left",
+            ).select(pl.col(node_id).alias(WALK_CURRENT_COL))
         else:
             state = seed_nodes.select(
                 pl.col(node_id).alias(WALK_CURRENT_COL)
-            ).unique(subset=[WALK_CURRENT_COL], maintain_order=True)
+            ).unique(subset=[WALK_CURRENT_COL], maintain_order=preserve_order)
         alias_frames: Dict[str, pl.LazyFrame] = {}
         node_aliases: List[str] = []
+        edge_aliases: List[str] = []
+        literal_sources: Dict[Tuple[str, str], str] = {}
+        edge_schemas: Dict[str, Callable[[], Mapping[str, pl.DataType]]] = {}
+        edge_origins: Dict[str, Callable[[], Mapping[str, str]]] = {}
+        pattern_alias_names = frozenset(op._name for op in ops if isinstance(op._name, str))
+        propagation_eligible = _simple_unique_binding_names(op._name for op in ops)
+        equality_literals = _equality_literal_prefilters(alias_prefilters, literal_sources)
         first_alias = first_op._name
         if isinstance(first_alias, str):
             state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(first_alias))
@@ -2418,12 +3313,8 @@ def binding_rows_polars(
                     subset=[node_id, reentry_token_col], keep="first", maintain_order=True
                 )
             elif seed_row_col is not None:
-                # Duplicate carried seed ids: collapse the alias frame to one row
-                # per node so per-seed-row bags stay isolated; the multiplicity
-                # lives in the state rows, not the alias binding.
-                alias_frames[first_alias] = seed_nodes.drop(seed_row_col).unique(
-                    subset=[node_id], keep="first", maintain_order=True
-                )
+                # The seed semi join left seed_nodes unique on node_id, so the alias frame needs no de-duplication.
+                alias_frames[first_alias] = seed_nodes
             else:
                 alias_frames[first_alias] = seed_nodes
             node_aliases.append(first_alias)
@@ -2431,7 +3322,7 @@ def binding_rows_polars(
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
             if not isinstance(edge_op, ASTEdge):
-                return None
+                return _BINDING_ROWS_DECLINED
             relationship_scope = edge_op.relationship_scope
             if relationship_scope != previous_relationship_scope:
                 _present_trails = [trail_col for trail_col in trail_cols_pl if trail_col in _names(state)]
@@ -2457,52 +3348,68 @@ def binding_rows_polars(
                     candidates_lf = candidates_lf.with_columns(_endpoint_casts)
             edges_f = filter_by_dict_polars(candidates_lf, edge_op.edge_match)
             edge_alias = edge_op._name
+            def _spec_filters() -> List[EdgeJoinPredicateSpec]:
+                if edge_join_predicates is None or not isinstance(edge_alias, str):
+                    return []
+                specs: List[EdgeJoinPredicateSpec] = []
+                for prev_alias in edge_aliases:
+                    key = f"{min(prev_alias, edge_alias)}|{max(prev_alias, edge_alias)}"
+                    specs.extend(edge_join_predicates.get(key, []))
+                return specs
+
             if not sem.is_multihop and isinstance(edge_alias, str):
                 # pandas' per-hop edge prefilter twin; src/dst = join keys, never searched
                 edges_f = _apply_alias_prefilters_polars(
                     edges_f, edge_alias, alias_prefilters, reserved=(src, dst),
+                    categorical_columns=_source_categorical_columns(g, "edges"),
                 )
-            if isinstance(edge_alias, str):
-                restore = shadow_restore_column(edge_alias)
-                shadowed = restore in _names(edges_f)
-                payload_renames = {
-                    col: (f"{edge_alias}.{edge_alias}" if col == restore else f"{edge_alias}.{col}")
-                    for col in _names(edges_f)
-                    if col not in (src, dst, _ident_col) and not (shadowed and col == edge_alias)
-                }
-            else:
-                # Unaliased edge payload is unaddressable downstream; carrying it
-                # unprefixed (as pandas does) only risks column collisions.
-                edges_f = edges_f.select([src, dst, _ident_col])
-                payload_renames = {}
-            if sem.is_undirected:
-                fwd = edges_f.rename({src: WALK_FROM_COL, dst: WALK_TO_COL})
-                rev = edges_f.rename({dst: WALK_FROM_COL, src: WALK_TO_COL})
-                oriented = pl.concat([fwd, rev.select(_names(fwd))], how="vertical")
-                # A self-loop's two undirected orientations are the SAME binding:
-                # dedupe the flip twin.
-                oriented = oriented.unique(
-                    subset=[WALK_FROM_COL, WALK_TO_COL, _ident_col],
-                    keep="first",
-                    maintain_order=True,
-                )
-            else:
-                join_col, result_col = (dst, src) if edge_op.direction == "reverse" else (src, dst)
-                oriented = edges_f.rename({join_col: WALK_FROM_COL, result_col: WALK_TO_COL})
-            if payload_renames:
-                oriented = oriented.rename(payload_renames)
+                # Equalities the join already enforces, hoisted onto this alias; declining one never changes results.
+                from graphistry.compute.exceptions import GFQLValidationError
+                from graphistry.compute.gfql.identifiers import render_cypher_identifier
+
+                hop_alias: str = edge_alias
+                hop_op: ASTEdge = edge_op
+                hop_src: str = src
+                hop_dst: str = dst
+                hop_edges = edges_f
+                edge_schemas[hop_alias] = _lazy_schema(hop_edges)
+                edge_origins[hop_alias] = _origins_thunk(hop_edges, hop_alias, hop_src, hop_dst, _ident_col, attach_prop_columns)
+
+                equality_literals.update(_edge_match_equality_literals(hop_alias, hop_op.edge_match, edge_schemas[hop_alias]))
+                # Filtering this alias's edges first would change the endpoints the forward HAS_<Label> probe sees.
+                _keeps_collision_domain = _has_label_destination_probe_col(hop_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is not None
+
+                def _admitted_keys() -> "FrozenSet[Tuple[str, str]]":
+                    oriented_probe = _orient_alias_edges(
+                        hop_edges.head(0), hop_alias, hop_op, sem, hop_src, hop_dst, _ident_col, attach_prop_columns,
+                    )[1]
+                    keys, _ = _admit_equi_keys(
+                        _spec_filters(), hop_alias, edge_aliases, dict(state.collect_schema()), dict(oriented_probe.collect_schema()),
+                        (WALK_CURRENT_COL,), (WALK_FROM_COL,),
+                    )
+                    return frozenset(keys)
+
+                for own_col, literal in ([] if _keeps_collision_domain or not propagation_eligible else _derive_equality_prefilters(
+                    hop_alias, edge_aliases, edge_join_predicates, equality_literals, edge_schemas, _memoized(_admitted_keys), edge_origins, pattern_alias_names, literal_sources,
+                )):
+                    try:
+                        text = f"{render_cypher_identifier(edge_alias)}.{render_cypher_identifier(own_col)} = {literal}"
+                        edges_f = _apply_alias_prefilters_polars(
+                            edges_f, edge_alias, {edge_alias: [{"kind": "expr", "text": text}]},
+                            reserved=(src, dst), categorical_columns=_source_categorical_columns(g, "edges"),
+                        )
+                    except (NotImplementedError, GFQLValidationError, ValueError):
+                        equality_literals.pop((edge_alias, own_col), None)
+            edges_f, oriented = _orient_alias_edges(
+                edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
+            )
 
             next_op = ops[edge_idx + 1]
             if not isinstance(next_op, ASTNode):
-                return None
+                return _BINDING_ROWS_DECLINED
             candidate_nodes = nodes_lf
-            dis_label_col = RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, nodes.columns)
-            if (
-                dis_label_col is not None
-                and not sem.is_multihop
-                and edge_op.direction == "forward"
-                and not RowPipelineMixin._gfql_node_filter_has_label(next_op.filter_dict)
-            ):
+            dis_label_col = _has_label_destination_probe_col(edge_op, next_op, nodes.columns, sem.is_multihop)
+            if dis_label_col is not None:
                 # Only collisions among reached nodes trigger HAS_<Label> narrowing.
                 # Probe before destination predicates, matching the eager binding walk.
                 reached = state.select(WALK_CURRENT_COL).join(
@@ -2518,7 +3425,10 @@ def binding_rows_polars(
                 )
             next_nodes = filter_by_dict_polars(candidate_nodes, next_op.filter_dict)
             # pandas' endpoint prefilter twin: before the id set, so membership + alias frame agree
-            next_nodes = _apply_alias_prefilters_polars(next_nodes, next_op._name, alias_prefilters)
+            next_nodes = _apply_alias_prefilters_polars(
+                next_nodes, next_op._name, alias_prefilters,
+                categorical_columns=_source_categorical_columns(g, "nodes"),
+            )
             next_node_ids = next_nodes.select(node_id).unique()
             if not sem.is_multihop:
                 # Filter endpoint candidates before joining from the current state.
@@ -2535,7 +3445,9 @@ def binding_rows_polars(
             # (pandas resolves via merge suffixes; unreferenced-by-queries either way).
             overlap = (set(_names(oriented)) - {WALK_FROM_COL}) & set(_names(state))
             if overlap:
-                return None
+                return _BINDING_ROWS_DECLINED
+            path_order: Optional[str] = None
+            _new_trail: Optional[str] = None
             if sem.is_multihop:
                 # Same defaults as the pandas builder: a bare hops=k means exactly k.
                 min_hops_value = edge_op.min_hops if edge_op.min_hops is not None else (
@@ -2571,7 +3483,8 @@ def binding_rows_polars(
                     _und_trail_cols: List[str] = []
                     for _hop in range(1, max_hops + 1):
                         joined = current.join(
-                            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner"
+                            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner",
+                            maintain_order="left_right",
                         )
                         for _used in trail_cols_pl + _und_trail_cols:
                             joined = joined.filter(
@@ -2599,34 +3512,84 @@ def binding_rows_polars(
                     )
                     trail_cols_pl = trail_cols_pl + _seg_trail_cols
             else:
-                path_order = generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
+                equi_keys: List[Tuple[str, str, str]] = []
+                admitted, residual_exprs = _admit_equi_keys(
+                    _spec_filters(), edge_alias, edge_aliases, dict(state.collect_schema()), dict(oriented.collect_schema()),
+                    (WALK_CURRENT_COL,), (WALK_FROM_COL,),
+                ) if isinstance(edge_alias, str) else ([], [])
+                for state_ref, edge_ref in admitted:
+                    rhs_shadow = generate_safe_column_name_from(
+                        "__gfql_rhs_key__", _names(state) + _names(oriented),
+                    )
+                    oriented = oriented.with_columns(pl.col(edge_ref).alias(rhs_shadow))
+                    equi_keys.append((state_ref, edge_ref, rhs_shadow))
+
+                path_order = (
+                    generate_safe_column_name_from("__gfql_path_order__", _names(state) + _names(oriented))
+                    if preserve_order else None
+                )
+                left_keys = [WALK_CURRENT_COL] + [left_key for left_key, _, _ in equi_keys]
+                right_keys = [WALK_FROM_COL] + [right_key for _, right_key, _ in equi_keys]
+                joined_state = state.with_row_index(path_order) if path_order is not None else state
                 state = (
-                    state.with_row_index(path_order)
-                    .join(oriented, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+                    joined_state.join(oriented, left_on=left_keys, right_on=right_keys, how="inner")
                     .drop(WALK_CURRENT_COL)
                     .rename({WALK_TO_COL: WALK_CURRENT_COL})
                 )
+                if equi_keys:
+                    state_names = state.collect_schema().names()
+                    shadow_names = {rhs_shadow for _, _, rhs_shadow in equi_keys}
+                    right_refs = {right_ref for _, right_ref, _ in equi_keys}
+                    restore_exprs = [
+                        pl.col(name)
+                        for name in state_names
+                        if name not in shadow_names and name not in right_refs
+                    ]
+                    restore_exprs.extend(
+                        pl.col(rhs_shadow).alias(right_ref) for _, right_ref, rhs_shadow in equi_keys
+                    )
+                    state = state.select(restore_exprs)
+                residual_alias_columns = (
+                    {alias: frozenset(schema_thunk().keys()) for alias, schema_thunk in edge_schemas.items()}
+                    if residual_exprs else None
+                )
+                for text in residual_exprs:
+                    schema = state.collect_schema()
+                    lowered = _lower_with_schema_map(
+                        schema, lambda: lower_expr_str(text, list(schema)),
+                        alias_frame_columns=residual_alias_columns,
+                    )
+                    if lowered is not None:
+                        state = state.filter(lowered)
                 for _used in trail_cols_pl:
                     state = state.filter(
                         (pl.col(_ident_col) != pl.col(_used)) | pl.col(_used).is_null()
                     )
                 _new_trail = trail_column_name(len(trail_cols_pl))
                 state = state.rename({_ident_col: _new_trail})
+                if isinstance(edge_alias, str) and edge_alias in (edge_alias_markers or set()):
+                    state = state.with_columns(
+                        pl.col(_new_trail).alias(_edge_alias_presence_column(edge_alias))
+                    )
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
+            # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
             state = state.join(
                 next_node_ids,
                 left_on=WALK_CURRENT_COL,
                 right_on=node_id,
                 how="semi",
+                maintain_order="left" if sem.is_multihop else "none",
             )
-            if not sem.is_multihop:
+            if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name
             if isinstance(next_alias, str):
                 state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(next_alias))
                 alias_frames[next_alias] = next_nodes
                 node_aliases.append(next_alias)
+            if isinstance(edge_alias, str):
+                edge_aliases.append(edge_alias)
 
         if trail_cols_pl:
             _present = [c for c in trail_cols_pl if c in _names(state)]
@@ -2639,14 +3602,35 @@ def binding_rows_polars(
         # its (pre-existing) branches, so inference cannot pick one here; the
         # indexed caller binds cleanly. Narrow just this call rather than widening
         # the finisher back to `Any`.
-        return _finish_binding_rows_polars(  # type: ignore[misc]
+        return _finish_binding_rows_polars(
             g, ops, state, alias_frames, node_id, attach_prop_aliases,
             decline_on_schema_error=True,  # pandas-vs-polars join-key dtype divergence
             attach_prop_columns=attach_prop_columns,
+            preserve_order=preserve_order,
+            fused_aggregate=fused_aggregate,
         )
     except pl.exceptions.SchemaError:
-        return None
+        return _BINDING_ROWS_DECLINED
 
+
+def binding_rows_polars(
+    g: Plottable,
+    binding_ops: Sequence[Dict[str, JSONVal]],
+    attach_prop_aliases: Optional[Sequence[str]] = None,
+    alias_prefilters: "Optional[AliasPrefilters]" = None,
+    attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    edge_alias_markers: Optional[Set[str]] = None,
+    edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
+    preserve_order: bool = True,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> Optional[Plottable]:
+    """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
+    return _binding_rows_polars_outcome(
+        g, binding_ops, attach_prop_aliases, alias_prefilters=alias_prefilters,
+        attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
+        edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
+        fused_aggregate=fused_aggregate,
+    ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:
     return lower_select_items(items, columns) is not None
