@@ -206,10 +206,11 @@ def test_gpu_target_one_hop_uses_bounded_lazy_collect_path(monkeypatch):
 def _wide_graph(engine, node_dtype="int64"):
     """200 nodes, two seeds, dangling endpoints on both sides, one seed edge only to a missing node."""
     nodes = pd.DataFrame({"id": list(range(200)), "seed": [1 if i in (0, 1, 2) else 0 for i in range(200)]})
+    filler = range(150)  # edges among nodes 100-199, which no seed filter matches
     edges = pd.DataFrame({
-        "s": [0, 0, 1, 2, 500, 7, 0, 1, 9],
-        "d": [5, 6, 6, 400, 1, 0, 5, 199, 2],
-        "payload": list(range(9)),
+        "s": [0, 0, 1, 2, 500, 7, 0, 1, 9] + [100 + i % 100 for i in filler],
+        "d": [5, 6, 6, 400, 1, 0, 5, 199, 2] + [100 + (i * 7) % 99 for i in filler],
+        "payload": list(range(9)) + [100 + i for i in filler],
     })
     if node_dtype == "str":
         nodes["id"] = nodes["id"].astype(str)
@@ -250,9 +251,23 @@ def test_dangling_only_seed_edge_drops_the_seed_node():
     assert sorted(actual._nodes["id"].to_list()) == [0, 1, 5, 6, 199]
 
 
+def _matched_graph(engine, matched):
+    """200 nodes, 64 edges; node 0 is the seed, with ``matched`` edges each way, one of them dangling."""
+    out = [(0, 10 + i) for i in range(matched - 1)] + [(0, 500)]
+    into = [(20 + i, 0) for i in range(matched - 1)] + [(500, 0)]
+    rest = [(40 + i % 60, 100 + i) for i in range(64 - 2 * matched)]
+    edges = pd.DataFrame(out + into + rest, columns=["s", "d"]).assign(payload=list(range(64)))
+    nodes = pd.DataFrame({"id": list(range(200)), "seed": [1] + [0] * 199})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
 @pytest.mark.route_engaged("polars-open-endpoint")
+@pytest.mark.parametrize("matched, whole_table", [(4, False), (5, True)], ids=["4-of-64", "5-of-64"])
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
-def test_unconstrained_endpoint_never_builds_a_whole_node_table_id_set(side, monkeypatch):
+@pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
+def test_whole_node_table_id_set_only_when_the_filter_keeps_many_edges(ctor, side, matched, whole_table, monkeypatch):
     sizes = []
     original = hot.is_in_ids
 
@@ -261,17 +276,21 @@ def test_unconstrained_endpoint_never_builds_a_whole_node_table_id_set(side, mon
         return original(expr, ids, *args, **kwargs)
 
     monkeypatch.setattr(hot, "is_in_ids", record)
-    assert hot._plain_single_hop_polars(_wide_graph("polars"), ONE_SIDE[side](e_forward)) is not None
-    assert sizes and max(sizes) < 20, sizes
+    ops = ONE_SIDE[side](ctor)
+    actual = hot._plain_single_hop_polars(_matched_graph("polars", matched), ops)
+    reference = _matched_graph("pandas", matched).gfql(ops, engine="pandas", index_policy="off")
+    assert _signature(actual) == _signature(reference)
+    assert (200 in sizes) is whole_table, sizes
 
 
+@pytest.mark.parametrize("padding", [64, 0], ids=["route", "fallback"])
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
-def test_one_constrained_endpoint_with_null_node_ids_and_duplicate_edges(ctor, side, monkeypatch):
-    monkeypatch.setattr(hot, "OPEN_ENDPOINT_MAX_BOUND_SHARE", 1.0)  # tiny graph: keep the route on
+def test_one_constrained_endpoint_with_null_node_ids_and_duplicate_edges(ctor, side, padding):
     nodes = pd.DataFrame({"id": [0.0, 1.0, 2.0, None, 5.0], "seed": [1, 0, 1, 1, 0]})
-    edges = pd.DataFrame({"s": [0.0, 0.0, 5.0, 2.0, None, 9.0], "d": [5.0, 5.0, 0.0, None, 0.0, 2.0],
-                          "payload": list(range(6))})
+    edges = pd.DataFrame({"s": [0.0, 0.0, 5.0, 2.0, None, 9.0] + [5.0] * padding,  # padding matches no seed
+                          "d": [5.0, 5.0, 0.0, None, 0.0, 2.0] + [5.0] * padding,
+                          "payload": list(range(6 + padding))})
     ops = ONE_SIDE[side](ctor)
     reference = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(ops, engine="pandas", index_policy="off")
     graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
@@ -284,51 +303,29 @@ SEEDED_ONE_HOP = "MATCH (a {seed: 1})-[r1]->(b) RETURN count(DISTINCT b.id) AS n
 
 
 @pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
-@pytest.mark.parametrize("query, served", [
-    (SEEDED_ONE_HOP, True),
-    ("MATCH (a)<-[r1]-(b {seed: 1}) RETURN count(DISTINCT a.id) AS n", True),
-    ("MATCH (a {seed: 1})-[r1]->(b {seed: 0}) RETURN count(DISTINCT b.id) AS n", False),
-    ("MATCH (a {seed: 1})-[r1]-(b) RETURN count(DISTINCT b.id) AS n", False),
-], ids=["seeded-source", "seeded-reverse", "both-filtered", "undirected"])
-def test_open_endpoint_route_is_pinned_by_explain(query, served):
-    assert_fast_path(_wide_graph("polars"), query, "hop_open_endpoint", served=served, engine="polars")
-    expected = _wide_graph("pandas").gfql(query, engine="pandas")._nodes
-    actual = _wide_graph("polars").gfql(query, engine="polars")._nodes
+@pytest.mark.parametrize("query, matched, served", [
+    (SEEDED_ONE_HOP, 4, True),
+    ("MATCH (a)<-[r1]-(b {seed: 1}) RETURN count(DISTINCT a.id) AS n", 4, True),
+    ("MATCH (a {seed: 1})-[r1]->(b {seed: 0}) RETURN count(DISTINCT b.id) AS n", 4, False),
+    ("MATCH (a {seed: 1})-[r1]-(b) RETURN count(DISTINCT b.id) AS n", 4, False),
+    (SEEDED_ONE_HOP, 5, False),
+], ids=["seeded-source", "seeded-reverse", "both-filtered", "undirected", "weak-filter"])
+def test_open_endpoint_route_is_pinned_by_explain(query, matched, served):
+    assert_fast_path(_matched_graph("polars", matched), query, "hop_open_endpoint", served=served, engine="polars")
+    expected = _matched_graph("pandas", matched).gfql(query, engine="pandas")._nodes
+    actual = _matched_graph("polars", matched).gfql(query, engine="polars")._nodes
     assert actual["n"].to_list() == expected["n"].tolist()
     assert dict(actual.schema) == {"n": pl.Int64}
 
 
-@pytest.mark.parametrize("seeds, served", [
-    pytest.param(4, True, id="at-the-cap", marks=pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")),
-    pytest.param(5, False, id="above-the-cap", marks=pytest.mark.route_engaged("polars-plain")),
-])
-@pytest.mark.parametrize("side", sorted(ONE_SIDE))
-def test_open_endpoint_route_needs_a_selective_endpoint(side, seeds, served):
-    """200 nodes, so the 2% cap is 4 nodes: a weaker filter keeps the two-set path."""
-    def graph(engine):
-        base = _wide_graph("pandas")
-        nodes = base._nodes.assign(seed=[1 if i < seeds else 0 for i in range(len(base._nodes))])
-        edges = base._edges
-        if engine == "polars":
-            nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
-        return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-
-    query = {"source": "MATCH (a {seed: 1})-[r1]->(b) RETURN count(DISTINCT b.id) AS n",
-             "destination": "MATCH (a)-[r1]->(b {seed: 1}) RETURN count(DISTINCT a.id) AS n"}[side]
-    assert_fast_path(graph("polars"), query, "hop_open_endpoint", served=served, engine="polars")
-    ops = ONE_SIDE[side](e_forward)
-    reference = graph("pandas").gfql(ops, engine="pandas", index_policy="off")
-    assert _signature(hot._plain_single_hop_polars(graph("polars"), ops)) == _signature(reference)
-
-
 # the pandas reference needs its fast path here: the general path raises KeyError when both ends share a column
 @pytest.mark.route_engaged("native-fast")
+@pytest.mark.parametrize("padding", [64, 0], ids=["route", "fallback"])
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
-def test_one_constrained_endpoint_with_source_and_destination_on_one_column(ctor, side, monkeypatch):
-    monkeypatch.setattr(hot, "OPEN_ENDPOINT_MAX_BOUND_SHARE", 1.0)  # tiny graph: keep the route on
+def test_one_constrained_endpoint_with_source_and_destination_on_one_column(ctor, side, padding):
     nodes = pd.DataFrame({"id": [0, 1, 2], "seed": [1, 0, 0]})
-    edges = pd.DataFrame({"x": [0, 1, 2, 9], "payload": [1, 2, 3, 4]})
+    edges = pd.DataFrame({"x": [0, 1, 2, 9] + [1] * padding, "payload": list(range(4 + padding))})  # node 1 is no seed
     ops = ONE_SIDE[side](ctor)
     reference = graphistry.nodes(nodes, "id").edges(edges, "x", "x").gfql(ops, engine="pandas", index_policy="off")
     graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "x", "x")

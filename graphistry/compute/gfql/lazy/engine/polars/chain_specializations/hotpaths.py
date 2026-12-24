@@ -79,19 +79,15 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
-# Above this share of the nodes, the second pass over the matched edges costs more than the skipped id set saves.
-OPEN_ENDPOINT_MAX_BOUND_SHARE = 0.02
+# Fewer edges per matched edge than this, and the second pass over them costs more than the skipped id set saves.
+OPEN_ENDPOINT_MIN_EDGES_PER_MATCH = 16
 
 
 def _open_endpoint_column(
     from_frame: DataFrameT, to_frame: DataFrameT, node_table: DataFrameT, from_col: str, to_col: str,
 ) -> Optional[str]:
-    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered, or the
-    filtered side keeps too many nodes."""
+    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered."""
     if (from_frame is node_table) == (to_frame is node_table):
-        return None
-    bound = to_frame if from_frame is node_table else from_frame
-    if len(bound) > OPEN_ENDPOINT_MAX_BOUND_SHARE * len(node_table):
         return None
     return from_col if from_frame is node_table else to_col
 
@@ -152,6 +148,7 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     needs_roles = any(alias is not None and alias != ncol for alias in (n0._name, n2._name))
     oriented_pairs = None
     open_col: Optional[str] = None
+    crowded = False  # one open end, but the bound side matched too many edges to check them afterwards
     if e1.direction == "undirected":
         from_ids = _node_ids(from_frame)
         to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
@@ -171,7 +168,12 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         if open_col is not None:
             # by frame, not by column name: source and destination may be bound to one column
             bound_col, bound = (to_col, to_frame) if from_frame is gf._nodes else (from_col, from_frame)
-            edges = edges.filter(is_in_ids(pl.col(bound_col), _node_ids(bound)))
+            matched = edges.select(is_in_ids(pl.col(bound_col), _node_ids(bound)).alias("matched")).to_series()
+            if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+                open_col, crowded = None, True
+            else:
+                edges = edges.filter(matched)
         else:
             from_ids = _node_ids(from_frame)
             to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
@@ -180,7 +182,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     record_fast_path_decision(
         path="hop_open_endpoint",
         served=open_col is not None,
-        reason="one unfiltered endpoint" if open_col is not None else "no selective single-endpoint filter",
+        reason=("one unfiltered endpoint" if open_col is not None
+                else "too many matched edges" if crowded else "both endpoint sets needed"),
         engine="polars",
     )
 
