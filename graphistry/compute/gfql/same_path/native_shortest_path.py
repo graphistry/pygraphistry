@@ -24,7 +24,7 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, NamedTuple, Optional, Set, Tuple, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, NamedTuple, Optional, Set, Type, TypeVar, Union
 
 from graphistry.Engine import ShortestPathBackend
 import pandas as pd

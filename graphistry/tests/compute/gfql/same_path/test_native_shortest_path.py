@@ -765,18 +765,28 @@ def test_a_cudf_query_reuses_the_native_graph(monkeypatch):
     """A device engine reorders the pairs between calls; the same query must still build the graph once."""
     cudf = pytest.importorskip("cudf")
     cugraph = pytest.importorskip("cugraph")
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+
     builds: list = []
     load = cugraph.Graph.from_cudf_edgelist
+    orient = EdgeSemantics.orient_edges
+    calls: list = []
+
+    def orient_reordered(self, *args, **kwargs):  # so few rows keep their order on a device; a large edge set does not
+        calls.append(1)
+        return _reordered(orient(self, *args, **kwargs), len(calls))
 
     def counting_load(self, *args, **kwargs):
         builds.append(1)
         return load(self, *args, **kwargs)
 
     monkeypatch.setattr(cugraph.Graph, "from_cudf_edgelist", counting_load)
+    monkeypatch.setattr(EdgeSemantics, "orient_edges", orient_reordered)
     edges = cudf.DataFrame({"s": [0, 1, 2, 3], "d": [1, 2, 3, 0], "eid": [7, 8, 9, 10]})
     g = graphistry.nodes(cudf.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(edges, "s", "d").bind(edge="eid")
     query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
 
     answers = [g.gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() for _ in range(3)]
 
-    assert answers == [[3], [3], [3]] and len(builds) == 1
+    assert answers == [[3], [3], [3]]
+    assert calls and len(builds) == 1
