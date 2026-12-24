@@ -134,7 +134,8 @@ def _alias_view_polars(
             str(column) for column in rows_df.columns
             if str(column).startswith(f"{alias}.")
         ]
-        if id_source in qualified and all(
+        # Joined and grouped rows lack the bare ID or alias column; their other columns are not this node's.
+        if {node_id_column, alias, id_source}.issubset(rows_df.columns) and all(
             column in {id_source, alias_property_source} for column in qualified
         ):
             # Merge collision provenance while leaving other source properties untouched.
