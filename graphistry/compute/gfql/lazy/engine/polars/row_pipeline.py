@@ -96,6 +96,7 @@ from .lowering_context import (
     ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
+    EDGE_ALIASES as _EDGE_ALIASES,
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
     VALUE_COLUMNS as _VALUE_COLUMNS,
     ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
@@ -1019,7 +1020,12 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
             and _SCHEMA.get().get(alias) != pl.Boolean
         ):
             return None
-        return lower_expr(PropertyAccessExpr(node.value, key), columns)
+        # pandas reads a missing subscript key as a silent null, so a declared alias alone must not report it.
+        edge_aliases_token = _EDGE_ALIASES.set(frozenset())
+        try:
+            return lower_expr(PropertyAccessExpr(node.value, key), columns)
+        finally:
+            _EDGE_ALIASES.reset(edge_aliases_token)
     if isinstance(node, Identifier):
         if node.name in columns:
             return pl.col(node.name)
@@ -1066,8 +1072,9 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
                 RowPipelineMixin._gfql_report_absent_property(f"{node.value.name}.{node.property}")
                 return pl.lit(None)
             alias_prefix = f"{node.value.name}."
-            if (node.value.quoted or "." not in node.value.name) and any(
-                isinstance(col, str) and col.startswith(alias_prefix) for col in columns
+            if (node.value.quoted or "." not in node.value.name) and (
+                (node.value.name in _EDGE_ALIASES.get() and not _is_reserved_row_column(node.property))
+                or any(isinstance(col, str) and col.startswith(alias_prefix) for col in columns)
             ):
                 # A real property pruned from the projected state must decline; only report it absent when the source frame lacks it too.
                 source_columns = _ALIAS_FRAME_COLUMNS.get()
@@ -1894,11 +1901,13 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
                        g: Optional[Plottable] = None, data_known: bool = True) -> _LowerT:
     """Run a lowering callable with schema, node identity/aliases and projected value columns in context."""
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
+    edge_aliases_token = _EDGE_ALIASES.set(frozenset((g._gfql_rows_edge_aliases or ()) if g is not None else ()))
     try:
         return _lower_with_schema_map(
             dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
+        _EDGE_ALIASES.reset(edge_aliases_token)
         _VALUE_COLUMNS.reset(value_token)
 
 
