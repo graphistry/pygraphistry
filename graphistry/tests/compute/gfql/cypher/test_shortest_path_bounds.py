@@ -5,7 +5,9 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute import e_forward, n, rows
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.identifiers import shortest_path_hops_column
 from graphistry.compute.gfql.same_path import native_shortest_path
 
 ALL_ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
@@ -91,6 +93,44 @@ def test_rejection_happens_before_any_search_whatever_the_backend(backend: str, 
 )
 def test_other_query_forms_reject_it_too(query: str) -> None:
     with pytest.raises(GFQLValidationError, match="lower bound of 2"):
+        _graph().gfql(query)
+
+
+_SEEDS = "MATCH (a {id: 0}), (b {id: 1}) "
+_BOUNDED = "p = shortestPath((a)-[*2..]->(b)) RETURN length(p) AS hops"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SEEDS + "MATCH p = shortestPath((a)-[:T*2..]->(b)) RETURN length(p) AS hops",
+        "MATCH (a {id: 0}), (b {id: 1}), " + _BOUNDED,
+        _SEEDS + "WITH a, b MATCH " + _BOUNDED,
+        "GRAPH g1 = GRAPH { MATCH p = shortestPath((a {id: 0})-[*2..]->(b {id: 1})) } USE g1 MATCH (n) RETURN n.id",
+        _query("*1..") + " UNION ALL " + _query("*2.."),
+    ],
+    ids=["typed", "one-clause", "after-with", "named-graph", "second-union-branch"],
+)
+def test_no_cypher_form_slips_past(query: str) -> None:
+    with pytest.raises(GFQLValidationError, match="lower bound of 2"):
+        _graph().gfql(query)
+
+
+def test_validation_alone_rejects_it_and_suggests_a_form_that_works() -> None:
+    with pytest.raises(GFQLValidationError, match="lower bound of 2") as raised:
+        _graph().gfql_validate(_query("*2.."))
+
+    assert "plain variable-length MATCH" in str(raised.value)
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["operators", "json"])
+def test_a_rows_operator_built_by_hand_is_rejected_too(as_json: bool) -> None:
+    hops = e_forward(min_hops=2, max_hops=2, to_fixed_point=False, label_node_hops=shortest_path_hops_column("p"))
+    ops = [n({"id": 0}, name="a"), hops, n({"id": 1}, name="b")]
+    call = rows(binding_ops=[op.to_json() for op in ops])
+    query = {"type": "Chain", "chain": [call.to_json()]} if as_json else [call]
+
+    with pytest.raises(GFQLValidationError, match="lower bound of 0 or 1, not 2"):
         _graph().gfql(query)
 
 

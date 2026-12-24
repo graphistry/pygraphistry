@@ -5044,6 +5044,16 @@ class RowPipelineMixin:
         else:
             ordered_step_pairs = step_pairs
         shortest_path_mode = is_shortest_path_hops_column(hop_column)
+        if shortest_path_mode and min_hops > 1:
+            # Cypher rejects this when it compiles; an operator built by hand reaches the walk without that check
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                f"shortestPath supports a relationship lower bound of 0 or 1, not {min_hops} (issue #2900)",
+                field="min_hops",
+                value=min_hops,
+                suggestion="Use a variable-length pattern that is not a shortestPath.",
+                language="gfql",
+            )
         # A relationship binds at most once per path; shortestPath is exempt (BFS never reuses one).
         trail_tracking = (
             not shortest_path_mode and ident_col in getattr(step_pairs, "columns", [])

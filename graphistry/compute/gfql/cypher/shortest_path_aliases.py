@@ -23,13 +23,20 @@ class _ShortestPathAliasSpec:
     end_alias: Optional[str]
 
 
-def _unsupported_shortest_path(message: str, *, field: str, value: object, clause: MatchClause) -> GFQLValidationError:
+def _unsupported_shortest_path(
+    message: str,
+    *,
+    field: str,
+    value: str,
+    clause: MatchClause,
+    suggestion: str = "Use a subset currently supported by the local Cypher compiler.",
+) -> GFQLValidationError:
     return GFQLValidationError(
         ErrorCode.E108,
         message,
         field=field,
         value=value,
-        suggestion="Use a subset currently supported by the local Cypher compiler.",
+        suggestion=suggestion,
         line=clause.span.line,
         column=clause.span.column,
         language="cypher",
@@ -75,6 +82,7 @@ def _shortest_path_alias_specs(query: CypherQuery) -> Dict[str, _ShortestPathAli
                     field="match",
                     value=alias,
                     clause=clause,
+                    suggestion="A plain variable-length MATCH, such as MATCH (a)-[*2..4]->(b), honours the lower bound.",
                 )
             start_alias = pattern[0].variable if isinstance(pattern[0], NodePattern) else None
             end_alias = pattern[-1].variable if isinstance(pattern[-1], NodePattern) else None
