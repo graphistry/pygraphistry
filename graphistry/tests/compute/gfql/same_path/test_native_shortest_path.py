@@ -17,6 +17,7 @@ from typing import cast
 from unittest.mock import patch
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 import graphistry
@@ -629,14 +630,87 @@ def test_igraph_on_cudf_without_igraph_says_so():
         )
 
 
-def test_a_cudf_answer_for_pandas_frames_is_not_converted_early(monkeypatch):
-    """Converting it while unreachable rows are still in it would turn the hop counts into floats."""
-    answer = object()
-    monkeypatch.setattr(native_shortest_path, "cugraph_shortest_path_distances", lambda *args, **kwargs: answer)
+class _NoIterationSeries:
+    """A cuDF series as far as this matters: it refuses iteration and offers to_arrow()."""
 
-    result = try_native_shortest_path(
-        pd.DataFrame({WALK_FROM_COL: [0], WALK_TO_COL: [1]}), pd.Series([0]), pd.Series([1]),
-        max_hops=None, directed=True, engine=Engine.PANDAS, backend="cugraph",
+    def __init__(self, values):
+        self.values = list(values)
+
+    def __iter__(self):
+        raise TypeError("Series object is not iterable")
+
+    def to_arrow(self):
+        return pa.array(self.values)
+
+
+def test_igraph_reads_columns_that_refuse_iteration():
+    pytest.importorskip("igraph")
+    step_pairs = {WALK_FROM_COL: _NoIterationSeries([0, 1]), WALK_TO_COL: _NoIterationSeries([1, 2])}
+
+    result = igraph_shortest_path_distances(
+        step_pairs, _NoIterationSeries([0, 0]), _NoIterationSeries([2, 9]), max_hops=None, directed=True,
     )
 
-    assert result is answer
+    assert result["__sp_hops__"].tolist()[0] == 2 and pd.isna(result["__sp_hops__"].tolist()[1])
+
+
+def test_igraph_answer_has_one_row_per_pair_in_request_order():
+    pytest.importorskip("igraph")
+    step_pairs = pd.DataFrame({WALK_FROM_COL: [0, 1, 5], WALK_TO_COL: [1, 2, 6]})
+
+    result = igraph_shortest_path_distances(
+        step_pairs, pd.Series([5, 0, 5, 0]), pd.Series([6, 2, 0, 1]), max_hops=None, directed=True,
+    )
+
+    assert result["__sp_source__"].tolist() == [5, 0, 5, 0] and result["__sp_target__"].tolist() == [6, 2, 0, 1]
+    assert [None if pd.isna(h) else int(h) for h in result["__sp_hops__"]] == [1, 2, None, 1]
+
+
+@pytest.mark.parametrize("min_hops", [0, 1])
+def test_a_null_id_does_not_reach_a_null_id(min_hops):
+    pytest.importorskip("igraph")
+    step_pairs = pd.DataFrame({WALK_FROM_COL: [0], WALK_TO_COL: [1]})
+
+    result = igraph_shortest_path_distances(
+        step_pairs, _NoIterationSeries([None]), _NoIterationSeries([None]), max_hops=None, directed=True,
+        min_hops=min_hops,
+    )
+
+    assert pd.isna(result["__sp_hops__"].iloc[0])
+
+
+@pytest.mark.parametrize("ids", [
+    pd.Series([2**63 + 1, 2**63 + 2], dtype="uint64"),
+    pd.Series([2**53 + 1, None], dtype="Int64"),
+    pd.Series([3, 4], dtype="int32"),
+    pd.Series(["a", "b"]),
+], ids=["uint64", "nullable", "int32", "string"])
+def test_the_cudf_answer_keeps_the_callers_id_columns(monkeypatch, ids):
+    monkeypatch.setattr(native_shortest_path, "df_to_engine", lambda frame, engine: frame)  # host stand-in for the copy
+    answer = pd.DataFrame({"__sp_source__": [0.0, 1.0], "__sp_target__": [0.0, 1.0], "__sp_hops__": [2.0, None]})
+
+    result = native_shortest_path._igraph_answer_in_cudf(answer, ids, ids)
+
+    assert list(result.columns) == ["__sp_source__", "__sp_target__", "__sp_hops__"]
+    pd.testing.assert_series_equal(result["__sp_source__"], ids, check_names=False)
+    pd.testing.assert_series_equal(result["__sp_target__"], ids, check_names=False)
+    assert str(result["__sp_hops__"].dtype) == "Int64" and result["__sp_hops__"].iloc[0] == 2
+
+
+@requires_cudf
+@pytest.mark.parametrize("ids", [
+    [2**63 + 1, 2**63 + 2, 2**63 + 3], [2**53 + 1, 2**53 + 2, 2**53 + 3], ["a", "b", "c"],
+], ids=["uint64", "above-float", "string"])
+def test_igraph_on_cudf_joins_hops_back_to_wide_and_string_ids(ids):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("igraph")
+    nodes = cudf.from_pandas(pd.DataFrame({"id": ids, "k": [0, 1, 2]}))
+    edges = cudf.from_pandas(pd.DataFrame({"s": ids[:2], "d": ids[1:]}))
+
+    result = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(
+        "GRAPH g1 = GRAPH { MATCH (x)-[r]->(y) } USE g1 "
+        "MATCH (a {k: 0}), (b {k: 2}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops",
+        engine="cudf", shortest_path_backend="igraph",
+    )
+
+    assert result._nodes["hops"].to_arrow().to_pylist() == [2]

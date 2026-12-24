@@ -12,15 +12,17 @@ Contract
 - max_hops   : Optional[int] — cap on search depth; None means unbounded
 - directed   : bool — whether to treat edges as directed
 
-Returns a DataFrame with columns:
+Returns a DataFrame in the caller's frame type (a cuDF answer for pandas frames stays cuDF), with columns:
   __sp_source__  — source node ID
   __sp_target__  — target node ID
   __sp_hops__    — int hop distance, or None/NaN if unreachable
 
 Backend selection (try_native_shortest_path):
   1. cugraph  — if engine == Engine.CUDF
-  2. igraph   — if engine == Engine.PANDAS and igraph is importable
+  2. igraph   — if engine == Engine.PANDAS and igraph is importable, or named by the caller on any engine
   3. None     — caller falls back to BFS
+
+igraph runs on the host: on cuDF frames it copies the whole filtered edge list and the seed pairs off the device.
 """
 
 import logging
@@ -30,7 +32,7 @@ from graphistry.Engine import Engine, ShortestPathBackend, df_to_engine, series_
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.compute.typing import DataFrameT
+from graphistry.compute.typing import DataFrameT, SeriesT
 
 logger = logging.getLogger(__name__)
 
@@ -93,16 +95,18 @@ def igraph_shortest_path_distances(
     mode = "out" if directed else "all"
 
     # Group targets per source to batch igraph.distances() calls
-    source_to_targets: dict = {}
-    for src, tgt in zip(sources_list, targets_list):
-        source_to_targets.setdefault(src, []).append(tgt)
+    source_to_positions: dict = {}
+    for position, src in enumerate(sources_list):
+        source_to_positions.setdefault(src, []).append(position)
 
-    rows: list = []
-    for src, tgts in source_to_targets.items():
+    rows: list = [None] * len(sources_list)
+    for src, positions in source_to_positions.items():
+        tgts = [targets_list[position] for position in positions]
         if src not in node_index:
-            for tgt in tgts:
-                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+            for position, tgt in zip(positions, tgts):
+                same = src is not None and src == tgt  # a null id reaches nothing, not even a null
+                hops = 0 if same and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
+                rows[position] = (src, tgt, hops)
             continue
 
         src_idx = node_index[src]
@@ -116,10 +120,11 @@ def igraph_shortest_path_distances(
             dist_row = []
 
         valid_iter = iter(dist_row)
-        for tgt, tgt_idx in zip(tgts, tgt_idxs):
+        for position, tgt, tgt_idx in zip(positions, tgts, tgt_idxs):
             if tgt_idx < 0:
-                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+                same = src is not None and src == tgt
+                hops = 0 if same and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
+                rows[position] = (src, tgt, hops)
             else:
                 d = next(valid_iter)
                 # igraph returns float('inf') for unreachable
@@ -139,7 +144,7 @@ def igraph_shortest_path_distances(
                     hops = None
                 else:
                     hops = int(d)
-                rows.append((src, tgt, hops))
+                rows[position] = (src, tgt, hops)
 
     return pd.DataFrame(rows, columns=["__sp_source__", "__sp_target__", "__sp_hops__"])
 
@@ -237,12 +242,13 @@ def cugraph_shortest_path_distances(
     return result
 
 
-def _in_caller_engine(result: DataFrameT, engine: Engine) -> DataFrameT:
-    """A pandas answer is converted for cuDF frames. A cuDF answer already merges into pandas frames, and converting
-    it here, with its unreachable rows still in it, would turn the hop counts into floats."""
-    if engine == Engine.CUDF and isinstance(result, pd.DataFrame):
-        return df_to_engine(result.astype({"__sp_hops__": "Int64"}), engine)
-    return result
+def _igraph_answer_in_cudf(result: pd.DataFrame, sources: SeriesT, targets: SeriesT) -> DataFrameT:
+    """The ids are the caller's own columns, so their dtypes and nulls survive; only the hops come from the host.
+    Relies on the answer having one row per requested pair, in request order."""
+    hops = df_to_engine(result[["__sp_hops__"]].astype("Int64"), Engine.CUDF)
+    return hops.assign(
+        __sp_source__=sources.reset_index(drop=True), __sp_target__=targets.reset_index(drop=True)
+    )[["__sp_source__", "__sp_target__", "__sp_hops__"]]
 
 
 def try_native_shortest_path(
@@ -285,7 +291,7 @@ def try_native_shortest_path(
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=cugraph")
-            return _in_caller_engine(result, engine)
+            return result
         except ImportError:
             if backend == "cugraph":
                 raise
@@ -305,7 +311,7 @@ def try_native_shortest_path(
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=igraph")
-            return _in_caller_engine(result, engine)
+            return _igraph_answer_in_cudf(result, sources, targets) if engine == Engine.CUDF else result
         except ImportError:
             if backend == "igraph":
                 raise
