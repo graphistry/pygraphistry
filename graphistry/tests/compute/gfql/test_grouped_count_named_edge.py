@@ -156,3 +156,62 @@ def test_a_policy_still_applies_to_named_relationship_counts(engine, hook):
     query = "MATCH (a)-[r]->(b) RETURN b.id AS id, count(a) AS n ORDER BY n DESC, id"
     with pytest.raises(PolicyException):
         g.gfql(query, engine=engine, policy={hook: deny})
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_count_of_an_expression_is_not_a_count_of_relationships(engine):
+    """A null inside the expression is not counted, so this shape must not be answered as ``count(*)``."""
+    nodes = pd.DataFrame({"id": [1, 2, 3], "score": [1.0, None, 2.0]})
+    edges = pd.DataFrame({"s": [1, 2, 3, 2], "d": [2, 3, 1, 1]})
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[e]->(b) RETURN b.id AS id, count(a.score + 0) AS n ORDER BY n DESC, id"
+    assert fast_path_decisions(g, query, engine=engine).get("single_hop_grouped_aggregate") is not True
+    assert _answer(g, query, engine)[1] == [(1, 1), (2, 1), (3, 0)]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[e]->(b) RETURN e.s AS id, count(a) AS n ORDER BY n DESC, id",
+    "MATCH (a)-[e]->(b) RETURN e.d AS id, count(a) AS n ORDER BY n DESC, id",
+], ids=["source_key", "destination_key"])
+@pytest.mark.parametrize("node_type, edge_type", [("int32", "int64"), ("int64", "int32")])
+def test_an_endpoint_key_of_another_width_keeps_the_general_result_type(node_type, edge_type, query):
+    nodes = pd.DataFrame({"id": pd.Series([1, 2, 3], dtype=node_type)})
+    edges = pd.DataFrame({"s": pd.Series([1, 2, 3, 1], dtype=edge_type), "d": pd.Series([2, 3, 1, 2], dtype=edge_type)})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert fast_path_decisions(g, query, engine="pandas").get("single_hop_grouped_aggregate") is not True
+    out = g.gfql(query, engine="pandas")._nodes
+    with routes_off(["cypher-fast"]):
+        general = g.gfql(query, engine="pandas")._nodes
+    pd.testing.assert_frame_equal(out, general)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("query", [
+    "MATCH (a)-[]->(b) RETURN b.score AS score, count(a) AS n ORDER BY n DESC, score",
+    "MATCH (a)-[e]->(b) RETURN b.score AS score, count(e) AS n ORDER BY n DESC, score",
+], ids=["unnamed", "named"])
+def test_a_lazy_nan_and_a_null_are_one_group(query):
+    pl = pytest.importorskip("polars")
+    nodes = pl.LazyFrame({"id": [1, 2, 3], "score": [float("nan"), None, 1.0]})
+    edges = pl.LazyFrame({"s": [3, 3, 1], "d": [1, 2, 3]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    assert fast_path_decisions(g, query, engine="polars").get("single_hop_grouped_aggregate") is True
+    rows = _answer(g, query, "polars")[1]
+    assert [n for _, n in rows] == [2, 1] and pd.isna(rows[0][0]) and rows[1][0] == 1.0
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_a_lazy_nan_does_not_pass_a_comparison_filter():
+    """Polars orders ``NaN`` above every number, so it must be read as missing before the node filter runs."""
+    pl = pytest.importorskip("polars")
+    nodes = pl.LazyFrame({"id": [1, 2, 3], "score": [float("nan"), None, 1.0]})
+    edges = pl.LazyFrame({"s": [3, 3, 1], "d": [1, 2, 3]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[]->(b) WHERE b.score > 0 RETURN b.score AS score, count(a) AS n ORDER BY n DESC, score"
+    assert fast_path_decisions(g, query, engine="polars").get("single_hop_grouped_aggregate") is True
+    assert _answer(g, query, "polars")[1] == [(1.0, 1)]
