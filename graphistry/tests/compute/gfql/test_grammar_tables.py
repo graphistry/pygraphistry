@@ -171,10 +171,11 @@ def test_the_generator_leaves_a_current_table_alone_and_rewrites_any_other(tmp_p
     written = {name: (tmp_path / f"{name}.py").read_bytes() for name in PARSERS}
 
     assert generate(tmp_path) == []
-    if sys.version_info >= (3, 12):  # older versions write another pattern width
+    if sys.version_info >= (3, 12, 1):  # older versions write another pattern width
         for name in PARSERS:
-            shipped = Path(grammar_tables.__file__).with_name(f"{name}.py").read_bytes()
-            assert written[name] == shipped, f"{name}: {STALE}"
+            shipped = Path(grammar_tables.__file__).with_name(f"{name}.py").read_text(encoding="utf-8")
+            current = written[name].decode("utf-8") == shipped  # a bool: pytest would diff both files
+            assert current, f"{name}: {STALE}"
 
     for name, (grammar, options, _) in PARSERS.items():
         namespace: dict = {}
