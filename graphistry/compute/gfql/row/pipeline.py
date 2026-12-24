@@ -747,7 +747,7 @@ class RowPipelineMixin:
         """Per-graph cache of built igraph/cugraph state, shared by shortestPath ops and later calls.
 
         Attached to the persistent base graph, NOT the per-op adapter, and reset when the bound edge-frame
-        object changes. Copies of the graph that keep that frame (``g.nodes(...)``, ``g.bind(...)``) share the
+        object changes. The temporary copy a query makes when no edge id is bound shares it. Copies of the graph that keep that frame (``g.nodes(...)``, ``g.bind(...)``) share the
         dict, so identity alone does not prove an entry current: ``_get_or_build_cached_state`` reuses one only
         while the current edge pairs equal the pairs it was built from.
         Returns None when there is no graph to attach to (caching disabled; correctness unaffected --
