@@ -211,6 +211,30 @@ class TestPlotterConversions(NoAuthTestCase):
         with pytest.raises(ValueError, match="Vertex attribute"):
             graphistry.bind().from_networkx(ng)
 
+    def test_networkx_conflicts_on_a_later_row_or_with_swapped_ends(self):
+        nx = pytest.importorskip("networkx")
+
+        swapped = nx.DiGraph()
+        swapped.add_edge("a", "b", src="b", dst="a")
+        later_edge = nx.MultiDiGraph()
+        later_edge.add_edge("a", "b")
+        later_edge.add_edge("a", "b", src="other")
+        later_node = nx.DiGraph()
+        later_node.add_node("a", n="a")
+        later_node.add_node("b", n="other")
+        for ng, message in [(swapped, "Edge"), (later_edge, "Edge"), (later_node, "Vertex")]:
+            with pytest.raises(ValueError, match=f"{message} attribute"):
+                graphistry.bind().from_networkx(ng)
+
+        same = nx.DiGraph()
+        same.add_node("a", n="a")
+        assert graphistry.bind().from_networkx(same)._nodes["n"].tolist() == ["a"]
+
+        unbound = nx.DiGraph()
+        unbound.add_node("a", _n_implicit="other")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind(source="s", destination="d").networkx2pandas(unbound)
+
     def test_from_networkx_attributes_that_do_not_conflict(self):
         nx = pytest.importorskip("networkx")
 

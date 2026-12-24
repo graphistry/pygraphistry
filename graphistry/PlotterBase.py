@@ -2721,7 +2721,10 @@ class PlotterBase(Plottable):
         if self._node is not None:
             for node, data in g.nodes(data=True):
                 if self._node in data and (data[self._node],) != (node,):
-                    error('Vertex attribute "%s" already exists.' % self._node)
+                    error(
+                        'Vertex attribute "%s" differs from the id of node %r. '
+                        'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
+                    )
 
         src, dst = self._source, self._destination
         if src is None or dst is None:
@@ -2730,8 +2733,8 @@ class PlotterBase(Plottable):
             ends = (data.get(src, u), data.get(dst, v))
             if ends != (u, v) and (g.is_directed() or ends != (v, u)):
                 error(
-                    'Edge attribute "%s" or "%s" differs from the edge endpoints. '
-                    'Bind other names first, such as g.bind(source="from_id", destination="to_id").' % (src, dst)
+                    'Edge attribute "%s" or "%s" differs from the endpoints of edge %r. '
+                    'Bind other names first, such as g.bind(source="from_id", destination="to_id").' % (src, dst, (u, v))
                 )
 
     def networkx2pandas(self, G: Any) -> Tuple[pd.DataFrame, pd.DataFrame]:
@@ -2745,9 +2748,9 @@ class PlotterBase(Plottable):
                 yield dict({self._source: e[0], self._destination: e[1]}, **e[2])
 
         self._check_mandatory_bindings(False)
-        self.networkx_checkoverlap(G)
         
         self._node = self._node or PlotterBase._defaultNodeId
+        self.networkx_checkoverlap(G)
         nodes = pd.DataFrame(get_nodelist(G))
         edges = pd.DataFrame(get_edgelist(G))
         return (edges, nodes)
