@@ -8,6 +8,7 @@ import pytest
 
 import graphistry
 from graphistry import PlotterBase
+from graphistry.compute import e_forward, n
 from graphistry.compute.dataframe_utils import (
     concat_frames,
     df_cons,
@@ -111,3 +112,51 @@ def test_the_enumerator_converts_a_frame_or_series_that_offers_to_pandas():
 
     assert _to_pandas(Frame())["a"].tolist() == [1]
     assert _to_pandas(Series())[0].tolist() == [1, 2]
+
+
+VARIABLE_LENGTH = {
+    "cypher-bounded": "MATCH (a)-[*1..2]->(b) RETURN a.id, b.id",
+    "cypher-exact": "MATCH (a)-[*2]->(b) RETURN a.id, b.id",
+    "cypher-open": "MATCH (a)-[*]->(b) RETURN a.id, b.id",
+    "shortest-path": "MATCH p = shortestPath((a {id: 0})-[*]->(b {id: 2})) RETURN length(p)",
+    "chain-min-max": [n(), e_forward(min_hops=1, max_hops=2), n()],
+    "chain-hop-labels": [n(), e_forward(min_hops=2, max_hops=3, label_node_hops="h"), n()],
+}
+
+
+class _RecordCudf:
+    def __init__(self):
+        self.tried = []
+
+    def find_spec(self, name, path=None, target=None):
+        if name in ("cudf", "dask_cudf"):
+            self.tried.append(name)
+
+
+@pytest.mark.parametrize("query", list(VARIABLE_LENGTH))
+@pytest.mark.parametrize("frames", ["pandas", "polars"])
+def test_a_variable_length_query_never_tries_to_import_cudf(monkeypatch, frames, query):
+    """Hop labels go through safe_map_series, which used to import cuDF before looking at the series."""
+    nodes, edges = pd.DataFrame({"id": [0, 1, 2]}), pd.DataFrame({"s": [0, 1], "d": [1, 2]})
+    if frames == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    record = _RecordCudf()
+    for name in ("cudf", "dask_cudf"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [record, *sys.meta_path])
+
+    result = graph.gfql(VARIABLE_LENGTH[query])  # the default engine, which is where polars frames meet the labels
+
+    assert len(result._nodes) > 0
+
+    assert record.tried == []
+
+
+def test_a_cudf_module_without_its_types_holds_no_objects(monkeypatch):
+    from graphistry.Engine import is_cudf_object
+
+    monkeypatch.setitem(sys.modules, "cudf", types.ModuleType("cudf"))
+    assert is_cudf_object(pd.DataFrame({"a": [1]})) is False
+    assert is_cudf_obj(pd.Series([1])) is False

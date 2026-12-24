@@ -281,9 +281,12 @@ def is_cudf_object(obj: object) -> "TypeGuard[Union[cudf.DataFrame, cudf.Series,
     """
     if sys.modules.get("cudf") is None:
         return False
-    import cudf  # already imported: this binds it, waiting out an import still running on another thread
-
-    return isinstance(obj, (cudf.DataFrame, cudf.Series, cudf.Index))
+    try:
+        # already imported: this binds the names, waiting out an import still running on another thread
+        from cudf import DataFrame, Index, Series
+    except ImportError:
+        return False  # a partial or stray "cudf" package holds no cuDF objects
+    return isinstance(obj, (DataFrame, Series, Index))
 
 
 def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
@@ -885,11 +888,9 @@ def safe_map_series(series: DataframeLike, mapping: Union[dict, pd.Series, Dataf
     only the mapping (small) without the numba path.
     For pandas, use native .map().
     """
-    try:
+    if is_cudf_series(series):
         import cudf
-    except Exception:
-        cudf = None
-    if cudf is not None and isinstance(series, cudf.Series):
+
         if isinstance(mapping, dict):
             lookup = cudf.DataFrame({"__key__": list(mapping.keys()), "__val__": list(mapping.values())})
         elif isinstance(mapping, pd.Series):
