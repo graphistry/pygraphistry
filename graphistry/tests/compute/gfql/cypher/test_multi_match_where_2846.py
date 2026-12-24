@@ -19,7 +19,7 @@ _WHERE_A = {
     "a.x = 1 AND a.id < 3": lambda a: _X[a] == 1 and a < 3,
     "a.x = 1 OR a.id = 1": lambda a: _X[a] == 1 or a == 1,
     "NOT a.x = 0": lambda a: _X[a] != 0,
-    "(a)-->()": lambda a: a in _SOURCES,
+    "(a)-->({x: 2})": lambda a: any(s == a and _X[d] == 2 for s, d in _EDGES),
 }
 _WHERE_B = {
     "b.id > 2": lambda b: b > 2,
@@ -61,6 +61,14 @@ def test_both_wheres_filter(engine, where_a, where_b):
 
     assert sorted((row["k"], row["j"]) for row in _rows(query + "a.id AS k, b.id AS j", engine)) == expected
     assert _rows(query + "count(b) AS c", engine) == [{"c": len(expected)}]
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_parameter_and_negated_wheres_filter(engine):
+    query = "MATCH (a) WHERE a.x = $x OR a.id = 1 MATCH (a)-->(b) WHERE NOT b.x = 1 RETURN a.id AS k, b.id AS j"
+    frame = _graph(engine).gfql(query, params={"x": 1}, engine=engine)._nodes
+    frame = frame.to_pandas() if hasattr(frame, "to_pandas") else frame
+    assert sorted(zip(frame["k"], frame["j"])) == [(1, 3), (2, 3), (4, 1), (4, 5)]
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
