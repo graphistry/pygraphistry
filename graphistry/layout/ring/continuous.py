@@ -18,8 +18,7 @@ def gen_axis(
     v_step: float,
     r_start: float,
     step_r: float,
-    label: Optional[Callable[[float, int, float], str]] = None,
-    reverse: bool = False
+    label: Optional[Callable[[float, int, float], str]] = None
 ) -> List[Dict]:
 
     if axis_input is not None:
@@ -39,7 +38,7 @@ def gen_axis(
                             v_step
                         )
                     ),
-                "r": r_start + ((num_rings - step) if reverse else step) * step_r,
+                "r": r_start + step * step_r,
                 "internal": True
             }
             for step in range(0, num_rings + 1)
@@ -85,18 +84,19 @@ def ring_continuous(
 
     Uses GPU when cudf nodes are used, otherwise pandas
 
-    min_r, max_r are the first/last axis positions
+    min_r, max_r are the radii of v_start and v_end when normalize_ring_col is True. Without num_rings,
+    the last ring lies inside max_r when v_step or ring_step does not divide the range.
 
     Nodes with a missing ring_col value get no position (NaN r, x, y); when ring_col has a single distinct value, all nodes sit on the v_start ring
 
     optional v_start, v_end are used to line up the input value domain to the axis:
       - v_start: corresponds to the first axis at min_r, defaulting to g._nodes[ring_col].min() 
-      - v_end: corresponds to the last axis at max_r, defaulting to g._nodes[ring_col].max() 
+      - v_end: corresponds to max_r, defaulting to g._nodes[ring_col].max()
 
     :g: Plottable
     :ring_col: Optional[str] Column name of nodes numerica-typed column; defaults to first numeric node column
     :v_start: Optional[float] Value at innermost axis (at min_r), defaults to g._nodes[ring_col].min()
-    :v_end: Optional[float] Value at outermost axis (at max_r), defaults to g._nodes[ring_col].max()
+    :v_end: Optional[float] Value at max_r, defaults to g._nodes[ring_col].max()
     :v_step: Optional[float] Distance between rings in terms of ring column value domain
     :min_r: float Minimum radius, default 100
     :max_r: float Maximum radius, default 1000
@@ -222,34 +222,47 @@ def ring_continuous(
 
     axis_out: List[Dict] = []
     if has_domain:
+        # Radius of the v_start ring, radius per value unit and radius of the value range, as for nodes
+        ring_start, ring_scalar, ring_span = (
+            (min_r, scalar, max_r - min_r) if normalize_ring_col else (v_start, 1, v_span)
+        )
+
         #num_rings, v_step, ring_step
-        if num_rings is not None:
+        if ring_scalar == 0:  # one distinct value: there is no scale between values and radii
+            if num_rings is None:
+                if v_step is not None:
+                    num_rings = 1
+                elif ring_step is not None:
+                    num_rings = int(ring_span / ring_step)
+                else:
+                    num_rings = 5
             if ring_step is None:
-                ring_step = (max_r - min_r) / num_rings
+                ring_step = ring_span / num_rings
             if v_step is None:
-                v_step = (v_end - v_start) / num_rings
+                v_step = v_span / num_rings
         else:
-            if ring_step is None and v_step is None:
-                num_rings = 5
-                ring_step = (max_r - min_r) / num_rings
-                v_step = (v_end - v_start) / num_rings
-            elif v_step is not None:
-                num_rings = int(v_span / v_step) if v_span != 0 else 1
-                ring_step = (max_r - min_r) / num_rings
+            if v_step is not None:
+                ring_step = v_step * ring_scalar
+            elif ring_step is not None:
+                v_step = ring_step / ring_scalar
             else:
-                assert ring_step is not None
-                num_rings = int((max_r - min_r) / ring_step)
-                v_step = (v_end - v_start) / num_rings
+                num_rings = 5 if num_rings is None else num_rings
+                v_step = v_span / num_rings
+                ring_step = ring_span / num_rings
+            if num_rings is None:
+                num_rings = int(v_span / v_step + 1e-9)  # tolerance: 0.3 / 0.1 < 3
+
+        if reverse:
+            ring_start, ring_step = max_r + min_r - ring_start, -ring_step
 
         axis_out = gen_axis(
             axis,
             num_rings,
             v_start,
             v_step,
-            min_r,
-            ring_step,
-            format_labels,
-            reverse
+            float(ring_start),
+            float(ring_step),
+            format_labels
         )
 
     if format_axis is not None:

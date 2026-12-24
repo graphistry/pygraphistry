@@ -191,6 +191,23 @@ class Test_continuous_ring_degenerate(NoAuthTestCase):
             ('2.0', MIN_R_DEFAULT), ('3.0', MAX_R_DEFAULT)
         ]
 
+    def test_ring_radius_matches_label(self):
+        values = [0.0, 3.0, 5.0, 10.0]
+        for kwargs in [
+            dict(v_step=3), dict(ring_step=400), dict(num_rings=2, v_step=3), dict(normalize_ring_col=False)
+        ]:
+            for reverse in [False, True]:
+                g = _g_numeric(values).ring_continuous_layout('v', reverse=reverse, **kwargs)
+                for row in _axis_rows(g):
+                    v = float(row['label'])
+                    r = v if kwargs.get('normalize_ring_col') is False else MIN_R_DEFAULT + v * 90
+                    expected = MIN_R_DEFAULT + MAX_R_DEFAULT - r if reverse else r
+                    assert math.isclose(row['r'], expected), (kwargs, reverse, row)
+
+    def test_v_step_above_range_one_ring(self):
+        g = _g_numeric([0.0, 10.0]).ring_continuous_layout('v', v_step=20)
+        assert [(row['label'], row['r']) for row in _axis_rows(g)] == [('0.0', MIN_R_DEFAULT)]
+
     def test_all_nan_col(self):
         g = _g_numeric([np.nan, np.nan, np.nan]).ring_continuous_layout('v')
         assert g._nodes['r'].isna().all()
