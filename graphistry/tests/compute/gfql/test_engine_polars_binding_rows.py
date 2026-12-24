@@ -1500,6 +1500,7 @@ def test_the_counted_routes_build_the_helper_column(route: str, monkeypatch: pyt
     assert any(built) is builds
 
 
+@pytest.mark.route_engaged("indexed-kernel")
 def test_index_served_rows_do_not_return_the_helper_column(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphistry.compute.gfql.index import bindings as indexed_bindings
     served: List[bool] = []
