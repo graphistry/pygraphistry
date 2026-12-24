@@ -227,6 +227,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
     graphistry/tests/compute/gfql/test_fast_path_engagement.py
+    graphistry/tests/compute/gfql/test_polars_node_group_missing_values.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
