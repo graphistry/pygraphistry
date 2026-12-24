@@ -83,6 +83,19 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
 OPEN_ENDPOINT_MIN_EDGES_PER_MATCH = 16
 
 
+OPEN_ENDPOINT_SAMPLE_ROWS = 16_384
+
+
+def _sample_is_crowded(keys: "pl.Series", ids: "pl.Series") -> bool:
+    """Whether evenly spaced edges already match too often; small tables are not sampled."""
+    import polars as pl
+    if keys.len() < 4 * OPEN_ENDPOINT_SAMPLE_ROWS:
+        return False
+    sample = keys.gather_every((keys.len() // OPEN_ENDPOINT_SAMPLE_ROWS) | 1)
+    hits = sample.to_frame("key").select(is_in_ids(pl.col("key"), ids).sum()).item()
+    return int(hits) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > sample.len()
+
+
 def _open_endpoint_column(
     from_frame: DataFrameT, to_frame: DataFrameT, node_table: DataFrameT, from_col: str, to_col: str,
 ) -> Optional[str]:
@@ -168,12 +181,17 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         if open_col is not None:
             # by frame, not by column name: source and destination may be bound to one column
             bound_col, bound = (to_col, to_frame) if from_frame is gf._nodes else (from_col, from_frame)
-            matched = edges.select(is_in_ids(pl.col(bound_col), _node_ids(bound)).alias("matched")).to_series()
-            if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
-                edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+            bound_ids = _node_ids(bound)
+            if _sample_is_crowded(edges.get_column(bound_col), bound_ids):
+                edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                 open_col, crowded = None, True
             else:
-                edges = edges.filter(matched)
+                matched = edges.select(is_in_ids(pl.col(bound_col), bound_ids).alias("matched")).to_series()
+                if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                    edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+                    open_col, crowded = None, True
+                else:
+                    edges = edges.filter(matched)
         else:
             from_ids = _node_ids(from_frame)
             to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
