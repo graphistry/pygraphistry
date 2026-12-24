@@ -41,6 +41,7 @@ from graphistry.compute.gfql.identifiers import identifier_tokens, is_bare_ident
 _AGGREGATE_CALL = re.compile(
     r"\b(count|sum|avg|min|max|collect|stdev|percentile\w*)\s*\(", re.IGNORECASE
 )
+_STRING_LITERAL = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
 
 
 def _bare_carry_aliases(clause: ReturnClause) -> Optional[Set[str]]:
@@ -362,7 +363,7 @@ def _query_with_terminal_stage_folded_into_return(
     consumed = returned | ({text.split(".", 1)[0] for text in returned if "." in text} & bare_carries)
     if stage_aggregates:
         # an unread grouping key changes the groups; an unread aggregate does not while another is read
-        keys = {name for name, item in stage_items.items() if not _AGGREGATE_CALL.search(item.expression.text)}
+        keys = {name for name, item in stage_items.items() if not _calls_an_aggregate(item.expression.text)}
         if not keys <= consumed or not (set(stage_items) - keys) & consumed:
             return None
     new_items = []
@@ -386,8 +387,12 @@ def _query_with_terminal_stage_folded_into_return(
     ), None
 
 
+def _calls_an_aggregate(expression_text: str) -> bool:
+    return bool(_AGGREGATE_CALL.search(_STRING_LITERAL.sub("''", expression_text)))
+
+
 def _stage_has_aggregates(stage: ProjectionStage) -> bool:
-    return any(_AGGREGATE_CALL.search(item.expression.text) for item in stage.clause.items)
+    return any(_calls_an_aggregate(item.expression.text) for item in stage.clause.items)
 
 
 def flatten_pure_carry_terminal_with_nonoptional(query: CypherQuery) -> Optional[CypherQuery]:

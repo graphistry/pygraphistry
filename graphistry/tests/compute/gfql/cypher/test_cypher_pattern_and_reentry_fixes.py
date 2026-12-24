@@ -170,3 +170,27 @@ def test_unread_key_or_every_aggregate_is_still_rejected(tail):
         pd.DataFrame({"s": [1, 1], "d": [2, 3]}), "s", "d")
     with pytest.raises(GFQLValidationError):
         _records(g, BASE + tail, "pandas")
+
+
+def _two_nodes():
+    nodes = pd.DataFrame({"id": [1, 2], "name": ["x", "y"]})
+    return graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+
+# Cypher groups by k and answers 1 and 0; folding k away would answer the single total 1
+def test_unread_key_holding_aggregate_text_is_rejected():
+    with pytest.raises(GFQLValidationError):
+        _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, count(b) AS c RETURN c", engine="pandas")
+
+
+# no aggregate at all: the unread item may be dropped
+def test_aggregate_text_alone_does_not_make_a_stage_aggregating():
+    out = _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, b.name AS m RETURN m", engine="pandas")._nodes
+    assert [v for v in out["m"].tolist() if isinstance(v, str)] == ["y"]
+    assert len(out) == 2 and out["m"].isna().sum() == 1
+
+
+# control: a real aggregate with every item read
+def test_control_read_key():
+    out = _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, count(b) AS c RETURN k, c", engine="pandas")._nodes
+    assert sorted(zip(out["k"], out["c"])) == [("count(x", 1), ("count(y", 0)]
