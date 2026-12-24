@@ -2275,8 +2275,12 @@ def _has_edge_destination_disambiguated_nodes(
 
 def _rows_without_null(frame: DataFrameT, columns: Sequence[str]) -> DataFrameT:
     """pandas / cuDF rows with no null in ``columns``: ``isin`` and ``merge`` match a null id to a null endpoint."""
+    import numpy as np
     for column in columns:
-        present = frame[column].notna()
+        values = frame[column]
+        if isinstance(values, pd.Series) and isinstance(values.dtype, np.dtype) and values.dtype.kind in "iu":
+            continue  # a numpy integer column holds no null (a cuDF one can)
+        present = values.notna()
         if not bool(present.all()):
             frame = frame[present]
     return frame
@@ -3126,6 +3130,14 @@ def _execute_two_hop_count_fast_path(
         if first_match == second_match
         else _connected_join_cached_edge_filter(base_graph, edges_frame, second_match, engine=requested_engine, project=edge_proj)
     )
+
+    if requested_engine not in POLARS_ENGINES:
+        shared = second_edges is first_edges  # the lanes below test this identity
+        start_nodes = _rows_without_null(start_nodes, [node_col])
+        middle_nodes = _rows_without_null(middle_nodes, [node_col])
+        end_nodes = _rows_without_null(end_nodes, [node_col])
+        first_edges = _rows_without_null(first_edges, [src_col, dst_col])
+        second_edges = first_edges if shared else _rows_without_null(second_edges, [src_col, dst_col])
 
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     # GPU target: the dense kernel and eager twin never collect, so only the lazy fused lane may serve.
