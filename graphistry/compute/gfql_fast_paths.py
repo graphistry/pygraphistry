@@ -1877,6 +1877,8 @@ def _two_hop_count_binding_ops(chain: Chain) -> Optional[Tuple[ASTNode, ASTEdge,
         return None
     if not _is_connected_fast_single_hop(e0) or not _is_connected_fast_single_hop(e1):
         return None
+    if e0.relationship_scope != e1.relationship_scope:
+        return None  # separate MATCH clauses may reuse a relationship
     return n0, e0, n1, e1, n2
 
 
