@@ -310,6 +310,8 @@ def test_the_corpus_actually_takes_the_fast_path(monkeypatch):
     ("alias_prefilters", False),
     ("attach_prop_columns", False),
     ("attach_prop_aliases", False),
+    ("identity_none_needed", True),
+    ("identity_needed", False),
 ])
 def test_every_rows_parameter_is_decided_by_the_allow_list(row_call_name, serves):
     """The admission is an allow-list, so EVERY rows() parameter gets a side of the boundary.
@@ -331,6 +333,8 @@ def test_every_rows_parameter_is_decided_by_the_allow_list(row_call_name, serves
         "alias_prefilters": rows(alias_prefilters={"a": []}),
         "attach_prop_columns": rows(attach_prop_columns={"a": ["name"]}),
         "attach_prop_aliases": rows(attach_prop_aliases=["a"]),
+        "identity_none_needed": rows(identity_aliases=[]),
+        "identity_needed": rows(identity_aliases=["e1"]),
     }
     ops = [*middle, calls[row_call_name], select([("x", "a.name"), ("y", "b.name")])]
     g = _graph()

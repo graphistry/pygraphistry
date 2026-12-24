@@ -98,7 +98,7 @@ from graphistry.compute.gfql.row.entity_text import (
     entity_type_series,
     is_entity_text_scalar,
 )
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN, carries_edge_identity
 from graphistry.compute.gfql.identifiers import (
     DEFAULT_ROW_EDGE_IDENTITY_COL,
     ROW_EDGE_IDENTITY_BASE,
@@ -1692,6 +1692,13 @@ class RowPipelineMixin:
 
         if isinstance(node, BinaryOp):
             op = str(node.op).lower()
+
+            if op in {"=", "<>", "!="} and isinstance(node.left, Identifier) and isinstance(node.right, Identifier):
+                # Two relationships compare by identity; its columns are carried only when no edge id is bound.
+                keys = [f"{side.name}.{EDGE_IDENTITY_COLUMN}" for side in (node.left, node.right)]
+                if all(key in table_df.columns for key in keys):
+                    compared = self._gfql_eval_comparison_op(table_df, table_df[keys[0]], table_df[keys[1]], op)
+                    return (False, None) if compared is None else (True, compared)
 
             if op in {"or", "and"}:
                 prefer_right = (
@@ -5279,6 +5286,7 @@ class RowPipelineMixin:
         ops: Sequence["ASTObject"],
         alias_prefilters: Optional[AliasPrefilters] = None,
         attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+        identity_aliases: Optional[Sequence[str]] = None,
     ) -> Tuple[DataFrameT, Dict[str, DataFrameT]]:
         from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
         from graphistry.compute.ast import ASTEdge, ASTNode, serialize_binding_ops
@@ -5335,6 +5343,7 @@ class RowPipelineMixin:
                 start_nodes=start_nodes,
                 alias_prefilters=alias_prefilters,
                 attach_prop_columns=attach_prop_columns,
+                identity_aliases=identity_aliases,
             )
             if indexed_state is not None:
                 return indexed_state.state, indexed_state.alias_frames
@@ -5468,6 +5477,9 @@ class RowPipelineMixin:
                 trail_cols = []
                 previous_relationship_scope = relationship_scope
 
+            if (isinstance(edge_alias, str) and edges_df_step is not None and EDGE_IDENTITY_COLUMN not in edges_df_step.columns
+                    and carries_edge_identity(identity_aliases, edge_alias, base_graph._edge)):
+                edges_df_step = edges_df_step.assign(**{EDGE_IDENTITY_COLUMN: edges_df_step[ident_col]})
             rename_map = {}
             if isinstance(edge_alias, str) and edges_df_step is not None:
                 # Same marker shadowing as the node side, keyed on the edge identity column.
@@ -5705,6 +5717,7 @@ class RowPipelineMixin:
         alias_prefilters: Optional[AliasPrefilters] = None,
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
+        identity_aliases: Optional[List[str]] = None,
     ) -> "Plottable":
         from graphistry.compute.ast import ASTEdge, ASTNode, from_json as ast_from_json
 
@@ -5719,6 +5732,7 @@ class RowPipelineMixin:
             alias_prefilters=alias_prefilters,
             attach_prop_aliases=attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
+            identity_aliases=identity_aliases,
         )
 
     @staticmethod
@@ -5745,6 +5759,7 @@ class RowPipelineMixin:
         alias_prefilters: Optional[AliasPrefilters] = None,
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
+        identity_aliases: Optional[List[str]] = None,
     ) -> "Plottable":
         from graphistry.compute.ast import ASTEdge, ASTNode
 
@@ -5752,6 +5767,7 @@ class RowPipelineMixin:
             ops,
             alias_prefilters=alias_prefilters,
             attach_prop_columns=attach_prop_columns,
+            identity_aliases=identity_aliases,
         )
         bindings = self._gfql_connected_bindings_row_frame_from_state(
             ops, state_df, alias_frames, attach_prop_aliases, attach_prop_columns
@@ -6202,6 +6218,7 @@ class RowPipelineMixin:
         alias_prefilters: Optional[AliasPrefilters] = None,
         attach_prop_aliases: Optional[List[str]] = None,
         attach_prop_columns: Optional[Dict[str, List[str]]] = None,
+        identity_aliases: Optional[List[str]] = None,
     ) -> "Plottable":
         from graphistry.compute.ast import from_json as ast_from_json
 
@@ -6214,6 +6231,7 @@ class RowPipelineMixin:
             alias_prefilters=alias_prefilters,
             attach_prop_aliases=attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
+            identity_aliases=identity_aliases,
         )
 
     def _gfql_bindings_row_table(

@@ -146,7 +146,7 @@ from graphistry.compute.gfql.cypher.call_procedures import (
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
     compile_cypher_call,
 )
-from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows
+from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows, whole_relationship_uses
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
     where_pattern_property_columns as _where_pattern_property_columns,
@@ -7277,6 +7277,7 @@ def _lower_general_row_projection(
                 binding_ops=serialize_binding_ops(lowered.query),
                 attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
                 attach_prop_columns=binding_edge_property_columns(query, alias_targets=alias_targets, params=params),
+                identity_aliases=whole_relationship_uses(query, alias_targets=alias_targets, params=params),
             )
         ]
     else:

@@ -157,3 +157,12 @@ class PathState:
 
     def to_mutable(self) -> tuple:
         return dict(self.allowed_nodes), dict(self.allowed_edges)
+
+
+def carries_edge_identity(
+    identity_aliases: Optional[Sequence[str]], alias: str, bound_edge_id: Optional[str],
+) -> bool:
+    """Whether a binding table must hold ``alias``'s internal edge index: it is the only identity without an edge id."""
+    if bound_edge_id is not None:
+        return False
+    return identity_aliases is None or alias in identity_aliases

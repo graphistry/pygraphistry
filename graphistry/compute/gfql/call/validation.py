@@ -490,7 +490,7 @@ def _semi_apply_mark_added_node_cols(params: Dict[str, object]) -> Set[str]:
 SAFELIST_V1: Dict[str, Dict[str, Any]] = {
     'rows': _safelist_entry(
         {'table', 'source', 'alias_endpoints', 'binding_ops', 'alias_prefilters', 'edge_join_predicates',
-         'attach_prop_aliases', 'attach_prop_columns'},
+         'attach_prop_aliases', 'attach_prop_columns', 'identity_aliases'},
         param_validators={
             'table': lambda v: v in ['nodes', 'edges'],
             'source': is_string_or_none,
@@ -503,6 +503,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
                 isinstance(k, str) and isinstance(cols, list) and all(isinstance(c, str) for c in cols)
                 for k, cols in v.items()
             ),
+            'identity_aliases': lambda v: isinstance(v, list) and all(isinstance(alias, str) for alias in v),
         },
         description='Set active row table from nodes/edges, optionally filtered by source alias',
         schema_effects=_schema_effects(

@@ -86,7 +86,7 @@ def _admits_suffix(
     if not isinstance(rows_call, ASTCall) or rows_call.function != "rows":
         return None
     # Allow-list, so a rows() parameter added later declines instead of being ignored.
-    if set(rows_call.params) - {"table", "binding_ops"}:
+    if set(rows_call.params) - {"table", "binding_ops", "identity_aliases"} or rows_call.params.get("identity_aliases"):
         return None
     if rows_call.params.get("table", "nodes") != "nodes":
         return None

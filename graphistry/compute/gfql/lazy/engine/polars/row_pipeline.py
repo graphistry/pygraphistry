@@ -99,6 +99,7 @@ from .lowering_context import (
     ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
     ValueColumnRead,
 )
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN as _EDGE_ID_TOKEN, carries_edge_identity
 from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN as _NODE_ID_TOKEN
 from graphistry.compute.gfql.identifiers import (
     HIDDEN_ALIAS_COLUMN_PREFIX,
@@ -949,7 +950,7 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         return _lower_list_literal(node.items, columns)
     if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
         key = _polars_static_property_subscript_key(node.key)
-        if key is None:
+        if key is None or key == _EDGE_ID_TOKEN:  # the carried identity is internal; a user read keeps declining
             return None
         alias = node.value.name
         # Bare-property fallback is safe only for Boolean entity markers, not map columns.
@@ -2990,6 +2991,7 @@ def _binding_rows_polars_outcome(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    identity_aliases: Optional[Sequence[str]] = None,
 ) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3140,6 +3142,7 @@ def _binding_rows_polars_outcome(
             engine=engine_concrete,
             start_nodes=start_nodes,
             alias_prefilters=alias_prefilters,
+            identity_aliases=identity_aliases,
         )
     if indexed_state is not None:
         return _finish_binding_rows_polars(
@@ -3434,6 +3437,9 @@ def _binding_rows_polars_outcome(
                         )
                     except (NotImplementedError, GFQLValidationError, ValueError):
                         equality_literals.pop((edge_alias, own_col), None)
+            if (isinstance(edge_alias, str) and carries_edge_identity(identity_aliases, edge_alias, base_graph._edge)
+                    and _EDGE_ID_TOKEN not in _edge_schema.names()):
+                edges_f = edges_f.with_columns(pl.col(_ident_col).alias(_EDGE_ID_TOKEN))
             edges_f, oriented = _orient_alias_edges(
                 edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
             )
@@ -3657,13 +3663,14 @@ def binding_rows_polars(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    identity_aliases: Optional[Sequence[str]] = None,
 ) -> Optional[Plottable]:
     """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
     return _binding_rows_polars_outcome(
         g, binding_ops, attach_prop_aliases, alias_prefilters=alias_prefilters,
         attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
         edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
-        fused_aggregate=fused_aggregate,
+        fused_aggregate=fused_aggregate, identity_aliases=identity_aliases,
     ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:

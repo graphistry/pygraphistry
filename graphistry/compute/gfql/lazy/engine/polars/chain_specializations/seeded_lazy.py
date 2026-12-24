@@ -514,6 +514,7 @@ def try_execute_seeded_lazy_two_hop(
         or rows_params.get("alias_endpoints") is not None
         or set(rows_params) - {
             "table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns",
+            "identity_aliases",
         }
     ):
         return None

@@ -16,6 +16,7 @@ from typing_extensions import TypedDict
 # neutral wire type), and it keeps _GroupByParams introspectable (get_type_hints) at runtime.
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_json as ast_from_json
@@ -706,6 +707,35 @@ def _call_needs_edges(op: ASTCall) -> bool:
     return op.function not in _ROW_TABLE_ONLY_CALLS
 
 
+#: Row ops that only drop or reorder rows (or are a distinct already skipped), so each row still stands for one relationship.
+_ROW_SUBSET_OPS = frozenset({"where_rows", "order_by", "skip", "limit", "distinct"})
+
+
+def _rows_are_distinct_relationships(calls: Sequence[ASTCall], index: int, base_graph: Plottable) -> bool:
+    """A whole-row ``distinct`` over one alias's edge table: without an edge id, equal rows are still different relationships."""
+    op = calls[index]
+    if op.function != "distinct" or (op.params or {}).get("subset") or base_graph._edge is not None:
+        return False
+    previous = next((call for call in reversed(calls[:index]) if call.function not in _ROW_SUBSET_OPS), None)
+    return (
+        previous is not None and previous.function == "rows" and previous.params.get("table") == "edges"
+        and previous.params.get("source") is not None and previous.params.get("binding_ops") is None
+    )
+
+
+def _drop_added_edge_identity(g: Plottable, base_graph: Plottable) -> Plottable:
+    """Keep polars result columns as they were: the identity carried for grouping is not part of the answer."""
+    table = g._nodes
+    if table is None or base_graph._edge is not None or base_graph._edges is None:
+        return g
+    added = [column for column in colnames(table) if column.endswith(f".{EDGE_IDENTITY_COLUMN}")]
+    if not added or EDGE_IDENTITY_COLUMN in colnames(base_graph._edges):
+        return g
+    out = g.bind()
+    out._nodes = table.drop(added)
+    return out
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -727,7 +757,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     # left the WITH re-entry seed behind for the next, unrelated query.
     g_cur = attach_row_exec_context(g_cur, start_nodes=start_nodes, rows_base_graph=base_graph)
 
-    from graphistry.compute.gfql.rows_skip_traversal import named_middle_rows_rewrite_applies
+    from graphistry.compute.gfql.rows_skip_traversal import middle_identity_aliases, named_middle_rows_rewrite_applies
     if named_middle_rows_rewrite_applies(middle, calls):
         # See the twin in compute/chain.py: ADD binding_ops to the caller's call rather
         # than building a fresh one, so the params the rewrite has no opinion about
@@ -757,6 +787,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
             alias_prefilters=prev_params.get("alias_prefilters"),
             attach_prop_aliases=prev_params.get("attach_prop_aliases"),
             attach_prop_columns=attach_prop_columns,
+            identity_aliases=middle_identity_aliases(calls[0]),
         )] + list(calls[1:])
 
     # Per-op NATIVE-OR-DEFER. Ops that don't lower:
@@ -787,6 +818,8 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 f"{op!r}; use engine='pandas' or engine='cudf' for this "
                 f"query (no silent fallback; parity-or-error by design)"
             )
+        if _rows_are_distinct_relationships(calls, index, base_graph):
+            continue
         try:
             next_op = calls[index + 1] if index + 1 < len(calls) else None
             maintain_order = True
@@ -911,7 +944,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     # ride out on the result the caller sees (see the twin in compute/chain.py).
     from .row_pipeline import drop_rows_height_column
 
-    return drop_rows_height_column(clear_row_exec_context(g_cur))
+    return _drop_added_edge_identity(drop_rows_height_column(clear_row_exec_context(g_cur)), base_graph)
 
 
 
@@ -1005,6 +1038,7 @@ def _try_native_row_op(
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
+                identity_aliases=op.params.get("identity_aliases"),
                 edge_alias_markers=edge_alias_markers,
                 edge_join_predicates=op.params.get("edge_join_predicates"),
                 preserve_order=not rows_order_unobserved,
@@ -1303,7 +1337,7 @@ def _try_indexed_middle_polars(
     ops. Everything else (prefiltered/seeded/aliased-endpoint rows, unnamed middle
     without binding ops, non-traversal middle) keeps the canonical path.
     """
-    from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call
+    from graphistry.compute.gfql.rows_skip_traversal import bindings_rows_call, middle_identity_aliases
 
     # Alias prefilters are not index-servable (twin gate: chain._plan_indexed_middle).
     call = bindings_rows_call(middle, suffix) if start_nodes is None else None
@@ -1317,6 +1351,7 @@ def _try_indexed_middle_polars(
         middle,
         engine=_active_polars_engine(),
         attach_prop_columns=call.params.get("attach_prop_columns"),
+        identity_aliases=middle_identity_aliases(call),
     ), True
 
 

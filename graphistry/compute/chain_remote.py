@@ -79,6 +79,22 @@ def _is_compiled_query_shape(compiled: Any) -> TypeGuard[CompiledQueryLike]:
     return _has_attrs(compiled, "chain", "graph_bindings", "procedure_call", "use_ref", "graph_residual_filters")
 
 
+def _without_local_hints(step: Dict[str, JSONVal]) -> Dict[str, JSONVal]:
+    """Drop rows() planning hints that older servers reject; their absence is the safe default."""
+    out: Dict[str, JSONVal] = {}
+    for key, value in step.items():
+        if isinstance(value, dict):
+            out[key] = _without_local_hints(value)
+        elif isinstance(value, list):
+            out[key] = [_without_local_hints(item) if isinstance(item, dict) else item for item in value]
+        else:
+            out[key] = value
+    params = out.get("params")
+    if out.get("function") == "rows" and isinstance(params, dict):
+        out["params"] = {key: value for key, value in params.items() if key != "identity_aliases"}
+    return out
+
+
 def _step_to_json(
     chain: Chain,
     procedure_call: Optional[CompiledProcedureCallLike],
@@ -275,6 +291,7 @@ def chain_remote_generic(
     else:
         raise TypeError(f"gfql_remote() query must be Chain, List, ASTLet, Dict, or str. Got {type(chain)}")
 
+    chain_json = _without_local_hints(chain_json)
     _reject_let_where(chain_json)
 
     if output is not None and not is_let:

@@ -7,6 +7,7 @@ from graphistry.Engine import Engine
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain_fast_paths import _frame_engine
+from graphistry.compute.gfql.same_path_types import carries_edge_identity
 from graphistry.compute.gfql.expr_parser import (
     GFQLExprParseError, Identifier, PropertyAccessExpr, parse_expr,
 )
@@ -21,6 +22,7 @@ from graphistry.compute.util import generate_safe_column_name_from
 
 def try_limited_bindings_state(
     g: Plottable, ops: Sequence[ASTObject], suffix: Sequence[ASTObject], engine: Engine,
+    identity_aliases: Optional[Sequence[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Keep unsupported/filtered/ordered shapes on their existing execution path.
 
@@ -49,6 +51,8 @@ def try_limited_bindings_state(
             or edge.source_node_query or edge.destination_node_query or edge.edge_query
             or edge.prune_to_endpoints or edge.include_zero_hop_seed):
         return None
+    if isinstance(edge._name, str) and carries_edge_identity(identity_aliases, edge._name, g._edge):
+        return None  # the thin walk numbers edges itself and cannot hand on the relationship identity
     aliases = [op._name for op in ops if isinstance(op._name, str)]
     node_aliases = [first._name, last._name]
     if (any(alias is None for alias in node_aliases) or len(aliases) != len(set(aliases))
