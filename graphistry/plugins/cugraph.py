@@ -22,7 +22,8 @@ logger = setup_logger(__name__)
 
 P = ParamSpec('P')
 T = TypeVar('T')
-CuGraphCall = Callable[..., DataFrameT]
+# what a cuGraph entry point returns varies: a frame, a tuple, a graph or a distributed frame
+CuGraphCall = Callable[..., Any]
 
 _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
