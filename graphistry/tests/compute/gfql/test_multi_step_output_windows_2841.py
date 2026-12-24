@@ -96,7 +96,9 @@ def test_a_named_node_reached_inside_the_first_window_keeps_its_marker(engine):
     # 1 -> 2 -> 3 -> 2: step 2 meets node 2 again outside its own window
     nodes, edges = pd.DataFrame({"id": [1, 2, 3]}), pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 2]})
     if engine == "cudf":
-        cudf = pytest.importorskip("cudf")
+        if not CUDF_LANE:
+            pytest.skip("cudf tests need TEST_CUDF=1")
+        import cudf
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
     out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql([
         n({"id": 1}),
