@@ -10,7 +10,13 @@ import pytest
 import graphistry
 from graphistry.Engine import is_polars_df
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
-from graphistry.compute.gfql.cypher.procedures.networkx import NETWORKX_PROCEDURES
+from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedureCall
+from graphistry.compute.gfql.cypher.procedures.networkx import (
+    NETWORKX_PROCEDURES,
+    execute_networkx_graph_call,
+    networkx_edge_rows,
+    networkx_node_rows,
+)
 from graphistry.tests.gpu_lanes import skip_unless_cudf
 
 pytest.importorskip("networkx")
@@ -114,3 +120,41 @@ def test_every_networkx_procedure_rejects_null_directed(procedure) -> None:
     _assert_rejected_before_any_work(
         f"CALL graphistry.nx.{procedure}.write({{directed: null}})", None, "pandas"
     )
+
+
+def _built_call(row_kind: str, **call_params: object) -> CompiledCypherProcedureCall:
+    algorithm = {"node": "pagerank", "edge": "edge_betweenness_centrality", "graph_only": "k_core"}[row_kind]
+    return CompiledCypherProcedureCall(
+        procedure=f"graphistry.nx.{algorithm}",
+        backend="networkx",
+        algorithm=algorithm,
+        call_params=dict(call_params),
+        result_kind="graph" if row_kind == "graph_only" else "rows",
+        row_kind=row_kind,
+    )
+
+
+_ROW_ROUTES = [(networkx_node_rows, "node"), (networkx_edge_rows, "edge"), (execute_networkx_graph_call, "graph_only")]
+
+
+@pytest.mark.parametrize(("run", "row_kind"), _ROW_ROUTES, ids=["node-rows", "edge-rows", "graph-call"])
+@pytest.mark.parametrize("value", [None, 0, 1, np.True_, "true"], ids=["none", "zero", "one", "numpy-bool", "text"])
+def test_directly_built_call_rejects_non_boolean_directed(run, row_kind, value) -> None:
+    module = "graphistry.compute.gfql.cypher.procedures.networkx"
+    with patch(f"{module}._networkx_graph") as convert:
+        with pytest.raises(GFQLValidationError) as exc_info:
+            run(_graph("pandas"), _built_call(row_kind, directed=value))
+    convert.assert_not_called()
+    assert exc_info.value.code == ErrorCode.E108
+    assert exc_info.value.context["field"] == "call.args.directed"
+
+
+@pytest.mark.parametrize(("run", "row_kind"), _ROW_ROUTES, ids=["node-rows", "edge-rows", "graph-call"])
+@pytest.mark.parametrize("value", [None, [("alpha", 0.5)], "alpha"], ids=["none", "pairs", "text"])
+def test_directly_built_call_rejects_params_that_are_not_a_map(run, row_kind, value) -> None:
+    module = "graphistry.compute.gfql.cypher.procedures.networkx"
+    with patch(f"{module}._networkx_graph") as convert:
+        with pytest.raises(GFQLValidationError) as exc_info:
+            run(_graph("pandas"), _built_call(row_kind, params=value))
+    convert.assert_not_called()
+    assert exc_info.value.context["field"] == "call.args.params"

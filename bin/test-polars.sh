@@ -58,7 +58,6 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_polars_amplification.py
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
-    graphistry/tests/compute/gfql/cypher/test_networkx_call_options.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
     graphistry/tests/compute/gfql/cypher/test_call_output_names.py

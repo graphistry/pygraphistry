@@ -348,8 +348,18 @@ def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple
             )
     else:
         directed = True
-    raw_params = compiled_call.call_params.get("params")
-    return directed, dict(raw_params) if isinstance(raw_params, Mapping) else {}
+    raw_params = compiled_call.call_params.get("params", {})
+    if not isinstance(raw_params, Mapping):
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "graphistry.nx.* params must be a map when provided",
+            field="call.args.params",
+            value=raw_params,
+            line=compiled_call.line,
+            column=compiled_call.column,
+            language="cypher",
+        )
+    return directed, dict(raw_params)
 
 
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
