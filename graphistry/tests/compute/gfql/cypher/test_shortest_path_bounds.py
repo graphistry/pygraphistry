@@ -69,7 +69,7 @@ def test_lower_bound_above_one_is_rejected(bounds: str, lower: int, direction: s
 
     error = raised.value
     assert (error.code, error.context["field"], error.context["value"]) == (ErrorCode.E108, "match", "p")
-    assert f"lower bound of {lower}" in str(error) and "0 or 1" in str(error) and "#2900" in str(error)
+    assert f"lower bound of {lower}" in str(error) and "0 or 1" in str(error)
 
 
 @pytest.mark.parametrize("backend", ["auto", "bfs", "igraph", "cugraph"])

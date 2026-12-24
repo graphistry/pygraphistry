@@ -5048,7 +5048,7 @@ class RowPipelineMixin:
             # Cypher rejects this when it compiles; an operator built by hand reaches the walk without that check
             raise GFQLValidationError(
                 ErrorCode.E108,
-                f"shortestPath supports a relationship lower bound of 0 or 1, not {min_hops} (issue #2900)",
+                f"shortestPath supports a relationship lower bound of 0 or 1, not {min_hops}",
                 field="min_hops",
                 value=min_hops,
                 suggestion="Use a variable-length pattern that is not a shortestPath.",

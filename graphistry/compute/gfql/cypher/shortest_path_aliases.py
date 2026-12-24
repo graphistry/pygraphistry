@@ -78,7 +78,7 @@ def _shortest_path_alias_specs(query: CypherQuery) -> Dict[str, _ShortestPathAli
             if relationship.min_hops is not None and relationship.min_hops > 1:
                 raise _unsupported_shortest_path(
                     f"Cypher shortestPath() supports a relationship lower bound of 0 or 1; "
-                    f"path {alias} has a lower bound of {relationship.min_hops} (support is tracked in issue #2900)",
+                    f"path {alias} has a lower bound of {relationship.min_hops}, and Neo4j has the same limit",
                     field="match",
                     value=alias,
                     clause=clause,
