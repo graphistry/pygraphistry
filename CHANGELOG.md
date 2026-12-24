@@ -9,6 +9,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Performance
+- **GFQL `engine='polars-gpu'` node filters on lazy inputs**: for a node-only query such as `MATCH (n {kind: 'a'}) RETURN n.id` over a `LazyFrame` node table, the filter now runs inside the one GPU collect of the node table instead of after collecting all of it. Applies to exact scalar filters of the column's type; other predicates keep the previous path.
+
+### Performance
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 

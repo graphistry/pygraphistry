@@ -7,9 +7,9 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 (no silent pandas fallback). Deferred: variable-length/multi-hop edge sub-cases, some
 undirected multi-edge combos, node query=.
 """
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Set, Tuple, Type, cast
+from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Set, Tuple, Type, Union, cast
 
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, TypeGuard
 
 # Runtime import (not TYPE_CHECKING): AggSpec is a pure typing Union of builtins (engine-
 # neutral wire type), and it keeps _GroupByParams introspectable (get_type_hints) at runtime.
@@ -25,6 +25,7 @@ from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _pla
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.typing import DataFrameT
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.index.bindings import IndexedBindingsState
     from .dtypes import PolarsFrame, PolarsT
@@ -703,6 +704,54 @@ def _call_needs_edges(op: ASTCall) -> bool:
     return op.function not in _ROW_TABLE_ONLY_CALLS
 
 
+def _reads_matched_nodes_only(op: ASTObject) -> bool:
+    """Whether ``op`` is a call that never looks past the matched node table."""
+    from graphistry.compute.ast import ASTCall
+
+    return isinstance(op, ASTCall) and (
+        not _call_needs_edges(op) or (op.function == "count_table" and op.params.get("table", "nodes") == "nodes"))
+
+
+def _exact_scalar_for(value: object, dtype: "pl.DataType") -> "TypeGuard[Union[bool, int, str]]":
+    """Whether ``column == value`` means the same on a lazy frame as on a collected one: no coercion, no mismatch."""
+    import polars as pl
+
+    if isinstance(value, bool):
+        return dtype == pl.Boolean
+    if isinstance(value, int):
+        return dtype.is_integer()
+    return isinstance(value, str) and dtype == pl.String
+
+
+def _push_node_filter_into_collect(
+    g: Plottable, ops: List[ASTObject], start_nodes: Optional["DataFrameT"]
+) -> Tuple[Plottable, List[ASTObject]]:
+    """polars-gpu: filter a lazy node table inside its one collect instead of collecting it whole first.
+
+    Returns ``g`` and ``ops`` unchanged unless the chain is one filtered node followed by calls on the matched
+    table, and every filter is an exact scalar on an existing column.
+    """
+    from graphistry.compute.ast import ASTNode
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_expr_by_dict_polars
+
+    nodes = g._nodes
+    if active_target() != ExecutionTarget.GPU or start_nodes is not None or nodes is None or not is_lazy(nodes):
+        return g, ops
+    head = ops[0] if ops else None
+    if not isinstance(head, ASTNode) or head.query is not None or not head.filter_dict:
+        return g, ops
+    if not all(_reads_matched_nodes_only(op) for op in ops[1:]):
+        return g, ops
+    schema = nodes.collect_schema()
+    if not all(name in schema and _exact_scalar_for(value, schema[name]) for name, value in head.filter_dict.items()):
+        return g, ops
+    expr = filter_expr_by_dict_polars(nodes, head.filter_dict)
+    if expr is None:
+        return g, ops
+    return g.nodes(nodes.filter(expr), g._node), [ASTNode(name=head._name), *ops[1:]]
+
+
 def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     """Execute a boundary run of ASTCall ops on a polars graph.
 
@@ -1031,6 +1080,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
 
     collect_engine: Optional[PolarsCollectEngine] = None if active_target() == ExecutionTarget.GPU else "streaming"
 
+    self, ops = _push_node_filter_into_collect(self, ops, start_nodes)
     if self._nodes is not None and is_lazy(self._nodes):
         self = self.nodes(
             collect(self._nodes, site=CpuCollectSite.CHAIN, engine=collect_engine),
