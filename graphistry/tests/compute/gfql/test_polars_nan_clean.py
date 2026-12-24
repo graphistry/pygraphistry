@@ -73,3 +73,62 @@ def test_lazyframe_keeps_unconditional_rewrite():
     out = _pl_nan_to_null(lf)
     assert isinstance(out, pl.LazyFrame)
     assert out.collect().get_column("w").null_count() == 1
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize(
+    "query,expected_seam",
+    [
+        ("MATCH (p {id: 1}) RETURN p.v AS v", "seeded_node_lookup"),
+        ("MATCH (a {id: 0})-[:T]->(p) RETURN p.v AS v", "seeded_typed_hop"),
+    ],
+)
+def test_polars_fast_point_lookups_coerce_nan_to_null(
+    query: str, expected_seam: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import graphistry
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": [0, 1], "v": [1.0, float("nan")]})
+    edges = pl.DataFrame({"s": [0], "d": [1], "type": ["T"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    with index_trace() as trace:
+        fast_res = g.gfql(query, engine="polars")._nodes
+    served_seams = [dict(step).get("seam") for step in trace if dict(step).get("served")]
+    assert expected_seam in served_seams, f"expected {expected_seam} in {served_seams}"
+    assert isinstance(fast_res, pl.DataFrame)
+    assert fast_res.rows() == [(None,)]
+
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    general_res = g.gfql(query, engine="polars")._nodes
+    assert isinstance(general_res, pl.DataFrame)
+    assert fast_res.rows() == general_res.rows()
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_polars_fast_point_lookups_clean_frame_takes_no_column_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import graphistry
+    from graphistry.compute.gfql.index import index_trace
+
+    nodes = pl.DataFrame({"id": [0, 1], "v": [1.0, 2.0]})
+    edges = pl.DataFrame({"s": [0], "d": [1], "type": ["T"]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    def _forbid_fill_nan(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("fill_nan must not copy columns on a NaN-free frame")
+
+    monkeypatch.setattr(pl.Expr, "fill_nan", _forbid_fill_nan)
+
+    for query, expected_seam in [
+        ("MATCH (p {id: 1}) RETURN p.v AS v", "seeded_node_lookup"),
+        ("MATCH (a {id: 0})-[:T]->(p) RETURN p.v AS v", "seeded_typed_hop"),
+    ]:
+        with index_trace() as trace:
+            res = g.gfql(query, engine="polars")._nodes
+        served_seams = [dict(step).get("seam") for step in trace if dict(step).get("served")]
+        assert expected_seam in served_seams
+        assert isinstance(res, pl.DataFrame)
+        assert res.rows() == [(2.0,)]

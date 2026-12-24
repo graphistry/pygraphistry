@@ -3602,7 +3602,10 @@ def _execute_seeded_node_lookup_fast_path(
     if select_items is not None:
         if is_polars:
             import polars as pl
-            out_frame = pl.DataFrame([rows.get_column(prop).alias(out) for out, prop in select_items])
+            from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+            out_frame = _pl_nan_to_null(
+                pl.DataFrame([rows.get_column(prop).alias(out) for out, prop in select_items])
+            )
         else:
             # column-wise assembly: cuDF cannot select one source column twice
             out_frame = type(rows)({out: rows[prop] for out, prop in select_items}).reset_index(drop=True)
@@ -3618,7 +3621,10 @@ def _execute_seeded_node_lookup_fast_path(
     assert projection is not None
     if is_polars:
         import polars as pl
-        tagged = rows.with_columns(pl.lit(True).alias(projection.alias))
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        clean_rows = _pl_nan_to_null(rows)
+        assert isinstance(clean_rows, pl.DataFrame)
+        tagged = clean_rows.with_columns(pl.lit(True).alias(projection.alias))
     else:
         tagged = rows.assign(**{projection.alias: True})
     return apply_result_projection(
@@ -3930,6 +3936,9 @@ def _execute_seeded_typed_hop_fast_path(
         )
         if out_frame is None:
             return None
+        if is_polars:
+            from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+            out_frame = _pl_nan_to_null(out_frame)
         out = base_graph.bind()
         out._nodes = out_frame
         out._edges = _empty_edges_with_alias_marker(_edges, e1._name, is_polars)
@@ -3951,7 +3960,10 @@ def _execute_seeded_typed_hop_fast_path(
         # value-identical contract).
         if is_polars:
             import polars as pl
-            out_frame = pl.DataFrame([p_rows.get_column(prop).alias(out) for out, _, prop in select_items])
+            from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+            out_frame = _pl_nan_to_null(
+                pl.DataFrame([p_rows.get_column(prop).alias(out) for out, _, prop in select_items])
+            )
         else:
             casts = _pivot_parity_casts(
                 p_rows, [(out, prop) for out, _, prop in select_items], node,
@@ -3987,7 +3999,10 @@ def _execute_seeded_typed_hop_fast_path(
     # column-order/flatten semantics.
     if is_polars:
         import polars as pl
-        tagged = p_rows.with_columns(pl.lit(True).alias(projection.alias))
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        clean_p_rows = _pl_nan_to_null(p_rows)
+        assert isinstance(clean_p_rows, pl.DataFrame)
+        tagged = clean_p_rows.with_columns(pl.lit(True).alias(projection.alias))
     else:
         tagged = p_rows.assign(**{projection.alias: True})
     result = base_graph.nodes(tagged)
