@@ -108,8 +108,10 @@ _BOUNDED = "p = shortestPath((a)-[*2..]->(b)) RETURN length(p) AS hops"
         _SEEDS + "WITH a, b MATCH " + _BOUNDED,
         "GRAPH g1 = GRAPH { MATCH p = shortestPath((a {id: 0})-[*2..]->(b {id: 1})) } USE g1 MATCH (n) RETURN n.id",
         _query("*1..") + " UNION ALL " + _query("*2.."),
+        "GRAPH { MATCH p = shortestPath((a {id: 0})-[r*2..]->(b {id: 1})) }",
+        "GRAPH { MATCH p = shortestPath((a {id: 0})-[*1..]->(b {id: 1})), q = shortestPath((a)-[*2..]->(b)) }",
     ],
-    ids=["typed", "one-clause", "after-with", "named-graph", "second-union-branch"],
+    ids=["typed", "one-clause", "after-with", "named-graph", "second-union-branch", "named-relationship", "second-path"],
 )
 def test_no_cypher_form_slips_past(query: str) -> None:
     with pytest.raises(GFQLValidationError, match="lower bound of 2"):
