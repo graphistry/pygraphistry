@@ -2378,7 +2378,12 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     )
     if lowered is None:
         return None
-    exprs, descending = lowered
+    # Polars cannot sort by a key that reads no column, and such a key orders nothing.
+    keyed = [(expr, desc) for expr, desc in zip(*lowered) if expr.meta.root_names()]
+    if not keyed:
+        return _rewrap(g, table)
+    exprs = [expr for expr, _ in keyed]
+    descending = [desc for _, desc in keyed]
     if _order_keys_hold_list_like_values(table, exprs):
         return None  # legacy list-orderability semantics -> defer (NIE)
     # openCypher orders NULL as the LARGEST value: ASC -> nulls last, DESC -> nulls FIRST.
