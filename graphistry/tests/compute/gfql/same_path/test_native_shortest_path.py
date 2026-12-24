@@ -697,6 +697,35 @@ def test_a_node_carried_in_two_rows_gives_one_answer_per_row(backend):
     assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
 
 
+def test_the_default_backend_does_not_multiply_the_rows_of_a_carried_node():
+    """igraph is not asked about a node with no matching edge, so nothing refused the repeat: 17 rows for 5."""
+    pytest.importorskip("igraph")
+    nodes = pd.DataFrame({"id": ["p1", "p2", "p3", "p4"], "label__P": [True] * 4})
+    edges = pd.DataFrame({"s": ["p1", "p2", "p3", "p1"], "d": ["p3", "p3", "p4", "p2"], "type": ["K", "K", "K", "L"]})
+    query = ("MATCH (x:P)-[:K]->(a:P) WITH a, x.id AS xid "
+             "MATCH p = shortestPath((a)-[:L*0..]->(b:P)) RETURN xid, b.id AS bid, length(p) AS hops")
+
+    def rows(backend):
+        g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+        g._gfql_shortest_path_backend = backend
+        out = g.gfql(query)._nodes
+        return sorted(zip(out["xid"], out["bid"], out["hops"]))
+
+    assert rows("auto") == rows("bfs")
+    assert set(rows("auto")) == {("p1", "p3", 0), ("p2", "p3", 0), ("p3", "p4", 0)}
+
+
+def test_a_node_listed_twice_with_no_matching_edge_gives_one_answer_per_row():
+    nodes = pd.DataFrame({"id": ["p3", "p3", "p4"], "label__P": [True] * 3})
+    edges = pd.DataFrame({"s": ["p3"], "d": ["p4"], "type": ["K"]})
+    query = ("MATCH (a:P {id: 'p3'}), (b:P {id: 'p4'}) OPTIONAL MATCH p = shortestPath((a)-[:L*]->(b)) "
+             "RETURN a.id AS aid, b.id AS bid, length(p) AS hops")
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query)._nodes
+
+    assert len(out) == 2 and out["hops"].isna().all()
+
+
 def test_a_native_backend_is_asked_for_each_pair_once(monkeypatch):
     """cuGraph answers a repeated pair repeatedly, and each answer is joined back onto every row that asked."""
     asked: list = []
