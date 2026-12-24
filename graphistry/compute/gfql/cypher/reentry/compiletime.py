@@ -571,6 +571,7 @@ def _compile_bounded_reentry_query(
         query,
         prefix_stage=prefix_stage,
         primary_alias=primary_alias_hint,
+        params=params,
     )
     prefix_stage, membership_identity_companions = _inject_collected_node_identity_lists(
         prefix_stage,
