@@ -238,6 +238,15 @@ def test_shortest_path_stage_keeps_answering():
     assert sorted(zip(out["i"].tolist(), out["c"].tolist())) == [(1, 1), (3, 1)]
 
 
+@pytest.mark.xfail(strict=True, reason="the general route groups a carried node by the returned property")
+def test_shortest_path_stage_groups_by_node_when_a_shared_property_is_returned():
+    nodes = pd.DataFrame({"id": [1, 2, 3], "kind": ["A", "B", "A"]})
+    g = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [1], "d": [2], "type": ["R"]}), "s", "d")
+    query = ("MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) "
+             "WITH a, count(*) AS c RETURN a.kind AS k, c")
+    assert g.gfql(query, engine="pandas")._nodes["c"].tolist() == [1, 1]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_user_name_like_the_hidden_key_is_kept(engine):
     query = BASE + "WITH a, count(b) AS __cypher_group_key__ RETURN a.id AS i, __cypher_group_key__"
