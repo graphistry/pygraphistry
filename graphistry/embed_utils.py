@@ -1,12 +1,26 @@
 import logging
 import numpy as np
 import pandas as pd
-from typing import Optional, Union, Callable, List, TYPE_CHECKING, Any, Tuple, cast
+from typing import Optional, Union, Callable, List, TYPE_CHECKING, Any, Tuple, TypeVar, cast
 
 from graphistry.plugins_types.embed_types import XSymbolic, ProtoSymbolic, TT
 from graphistry.utils.lazy_import import lazy_embed_import
 from .PlotterBase import Plottable
 from .compute.ComputeMixin import ComputeMixin
+from .Engine import is_cudf_object
+
+
+FrameOrValue = TypeVar("FrameOrValue")
+
+
+def _host_frame(value: FrameOrValue) -> FrameOrValue:
+    """A cuDF DataFrame copied to pandas, anything else as given. cuDF is imported only for a cuDF object."""
+    if is_cudf_object(value):
+        import cudf
+
+        if isinstance(value, cudf.DataFrame):
+            return value.to_pandas()
+    return value
 
 
 def check_cudf():
@@ -300,20 +314,8 @@ class HeterographEmbedModuleMixin(ComputeMixin):
             self : graphistry instance
         """
         # this is temporary, will be fixed in future releases
-        try:
-            import cudf
-
-            if isinstance(self._nodes, cudf.DataFrame):
-                self._nodes = self._nodes.to_pandas()
-        except:
-            pass
-        try:
-            import cudf
-
-            if isinstance(self._edges, cudf.DataFrame):
-                self._edges = self._edges.to_pandas()
-        except:
-            pass
+        self._nodes = _host_frame(self._nodes)
+        self._edges = _host_frame(self._edges)
         if inplace:
             res = self
         else:
@@ -439,13 +441,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
             src = pd.Series(all_nodes)
         else:
             # this is temporary, will be removed after gpu feature utils
-            try:
-                import cudf
-
-                if isinstance(source, cudf.DataFrame):
-                    source = source.to_pandas()
-            except:
-                pass
+            source = _host_frame(source)
             src = pd.Series(source)
             src = src.map(self._node2id)
 
@@ -453,13 +449,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
             rel = pd.Series(all_relations)
         else:
             # this is temporary, will be removed after gpu feature utils
-            try:
-                import cudf
-
-                if isinstance(relation, cudf.DataFrame):
-                    relation = relation.to_pandas()
-            except:
-                pass
+            relation = _host_frame(relation)
             rel = pd.Series(relation)
             rel = rel.map(self._relation2id)
 
@@ -467,13 +457,7 @@ class HeterographEmbedModuleMixin(ComputeMixin):
             dst = pd.Series(all_nodes)
         else:
             # this is temporary, will be removed after gpu feature utils
-            try:
-                import cudf
-
-                if isinstance(destination, cudf.DataFrame):
-                    destination = destination.to_pandas()
-            except:
-                pass
+            destination = _host_frame(destination)
             dst = pd.Series(destination)
             dst = dst.map(self._node2id)
 

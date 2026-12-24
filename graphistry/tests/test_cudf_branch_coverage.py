@@ -145,15 +145,45 @@ def _graph_for_predict_links() -> Any:
 
 
 def test_embed_utils_predict_links_cudf_source_relation_destination(fake_cudf: types.ModuleType) -> None:
-    frame = _FakeCudfDataFrame({"source": ["a", "b"]})
-    for kwargs in (
-        {"source": frame, "relation": None, "destination": None},
-        {"source": None, "relation": frame, "destination": None},
-        {"source": None, "relation": None, "destination": frame},
-    ):
+    class _Recording(_FakeCudfDataFrame):
+        copies = 0
+
+        def to_pandas(self) -> pd.DataFrame:
+            type(self).copies += 1
+            return super().to_pandas()
+
+    frame = _Recording({"source": ["a", "b"]})
+    for expected, argument in enumerate(("source", "relation", "destination"), start=1):
         graph = _graph_for_predict_links()
-        with pytest.raises(Exception):
-            embed_utils.HeterographEmbedModuleMixin.predict_links(graph, **kwargs)
+        with pytest.raises(Exception):  # the stand-in graph has no model; the conversion happens before that
+            embed_utils.HeterographEmbedModuleMixin.predict_links(
+                graph, **{"source": None, "relation": None, "destination": None, argument: frame})
+        assert _Recording.copies == expected, argument
+
+
+class _RecordCudfImports:
+    def __init__(self) -> None:
+        self.attempted: List[str] = []
+
+    def find_spec(self, name: str, path: object = None, target: object = None) -> None:
+        if name == "cudf":
+            self.attempted.append(name)
+
+
+def test_embed_and_predict_links_on_pandas_never_try_to_import_cudf(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = _RecordCudfImports()
+    monkeypatch.delitem(sys.modules, "cudf", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [spy, *sys.meta_path])
+    graph = _graph_for_predict_links()
+    graph._nodes, graph._edges = pd.DataFrame({"id": [0, 1]}), pd.DataFrame({"s": [0], "d": [1]})
+
+    with pytest.raises(AttributeError):
+        embed_utils.HeterographEmbedModuleMixin.embed(graph, relation="r", inplace=True)
+    with pytest.raises(Exception):
+        embed_utils.HeterographEmbedModuleMixin.predict_links(
+            graph, source=pd.Series(["a"]), relation=pd.Series(["r"]), destination=pd.Series(["b"]))
+
+    assert spy.attempted == []
 
 
 def test_enumerator_to_pandas_cudf_branch(fake_cudf: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:

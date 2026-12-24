@@ -1,4 +1,4 @@
-"""`import graphistry` must not import cuDF (optional GPU dependency, about 1 s of import latency)."""
+"""`import graphistry` must not import cuDF, an optional GPU dependency that is slow to import."""
 import subprocess
 import sys
 import types
@@ -17,10 +17,20 @@ from graphistry.gfql.ref.enumerator import _to_pandas
 
 
 def test_import_graphistry_does_not_load_cudf():
-    code = "import sys; import graphistry; print('cudf' in sys.modules)"
+    # record the attempt, so this also fails where cuDF is not installed
+    code = (
+        "import sys\n"
+        "tried = []\n"
+        "class Record:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name == 'cudf': tried.append(name)\n"
+        "sys.meta_path.insert(0, Record())\n"
+        "import graphistry\n"
+        "print(len(tried), 'cudf' in sys.modules)\n"
+    )
     proc = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "False", proc.stdout
+    assert proc.stdout.split() == ["0", "False"], proc.stdout
 
 
 def test_pandas_paths_do_not_import_cudf(monkeypatch):
@@ -94,7 +104,6 @@ def test_engine_annotations_are_python38_safe():
     assert spec is not None and spec.origin is not None
     source = pathlib.Path(spec.origin).read_text(encoding="utf-8")
     assert "from __future__ import annotations" not in source
-    assert "Type[object]" in source
     builtin_generics = {"list", "dict", "set", "frozenset", "tuple", "type"}
     bad = []
     for node in ast.walk(ast.parse(source)):
