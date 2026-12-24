@@ -1,7 +1,6 @@
-"""WCC label readout stays on the device: compute_cugraph output equals the develop host-list path.
+"""Component label readout stays on the device, and the labelled node table is what the host-list path gave.
 
-Compares values, dtypes, row order and index against the develop algorithm (host label list passed to
-_append_missing_component_nodes) for graphs with and without isolates and for pandas and cuDF frames.
+Weak and strong components, with and without isolates, pandas and stand-in cuDF frames. Expected values are pinned.
 """
 from __future__ import annotations
 
@@ -98,8 +97,18 @@ def _fake_cugraph(cudf: types.ModuleType) -> types.ModuleType:
             "labels": np.asarray(labels, dtype=np.int64),
         })
 
+    def strongly_connected_components(graph: Graph, **kwargs: Any) -> Any:
+        vertices = sorted(set(graph.src) | set(graph.dst))
+        reach = {int(v): {int(v)} for v in vertices}
+        for _ in vertices:
+            for src, dst in zip(graph.src, graph.dst):
+                reach[int(src)] |= reach[int(dst)]
+        labels = [min(u for u in reach[int(v)] if int(v) in reach[u]) for v in vertices]
+        return cudf.DataFrame({"vertex": np.asarray(vertices, dtype=np.int64), "labels": np.asarray(labels, dtype=np.int64)})
+
     module.Graph = Graph  # type: ignore[attr-defined]
     module.connected_components = connected_components  # type: ignore[attr-defined]
+    module.strongly_connected_components = strongly_connected_components  # type: ignore[attr-defined]
     return module
 
 
@@ -120,102 +129,85 @@ def _graph(frame_cls, node_ids, src, dst):
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
-def _develop_path(graph, cudf, cugraph, out_col):
-    """Develop's WCC write-back: host label list passed to _append_missing_component_nodes."""
-    from graphistry.Engine import EngineAbstract
-    from graphistry.plugins import cugraph as plugin
-
-    cg = plugin.to_cugraph(graph, directed=False)
-    out = cugraph.connected_components(cg)
-    if isinstance(out, tuple):
-        out = out[0]
-    g = graph.materialize_nodes(engine=EngineAbstract.CUDF)
-    node = g._node
-    out = out.rename(columns={"vertex": node, "labels": out_col})
-    component_labels = out[out_col].to_pandas().dropna().tolist()
-    out = plugin._append_missing_component_nodes(
-        out, g._nodes, node, out_col, component_labels, cudf.Series, cudf.concat
-    )
-    nodes_out = (
-        g._nodes[[column for column in g._nodes.columns if column not in out.columns or column == node]]
-        .merge(out, how="left", on=node)
-    )
-    return g.nodes(nodes_out)
+# a cycle 0-1-2, an arc 3->4 and, with isolates, node 5 on no edge
+WITH_ISOLATE = ([0, 1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 2, 0, 4])
+ONE_CYCLE = ([0, 1, 2, 3], [0, 1, 2, 3], [1, 2, 3, 0])
+ALGORITHMS = {  # name -> options, labels with the isolate, labels of the one cycle
+    "connected_components": ({"directed": False}, [0, 0, 0, 3, 3, 4], [0, 0, 0, 0]),
+    "strongly_connected_components": ({}, [0, 0, 0, 3, 4, 5], [0, 0, 0, 0]),
+}
 
 
-def _assert_same_nodes(actual, expected):
-    left = actual._nodes.to_pandas()
-    right = expected._nodes.to_pandas()
-    assert list(left.columns) == list(right.columns)
-    assert list(left.index) == list(right.index)
-    assert [str(dtype) for dtype in left.dtypes] == [str(dtype) for dtype in right.dtypes]
-    for column in left.columns:
-        assert list(left[column]) == list(right[column]), column
+def _assert_nodes(result, ids, labels, column, dtype="int64"):
+    nodes = result._nodes.to_pandas()
+    assert list(nodes.columns) == ["id", column]
+    assert list(nodes.index) == list(range(len(ids)))
+    assert [str(t) for t in nodes.dtypes] == ["int64", dtype]
+    assert nodes["id"].tolist() == ids and nodes[column].tolist() == labels
 
 
+def _count_host_reads(monkeypatch, column):
+    """Every way the stand-in column of labels can be copied to the host."""
+    reads = []
+    for name in ("to_pandas", "to_numpy", "tolist", "to_arrow", "__iter__"):
+        plain = getattr(_FakeCudfSeries, name, None) or getattr(pd.Series, name, None)
+
+        def counted(self, *args, _name=name, _plain=plain, **kwargs):
+            if self.name == column:
+                reads.append(_name)
+            return _plain(self, *args, **kwargs) if _plain else None
+
+        monkeypatch.setattr(_FakeCudfSeries, name, counted, raising=False)
+    return reads
+
+
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
 @pytest.mark.parametrize("frame_kind", ["pandas", "cudf"])
 @pytest.mark.parametrize("isolates", [False, True])
-def test_wcc_matches_the_develop_path(fake_modules, frame_kind, isolates):
-    cudf, cugraph = fake_modules
+def test_component_labels(fake_modules, frame_kind, isolates, algorithm):
     frame_cls = pd.DataFrame if frame_kind == "pandas" else _FakeCudfFrame
-    if isolates:
-        node_ids, src, dst = [0, 1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 2, 0, 4]
-    else:
-        node_ids, src, dst = [0, 1, 2, 3], [0, 1, 2, 3], [1, 2, 3, 0]
-    graph = _graph(frame_cls, node_ids, src, dst)
-    expected = _develop_path(graph, cudf, cugraph, "connected_components")
-    actual = graph.compute_cugraph("connected_components", directed=False)
-    _assert_same_nodes(actual, expected)
-    if isolates:
-        labels = dict(zip(actual._nodes["id"].tolist(), actual._nodes["connected_components"].tolist()))
-        assert labels[5] == max(labels[0], labels[1], labels[2], labels[3], labels[4]) + 1
+    node_ids, src, dst = WITH_ISOLATE if isolates else ONE_CYCLE
+    options, with_isolate, cycle = ALGORITHMS[algorithm]
+
+    result = _graph(frame_cls, node_ids, src, dst).compute_cugraph(algorithm, **options)
+
+    _assert_nodes(result, node_ids, with_isolate if isolates else cycle, algorithm)
 
 
-def test_wcc_custom_out_col_matches_the_develop_path(fake_modules):
-    cudf, cugraph = fake_modules
-    graph = _graph(_FakeCudfFrame, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 2, 0, 4])
-    expected = _develop_path(graph, cudf, cugraph, "component")
-    actual = graph.compute_cugraph("connected_components", out_col="component", directed=False)
-    _assert_same_nodes(actual, expected)
-    assert "component" in actual._nodes.columns
+def test_custom_out_col(fake_modules):
+    result = _graph(_FakeCudfFrame, *WITH_ISOLATE).compute_cugraph("connected_components", out_col="component", directed=False)
+
+    _assert_nodes(result, WITH_ISOLATE[0], [0, 0, 0, 3, 3, 4], "component")
 
 
-def test_compute_cugraph_passes_the_device_label_max_without_a_host_list(fake_modules, monkeypatch):
-    cudf, _ = fake_modules
-    from graphistry.plugins import cugraph as plugin
+@pytest.mark.parametrize("algorithm", list(ALGORITHMS))
+def test_the_label_column_is_not_read_to_the_host(fake_modules, monkeypatch, algorithm):
+    graph = _graph(_FakeCudfFrame, *WITH_ISOLATE)
+    reads = _count_host_reads(monkeypatch, algorithm)
 
-    calls = []
-    original = plugin._append_missing_component_nodes
+    result = graph.compute_cugraph(algorithm, **ALGORITHMS[algorithm][0])
 
-    def spy(out, nodes, node_col, component_col, component_labels, series_factory, concat_factory, **kwargs):
-        calls.append({
-            "component_labels": component_labels,
-            "component_label_max": kwargs.get("component_label_max"),
-        })
-        return original(
-            out, nodes, node_col, component_col, component_labels, series_factory, concat_factory, **kwargs
-        )
-
-    monkeypatch.setattr(plugin, "_append_missing_component_nodes", spy)
-    graph = _graph(_FakeCudfFrame, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 2, 0, 4])
-    graph.compute_cugraph("connected_components", directed=False)
-    assert len(calls) == 1
-    assert calls[0]["component_labels"] is None
-    assert calls[0]["component_label_max"] == 3
+    assert reads == []
+    assert result._nodes.shape == (6, 2)
 
 
-def test_wcc_int64_overflow_falls_back_to_host_labels_like_develop(fake_modules, monkeypatch):
+def test_an_int64_overflow_reads_the_labels_once_and_takes_an_unused_one(fake_modules, monkeypatch):
     cudf, cugraph = fake_modules
     original = cugraph.connected_components
+    top = int(np.iinfo(np.int64).max)
 
     def overflowing(graph, **kwargs):
         frame = original(graph, **kwargs)
         labels = frame["labels"].tolist()
-        labels[0] = int(np.iinfo(np.int64).max)
+        labels[0] = top
         return cudf.DataFrame({"vertex": frame["vertex"], "labels": np.asarray(labels, dtype=np.int64)})
 
     monkeypatch.setattr(cugraph, "connected_components", overflowing)
-    graph = _graph(_FakeCudfFrame, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3], [1, 2, 0, 4])
-    expected = _develop_path(graph, cudf, cugraph, "connected_components")
-    actual = graph.compute_cugraph("connected_components", directed=False)
-    _assert_same_nodes(actual, expected)
+    graph = _graph(_FakeCudfFrame, *WITH_ISOLATE)
+    reads = _count_host_reads(monkeypatch, "connected_components")
+
+    result = graph.compute_cugraph("connected_components", directed=False)
+
+    assert reads.count("to_pandas") == 1
+    # the next label would not fit int64, so the isolate takes the smallest label no component uses
+    _assert_nodes(result, WITH_ISOLATE[0], [top, 0, 0, 3, 3, 1], "connected_components")

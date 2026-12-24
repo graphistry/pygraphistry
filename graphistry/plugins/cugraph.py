@@ -33,14 +33,7 @@ NODE_CUGRAPH = NODE
 def _component_label_max(component_values: SeriesT) -> Optional[int]:
     """Largest existing component label via a reduction on the column, without a host copy."""
     max_value = component_values.max()
-    if max_value is None:
-        return None
-    try:
-        if pd.isna(max_value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    return int(max_value)
+    return None if pd.isna(max_value) else int(max_value)
 
 
 def _allocate_singleton_component_labels_after(
