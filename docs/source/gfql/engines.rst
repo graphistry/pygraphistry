@@ -189,6 +189,11 @@ the filtered first node keeps at most a tenth of the nodes and the edge table ha
 These size thresholds are experimental: they were measured on an 8-vCPU host and a 24-thread
 host with Polars 2.2, and the tables and setters that hold them may change.
 
+The first query after a streaming finish can pay a few tens of milliseconds once, while Polars'
+allocator takes back pages it had released. An application that owns its process can keep them by
+setting ``_RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1`` before ``polars`` is first
+imported; freed memory is then never returned to the operating system. GFQL does not set this.
+
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
 ``chain()`` or Cypher queries.
