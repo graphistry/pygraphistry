@@ -29,7 +29,7 @@
       "graphistry/compute/gfql/cypher/_boolean_expr_text.py": 1,
       "graphistry/compute/gfql/cypher/ast.py": 5,
       "graphistry/compute/gfql/cypher/ast_normalizer.py": 1,
-      "graphistry/compute/gfql/cypher/lowering.py": 47,
+      "graphistry/compute/gfql/cypher/lowering.py": 46,
       "graphistry/compute/gfql/cypher/parser.py": 23,
       "graphistry/compute/gfql/cypher/reentry/compiletime.py": 2,
       "graphistry/compute/gfql/cypher/reentry/execution.py": 5,

@@ -3130,10 +3130,6 @@ def _lower_relationship(
     )
     min_hops = relationship.min_hops
     max_hops = relationship.max_hops
-    # shortestPath(...*...) should admit the valid zero-hop path when the
-    # endpoints are the same node, unlike generic carrier-style varlen refs.
-    if hop_column is not None and relationship.to_fixed_point and min_hops is None and max_hops is None:
-        min_hops = 0
     include_zero_hop_seed = (
         not relationship.to_fixed_point
         and min_hops == 0

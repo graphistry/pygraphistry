@@ -89,8 +89,10 @@ class TestIgraphShortestPathDistances:
             ([1, 2], [2, 3], [1], [2], {"directed": False}, {(1, 2): 1}),
             ([1, 2], [2, 3], [1], [3], {"directed": False}, {(1, 3): 2}),
             ([1], [2], [1], [3], {"directed": False}, {(1, 3): None}),
-            ([1], [2], [1], [1], {"directed": False}, {(1, 1): None}),  # a node has no path to itself
-            ([1, 1], [2, 1], [1], [1], {"directed": False}, {(1, 1): None}),  # also through a self-loop
+            ([1], [2], [1], [1], {"min_hops": 0, "directed": False}, {(1, 1): None}),  # no path to itself, even at 0
+            ([1], [2], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
+            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),  # nor through a self-loop
+            ([1], [2], [1], [2], {"min_hops": 2, "directed": False}, {(1, 2): None}),
             ([1, 2], [2, 3], [1], [3], {"max_hops": 1, "directed": False}, {(1, 3): None}),
             ([1], [2], [2], [1], {"directed": False}, {(2, 1): 1}),
             ([1], [2], [2], [1], {"directed": True}, {(2, 1): None}),
