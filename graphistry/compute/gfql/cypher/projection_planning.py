@@ -790,6 +790,32 @@ def _uses_whole_node_binding_distinct(
     )
 
 
+def _reject_unprojected_aliases_after_distinct(
+    stage: ProjectionStage,
+    plan: _ProjectionPlan,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, object]],
+) -> None:
+    """DISTINCT keeps one row per projected value, so a value it does not project is arbitrary afterwards."""
+    visible = set(plan.whole_row_sources.values()) | _projection_output_names(plan)
+    projected = {item.expression.text.strip() for item in stage.clause.items}
+    refs = [("with.where", stage.where.text, stage.where.span)] if stage.where is not None else []
+    if stage.order_by is not None:
+        refs += [
+            ("order_by", item.expression.text, item.span)
+            for item in stage.order_by.items if item.expression.text.strip() not in projected
+        ]
+    for field, text, span in refs:
+        used = _expr_match_aliases(text, alias_targets=alias_targets, params=params, field=field, line=span.line, column=span.column)
+        hidden = sorted(used - visible)
+        if hidden:
+            raise _unsupported_at_span(
+                f"Cypher WITH DISTINCT does not project {', '.join(hidden)}, so its WHERE and ORDER BY cannot use it",
+                field=field, value=text, span=span,
+            )
+
+
 def _stage_whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
     return list(
         dict.fromkeys(

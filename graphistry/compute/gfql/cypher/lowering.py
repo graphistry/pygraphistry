@@ -4910,6 +4910,8 @@ def _lower_match_alias_stage(
     whole_node_distinct = bool(stage.clause.distinct) and _projection._uses_whole_node_binding_distinct(
         plan, alias_targets=scope.alias_targets, allowed_match_aliases=scope.allowed_match_aliases,
     )
+    if whole_node_distinct:
+        _projection._reject_unprojected_aliases_after_distinct(stage, plan, alias_targets=scope.alias_targets, params=params)
     distinct_collision = whole_node_distinct and any(
         name in set(plan.whole_row_sources.values()) for name, _ in plan.projection_items
     )

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
@@ -213,13 +214,47 @@ def test_with_distinct_subset_over_cartesian_match_drops_unprojected_alias(engin
         ("MATCH (a)-[r]->(b)-[q]->(c) WITH DISTINCT a, c RETURN count(*) AS n", [(6,)]),
         ("MATCH (a)-[r]-(b) WITH DISTINCT a, b RETURN count(*) AS n", [(7,)]),
     ],
-    ids=["scalar-named-like-a-node", "constant-named-like-a-node", "chained", "one-of-two-nodes", "two-hop-ends", "undirected"],
+    ids=[
+        "scalar-named-like-a-node", "constant-named-like-a-node", "chained",
+        "one-of-two-nodes", "two-hop-ends", "undirected",
+    ],
 )
 def test_with_distinct_keys_on_the_projected_nodes(engine: str, query: str, expected: List[Tuple[int, ...]]) -> None:
     edges_df = pd.DataFrame({"s": [1, 1, 2, 1, 3, 3, 2], "d": [2, 2, 1, 3, 3, 3, 4], "w": [5, 6, 5, 5, 7, 8, 5]})
     nodes_df = pd.DataFrame({"id": [1, 2, 3, 4], "v": [5, 6, 5, 5]})
     rows = _to_records(_build_graph(engine, edges_df, nodes_df).gfql(query, engine=engine))
     assert sorted(tuple(row.values()) for row in rows) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a), (b) WITH DISTINCT a WHERE b.v = 6 RETURN a.id AS i",
+        "MATCH (a)-[r]->(b) WHERE a.v = 5 OR b.v = 6 WITH DISTINCT a, b WHERE r.w = 6 RETURN count(*) AS n",
+        "MATCH (a), (b) WITH DISTINCT a.v AS av, b ORDER BY a.id DESC LIMIT 1 RETURN av",
+    ],
+    ids=["where-node", "where-relationship", "order-by"],
+)
+def test_with_distinct_rejects_a_filter_or_sort_on_an_alias_it_drops(query: str) -> None:
+    with pytest.raises(GFQLValidationError, match="does not project"):
+        compile_cypher_query(parse_cypher(query))
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("MATCH (a), (b) WITH DISTINCT a WHERE a.v = 6 RETURN a.id AS i", [2]),
+        ("MATCH (a), (b) WITH DISTINCT a ORDER BY a.id DESC LIMIT 1 RETURN a.id AS i", [4]),
+        ("MATCH (a), (b) WITH DISTINCT a.v AS av, b ORDER BY a.v DESC, b.id LIMIT 1 RETURN av AS i", [6]),
+        ("MATCH (a), (b) WITH DISTINCT a.v AS av, b WHERE av = 6 RETURN count(*) AS i", [4]),
+    ],
+    ids=["where-kept-node", "order-by-kept-node", "order-by-projected-expression", "where-output-name"],
+)
+def test_with_distinct_filters_and_sorts_on_what_it_projects(engine: str, query: str, expected: List[int]) -> None:
+    nodes_df = pd.DataFrame({"id": [1, 2, 3, 4], "v": [5, 6, 5, 5]})
+    g = _build_graph(engine, pd.DataFrame({"s": [1], "d": [2]}), nodes_df)
+    assert [row["i"] for row in _to_records(g.gfql(query, engine=engine))] == expected
 
 
 def test_with_distinct_compiles_explicit_node_subset() -> None:
