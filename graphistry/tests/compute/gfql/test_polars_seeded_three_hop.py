@@ -291,3 +291,43 @@ def test_a_relationship_may_serve_two_match_clauses_over_three_hops(split, query
     assert want == [0, 1]
     got, served = _run(_graph(edges, lazy), query)
     assert got == want and not served
+
+
+def _two_paths(nan_node, nan_edge, lazy):
+    """Two disjoint walks from 0: ``0-1-2-3`` carries the NaN, ``0-4-5-6`` is clean."""
+    nan = float("nan")
+    nodes = pl.DataFrame({"id": NODES, "score": [nan if n == nan_node else 1.0 for n in NODES]})
+    ends = [(0, 1), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)]
+    edges = pl.DataFrame({"src": [s for s, _ in ends], "dst": [d for _, d in ends],
+                          "w": [nan if i == nan_edge else 1.0 for i in range(len(ends))]})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.parametrize("where,nan_node,nan_edge", [
+    ("b.score > 0", 1, None), ("b.score <> 5", 1, None), ("d.score > 0", 3, None), ("e1.w > 0", None, 0),
+], ids=["middle", "middle_different", "target", "relationship"])
+def test_a_nan_value_never_passes_a_comparison_beside_a_map_seed(where, nan_node, nan_edge, lazy):
+    """A map seed and one comparison are both filter dicts, so the staged route compares the value itself."""
+    query = (f"MATCH (a {{id: 0}})-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE {where} "
+             "RETURN DISTINCT d.id AS id ORDER BY id")
+    got, served = _run(_two_paths(nan_node, nan_edge, lazy), query)
+    assert got == [6], served  # a wrong list is the defect
+    assert served  # and a right one must still come from the staged route
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_a_returned_nan_is_null_and_one_distinct_row(lazy):
+    """Green today, by reading: the suffix runs through ``chain()``, which reads NaN as null before DISTINCT."""
+    nan = float("nan")
+    nodes = pl.DataFrame({"id": NODES, "score": [1.0, 1.0, 1.0, nan, 1.0, 1.0, None]})
+    edges = pl.DataFrame({"src": [0, 1, 2, 0, 4, 5], "dst": [1, 2, 3, 4, 5, 6]})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    query = "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.score AS v"
+    out = graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(query, engine="polars")._nodes
+    if isinstance(out, pl.LazyFrame):
+        out = out.collect()
+    assert out.rows() == [(None,)]
