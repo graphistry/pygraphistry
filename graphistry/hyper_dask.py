@@ -3,7 +3,7 @@
 #
 
 from types import FrameType
-from typing import Any, Dict, Hashable, List, Optional, Sequence, TYPE_CHECKING, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Hashable, List, Optional, Sequence, Tuple
 from typing_extensions import Literal
 from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, resolve_input_engine, df_to_engine
 import numpy as np, pandas as pd, pyarrow as pa, sys, warnings
@@ -772,15 +772,20 @@ class Hypergraph():
             .bind(point_title=defs.title))
 
 
-def stringify_column_names(events: DataframeLike, entity_types: Sequence[Hashable], defs: HyperBindings) -> Tuple[DataframeLike, List[str]]:
-    """Node IDs are built from column names, so non-string names are converted up front."""
+def stringify_column_names(
+    events: DataframeLike, entity_types: Optional[Sequence[Hashable]], defs: HyperBindings, engine: Engine
+) -> Tuple[DataframeLike, Optional[List[str]]]:
+    """Node IDs are built from column names, so non-string names are converted up front, in the options too."""
     names = [str(c) for c in events.columns]
     if len(set(names)) != len(names):
         raise ValueError('hypergraph(): column names must stay unique when converted to strings, got %s' % list(events.columns))
+    defs.skip = [str(c) for c in defs.skip]
     defs.categories = {k: [str(c) for c in cols] for k, cols in defs.categories.items()}
     if defs.edges is not None:
         defs.edges = {str(k): [str(c) for c in cols] for k, cols in defs.edges.items()}
-    return events.rename(columns={c: str(c) for c in events.columns}), [str(c) for c in entity_types]
+    events = shallow_copy(events, engine)
+    events.columns = names
+    return events, None if entity_types is None else [str(c) for c in entity_types]
 
 
 def hypergraph(
@@ -852,6 +857,8 @@ def hypergraph(
 
     event_id_omitted = 'EVENTID' not in opts
     defs = HyperBindings(**opts)
+    if any(not isinstance(c, str) for c in raw_events.columns):
+        raw_events, entity_types = stringify_column_names(raw_events, entity_types, defs, engine_resolved)
     if event_id_omitted and defs.event_id in raw_events.columns:
         warnings.warn(
             f"hypergraph(): using input column '{defs.event_id}' as the event key because EVENTID is omitted. "
@@ -860,8 +867,6 @@ def hypergraph(
             stacklevel=_caller_stacklevel()
         )
     entity_types = [i for i in screen_entities(raw_events, entity_types, defs) if i != defs.event_id]
-    if any(not isinstance(c, str) for c in entity_types):
-        raw_events, entity_types = stringify_column_names(raw_events, entity_types, defs)
     events = clean_events(raw_events, defs, dropna=drop_na, engine=engine_resolved, npartitions=npartitions, chunksize=chunksize, debug=debug)
     if debug and (engine in [ Engine.DASK, Engine.DASK_CUDF ]):
         logger.debug('==== events: %s', events.compute())

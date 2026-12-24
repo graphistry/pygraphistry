@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `graphistry.hypergraph()` no longer raises `TypeError` on tables whose column names are not strings, such as a CSV read with `header=None`.
+- `graphistry.hypergraph()` no longer raises `TypeError` on tables whose column names are not strings, such as a CSV read with `header=None`. On such tables the names become strings in the output too, and names that would then be equal raise `ValueError`.
 
 ### Documentation
 

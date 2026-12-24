@@ -390,3 +390,30 @@ def test_hypergraph_integer_column_names_work_with_edges_option():
 def test_hypergraph_rejects_column_names_that_collide_as_strings():
     with pytest.raises(ValueError, match="unique"):
         graphistry.hypergraph(pd.DataFrame({0: ["a"], "0": ["b"]}), verbose=False)
+
+
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("options", [
+    {"entity_types": ["name", "city"]},
+    {"opts": {"SKIP": [0]}},
+    {"opts": {"EVENTID": "0"}},
+    {"opts": {"EDGES": {0: ["name"]}}},
+])
+def test_hypergraph_integer_name_on_any_column_matches_string_names(options, direct):
+    rows = [["e1", "a", "x"], ["e2", "b", "x"]]
+    as_strings = {**options, "opts": {
+        k: [str(c) for c in v] if k == "SKIP" else {str(c): d for c, d in v.items()} if k == "EDGES" else v
+        for k, v in options.get("opts", {}).items()
+    }}
+    events = pd.DataFrame(rows, columns=[0, "name", "city"])
+    by_int = graphistry.hypergraph(events, direct=direct, verbose=False, **options)["graph"]
+    by_str = graphistry.hypergraph(pd.DataFrame(rows, columns=["0", "name", "city"]), direct=direct, verbose=False, **as_strings)["graph"]
+    assert sorted(by_int._nodes["nodeID"]) == sorted(by_str._nodes["nodeID"])
+    assert len(by_int._edges) == len(by_str._edges)
+    assert list(events.columns) == [0, "name", "city"]
+
+
+def test_hypergraph_multi_level_column_names():
+    events = pd.DataFrame({("a", "x"): ["1"], ("b", "y"): ["2"]})
+    nodes = graphistry.hypergraph(events, direct=True, verbose=False)["graph"]._nodes
+    assert sorted(nodes["nodeID"]) == ["('a', 'x')::1", "('b', 'y')::2"]
