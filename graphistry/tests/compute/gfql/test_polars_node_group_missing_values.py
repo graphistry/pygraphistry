@@ -15,7 +15,7 @@ CASES = {
 }
 
 
-@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.route_engaged("polars-single-node", "cypher-fast")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_nan_counts_as_missing(case, lazy):
