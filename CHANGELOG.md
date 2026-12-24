@@ -74,6 +74,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+- **`get_topological_levels()` on a node table that already has the level column** (#2952): a second call, or a graph with its own `level` column, returned `level_x` and `level_y` and no `level`. The method now replaces the column.
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
 
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.
