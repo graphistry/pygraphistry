@@ -6,7 +6,7 @@ import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import ModuleType
-from typing_extensions import ParamSpec
+from typing_extensions import Concatenate, ParamSpec
 
 from graphistry.constants import NODE
 from graphistry.compute.typing import DataFrameT, SeriesT
@@ -1015,16 +1015,33 @@ def _is_retryable_cugraph_call(self: Plottable) -> bool:
         )
     return False
 
+def _node_ids_are_text_over_numeric_edges(self: Plottable) -> bool:
+    """Numeric edge endpoints against a text node id column, so results cannot be merged onto the nodes as they are.
+
+    Reads two dtypes; no column is scanned.
+    """
+    if not _is_retryable_cugraph_call(self) or self._nodes is None or self._node not in self._nodes.columns:
+        return False
+    from cudf.api.types import is_string_dtype
+    return is_string_dtype(self._nodes[self._node].dtype)
+
+
 def _coerce_and_retry_cugraph(self: Plottable, core_fn, *args, **kwargs):
     """
     Attempts to run the core function and retries with coerced edge/node types if the first attempt fails
     """
+    logger.warning('Failed to run cugraph algorithm and src/dst columns are numeric, coercing to strings and retrying')
+    return _run_with_string_ids(self, core_fn, *args, **kwargs)
 
+
+def _run_with_string_ids(
+    self: Plottable, core_fn: Callable[Concatenate[Plottable, P], Plottable], *args: P.args, **kwargs: P.kwargs
+) -> Plottable:
+    """Run the core function on edge and node ids cast to text, then restore the edge id dtype."""
     assert _is_retryable_cugraph_call(self), "Check _is_retryable_cugraph_call before calling this function"
     assert self._source is not None
     assert self._destination is not None
 
-    logger.warning('Failed to run cugraph algorithm and src/dst columns are numeric, coercing to strings and retrying')
     edge_string_columns: Dict[str, Any] = {
         self._source: self._edges[self._source].astype(str),
         self._destination: self._edges[self._destination].astype(str),
@@ -1039,14 +1056,15 @@ def _coerce_and_retry_cugraph(self: Plottable, core_fn, *args, **kwargs):
     g_computed = core_fn(g2, *args, **kwargs)
     # revert to original dtype
     dtype = self._edges[self._source].dtype
+    source, destination = g_computed._source, g_computed._destination
+    assert source is not None and destination is not None
     g_out = g2.edges(g_computed._edges.assign(
-        **{g_computed._source: g_computed._edges[g_computed._source].astype(dtype),
-            g_computed._destination: g_computed._edges[g_computed._destination].astype(dtype)}
+        **{source: g_computed._edges[source].astype(dtype), destination: g_computed._edges[destination].astype(dtype)}
     ))
     if g_computed._nodes is not None:
-        g_out = g_out.nodes(g_computed._nodes.assign(
-            **{g_computed._node: g_computed._nodes[g_out._node].astype(dtype)}
-        ))
+        node = g_computed._node
+        assert node is not None
+        g_out = g_out.nodes(g_computed._nodes.assign(**{node: g_computed._nodes[g_out._node].astype(dtype)}))
     return g_out
 
 
@@ -1056,12 +1074,16 @@ def compute_cugraph(
     kind : CuGraphKind = 'Graph', directed = True,
     G: Optional[Any] = None
 ) -> Plottable:
+    # a node result is merged onto the node table: with text node ids over numeric edges, cast first and solve once
+    cast_first = alg in node_compute_algs_to_attr and _node_ids_are_text_over_numeric_edges(self)
     with _numeric_retry_scope():
         try:
+            if cast_first:
+                return _run_with_string_ids(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
         except CuGraphNumericRetryError as e:
             failed = _original_cugraph_error(e)
-        if _is_retryable_cugraph_call(self):
+        if not cast_first and _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             except ValueError as e2:
@@ -1191,12 +1213,15 @@ def layout_cugraph(
     y_out_col: str = 'y',
     play: Optional[int] = 0,
 ) -> Plottable:
+    cast_first = _node_ids_are_text_over_numeric_edges(self)  # positions are merged onto the node table
     with _numeric_retry_scope():
         try:
+            if cast_first:
+                return _run_with_string_ids(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
         except CuGraphNumericRetryError as e:
             failed = _original_cugraph_error(e)
-        if _is_retryable_cugraph_call(self):
+        if not cast_first and _is_retryable_cugraph_call(self):
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             except ValueError as e2:
