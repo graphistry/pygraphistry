@@ -95,7 +95,8 @@ def test_materialize_nodes_reads_only_endpoints_and_keeps_edges_lazy(
     out = g.materialize_nodes(engine="polars")
     assert sorted(out._nodes[out._node].to_list()) == ids
     assert is_lazy(out._edges)
-    assert {width for _, width in shapes} == {len({source, destination})}
+    # Older Polars also collects inside eager operations, so bound the width instead of listing it.
+    assert max(width for _, width in shapes) == len({source, destination})
 
 
 def test_materialize_nodes_of_empty_lazy_edges() -> None:
