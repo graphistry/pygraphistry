@@ -315,7 +315,7 @@ def _networkx_graph(
     directed: bool,
 ) -> Tuple[Plottable, Any]:
     graph_with_nodes = materialized_graph(base_graph)
-    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover - materialized_graph raises when either is missing
+    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
         raise RuntimeError("graphistry.nx.* CALL: node table or node id binding missing after materialized_graph")
     if graph_with_nodes._source is None or graph_with_nodes._destination is None:
         raise GFQLValidationError(
@@ -390,7 +390,7 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
-    if graph_with_nodes._source is None or graph_with_nodes._destination is None:  # pragma: no cover - _networkx_graph checks the edge bindings
+    if graph_with_nodes._source is None or graph_with_nodes._destination is None:  # pragma: no cover
         raise RuntimeError("graphistry.nx.* CALL: edge source or destination binding missing")
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_df = graph_with_nodes._edges

@@ -17,6 +17,7 @@ def _nodes_only_graph():
         "CALL graphistry.nx.pagerank()",
         "CALL graphistry.nx.pagerank.write()",
         "CALL graphistry.nx.edge_betweenness_centrality()",
+        "CALL graphistry.nx.edge_betweenness_centrality.write()",
     ],
 )
 def test_networkx_call_without_edge_bindings_raises_validation_error(query):

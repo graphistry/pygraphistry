@@ -878,7 +878,7 @@ def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, 
 
 def _degree_rows(base_graph: Plottable) -> DataFrameT:
     graph_with_degrees = _materialized_graph(base_graph).get_degrees()
-    if graph_with_degrees._nodes is None or graph_with_degrees._node is None:  # pragma: no cover - get_degrees keeps the materialized node table
+    if graph_with_degrees._nodes is None or graph_with_degrees._node is None:  # pragma: no cover
         raise RuntimeError("Cypher CALL graphistry.degree: node table or node id binding missing after get_degrees")
     node_id_col = graph_with_degrees._node
     return cast(

@@ -146,7 +146,7 @@ def merge_node_property_rows(
     output_value_col: str,
 ) -> Plottable:
     graph_with_nodes = materialized_graph(base_graph)
-    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover - materialized_graph raises when either is missing
+    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
         raise RuntimeError("Cypher CALL: node table or node id binding missing after materialized_graph")
     node_col = graph_with_nodes._node
     nodes_df = graph_with_nodes._nodes
@@ -165,7 +165,7 @@ def merge_node_property_columns(
     value_columns: Sequence[str],
 ) -> Plottable:
     graph_with_nodes = materialized_graph(base_graph)
-    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover - materialized_graph raises when either is missing
+    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
         raise RuntimeError("Cypher CALL: node table or node id binding missing after materialized_graph")
     node_col = graph_with_nodes._node
     nodes_df = graph_with_nodes._nodes
