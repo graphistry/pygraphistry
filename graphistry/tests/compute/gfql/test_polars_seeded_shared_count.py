@@ -103,3 +103,17 @@ def test_shared_count_declines_duplicate_node_ids(monkeypatch, kind):
     assert not served
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     assert out.equals(_served(g, query)[0])
+
+
+@pytest.mark.parametrize("kind", ["count", "star", "pair"])
+def test_shared_count_over_several_parquet_files(tmp_path, kind):
+    g = _graph()
+    g._nodes.write_parquet(tmp_path / "nodes.parquet")
+    (tmp_path / "edges").mkdir()
+    for part, start in enumerate(range(0, len(EDGES), 4)):
+        g._edges.slice(start, 4).write_parquet(tmp_path / "edges" / f"{part}.parquet")
+    lazy = graphistry.nodes(pl.scan_parquet(tmp_path / "nodes.parquet"), "id").edges(
+        pl.scan_parquet(tmp_path / "edges" / "*.parquet"), "s", "d")
+    out, served = _served(lazy, _query(kind, "T", "T", "all"))
+    assert served
+    assert out.rows() == _expected(kind, "T", "T", "all")
