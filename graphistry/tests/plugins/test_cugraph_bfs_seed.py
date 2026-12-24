@@ -1,8 +1,11 @@
 """Tests for the numeric BFS seed under cuGraph's non-renumbered _ensure_args rule."""
 from __future__ import annotations
 
+import gc
+import logging
 import sys
 import types
+import weakref
 from typing import Any
 
 import numpy as np
@@ -10,6 +13,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.plugins import cugraph as CG
 from graphistry.compute.ast import call as gfql_call
 
 VERSIONS = ("25.02", "26.x")
@@ -421,3 +425,51 @@ def test_unrelated_bfs_valueerror_falls_back_to_the_string_retry(monkeypatch: py
     result = graph.compute_cugraph("bfs", params={"start": 0})
     assert harness.edge_kinds == ["numeric", "string"]  # seed classification does not fire; string retry applies
     assert _distances(result)[0] == 0
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_the_core_function_handles_the_seed_too(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    """Outside compute_cugraph the library's error is not marked; the numeric seed handling must still see it."""
+    harness = _Harness(version=version)
+    _install(monkeypatch, harness)
+    result = CG.compute_cugraph_core(_graph([1, 2], [2, 1]), "bfs", params={"start": 0})
+    assert harness.edge_dtypes == ["int64", "int64"] and _distances(result)[0] == 0
+
+    absent = _Harness(version=version)
+    _install(monkeypatch, absent)
+    with pytest.raises(ValueError) as excinfo:
+        CG.compute_cugraph_core(_graph([0, 1], [1, 2]), "bfs", params={"start": 9})
+    assert excinfo.value is absent.raised[0]
+
+
+@pytest.mark.parametrize("seed", [9, 0], ids=["absent-seed", "retry-fails"])
+def test_a_handled_bfs_error_frees_the_graphs_without_a_gc_pass(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    _install(monkeypatch, _Harness(version="25.02"))
+
+    def always_refuse(graph: Any, **kwargs: Any) -> Any:  # keeps no reference to what it raises
+        raise ValueError(*REFUSALS["25.02"])
+
+    monkeypatch.setattr(sys.modules["cugraph"], "bfs", always_refuse)
+    built: list = []
+    graph_class = sys.modules["cugraph"].Graph
+    original_init = graph_class.__init__
+
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        built.append(weakref.ref(self))
+
+    monkeypatch.setattr(graph_class, "__init__", tracked_init)
+    graph = _graph([0, 1, 2, 3], [1, 0, 3, 2])
+    logging.disable(logging.CRITICAL)  # a captured log record would keep the traceback alive
+    gc.disable()
+    try:
+        try:
+            graph.compute_cugraph("bfs", params={"start": seed})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected the cuGraph error")
+        assert built and [ref() for ref in built] == [None] * len(built)
+    finally:
+        gc.enable()
+        logging.disable(logging.NOTSET)

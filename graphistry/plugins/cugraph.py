@@ -540,25 +540,31 @@ def _retry_bfs_with_numeric_seed(
     params: CuGraphParams,
     kind: CuGraphKind,
     directed: bool,
-    exc: "CuGraphNumericRetryError",
+    exc: ValueError,
 ) -> DataFrameT:
     """Handle a scalar integer-id BFS seed after cuGraph refused the start vertex, without string coercion.
 
-    The gate is the exception itself: a cuGraph-raised ValueError from the bfs call (the
-    CuGraphNumericRetryError marker) plus a scalar seed on an integer-id graph. No message text is matched
+    The gate is the exception itself: a ValueError raised by the bfs call (marked as
+    CuGraphNumericRetryError inside compute_cugraph) plus a scalar seed on an integer-id graph. No message text is matched
     (cuGraph 25.02 and 26.x phrase the refusal differently), and the classification runs only on the failure
     path, so it costs nothing when the BFS succeeds. A valid source-only or isolated node-table seed gets one
     (seed, seed) self-loop and the BFS is retried on the numeric graph; for a seed that is not a vertex of the
-    graph cuGraph's own exception object is re-raised, which skips the string retry; anything else re-raises the
-    marker so the existing handling (string retry) applies.
+    graph cuGraph's own exception object is re-raised, which skips the string retry; anything else re-raises what
+    was caught, so the existing handling (string retry) applies. Call it outside the ``except`` block.
     """
     state, seed = _bfs_seed_adjustment(self, params)
-    if state == 'ok':
-        raise exc
-    if state == 'invalid':
-        raise _original_cugraph_error(exc)
-    graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
-    return _call_cugraph(_cugraph_entrypoint(cugraph, alg), graph, **params)
+    if state not in ('ok', 'invalid'):
+        del exc
+        graph = _to_cugraph_build(self, kind=kind, directed=directed, extra_self_loop=seed)
+        return _call_cugraph(_cugraph_entrypoint(cugraph, alg), graph, **params)
+    failed = exc
+    if state == 'invalid' and isinstance(exc, CuGraphNumericRetryError):
+        failed = _original_cugraph_error(exc)
+    del exc
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 def to_cugraph(self: Plottable, 
@@ -1003,12 +1009,18 @@ def compute_cugraph_core(
                 )
             out = _call_cugraph(distributed, G, **params)
         else:
+            refused: Optional[ValueError] = None
             try:
                 out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
-            except CuGraphNumericRetryError as exc:
+            except ValueError as exc:
                 if alg != 'bfs' or caller_supplied_G:
                     raise
-                out = _retry_bfs_with_numeric_seed(self, cugraph, alg, params, kind, directed, exc)
+                refused = exc
+            if refused is not None:
+                try:
+                    out = _retry_bfs_with_numeric_seed(self, cugraph, alg, params, kind, directed, refused)
+                finally:
+                    del refused
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
