@@ -608,8 +608,9 @@ def test_self_pairs_the_native_backend_cannot_answer_are_left_to_bfs(monkeypatch
     import graphistry.compute.gfql.same_path.native_shortest_path as nsp
 
     calls: list = []
+    answer = pd.DataFrame()  # stands for whatever the library returns
     for name in ("igraph_shortest_path_distances", "cugraph_shortest_path_distances"):
-        monkeypatch.setattr(nsp, name, lambda *args, **kwargs: calls.append(1) or "native")
+        monkeypatch.setattr(nsp, name, lambda *args, **kwargs: calls.append(1) or answer)
     step_pairs = _step_pairs([0, 1, 1], [1, 0, 1])
     sources = pd.Series(targets)
 
@@ -618,18 +619,20 @@ def test_self_pairs_the_native_backend_cannot_answer_are_left_to_bfs(monkeypatch
         engine=Engine.PANDAS, backend=backend,
     )
 
-    assert (result, len(calls)) == (("native", 1) if native_answers else (None, 0))
+    assert result is (answer if native_answers else None)
+    assert len(calls) == int(native_answers)
 
 
 def test_one_self_pair_among_others_sends_the_whole_call_to_bfs(monkeypatch):
     import graphistry.compute.gfql.same_path.native_shortest_path as nsp
 
-    monkeypatch.setattr(nsp, "igraph_shortest_path_distances", lambda *args, **kwargs: "native")
+    answer = pd.DataFrame()
+    monkeypatch.setattr(nsp, "igraph_shortest_path_distances", lambda *args, **kwargs: answer)
     step_pairs = _step_pairs([0, 1], [1, 0])
     kwargs = dict(max_hops=None, directed=True, engine=Engine.PANDAS, backend="igraph")
 
     assert try_native_shortest_path(step_pairs, [0, 0], [1, 0], min_hops=1, **kwargs) is None
-    assert try_native_shortest_path(step_pairs, [0, 1], [1, 0], min_hops=1, **kwargs) == "native"
+    assert try_native_shortest_path(step_pairs, [0, 1], [1, 0], min_hops=1, **kwargs) is answer
 
 
 @pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
