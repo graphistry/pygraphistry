@@ -18,7 +18,7 @@ def _run(ops, engine, nodes=_NODES, edges=_EDGES):
         if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
         import cudf
-        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+        nodes, edges = None if nodes is None else cudf.from_pandas(nodes), cudf.from_pandas(edges)
     g = graphistry.edges(edges, "s", "d") if nodes is None else graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     out = g.gfql(ops, engine=engine)._nodes
     out = out.to_pandas() if engine == "cudf" else out
