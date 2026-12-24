@@ -2598,11 +2598,28 @@ def group_by_polars(
     return result
 
 
+def _unwind_literal_column(name: str, values: Sequence[Union[None, bool, int, float, str]]) -> Optional[pl.Series]:
+    """Literal UNWIND values as one column, or None when no single dtype keeps each as written.
+
+    Polars takes the dtype from the first value, so ``[1, 2.5]`` raised while ``[2.5, true]``
+    became ``[2.5, 1.0]``. Integers widen to Float64 only where that is exact."""
+    import polars as pl
+
+    cats = {_value_category(v) for v in values if v is not None}
+    if cats == {"int", "float"}:
+        if any(isinstance(v, int) and int(float(v)) != v for v in values):
+            return None
+        return pl.Series(name, [None if v is None else float(v) for v in values], dtype=pl.Float64)
+    if len(cats) > 1:
+        return None
+    return pl.Series(name, values)
+
+
 def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plottable]:
     """Native UNWIND for two shapes; None → caller NIEs.
 
     1. Literal scalar list (``UNWIND [1, 2] AS x``): cross-join each row with the values
-       (cypher per-row expansion; empty list → 0 rows).
+       (cypher per-row expansion; empty list → 0 rows). Values no one dtype holds exactly decline.
     2. Carried list column (``WITH collect(x) AS xs UNWIND xs AS y``, i.e. a ``collect()``
        output or any List-dtype binding): explode the list column. Mirrors the pandas oracle
        (``RowPipelineMixin.unwind`` list-column branch) exactly — an empty-list or null cell
@@ -2629,7 +2646,10 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
         return None
     if isinstance(node, ListLiteral) and all(isinstance(it, Literal) for it in node.items):
         values = [it.value for it in node.items if isinstance(it, Literal)]
-        rhs = pl.DataFrame({as_: values})
+        column = _unwind_literal_column(as_, values)
+        if column is None:
+            return None
+        rhs = column.to_frame()
         result = _rewrap(g, table.join(rhs, how="cross", maintain_order="left_right"))
         if g._gfql_rows_node_aliases is None and g._gfql_rows_edge_aliases is None:
             result._gfql_rows_node_aliases = set()

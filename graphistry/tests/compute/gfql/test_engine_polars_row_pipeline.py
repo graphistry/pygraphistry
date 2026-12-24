@@ -496,6 +496,35 @@ def test_polars_unwind_list_column_semantics_unit():
 @pytest.mark.parametrize(
     "query, expected",
     [
+        ("UNWIND [1, 2.5] AS x RETURN x AS v", [1, 2.5]),
+        ("UNWIND [2.5, 1] AS x RETURN x AS v", [2.5, 1]),
+        ("UNWIND [null, 1, 2.5] AS x RETURN x AS v", [None, 1, 2.5]),
+        ("UNWIND [9007199254740992, 0.5] AS x RETURN x AS v", [9007199254740992, 0.5]),
+        ("UNWIND [1, 2.5] AS x RETURN sum(x) AS v", [3.5]),
+        ("UNWIND [1, 2.5] AS x WITH x WHERE x > 1 RETURN x AS v", [2.5]),
+        ("MATCH (n) WHERE n.id < 2 UNWIND [1, 2.5] AS x RETURN n.id + x AS v ORDER BY v", [1, 2, 2.5, 3.5]),
+    ],
+)
+def test_unwind_mixed_int_float_literals(engine, query, expected):
+    """An integer first used to fix the column as Int64 and raise on the first float."""
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_pandas() if engine == "cudf" else values
+    assert [None if pd.isna(v) else v for v in values.to_list()] == expected
+
+
+@pytest.mark.parametrize("items", [
+    "0.5, 9007199254740993", "9007199254740993, 0.5",  # 2**53 + 1 has no exact Float64
+    "2.5, true", "true, 1", "1, 'a'", "'a', 1", "true, 'a'",
+])
+def test_polars_unwind_declines_literals_no_dtype_holds(items):
+    """Declined, not a constructor TypeError and not a changed value (``true`` as ``1.0``)."""
+    with pytest.raises(NotImplementedError, match="unwind"):
+        BASE.gfql(f"UNWIND [{items}] AS x RETURN x", engine="polars")
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
         ("RETURN [1, 2] + [3, 4] AS v", [[1, 2, 3, 4]]),
         ("RETURN [1, 2] + [3] AS v", [[1, 2, 3]]),
         ("RETURN ['a'] + ['b'] AS v", [["a", "b"]]),
