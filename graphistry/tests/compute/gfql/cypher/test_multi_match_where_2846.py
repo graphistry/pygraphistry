@@ -65,16 +65,16 @@ def test_both_wheres_filter(engine, where_a, where_b):
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_parameter_and_negated_wheres_filter(engine):
-    query = "MATCH (a) WHERE a.x = $x OR a.id = 1 MATCH (a)-->(b) WHERE NOT b.x = 1 RETURN a.id AS k, b.id AS j"
+    query = "MATCH (a) WHERE a.x = $x OR a.id = 3 MATCH (a)-->(b) WHERE NOT b.x = 1 RETURN a.id AS k, b.id AS j"
     frame = _graph(engine).gfql(query, params={"x": 1}, engine=engine)._nodes
     frame = frame.to_pandas() if hasattr(frame, "to_pandas") else frame
-    assert sorted(zip(frame["k"], frame["j"])) == [(1, 3), (2, 3), (4, 1), (4, 5)]
+    assert sorted(zip(frame["k"], frame["j"])) == [(2, 3), (4, 1), (4, 5)]
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_three_wheres_filter(engine):
-    query = "MATCH (a) WHERE a.id > 1 MATCH (a) WHERE a.x = 1 MATCH (a)-->(b) WHERE b.id < 4 RETURN a.id AS k, b.id AS j"
-    assert sorted((row["k"], row["j"]) for row in _rows(query, engine)) == [(2, 3), (4, 1)]
+    query = "MATCH (a) WHERE a.id > 2 MATCH (a) WHERE a.x = 1 MATCH (a)-->(b) WHERE b.id < 5 RETURN a.id AS k, b.id AS j"
+    assert sorted((row["k"], row["j"]) for row in _rows(query, engine)) == [(4, 1)]
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
