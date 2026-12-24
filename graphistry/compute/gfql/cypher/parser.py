@@ -1184,9 +1184,7 @@ def _build_transformer(source: str) -> _TransformerLike:
         def _parse_single_where_pattern_predicate_text(self, pattern_item_text: str, span: SourceSpan) -> WherePatternPredicate:
             """Parse one bare-pattern-item text (no AND-chain) into a WherePatternPredicate.
 
-            Caller is responsible for splitting the WHERE_PATTERN token text into individual
-            pattern-item segments via ``_WHERE_PATTERN_ITEM_RE``.  This helper handles the
-            single-item parse + Lark-error wrapping.
+            The text is one ``WHERE_PATTERN`` token or an ``EXISTS`` body: one pattern, any number of hops.
             """
             try:
                 pattern_tree = _pattern_parser().parse(pattern_item_text)
@@ -1235,23 +1233,9 @@ def _build_transformer(source: str) -> _TransformerLike:
                 raise _to_syntax_error("Invalid WHERE pattern predicate", line=meta.line, column=meta.column)
             span = _span_from_meta(meta)
             pattern_text = str(items[0]).strip()
-            pattern_item_texts = [match.group(0).strip() for match in _WHERE_PATTERN_ITEM_RE.finditer(pattern_text)]
-            if not pattern_item_texts:
-                raise _to_syntax_error("Invalid WHERE pattern predicate", line=meta.line, column=meta.column)
-            atoms: List[BooleanExpr] = []
-            for item_text in pattern_item_texts:
-                pattern_pred = self._parse_single_where_pattern_predicate_text(item_text, span)
-                atoms.append(BooleanExpr(
-                    op="pattern",
-                    span=span,
-                    atom_text=item_text,
-                    atom_span=span,
-                    pattern=pattern_pred.pattern,
-                ))
-            tree = _rebuild_and_tree(atoms)
-            if tree is None:  # pragma: no cover - pattern_item_texts is non-empty (checked above)
-                raise RuntimeError("Cypher WHERE pattern: no pattern atoms to combine")
-            return tree
+            pattern_pred = self._parse_single_where_pattern_predicate_text(pattern_text, span)
+            return BooleanExpr(
+                op="pattern", span=span, atom_text=pattern_text, atom_span=span, pattern=pattern_pred.pattern)
 
         def exists_subquery_atom(self, meta: Any, items: Sequence[Any]) -> BooleanExpr:
             """``EXISTS { <pattern> }`` — openCypher pattern-existence subquery, WHERE

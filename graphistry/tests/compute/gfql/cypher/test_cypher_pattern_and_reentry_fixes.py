@@ -96,10 +96,17 @@ def _named():
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("tail", [
     "WITH a.name AS n, count(b) AS c RETURN c",
-    "WITH a.name AS n, count(b) AS c RETURN n",
     "WITH a, count(b) AS c RETURN c",
 ])
-def test_unread_with_item_is_rejected(tail, engine):
+def test_unread_with_key_still_groups(tail, engine):
+    rows = _answer_or_decline(_named(), BASE + tail, engine)
+    assert sorted(row["c"] for row in rows) == [0, 0, 2]
+
+
+# declined: with every aggregate left out there is nothing to group for in this lowering
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tail", ["WITH a.name AS n, count(b) AS c RETURN n", "WITH a, count(b) AS c RETURN a.id AS i"])
+def test_every_aggregate_unread_is_rejected(tail, engine):
     _require(engine)
     with pytest.raises(GFQLValidationError):
         _named().gfql(BASE + tail, engine=engine)
@@ -160,27 +167,15 @@ def test_unread_aggregate_still_folds(tail, expected):
     assert [tuple(row.values()) for row in _records(g, BASE + tail, "pandas")] == expected
 
 
-@pytest.mark.parametrize("tail", [
-    "WITH a, count(b) AS c RETURN a.id AS i",
-    "WITH a.name AS n, count(b) AS c RETURN c",
-    "WITH a.name AS n, count(b) AS c RETURN n",
-])
-def test_unread_key_or_every_aggregate_is_still_rejected(tail):
-    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3], "name": ["x", "y", "z"]}), "id").edges(
-        pd.DataFrame({"s": [1, 1], "d": [2, 3]}), "s", "d")
-    with pytest.raises(GFQLValidationError):
-        _records(g, BASE + tail, "pandas")
-
-
 def _two_nodes():
     nodes = pd.DataFrame({"id": [1, 2], "name": ["x", "y"]})
     return graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [1], "d": [2]}), "s", "d")
 
 
-# Cypher groups by k and answers 1 and 0; folding k away would answer the single total 1
-def test_unread_key_holding_aggregate_text_is_rejected():
-    with pytest.raises(GFQLValidationError):
-        _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, count(b) AS c RETURN c", engine="pandas")
+def test_unread_key_holding_aggregate_text_groups():
+    out = _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, count(b) AS c RETURN c", engine="pandas")._nodes
+    assert list(out.columns) == ["c"]
+    assert sorted(out["c"].tolist()) == [0, 1]
 
 
 # no aggregate at all: the unread item may be dropped
@@ -194,3 +189,38 @@ def test_aggregate_text_alone_does_not_make_a_stage_aggregating():
 def test_control_read_key():
     out = _two_nodes().gfql(BASE + "WITH 'count(' + a.name AS k, count(b) AS c RETURN k, c", engine="pandas")._nodes
     assert sorted(zip(out["k"], out["c"])) == [("count(x", 1), ("count(y", 0)]
+
+
+# two nodes share a name, a property is spelled like an aggregate call, and every edge has the same w
+def _shared():
+    nodes = pd.DataFrame({"id": [1, 2, 3], "name": ["x", "x", "z"], "count(*)": [10, 20, 30]})
+    edges = pd.DataFrame({"s": [1, 1, 2], "d": [2, 3, 3], "w": [1, 1, 1]})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+def _tuples(query, engine):
+    rows = _answer_or_decline(_shared(), query, engine)
+    return [tuple(row.values()) for row in rows]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tail,expected", [
+    ("WITH a, count(b) AS c RETURN a.name AS n, c", [("x", 1), ("x", 2), ("z", 0)]),
+    ("WITH a.`count(*)` AS k, count(b) AS c RETURN c", [(0,), (1,), (2,)]),
+    ("WITH a.id AS i, a.name AS n, count(b) AS c RETURN i, c", [(1, 2), (2, 1), (3, 0)]),
+])
+def test_groups_are_the_with_groups(tail, expected, engine):
+    assert sorted(_tuples(BASE + tail, engine)) == expected
+
+
+# a carried relationship groups by identity: node 1 has two edges with the same w
+@pytest.mark.parametrize("engine", ENGINES)
+def test_carried_relationship_groups_by_identity(engine):
+    query = "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WITH a, r, count(b) AS c RETURN a.id AS i, r.w AS w, c"
+    assert sorted(_tuples(query, engine), key=str) == [(1, 1, 1), (1, 1, 1), (2, 1, 1), (3, None, 0)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_order_by_an_unread_key(engine):
+    query = BASE + "WITH a.id AS i, a.name AS n, count(b) AS c RETURN i, c ORDER BY n DESC, i"
+    assert _tuples(query, engine) == [(3, 0), (1, 2), (2, 1)]
