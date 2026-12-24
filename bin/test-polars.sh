@@ -77,6 +77,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
     graphistry/tests/compute/gfql/test_q2_scheduled_precollect.py
     graphistry/tests/compute/gfql/test_engine_polars_semi_join_dedupe.py
+    graphistry/tests/compute/gfql/test_engine_polars_destination_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_seed_first_edge_restriction.py
     graphistry/tests/compute/gfql/test_engine_polars_literal_propagation.py
     graphistry/tests/compute/gfql/test_issue_2615_cross_relationship_where.py

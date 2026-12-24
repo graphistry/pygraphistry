@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL Polars: a filtered destination cuts the edges by membership** instead of a semi join when it keeps at most 10,000 nodes, on tables of a million edges or more (CPU). For example `MATCH (a)-[]->(b)-[]->(c) WHERE c.id = 1 RETURN count(*)`.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 - **GFQL Polars two-alias predicate before the collect**: in a binding query such as `MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.CRSArrTime + 100 <= r2.CRSDepTime RETURN count(*)`, the predicate also filters the binding rows before they are collected (CPU Polars, Int64 columns). Rows are unchanged.
 - **GFQL Polars single-hop binding join**: a destination semi-join that repeated an earlier one is no longer run.
