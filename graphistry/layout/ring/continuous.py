@@ -207,12 +207,15 @@ def ring_continuous(
         assert max_r is not None, 'Cannot set max_r to None when normalizing ring_col'
         scalar = (max_r - min_r) / v_span if v_span != 0 else 0.0
         r = (g._nodes[ring_col] - v_start) * scalar + min_r
+        # Radius of the v_start ring, radius per value unit and radius of the value range, as for nodes
+        ring_start, ring_scalar, ring_span = min_r, scalar, max_r - min_r
     else:
         r = g._nodes[ring_col]
         if min_r is None:
             min_r = r.min()
         if max_r is None:
             max_r = r.max()
+        ring_start, ring_scalar, ring_span = v_start, 1, v_span
 
     if reverse:
         r = -r + (max_r + min_r)
@@ -222,11 +225,6 @@ def ring_continuous(
 
     axis_out: List[Dict] = []
     if has_domain:
-        # Radius of the v_start ring, radius per value unit and radius of the value range, as for nodes
-        ring_start, ring_scalar, ring_span = (
-            (min_r, scalar, max_r - min_r) if normalize_ring_col else (v_start, 1, v_span)
-        )
-
         #num_rings, v_step, ring_step
         if ring_scalar == 0:  # one distinct value: there is no scale between values and radii
             if num_rings is None:
