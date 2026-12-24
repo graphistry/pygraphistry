@@ -2113,6 +2113,18 @@ def _split_reentry_cross_row_suffix(
 _ROW_SET_CALLS = ("distinct", "order_by", "skip", "limit")
 
 
+def _table_height(table: Optional[DataFrameT]) -> int:
+    """Rows of a result table. A LazyFrame has no len(): it is counted by a one-row collect, not materialised."""
+    if table is None:
+        return 0
+    if _is_polars_frame(table):
+        import polars as pl
+        if isinstance(table, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect_cpu
+            return int(collect_cpu(table.select(pl.len())).item())
+    return len(table)
+
+
 def _split_optional_reentry_tail(
     compiled_query: CompiledCypherQuery,
 ) -> Tuple[CompiledCypherQuery, List[ASTObject], bool]:
@@ -2422,7 +2434,7 @@ def _execute_compiled_query_with_reentry_impl(
         context=context,
         start_nodes=start_nodes,
     )
-    matched_rows = 0 if result._nodes is None else len(result._nodes)
+    matched_rows = _table_height(result._nodes) if tail_blocked else 0
 
     # Optional reentry null-fill: if the reentry MATCH is OPTIONAL, prefix
     # rows that didn't match need null-filled entries in the result.
@@ -2436,7 +2448,7 @@ def _execute_compiled_query_with_reentry_impl(
             aggregate_fill_values=_optional_reentry_aggregate_fill_values(compiled_query),
             carried_outputs=_carried_output_sources(compiled_query),
         )
-        if tail_blocked and result._nodes is not None and len(result._nodes) > matched_rows:
+        if tail_blocked and _table_height(result._nodes) > matched_rows:
             raise _reentry_validation_error(
                 "Cypher OPTIONAL MATCH after WITH cannot yet apply ORDER BY, SKIP or LIMIT to rows it fills in for "
                 "unmatched carried rows",
