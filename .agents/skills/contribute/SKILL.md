@@ -20,6 +20,10 @@ side effects and failure handling. Provide a failing example and a successful co
 
 ## Flow
 
+Choose an issue you can reproduce and test. For a GPU-specific change, run a focused check on each affected GPU engine before requesting review. Report the device, Python and library versions, command, before and after results and skips. A CPU mock or a skipped GPU test alone cannot establish GPU behavior. If access falls through, keep the PR in draft and ask for help. CPU issues are a good starting point without GPU access.
+
+Use explicit exceptions for invalid public inputs and unsupported operations. Python removes `assert` under `-O`. Keep assertions in tests, and verify validation errors under `-O` when changing those checks.
+
 1. **Check for existing work & coordinate**: before coding, check whether an issue already exists on the topic, whether anyone commented they are working on it in the last ~7 days, and whether an open pull request from the last ~7 days already addresses it. If someone is actively working on it, tell the person before duplicating work (picking up a stalled ~7+ day or incompletely handled item, or forking/opening an alternate PR when you disagree with an existing approach, is totally legit—just explain why on the issue/PR). Otherwise, draft a comment for the person to post on the issue stating they are working on it and sharing their plan. Not reproducible on `develop`? Say so with the snippet you tried and offer a regression test.
 2. **Branch** from `develop`: `git fetch origin && git switch -c fix/<issue>-<topic> origin/develop` (on a fork, sync the fork first or fetch the main repository). Pull requests target `develop`; GitHub's default base is `master`, so set the base explicitly.
 3. **Small**: keep core code changes focused, usually about 400 changed lines or 10 files at most. Tests, infrastructure, and documentation may be much larger when the work needs it. Some changes should be bigger or split into a stack of pull requests; explain the shape in the proposal.
@@ -28,18 +32,19 @@ side effects and failure handling. Provide a failing example and a successful co
    1. while editing: `./bin/pytest.sh <your test file>`
    2. fast loop for GFQL: `./bin/check-gfql.sh --changed` (lint, types, your changed test files on pandas, the Polars lane)
    3. before every push: `./bin/lint.sh` (ruff, type-hygiene, comment-density, relative-import checks, and quick CI guards `ci_gpu_gate_audit.py` + `ci_cypher_surface_guard.py`; quick guards default on via `LINT_QUICK_GUARDS=1`, disable only them with `LINT_QUICK_GUARDS=0`), `./bin/typecheck.sh`, and for GFQL `./bin/check-gfql.sh` (the whole GFQL test tree on pandas, then the Polars lane). On Windows or without Bash, run `ruff check graphistry` and `python bin/ci/ci_type_hygiene_guard.py`, `python bin/ci/ci_comment_density_guard.py`, `python bin/ci/ci_gpu_gate_audit.py`, and `python bin/ci/ci_cypher_surface_guard.py` from the repository root.
-   4. last, if you have a GPU: add `--cudf` and `--polars-gpu`
+   4. for affected GPU paths: add `--cudf` and `--polars-gpu`
 6. **Engines** (GFQL changes under `graphistry/compute/`): every engine the change can affect.
 
    | Engine | Required | How |
    |---|---|---|
    | pandas | yes | `./bin/check-gfql.sh` |
    | Polars (CPU) | yes | `./bin/check-gfql.sh` (runs `./bin/test-polars.sh`) |
-   | cuDF | recommended | GPU: `./bin/check-gfql.sh --cudf` |
-   | polars-gpu | recommended | GPU: `./bin/check-gfql.sh --polars-gpu` |
+   | cuDF | required for affected GPU-specific work | GPU: `./bin/check-gfql.sh --cudf` |
+   | polars-gpu | required for affected GPU-specific work | GPU: `./bin/check-gfql.sh --polars-gpu` |
 
-   No GPU: a free Colab T4 runs the GPU engines, [GPU guide](../../../docs/contributing/gfql-gpu-colab.md). If you cannot run them, say so in the pull request; maintainers cover them. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
-7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and two unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
+   See the [GPU guide](../../../docs/contributing/gfql-gpu-colab.md) for hosted options. For CPU work, identify incidental GPU coverage gaps. New tests copy the engine fixture of `graphistry/tests/compute/gfql/test_endpoint_closure_matrix.py`.
+7. **Performance**: for a GFQL change on a hot path (hop and chain execution, the Cypher row pipeline, fast paths, engine dispatch), include a before-and-after measurement for the changed case and unaffected paths. If you add a performance test that is disabled or skipped in ordinary CI, include it in the pull request so maintainers can selectively port it to the performance suite. See the [benchmark recipe](../../../benchmarks/gfql/README.md#contributor-before-and-after-recipe).
+   For graph algorithm plugins and conversions, follow the [plugin measurement guide](../../../CONTRIBUTING.md#graph-algorithm-plugins-and-conversions). Check tiny-call latency, scaling, actual backend and result correctness on affected paths.
 8. **Open the pull request as a draft**, in English, the project's shared working language (translate for the person if they use another language), fill the template completely, add a `CHANGELOG.md` line in the appropriate `[Development]` subsection (near related entries when possible), and say that an agent wrote or helped write it. Mark it ready when you want review; you can still get feedback while it is a draft. From a fork, CI waits for a maintainer to approve it: that is expected, not a failure.
 
 ## What to paste in the pull request
@@ -50,7 +55,7 @@ Especially when a pull request is written or assisted by a coding agent, make th
 - for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
-- a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and for GPU engines either the output or `"no GPU: maintainers please cover"`;
+- a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and focused GPU results for GPU-specific work. List remaining coverage gaps separately;
 - for GFQL changes, conformance (`tck-gfql`) status: xfail-flip count (`0` or exact flipped scenarios) and whether any new TCK scenario is missing;
 - the performance/hot-path assessment: before-and-after benchmark table, or `"n/a"` with the reason (never cite private repository names or internal paths in public pull request text);
 - any useful nits you encountered but did not include; share them separately as a patch, note, or draft pull request rather than expanding the change unnecessarily.

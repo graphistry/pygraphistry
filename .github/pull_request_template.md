@@ -22,15 +22,16 @@ Paste the commands you ran and the last lines of their output (not just a tick).
 
 - [ ] pandas
 - [ ] Polars (CPU)
-- [ ] cuDF (`./bin/check-gfql.sh --cudf`, or "no GPU: maintainers please cover")
-- [ ] polars-gpu (`./bin/check-gfql.sh --polars-gpu`, or "no GPU: maintainers please cover")
+- [ ] cuDF (`./bin/check-gfql.sh --cudf`)
+- [ ] polars-gpu (`./bin/check-gfql.sh --polars-gpu`)
+- [ ] For GPU-specific work, include focused before/after results on each affected GPU engine, device, versions, commands and skips. List any untested engines separately.
 - [ ] New tests run on every engine the change can affect
 - [ ] Cross-platform / version matrix noted (Python versions; RAPIDS 25.02 / 26.02 if GPU-tested)
 - [ ] Conformance (`tck-gfql`): xfail-flip count stated and any missing TCK scenario noted (or "n/a")
 
 ## Performance (required for hot-path changes or added per-row/per-edge work; otherwise write "n/a")
 
-Before and after on the changed case and on two paths you did not change, from the recipe in `benchmarks/gfql/README.md`:
+Include before and after results for the changed case and unaffected paths. For GFQL, see the recipe in `benchmarks/gfql/README.md`. For plugins and conversions, include tiny and increasing graph sizes, warm timing spread, backend and output checks per the [plugin guide](https://github.com/graphistry/pygraphistry/blob/develop/CONTRIBUTING.md#graph-algorithm-plugins-and-conversions).
 
 ```
 (paste the table here)

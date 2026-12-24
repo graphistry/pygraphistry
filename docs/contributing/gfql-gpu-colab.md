@@ -2,7 +2,7 @@
 
 Who this is for: people and coding agents alike; it is a reference page linked from `CONTRIBUTING.md` (people) and `.agents/skills/contribute/SKILL.md` (agents).
 
-GFQL has two GPU engines, cuDF (`engine="cudf"`) and polars-gpu (`engine="polars-gpu"`). The CPU engines (pandas and Polars) are required for a pull request; the GPU engines are recommended. If you cannot run them, say so in the pull request and maintainers cover them. This page is for when you can.
+GFQL has two GPU engines, cuDF (`engine="cudf"`) and polars-gpu (`engine="polars-gpu"`). Run the CPU tests on pandas and Polars. Choose an issue you can reproduce and test. For a GPU-specific change, run a focused check on each affected GPU engine before requesting review. Report the device, Python and library versions, command, before and after results and skips. A CPU mock or a skipped GPU test alone cannot establish GPU behavior. If access falls through, keep the PR in draft and ask for help. CPU issues are a good starting point without GPU access. [Google Colab](https://colab.research.google.com/faq.html) and [Kaggle Notebooks](https://www.kaggle.com/docs/notebooks) offer free GPU access subject to availability and quotas. Other GPU platforms work too. Check runtime compatibility first. No purchase is expected.
 
 The tests pick an engine through two environment variables: `TEST_CUDF=1` enables the cuDF cases and `TEST_POLARS_GPU=1` the polars-gpu cases (a GPU case skips when the engine cannot be imported, and the cases that read these variables skip when they are unset). `./bin/check-gfql.sh --cudf --polars-gpu` sets them for you.
 
