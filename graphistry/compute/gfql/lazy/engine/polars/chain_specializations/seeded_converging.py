@@ -229,6 +229,9 @@ def try_execute_seeded_converging_two_hop(
     edge_schema = edges.collect_schema()
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
+    if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
     used = set(node_schema.names()) | set(edge_schema.names())
     for alias in (a_op._name, x_op._name, b_op._name):
         if alias in used:
