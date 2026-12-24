@@ -7613,21 +7613,23 @@ def _lower_general_row_projection(
                         semantic_entity_kinds=semantic_entity_kinds,
                     ),
                 ),
-                columns=tuple(written_return_order(query.return_, [
-                    ResultProjectionColumn(output_name=item.alias or item.expression.text, kind="whole_row", source_name=item.expression.text)
-                    for item in non_aggregate_items
-                    if item.expression.text in alias_targets
-                ] + [
-                    ResultProjectionColumn(output_name=agg.output_name, kind="expr", source_name=agg.output_name)
-                    for agg in aggregate_specs
-                    if not agg.output_name.startswith("__cypher_postagg__")
-                ], name=lambda column: column.output_name)),
+                # A column named ``a.x`` is already one of the returned node ``a``'s own columns.
+                columns=tuple(
+                    ResultProjectionColumn(output_name=name, kind="whole_row" if text in alias_targets else "expr", source_name=text if text in alias_targets else name)
+                    for name, text in ((item.alias or item.expression.text, item.expression.text) for item in query.return_.items)
+                    if text in alias_targets or not name.startswith(tuple(alias_key_prefixes or ()))
+                ),
             )
 
         if post_aggregate_items or hidden_group_key_names:
             if bindings_row_path and whole_row_group_aliases:
+                if post_aggregate_items:
+                    row_steps.append(with_([
+                        (plan.output_name, _row_expr_arg(plan.expr, params=params, alias_targets={}, field=query.return_.kind))
+                        for plan in post_aggregate_items
+                    ], extend=True))
                 row_steps.append(drop_cols(list(hidden_group_key_names)))
-                available_columns = set(aggregate.output_name for aggregate in aggregate_specs)
+                available_columns = {item.alias or item.expression.text for item in query.return_.items if item.expression.text not in alias_targets}
             else:
                 post_projection_items: List[Tuple[str, Any]] = []
                 projected_columns: Set[str] = set()
