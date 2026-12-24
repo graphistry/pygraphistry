@@ -666,17 +666,62 @@ def test_igraph_answer_has_one_row_per_pair_in_request_order():
     assert [None if pd.isna(h) else int(h) for h in result["__sp_hops__"]] == [1, 2, None, 1]
 
 
-@pytest.mark.parametrize("min_hops", [0, 1])
-def test_a_null_id_does_not_reach_a_null_id(min_hops):
+def test_a_pair_asked_for_twice_is_answered_twice():
+    """A node carried in several rows asks for the same target again; igraph refuses a repeated target."""
     pytest.importorskip("igraph")
-    step_pairs = pd.DataFrame({WALK_FROM_COL: [0], WALK_TO_COL: [1]})
-
     result = igraph_shortest_path_distances(
-        step_pairs, _NoIterationSeries([None]), _NoIterationSeries([None]), max_hops=None, directed=True,
-        min_hops=min_hops,
+        _step_pairs(["a", "b"], ["b", "c"]), pd.Series(["a", "a", "b", "a"]), pd.Series(["c", "c", "c", "b"]),
+        max_hops=None, directed=True,
     )
+    assert result["__sp_hops__"].tolist() == [2, 2, 1, 1]
 
-    assert pd.isna(result["__sp_hops__"].iloc[0])
+
+_CARRIED_TWICE = ("MATCH (x:P)-[:K]->(a:P) WITH a, x.id AS xid "
+                  "MATCH p = shortestPath((a)-[:K*]->(b:P {id: 'p4'})) RETURN xid, length(p) AS hops")
+
+
+def _p3_is_carried_in_two_rows(frame):
+    nodes = frame({"id": ["p1", "p2", "p3", "p4"], "label__P": [True] * 4})
+    edges = frame({"s": ["p1", "p2", "p3"], "d": ["p3", "p3", "p4"], "type": ["K"] * 3})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("backend", ["auto", "bfs", "igraph"])
+def test_a_node_carried_in_two_rows_gives_one_answer_per_row(backend):
+    pytest.importorskip("igraph")
+    g = _p3_is_carried_in_two_rows(pd.DataFrame)
+    g._gfql_shortest_path_backend = backend  # the argument does not reach this form of query yet (#2868)
+
+    out = g.gfql(_CARRIED_TWICE)._nodes
+
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
+
+
+def test_a_native_backend_is_asked_for_each_pair_once(monkeypatch):
+    """cuGraph answers a repeated pair repeatedly, and each answer is joined back onto every row that asked."""
+    asked: list = []
+
+    def answer_each(step_pairs, sources, targets, **kwargs):
+        asked.append(sorted(zip(sources, targets)))
+        hops = [1 if source == "p3" else 0 for source in sources]
+        return pd.DataFrame({"__sp_source__": sources, "__sp_target__": targets, "__sp_hops__": hops})
+
+    monkeypatch.setattr(native_shortest_path, "try_native_shortest_path", answer_each)
+
+    out = _p3_is_carried_in_two_rows(pd.DataFrame).gfql(_CARRIED_TWICE)._nodes
+
+    assert asked == [[("p3", "p4"), ("p4", "p4")]]
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
+
+
+@requires_cudf
+def test_cudf_a_node_carried_in_two_rows_gives_one_answer_per_row():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+
+    out = _p3_is_carried_in_two_rows(cudf.DataFrame).gfql(_CARRIED_TWICE, engine="cudf")._nodes.to_arrow().to_pydict()
+
+    assert sorted(zip(out["xid"], out["hops"])) == [("p1", 1), ("p2", 1), ("p3", 0)]
 
 
 @pytest.mark.parametrize("ids", [

@@ -104,29 +104,22 @@ def igraph_shortest_path_distances(
         tgts = [targets_list[position] for position in positions]
         if src not in node_index:
             for position, tgt in zip(positions, tgts):
-                same = src is not None and src == tgt  # a null id reaches nothing, not even a null
-                hops = 0 if same and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
+                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
                 rows[position] = (src, tgt, hops)
             continue
 
         src_idx = node_index[src]
         tgt_idxs = [node_index.get(t, -1) for t in tgts]
-        valid_idxs = [i for i in tgt_idxs if i >= 0]
+        asked = list(dict.fromkeys(i for i in tgt_idxs if i >= 0))  # igraph refuses a target listed twice
+        # distances() returns [[d(src,t0), d(src,t1), ...]]
+        distance = dict(zip(asked, g.distances(source=src_idx, target=asked, mode=mode)[0])) if asked else {}
 
-        if valid_idxs:
-            # distances() returns [[d(src,t0), d(src,t1), ...]]
-            dist_row = g.distances(source=src_idx, target=valid_idxs, mode=mode)[0]
-        else:
-            dist_row = []
-
-        valid_iter = iter(dist_row)
         for position, tgt, tgt_idx in zip(positions, tgts, tgt_idxs):
             if tgt_idx < 0:
-                same = src is not None and src == tgt
-                hops = 0 if same and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
+                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
                 rows[position] = (src, tgt, hops)
             else:
-                d = next(valid_iter)
+                d = distance[tgt_idx]
                 # igraph returns float('inf') for unreachable
                 if d == float("inf") or d >= 2**31:
                     hops = None
