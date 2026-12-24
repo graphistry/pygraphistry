@@ -450,16 +450,18 @@ def combine_steps(
 
     # Windows use each step's own distances: an id outside one stays only if another windowed step walks it inside its own.
     inside, outside = [], []
-    for (op, g_step), (op_label, g_label) in zip(steps, label_steps):
+    for idx, ((op, g_step), (op_label, g_label)) in enumerate(zip(steps, label_steps)):
         labels = g_label._nodes if kind == 'nodes' else g_label._edges
         label_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
         if label_col is None or not {id, label_col} <= set(labels.columns):
             continue
         kept = apply_output_slice(op, op_label, labels)
         if kept is not labels:
-            walked = g_step._nodes if kind == 'nodes' else g_step._edges
+            walked = g_step._nodes[id] if kind == 'nodes' else g_step._edges[id]
+            if kind == 'nodes' and idx + 1 < len(steps):  # an edge step holds its start nodes, the next step its ends
+                walked = concat([walked, steps[idx + 1][1]._nodes[id]])
             reached = kept[id][kept[label_col] > 0]
-            inside.append(reached[endpoint_isin(reached, walked[id], engine)])
+            inside.append(reached[endpoint_isin(reached, walked, engine)])
             outside.append(labels[id][~endpoint_isin(labels[id], kept[id], engine)])
     if outside:
         dropped = concat(outside)
