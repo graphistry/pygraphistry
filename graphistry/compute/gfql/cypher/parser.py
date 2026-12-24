@@ -1227,8 +1227,7 @@ def _build_transformer(source: str) -> _TransformerLike:
             return WherePatternPredicate(pattern=cast(Tuple[PatternElement, ...], pattern_node), span=span)
 
         def pattern_atom(self, meta: Any, items: Sequence[Any]) -> BooleanExpr:
-            # One WHERE_PATTERN token is one pattern. AND between patterns is left to the
-            # grammar so that NOT binds to a single pattern.
+            # One token is one pattern: the grammar handles AND, so NOT binds to a single pattern.
             if len(items) != 1:
                 raise _to_syntax_error("Invalid WHERE pattern predicate", line=meta.line, column=meta.column)
             span = _span_from_meta(meta)
