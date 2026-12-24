@@ -15,6 +15,8 @@ from functools import lru_cache
 from graphistry.models.ModelDict import ModelDict
 from .constants import VERBOSE, CACHE_COERCION_SIZE, TRACE
 
+logger = logging.getLogger(__name__)
+
 
 # #####################################
 
@@ -220,6 +222,20 @@ def in_ipython() -> bool:
         shell = get_ipython()
         return shell is not None and "IPKernelApp" in shell.config
     except Exception:  # a broken or mismatched IPython install must not break graphistry
+        logger.debug("IPython is imported but unusable; treating this as no notebook", exc_info=True)
+        return False
+
+
+def display_html(html: str) -> bool:
+    """Show ``html`` in the notebook. False, and nothing shown, when IPython is missing or broken."""
+    try:
+        from IPython.core.display import HTML
+        from IPython.display import display
+
+        display(HTML(html))
+        return True
+    except Exception:  # as in in_ipython: a login or a plot must not depend on a working IPython
+        logger.debug("Cannot display HTML through IPython", exc_info=True)
         return False
 
 

@@ -2971,7 +2971,7 @@ class PlotterBase(Plottable):
                     return SVG(result)
                 if fmt == 'png':
                     return Image(result)
-            except ImportError:
+            except Exception:  # IPython missing, broken or mismatched: the raw bytes still work
                 pass
             return result
 
