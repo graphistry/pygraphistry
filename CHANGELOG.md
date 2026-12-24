@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. A node that is itself named `n` no longer raises.
+- `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. A node that is itself named `n` no longer raises. Graphs whose attributes renamed every node and edge consistently also raise now; bind other column names to load them.
 
 ### Documentation
 

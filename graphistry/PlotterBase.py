@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING, Hashable, Mapping
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -2724,14 +2724,14 @@ class PlotterBase(Plottable):
         for u, v, data in g.edges(data=True):
             self._check_networkx_edge(u, v, data, directed)
 
-    def _check_networkx_node(self, node: Any, data: Dict[Any, Any]) -> None:
+    def _check_networkx_node(self, node: Hashable, data: Mapping[str, Hashable]) -> None:
         if self._node is not None and self._node in data and (data[self._node],) != (node,):
             error(
                 'Vertex attribute "%s" differs from the id of node %r. '
                 'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
             )
 
-    def _check_networkx_edge(self, u: Any, v: Any, data: Dict[Any, Any], directed: bool) -> None:
+    def _check_networkx_edge(self, u: Hashable, v: Hashable, data: Mapping[str, Hashable], directed: bool) -> None:
         src, dst = self._source, self._destination
         if src is None or dst is None:
             return

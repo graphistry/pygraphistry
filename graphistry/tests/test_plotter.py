@@ -226,6 +226,17 @@ class TestPlotterConversions(NoAuthTestCase):
             with pytest.raises(ValueError, match=f"{message} attribute"):
                 graphistry.bind().from_networkx(ng)
 
+        renamed = nx.DiGraph()
+        renamed.add_node(0, n="a")
+        renamed.add_node(1, n="b")
+        renamed.add_edge(0, 1, src="a", dst="b")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind().from_networkx(renamed)
+        g = graphistry.bind(source="s", destination="d", node="id").from_networkx(renamed)
+        assert g._edges[["s", "d", "src", "dst"]].values.tolist() == [[0, 1, "a", "b"]]
+        with pytest.raises(ValueError, match="Edge attribute"):
+            graphistry.bind(source="src", destination="dst").networkx_checkoverlap(renamed)
+
         same = nx.DiGraph()
         same.add_node("a", n="a")
         assert graphistry.bind().from_networkx(same)._nodes["n"].tolist() == ["a"]
