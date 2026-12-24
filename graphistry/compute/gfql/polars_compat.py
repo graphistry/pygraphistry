@@ -47,6 +47,22 @@ def enum_absent_equality_supported(version: str) -> bool:
         return False
 
 
+def named_collect_engines_supported(version: str) -> bool:
+    """``collect(engine="streaming")`` and the other engine names are passed only at 1.29+."""
+    try:
+        return Version(version) >= Version("1.29.0")
+    except InvalidVersion:
+        return False
+
+
+def round_mode_supported(version: str) -> bool:
+    """``Expr.round(mode=...)`` shipped in 1.29.0."""
+    try:
+        return Version(version) >= Version("1.29.0")
+    except InvalidVersion:
+        return False
+
+
 def temporal_days_in_month_supported(version: str) -> bool:
     """Use month_end().dt.day() below 1.33.0 and days_in_month() at 1.33+."""
     try:
@@ -70,6 +86,16 @@ def installed_polars_version() -> str:
     import polars as pl
 
     return pl.__version__
+
+
+@lru_cache(maxsize=1)
+def named_collect_engines_supported_here() -> bool:
+    return named_collect_engines_supported(installed_polars_version())
+
+
+@lru_cache(maxsize=1)
+def round_mode_supported_here() -> bool:
+    return round_mode_supported(installed_polars_version())
 
 
 @lru_cache(maxsize=1)
@@ -111,4 +137,12 @@ register_process_singleton(
 register_process_singleton(
     polars_132_distinct_aggregation_here,
     "The installed Polars release is fixed for this process; the grouped distinct compatibility gate is environment-only.",
+)
+register_process_singleton(
+    named_collect_engines_supported_here,
+    "The installed Polars release is fixed for this process; the collect-engine gate is environment-only.",
+)
+register_process_singleton(
+    round_mode_supported_here,
+    "The installed Polars release is fixed for this process; the rounding gate is environment-only.",
 )
