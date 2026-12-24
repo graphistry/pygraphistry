@@ -342,6 +342,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
     # #2780 OPTIONAL MATCH post-aggregate guard: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_optional_match_post_aggregate_2780.py
+    # #2845 aggregates over an unmatched OPTIONAL MATCH: the polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
     # #2795 user columns ending in _x/_y: the polars params only run here
