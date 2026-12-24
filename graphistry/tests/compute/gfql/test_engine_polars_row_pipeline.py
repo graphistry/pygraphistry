@@ -513,7 +513,8 @@ def test_polars_unwind_list_column_semantics_unit():
 def test_list_plus_joins_and_never_adds_elementwise(engine, query, expected):
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-    values = BASE.gfql(query, engine=engine)._nodes["v"].to_list()
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_arrow().to_pylist() if engine == "cudf" else values.to_list()
     assert [list(v) if hasattr(v, "__len__") else v for v in values] == expected
 
 
