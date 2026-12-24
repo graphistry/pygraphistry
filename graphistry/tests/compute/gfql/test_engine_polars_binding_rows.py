@@ -1493,7 +1493,8 @@ def test_the_counted_routes_build_the_helper_column(route: str, monkeypatch: pyt
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         out = finish(*args, **kwargs)
-        built.append(out is not None and row_pipeline.ROWS_HEIGHT_COL in out._nodes.columns)
+        rows_graph = out.graph
+        built.append(rows_graph is not None and row_pipeline.ROWS_HEIGHT_COL in rows_graph._nodes.columns)
         return out
 
     monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", spy)
