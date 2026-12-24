@@ -196,7 +196,7 @@
       "graphistry/tests/compute/gfql/cypher/test_expr_const_fold.py": 1,
       "graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py": 4,
       "graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py": 4,
-      "graphistry/tests/compute/gfql/cypher/test_lowering.py": 9,
+      "graphistry/tests/compute/gfql/cypher/test_lowering.py": 8,
       "graphistry/tests/compute/gfql/engagement.py": 1,
       "graphistry/tests/compute/gfql/index/test_degree_facts.py": 2,
       "graphistry/tests/compute/gfql/index/test_index.py": 5,

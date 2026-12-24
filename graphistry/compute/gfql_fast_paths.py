@@ -3114,7 +3114,11 @@ def _execute_two_hop_count_fast_path(
         else _connected_join_cached_edge_filter(base_graph, edges_frame, second_match, engine=requested_engine, project=edge_proj)
     )
 
-    if reuse_single_edge_domain:
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+    # GPU target: the dense kernel and eager twin never collect, so only the lazy fused lane may serve.
+    gpu_target = active_target() == ExecutionTarget.GPU
+
+    if reuse_single_edge_domain and not gpu_target:
         # Dense-domain proof kernel (all engines): when the equal domain's ids are a
         # dense integer interval that provably contains every filtered edge endpoint,
         # the domain semi-joins are the identity and the degree product is two
@@ -3229,7 +3233,7 @@ def _execute_two_hop_count_fast_path(
     )
 
     fused_total: Optional[DataFrameT] = None
-    if requested_engine in POLARS_ENGINES and not reuse_single_edge_domain:
+    if requested_engine in POLARS_ENGINES and (gpu_target or not reuse_single_edge_domain):
         # Distinct-domain shape: ONE lazy plan instead of five eager collects.
         # The equal-domain shape is deliberately NOT routed here -- it takes the
         # cached degree-count branch below, whose counts are memoized on the Plottable
@@ -3249,6 +3253,8 @@ def _execute_two_hop_count_fast_path(
 
     if fused_total is not None:
         out_nodes = fused_total
+    elif gpu_target:
+        return None
     elif requested_engine in POLARS_ENGINES:
         import polars as pl
         if reuse_single_edge_domain:
