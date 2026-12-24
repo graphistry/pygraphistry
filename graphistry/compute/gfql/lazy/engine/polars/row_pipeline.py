@@ -93,13 +93,14 @@ from .lowering_context import (
     ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
+    ADDED_IDENTITY_ALIASES as _ADDED_IDENTITY_ALIASES,
     EDGE_ALIASES as _EDGE_ALIASES,
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
     VALUE_COLUMNS as _VALUE_COLUMNS,
     ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
     ValueColumnRead,
 )
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN as _EDGE_ID_TOKEN, carries_edge_identity
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN as _EDGE_ID_TOKEN, adds_edge_identity, carries_edge_identity
 from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN as _NODE_ID_TOKEN
 from graphistry.compute.gfql.identifiers import (
     HIDDEN_ALIAS_COLUMN_PREFIX,
@@ -950,7 +951,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         return _lower_list_literal(node.items, columns)
     if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier):
         key = _polars_static_property_subscript_key(node.key)
-        if key is None or key == _EDGE_ID_TOKEN:  # the carried identity is internal; a user read keeps declining
+        # the identity we carry is internal and keeps declining; a user property of that name is read
+        if key is None or (key == _EDGE_ID_TOKEN and node.value.name in _ADDED_IDENTITY_ALIASES.get()):
             return None
         alias = node.value.name
         # Bare-property fallback is safe only for Boolean entity markers, not map columns.
@@ -1778,12 +1780,17 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
                        g: Optional[Plottable] = None, data_known: bool = True) -> _LowerT:
     """Run a lowering callable with schema, node identity/aliases and projected value columns in context."""
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
-    edge_aliases_token = _EDGE_ALIASES.set(frozenset((g._gfql_rows_edge_aliases or ()) if g is not None else ()))
+    edge_aliases = frozenset((g._gfql_rows_edge_aliases or ()) if g is not None else ())
+    base = g._gfql_rows_base_graph if g is not None else None
+    added = edge_aliases if base is None or adds_edge_identity(base) else frozenset()
+    edge_aliases_token = _EDGE_ALIASES.set(edge_aliases)
+    added_token = _ADDED_IDENTITY_ALIASES.set(added)
     try:
         return _lower_with_schema_map(
             dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
         )
     finally:
+        _ADDED_IDENTITY_ALIASES.reset(added_token)
         _EDGE_ALIASES.reset(edge_aliases_token)
         _VALUE_COLUMNS.reset(value_token)
 
@@ -1910,6 +1917,7 @@ def _orient_alias_edges(
     dst: str,
     ident_col: str,
     attach_prop_columns: "Optional[Mapping[str, Sequence[str]]]",
+    carry_identity: bool = False,
 ) -> "Tuple[PolarsFrameT, PolarsFrameT]":
     """``(edges frame with endpoint copies, oriented frame)`` exactly as the binding join consumes them (qualified payload and endpoint names).
 
@@ -1917,10 +1925,15 @@ def _orient_alias_edges(
     import polars as pl
 
     if isinstance(edge_alias, str):
-        payload_renames = _alias_payload_renames(edges_f.collect_schema().names(), edge_alias, src, dst, ident_col)
+        names = edges_f.collect_schema().names()
+        identity_exprs = []
+        if carry_identity and _EDGE_ID_TOKEN not in names:
+            identity_exprs = [pl.col(ident_col).alias(_EDGE_ID_TOKEN)]
+            names = names + [_EDGE_ID_TOKEN]
+        payload_renames = _alias_payload_renames(names, edge_alias, src, dst, ident_col)
         endpoint_renames: Dict[str, str] = {}
         endpoint_plan = edge_alias_endpoint_plan(
-            edges_f.collect_schema().names(),
+            names,
             alias=edge_alias,
             src=src,
             dst=dst,
@@ -1934,8 +1947,9 @@ def _orient_alias_edges(
             temp_col: target
             for temp_col, (_, target) in endpoint_plan.items()
         }
-        if endpoint_exprs:
-            edges_f = edges_f.with_columns(endpoint_exprs)
+        if identity_exprs or endpoint_exprs:
+            # one with_columns: stacked ones lose an endpoint copy in Polars 1.36.1 when the plan is shared
+            edges_f = edges_f.with_columns(identity_exprs + endpoint_exprs)
     else:
         # Unaliased edge payload is unaddressable downstream and unprefixed carrying only risks collisions.
         edges_f = edges_f.select([src, dst, ident_col])
@@ -3437,11 +3451,9 @@ def _binding_rows_polars_outcome(
                         )
                     except (NotImplementedError, GFQLValidationError, ValueError):
                         equality_literals.pop((edge_alias, own_col), None)
-            if (isinstance(edge_alias, str) and carries_edge_identity(identity_aliases, edge_alias, base_graph._edge)
-                    and _EDGE_ID_TOKEN not in _edge_schema.names()):
-                edges_f = edges_f.with_columns(pl.col(_ident_col).alias(_EDGE_ID_TOKEN))
+            carry = isinstance(edge_alias, str) and carries_edge_identity(identity_aliases, edge_alias, base_graph._edge)
             edges_f, oriented = _orient_alias_edges(
-                edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
+                edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns, carry,
             )
 
             next_op = ops[edge_idx + 1]

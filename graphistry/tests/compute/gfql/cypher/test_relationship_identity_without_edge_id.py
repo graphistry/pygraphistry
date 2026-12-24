@@ -503,3 +503,63 @@ def test_named_paths_and_constructed_graphs_over_five_equal_relationships(
     answer, _ = _on_route(route, graph, query, engine, monkeypatch)
 
     assert answer == [expected]
+
+
+# the name of the identity column we add when no edge id is bound; a user's own column of that name stays theirs
+_RESERVED = "__gfql_edge_index_0__"
+
+
+def _reserved_name_frame(engine: str, holder: str, query: Any) -> pd.DataFrame:
+    nodes = pd.DataFrame({"id": [1, 2, 3], **({_RESERVED: [7, 8, 9]} if holder == "node" else {})})
+    edges = pd.DataFrame({"src": [1, 2], "dst": [2, 3], **({_RESERVED: [70, 80]} if holder == "edge" else {})})
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    frame = graphistry.edges(edges, "src", "dst").nodes(nodes, "id").gfql(query, engine=engine)._nodes
+    return frame if isinstance(frame, pd.DataFrame) else frame.to_pandas()
+
+
+@pytest.mark.parametrize(
+    "holder,query,expected",
+    [
+        ("node", f"MATCH (a) RETURN a['{_RESERVED}'] AS v", [7, 8, 9]),
+        ("node", f"MATCH (a) RETURN a.{_RESERVED} AS v", [7, 8, 9]),
+        ("node", f"MATCH (a)-[r]->(b) WHERE a['{_RESERVED}'] > 7 RETURN b.id AS v", [3]),
+        ("edge", f"MATCH (a)-[r]->(b) RETURN r['{_RESERVED}'] AS v", [70, 80]),
+        ("edge", f"MATCH ()-[r]->() RETURN r['{_RESERVED}'] AS v", [70, 80]),
+        ("edge", f"MATCH (a)-[r]->(b) RETURN r.{_RESERVED} AS v", [70, 80]),
+        ("edge", f"MATCH (a)-[r]->(b) WHERE r['{_RESERVED}'] > 70 RETURN b.id AS v", [3]),
+    ],
+)
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_user_property_with_the_identity_name_is_read(engine: str, holder: str, query: str, expected: List[int]) -> None:
+    assert sorted(_reserved_name_frame(engine, holder, query)["v"].tolist()) == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_whole_node_is_returned_as_before_when_a_node_property_has_the_identity_name(engine: str) -> None:
+    frame = _reserved_name_frame(engine, "node", "MATCH (a)-[r]->(b) RETURN a ORDER BY a.id")
+
+    assert list(frame.columns) == ["a.id"]
+
+
+@pytest.mark.parametrize("holder,kept", [("node", {"a": [7, 8], "b": [8, 9]}), ("edge", {"r": [70, 80]})])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_native_rows_keep_user_columns_with_the_identity_name(engine: str, holder: str, kept: Dict[str, List[int]]) -> None:
+    chain = [rows(binding_ops=serialize_binding_ops([n(name="a"), e_forward(name="r"), n(name="b")]))]
+    frame = _reserved_name_frame(engine, holder, chain)
+
+    assert {alias: sorted(frame[f"{alias}.{_RESERVED}"].tolist()) for alias in kept} == kept
+    if engine == "polars" and holder == "node":
+        assert f"r.{_RESERVED}" not in frame.columns  # ours, and not part of the answer
+
+
+@pytest.mark.parametrize("head", ["MATCH (a)-[r]->(b)", "MATCH ()-[r]->()"], ids=["named", "anonymous"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_identity_we_add_is_not_readable(engine: str, head: str) -> None:
+    query = f"{head} RETURN r['{_RESERVED}'] AS v"
+    if engine == "polars":
+        with pytest.raises(NotImplementedError):
+            _reserved_name_frame(engine, "neither", query)
+    else:
+        assert _reserved_name_frame(engine, "neither", query)["v"].isna().all()

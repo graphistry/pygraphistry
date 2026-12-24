@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Dict, Final, FrozenSet, List, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Final, FrozenSet, List, Literal, Mapping, Optional, Sequence
 
 from graphistry.compute.typing import DataFrameT, DomainT
+
+if TYPE_CHECKING:
+    from graphistry.Plottable import Plottable
 
 ComparisonOp = Literal["==", "!=", "<", "<=", ">", ">="]
 NODE_IDENTITY_COLUMN: Final[str] = "__gfql_node_id__"
@@ -157,6 +160,12 @@ class PathState:
 
     def to_mutable(self) -> tuple:
         return dict(self.allowed_nodes), dict(self.allowed_edges)
+
+
+def adds_edge_identity(base_graph: Plottable) -> bool:
+    """Whether the identity column is ours to add: no edge id, and no user edge column of that name."""
+    edges = base_graph._edges
+    return base_graph._edge is None and edges is not None and EDGE_IDENTITY_COLUMN not in edges.columns
 
 
 def carries_edge_identity(

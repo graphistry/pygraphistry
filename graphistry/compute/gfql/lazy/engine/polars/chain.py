@@ -16,7 +16,7 @@ from typing_extensions import TypedDict
 # neutral wire type), and it keeps _GroupByParams introspectable (get_type_hints) at runtime.
 from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, adds_edge_identity
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_json as ast_from_json
@@ -726,10 +726,14 @@ def _rows_are_distinct_relationships(calls: Sequence[ASTCall], index: int, base_
 def _drop_added_edge_identity(g: Plottable, base_graph: Plottable) -> Plottable:
     """Keep polars result columns as they were: the identity carried for grouping is not part of the answer."""
     table = g._nodes
-    if table is None or base_graph._edge is not None or base_graph._edges is None:
+    if table is None or not adds_edge_identity(base_graph):
         return g
-    added = [column for column in colnames(table) if column.endswith(f".{EDGE_IDENTITY_COLUMN}")]
-    if not added or EDGE_IDENTITY_COLUMN in colnames(base_graph._edges):
+    suffix = f".{EDGE_IDENTITY_COLUMN}"
+    # a node property of that name is the user's: then only relationship aliases hold our column
+    users = base_graph._nodes is not None and EDGE_IDENTITY_COLUMN in colnames(base_graph._nodes)
+    relationships = set(g._gfql_rows_edge_aliases or ())
+    added = [c for c in colnames(table) if c.endswith(suffix) and (not users or c[:-len(suffix)] in relationships)]
+    if not added:
         return g
     out = g.bind()
     out._nodes = table.drop(added)
