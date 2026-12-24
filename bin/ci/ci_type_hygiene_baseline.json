@@ -107,7 +107,7 @@
       "graphistry/compute/gfql/cypher/ast_normalizer.py": 1,
       "graphistry/compute/gfql/cypher/call_procedures.py": 13,
       "graphistry/compute/gfql/cypher/expression_text.py": 1,
-      "graphistry/compute/gfql/cypher/lowering.py": 107,
+      "graphistry/compute/gfql/cypher/lowering.py": 106,
       "graphistry/compute/gfql/cypher/parser.py": 196,
       "graphistry/compute/gfql/cypher/procedures/common.py": 2,
       "graphistry/compute/gfql/cypher/procedures/networkx.py": 20,
