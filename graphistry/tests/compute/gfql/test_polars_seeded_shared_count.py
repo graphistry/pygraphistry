@@ -1,0 +1,105 @@
+"""Shared-count queries on the seeded converging pattern answer by path, not by middle node (#2862 shapes)."""
+from collections import Counter
+
+import pytest
+
+import graphistry
+from graphistry.compute.gfql.index import index_trace
+
+pl = pytest.importorskip("polars")
+
+SEEDS = [1, 2]
+NODE_IDS = [1, 2, 3, 4, 5, 6, 7, 8]
+EDGES = [
+    (1, 5, "T"), (1, 5, "T"),                    # one seed twice into a middle: parallel edges, p1 = p2
+    (2, 5, "T"), (3, 5, "T"), (4, 5, "T"),        # several seeds reach one middle
+    (1, 6, "T"),                                 # a middle with no other edge: no path
+    (2, 7, "T"), (3, 7, "T"), (3, 7, "T"),        # duplicate far edges
+    (None, 5, "T"), (3, None, "T"),              # null endpoints
+    (99, 5, "T"), (1, 99, "T"),                  # dangling source, dangling middle
+    (5, 5, "T"),                                 # self loop
+    (1, 8, "S"), (4, 8, "T"),                    # two relation types into one middle
+]
+PAGES = {"all": ("", 0, None), "limit": (" LIMIT 1", 0, 1), "page": (" SKIP 1 LIMIT 2", 1, 2)}
+TYPES = [("T", "T"), ("S", "T")]
+
+
+def _graph(node_ids=NODE_IDS, edges=EDGES):
+    frame = pl.DataFrame(
+        {"s": [e[0] for e in edges], "d": [e[1] for e in edges], "t": [e[2] for e in edges]},
+        schema={"s": pl.Int64, "d": pl.Int64, "t": pl.String})
+    return graphistry.nodes(pl.DataFrame({"id": node_ids}), "id").edges(frame, "s", "d")
+
+
+def _paths(first, second):
+    """(p1, u, p2) for every pair of distinct edge rows, in plain Python."""
+    nodes = set(NODE_IDS)
+    return [
+        (p1, u1, p2)
+        for i, (p1, u1, t1) in enumerate(EDGES)
+        for j, (p2, u2, t2) in enumerate(EDGES)
+        if i != j and t1 == first and t2 == second and u1 == u2 and u1 in nodes and p1 in SEEDS and p2 in nodes
+    ]
+
+
+def _expected(kind, first, second, page):
+    paths = _paths(first, second)
+    if kind != "pair":
+        counts = Counter(u for _, u, _ in paths)
+    else:
+        counts = Counter(p2 for p2, _ in {(p2, u) for _, u, p2 in paths})
+    _, skip, limit = PAGES[page]
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[skip:]
+    return ordered if limit is None else ordered[:limit]
+
+
+def _query(kind, first, second, page):
+    match = (f"MATCH (p1)-[e1 {{t: '{first}'}}]->(u)<-[e2 {{t: '{second}'}}]-(p2) "
+             f"WHERE p1.id IN {SEEDS} ")
+    projection = {"count": "RETURN u.id AS key, count(p2) AS n", "star": "RETURN u.id AS key, count(*) AS n", "pair": "RETURN p2.id AS key, count(DISTINCT u) AS n"}
+    return match + projection[kind] + " ORDER BY n DESC, key" + PAGES[page][0]
+
+
+def _served(g, query):
+    with index_trace() as trace:
+        out = g.gfql(query, engine="polars")._nodes
+    paths = [step.get("seam") for step in map(dict, trace) if step.get("op") == "fast_path" and step.get("served")]
+    return out, "seeded_lazy_converging" in paths
+
+
+@pytest.mark.parametrize("page", sorted(PAGES))
+@pytest.mark.parametrize("first, second", TYPES)
+@pytest.mark.parametrize("kind", ["count", "star", "pair"])
+def test_shared_count_counts_paths(monkeypatch, kind, first, second, page):
+    query = _query(kind, first, second, page)
+    out, served = _served(_graph(), query)
+    assert served
+    assert out.columns == ["key", "n"]
+    assert out.rows() == _expected(kind, first, second, page)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    generic, served_again = _served(_graph(), query)
+    assert not served_again
+    assert out.equals(generic) and out.schema == generic.schema
+
+
+def test_shared_count_fixture_is_not_trivial():
+    assert _expected("count", "T", "T", "all")[0][1] > len(SEEDS)
+    assert 6 not in dict(_expected("count", "T", "T", "all"))
+
+
+@pytest.mark.parametrize("kind", ["count", "star", "pair"])
+def test_shared_count_of_no_seed_is_an_empty_typed_frame(kind):
+    query = _query(kind, "T", "T", "all").replace("[1, 2]", "[123]")
+    out, served = _served(_graph(), query)
+    assert served and out.height == 0 and out.columns == ["key", "n"]
+    assert out.schema["n"] == pl.Int64
+
+
+@pytest.mark.parametrize("kind", ["count", "star", "pair"])
+def test_shared_count_declines_duplicate_node_ids(monkeypatch, kind):
+    g = _graph(node_ids=NODE_IDS + [3])
+    query = _query(kind, "T", "T", "all")
+    out, served = _served(g, query)
+    assert not served
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(g, query)[0])

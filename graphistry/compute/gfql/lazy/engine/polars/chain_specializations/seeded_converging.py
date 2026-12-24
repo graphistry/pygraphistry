@@ -6,6 +6,9 @@ from typing import TYPE_CHECKING, Dict, Optional, Sequence, Tuple, Union
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
+from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_converging_counts import (
+    count_paths, count_side, parse_count_suffix,
+)
 from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids
 
 _EdgeMatch = Dict[str, Union[str, int, float, bool]]
@@ -114,6 +117,16 @@ def _project_items(
     return projected
 
 
+def _count_query_ops(ops: Sequence[ASTObject]) -> list[ASTObject]:
+    """A count query carries its pattern only inside ``rows(binding_ops=...)``; put it in front, as DISTINCT has it."""
+    from graphistry.compute.ast import from_json
+
+    rows_op = ops[0] if ops else None
+    if not isinstance(rows_op, ASTCall) or rows_op.function != "rows" or parse_count_suffix(ops[1:]) is None:
+        return list(ops)
+    return [from_json(op, validate=False) for op in rows_op.params.get("binding_ops") or []] + list(ops)
+
+
 def try_execute_seeded_converging_two_hop(
     base_graph: Plottable,
     compiled_query: "CompiledCypherQuery",
@@ -159,8 +172,11 @@ def try_execute_seeded_converging_two_hop(
         or not isinstance(edges, (pl.DataFrame, pl.LazyFrame))
     ):
         return None
-    ops = list(compiled_query.chain.chain)
-    if len(ops) < 8 or not isinstance(ops[5], ASTCall) or ops[5].function != "rows" or not _suffix_allowed(ops[7:]):
+    ops = _count_query_ops(compiled_query.chain.chain)
+    if len(ops) < 8 or not isinstance(ops[5], ASTCall) or ops[5].function != "rows":
+        return None
+    counts = parse_count_suffix(ops[6:])
+    if counts is None and not _suffix_allowed(ops[7:]):
         return None
     a_op, e1_op, x_op, e2_op, b_op, rows_op, raw_select = ops[:7]
     if not (
@@ -168,7 +184,7 @@ def try_execute_seeded_converging_two_hop(
         and isinstance(x_op, ASTNode) and isinstance(e2_op, ASTEdge)
         and isinstance(b_op, ASTNode)
         and isinstance(rows_op, ASTCall) and rows_op.function == "rows"
-        and isinstance(raw_select, ASTCall) and raw_select.function == "select"
+        and isinstance(raw_select, ASTCall) and raw_select.function == ("select" if counts is None else "with_")
     ):
         return None
     if (
@@ -206,9 +222,16 @@ def try_execute_seeded_converging_two_hop(
     for node_op in (a_op, x_op, b_op):
         if any(prop not in node_schema for prop in (node_op.filter_dict or {})):
             return None
-    select_items = _project_items(raw_select, x_op._name, node_schema)
-    if not select_items:
-        return None
+    side: Optional[str] = None
+    select_items: list[Tuple[str, str, str]] = []
+    if counts is None:
+        select_items = _project_items(raw_select, x_op._name, node_schema) or []
+        if not select_items:
+            return None
+    else:
+        side = count_side(counts, node, x_op._name, b_op._name)
+        if side is None:
+            return None
 
     def selective_id(op: ASTNode) -> bool:
         filter_dict = op.filter_dict or {}
@@ -223,6 +246,8 @@ def try_execute_seeded_converging_two_hop(
     a_selective = selective_id(a_op)
     b_selective = selective_id(b_op)
     if not a_selective and not b_selective:
+        return None
+    if counts is not None and (not a_selective or b_selective or b_op.filter_dict):
         return None
 
     from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
@@ -242,7 +267,12 @@ def try_execute_seeded_converging_two_hop(
 
     def empty_result() -> Plottable:
         empty_graph = base_graph.bind()
-        empty_graph._nodes = _empty_output(select_items or [], node_schema)
+        if counts is None:
+            empty_graph._nodes = _empty_output(select_items, node_schema)
+        else:
+            empty_graph._nodes = pl.DataFrame(schema={
+                output: node_schema[node] if source_name == counts.key_output else pl.Int64
+                for output, source_name in counts.columns})
         empty_graph._edges = empty_edges
         return empty_graph
 
@@ -296,6 +326,30 @@ def try_execute_seeded_converging_two_hop(
         )
         if left_edges.height == 0:
             return empty_result()
+        if counts is not None and side is not None:
+            if a_rows.height != a_ids.len():
+                return None  # duplicate node ids multiply paths; the row pipeline counts that
+            mids = left_edges.get_column(mid_key).unique()
+            far_edges = _edge_frontier(
+                edges, e2_op.edge_match, destination, mids, source, destination, b_key, mid_key, edge_key)
+            far_ids = far_edges.get_column(b_key).unique()
+            far_nodes = _collect_frontier(
+                _filter_ids(nodes.lazy(), node, far_ids).select(pl.col(node).alias(b_key)))
+            middle_nodes = _collect_frontier(_filter_ids(
+                filter_by_dict_polars(nodes, x_op.filter_dict).lazy(), node, mids,
+            ).select(pl.col(node).alias(mid_key)))
+            if (far_nodes.height != far_nodes.get_column(b_key).n_unique()
+                    or middle_nodes.height != middle_nodes.get_column(mid_key).n_unique()):
+                return None
+            output = count_paths(
+                side,
+                left_edges.join(middle_nodes, on=mid_key, how="semi"),
+                far_edges.join(far_nodes, on=b_key, how="semi").join(middle_nodes, on=mid_key, how="semi"),
+                counts, mid_key, b_key, edge_key, temporary_names)
+            result_graph = base_graph.bind()
+            result_graph._nodes = output
+            result_graph._edges = empty_edges
+            return result_graph
         seed_stats = left_edges.group_by(mid_key).agg(
             pl.col(edge_key).n_unique().alias(left_count_key),
             pl.col(edge_key).first().alias(left_one_key),
