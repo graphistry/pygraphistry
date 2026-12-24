@@ -68,6 +68,14 @@ def _shortest_path_alias_specs(query: CypherQuery) -> Dict[str, _ShortestPathAli
                     value=alias,
                     clause=clause,
                 )
+            if relationship.min_hops is not None and relationship.min_hops > 1:
+                raise _unsupported_shortest_path(
+                    f"Cypher shortestPath() supports a relationship lower bound of 0 or 1; "
+                    f"path {alias} has a lower bound of {relationship.min_hops}",
+                    field="match",
+                    value=alias,
+                    clause=clause,
+                )
             start_alias = pattern[0].variable if isinstance(pattern[0], NodePattern) else None
             end_alias = pattern[-1].variable if isinstance(pattern[-1], NodePattern) else None
             out[alias] = _ShortestPathAliasSpec(

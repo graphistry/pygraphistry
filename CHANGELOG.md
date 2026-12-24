@@ -66,6 +66,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+- **`shortestPath` with a relationship lower bound above 1** (for example `MATCH (a), (b) OPTIONAL MATCH p = shortestPath((a)-[*2..]->(b)) RETURN length(p)`) is now rejected when the query compiles. This is a behaviour change: such queries could return no path where one of that length exists, and now raise `GFQLValidationError`. Lower bounds 0 and 1 are unchanged.
 
 - **GFQL Polars absent relationship property in a multi-hop `WHERE`** (#2829): `MATCH (a)-[r]->(b)-[s]->(c) WHERE r.x <= s.y` with no `x` column on the edge table raised `NotImplementedError` on `engine="polars"`. It now follows the same `strict` contract as pandas: a `GFQLSchemaError` under `strict`, an empty result with one warning under `warn`, and an empty result under `quiet`.
 - **GFQL `is_in` and Cypher `IN` with integers outside a column's range** (#2762): on pandas, `is_in([2**63 - 1, 2**63])` over an int64 column missed the valid `2**63 - 1`. On cuDF, integers above `2**63 - 1` raised `OverflowError` even on uint64 columns that contain them. Integers a column cannot hold are now dropped before the comparison.
