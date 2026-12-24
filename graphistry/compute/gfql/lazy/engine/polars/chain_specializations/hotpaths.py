@@ -79,10 +79,7 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
-# Fewer edges per matched edge than this, and the second pass over them costs more than the skipped id set saves.
 OPEN_ENDPOINT_MIN_EDGES_PER_MATCH = 16
-
-
 OPEN_ENDPOINT_SAMPLE_ROWS = 16_384
 
 
