@@ -40,10 +40,13 @@ from graphistry.compute.gfql.cypher.ast import (
     ReturnItem,
 )
 from graphistry.compute.gfql.identifiers import identifier_tokens, is_bare_identifier
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
+from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.lowering import CompiledCypherQuery
+
+# flattened query, the stage WHERE still to apply, added grouping keys, and the query for the general route
+_Folded = Tuple[CypherQuery, Optional[ExpressionText], Tuple[str, ...], Optional[CypherQuery]]
 
 
 def _bare_carry_aliases(clause: ReturnClause) -> Optional[Set[str]]:
@@ -272,7 +275,7 @@ def flatten_carried_endpoint_rebind(query: CypherQuery) -> Optional[CypherQuery]
 
 def flatten_terminal_with_over_optional(
     query: CypherQuery,
-) -> Optional[Tuple[CypherQuery, Optional[ExpressionText], Tuple[str, ...]]]:
+) -> Optional[_Folded]:
     """Rewrite terminal ``WITH`` over OPTIONAL MATCH onto the left-join lowering.
 
     Returns the WITH-free query plus the stage ``WHERE`` for the caller to apply as a
@@ -327,7 +330,7 @@ def _query_without_pure_carry_stage(
     stage: ProjectionStage,
     carried: Set[str],
     match_aliases: Set[str],
-) -> Optional[Tuple[CypherQuery, Optional[ExpressionText], Tuple[str, ...]]]:
+) -> Optional[_Folded]:
     """Drop a bare-alias carry stage, handing its WHERE back as a post-join row filter."""
     downstream_texts = [item.expression.text for item in query.return_.items]
     if query.order_by is not None:
@@ -337,14 +340,15 @@ def _query_without_pure_carry_stage(
     for text in downstream_texts:
         if not _referenced_aliases(text, match_aliases) <= carried:
             return None
-    return replace(query, with_stages=()), stage.where, ()
+    flattened = replace(query, with_stages=())
+    return flattened, stage.where, (), flattened
 
 
 def _query_with_terminal_stage_folded_into_return(
     query: CypherQuery,
     stage: ProjectionStage,
     match_aliases: Set[str],
-) -> Optional[Tuple[CypherQuery, Optional[ExpressionText], Tuple[str, ...]]]:
+) -> Optional[_Folded]:
     """Fold a stage that RETURN passes through unchanged into the RETURN clause itself."""
     if stage.where is not None:
         return None
@@ -386,22 +390,34 @@ def _query_with_terminal_stage_folded_into_return(
     if aggregates:
         # WITH groups by every other item: carry the ones RETURN does not show, and drop them afterwards
         nodes = set().union(*(_node_aliases(pattern) for match in query.matches for pattern in match.patterns))
+        if not bare_carries <= nodes:
+            return None  # binding rows carry no per-edge identity to group a relationship by
         shown = {item.alias or item.expression.text for item in new_items}
+        taken = shown | set(stage_items)
         for name, item in stage_items.items():
             if name in aggregates or (name in returned and name not in bare_carries):
                 continue
             expression = item.expression
-            if name in bare_carries:  # a carried entity groups by identity, whatever RETURN reads of it
-                identity = NODE_IDENTITY_COLUMN if name in nodes else EDGE_IDENTITY_COLUMN
-                expression = replace(expression, text=f"{name}.{identity}")
-            key = f"__cypher_group_key_{len(hidden)}__" if name in bare_carries or name in shown else name
+            if name in bare_carries:  # a carried node groups by identity, whatever RETURN reads of it
+                expression = replace(expression, text=f"{name}.{NODE_IDENTITY_COLUMN}")
+            key = name
+            if name in bare_carries or name in shown:
+                key = "__cypher_group_key__"
+                while key in taken:
+                    key += "_"
+            taken.add(key)
             hidden.append(key)
             new_items.append(ReturnItem(expression, key, item.span))
-    return replace(
+    folded = replace(
         query,
         with_stages=(),
         return_=replace(stage.clause, kind="return", items=tuple(new_items)),
-    ), None, tuple(hidden)
+    )
+    # the general route cannot drop an added key, so it gets the query without them, and only where no
+    # key was unread: what it served before keys were added
+    general = None if aggregates and not set(stage_items) - aggregates <= consumed else replace(
+        folded, return_=replace(folded.return_, items=tuple(new_items[:len(new_items) - len(hidden)])))
+    return folded, None, tuple(hidden), general
 
 
 def _calls_an_aggregate(expression_text: str) -> bool:

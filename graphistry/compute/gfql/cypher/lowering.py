@@ -9584,7 +9584,7 @@ def compile_cypher_query(
 
         flattened_terminal = flatten_terminal_with_over_optional(query)
         if flattened_terminal is not None:
-            flattened_query, stage_row_filter, hidden_keys = flattened_terminal
+            flattened_query, stage_row_filter, hidden_keys, general_query = flattened_terminal
             if _is_connected_optional_match_query(flattened_query):
                 compiled_flattened = _compile_connected_optional_match(
                     flattened_query,
@@ -9594,8 +9594,8 @@ def compile_cypher_query(
                 )
                 if compiled_flattened is not None:
                     return _attach_graph_context(drop_hidden_keys(compiled_flattened, hidden_keys))
-            if stage_row_filter is None and not hidden_keys:
-                return compile_cypher_query(flattened_query, params=params)
+            if stage_row_filter is None and general_query is not None:
+                return compile_cypher_query(general_query, params=params)
         raise _unsupported(
             "Cypher WITH pipelines after OPTIONAL MATCH are only supported for pure bare-alias carries (optionally with WHERE) or a terminal WITH passed through unchanged by RETURN; other stage shapes would drop or corrupt null-extended rows in the local compiler",
             field="with",

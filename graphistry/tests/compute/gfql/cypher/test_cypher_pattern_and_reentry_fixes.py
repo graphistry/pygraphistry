@@ -213,11 +213,36 @@ def test_groups_are_the_with_groups(tail, expected, engine):
     assert sorted(_tuples(BASE + tail, engine)) == expected
 
 
-# a carried relationship groups by identity: node 1 has two edges with the same w
+# a carried relationship has no per-edge identity to group by, so it is refused rather than merged
+CARRIED_EDGE = "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WITH a, r, count(b) AS c RETURN a.id AS i, r.w AS w, c"
+
+
 @pytest.mark.parametrize("engine", ENGINES)
-def test_carried_relationship_groups_by_identity(engine):
-    query = "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) WITH a, r, count(b) AS c RETURN a.id AS i, r.w AS w, c"
-    assert sorted(_tuples(query, engine), key=str) == [(1, 1, 1), (1, 1, 1), (2, 1, 1), (3, None, 0)]
+@pytest.mark.parametrize("edge_id", [None, "eid"])
+@pytest.mark.parametrize("edges", [[(1, 2), (1, 3)], [(1, 2), (1, 2)]], ids=["two edges", "parallel edges"])
+def test_carried_relationship_is_rejected(edges, edge_id, engine):
+    _require(engine)
+    frame = pd.DataFrame({"s": [s for s, _ in edges], "d": [d for _, d in edges], "w": [1, 1], "eid": [7, 8]})
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(frame, "s", "d", edge=edge_id)
+    with pytest.raises(GFQLValidationError, match="WITH pipelines after OPTIONAL MATCH"):
+        g.gfql(CARRIED_EDGE, engine=engine)
+
+
+# the general route served this before hidden keys existed, and still does
+def test_shortest_path_stage_keeps_answering():
+    nodes = pd.DataFrame({"id": [1, 2, 3], "kind": ["A", "B", "A"]})
+    g = graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": [1], "d": [2], "type": ["R"]}), "s", "d")
+    query = ("MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[:R*]->(b)) "
+             "WITH a, count(*) AS c RETURN a.id AS i, c")
+    out = g.gfql(query, engine="pandas")._nodes
+    assert sorted(zip(out["i"].tolist(), out["c"].tolist())) == [(1, 1), (3, 1)]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_user_name_like_the_hidden_key_is_kept(engine):
+    query = BASE + "WITH a, count(b) AS __cypher_group_key__ RETURN a.id AS i, __cypher_group_key__"
+    rows = _answer_or_decline(_named(), query, engine)
+    assert sorted((row["i"], row["__cypher_group_key__"]) for row in rows) == [(1, 2), (2, 0), (3, 0)]
 
 
 @pytest.mark.parametrize("engine", ENGINES)
