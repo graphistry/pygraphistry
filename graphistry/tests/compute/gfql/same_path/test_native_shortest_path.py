@@ -833,3 +833,32 @@ def test_cudf_reuses_the_native_graph_when_the_pairs_come_back_reordered(monkeyp
             frame, cudf.Series([0]), cudf.Series([2]), max_hops=None, directed=True, cache=cache, cache_key="g1")
 
     assert len(build_log) == 1
+
+
+def test_a_query_without_an_edge_id_reuses_the_native_graph_when_the_pairs_come_back_reordered(monkeypatch):
+    pytest.importorskip("igraph")
+    import graphistry
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+
+    builds: list = []
+    build = native_shortest_path._build_igraph_shortest_path_state
+
+    def counting_build(step_pairs, *, directed):
+        builds.append(1)
+        return build(step_pairs, directed=directed)
+
+    orient = EdgeSemantics.orient_edges
+    calls: list = []
+
+    def orient_reordered(self, *args, **kwargs):
+        calls.append(1)
+        return _reordered(orient(self, *args, **kwargs), len(calls))
+
+    monkeypatch.setattr(native_shortest_path, "_build_igraph_shortest_path_state", counting_build)
+    monkeypatch.setattr(EdgeSemantics, "orient_edges", orient_reordered)
+    g = graphistry.nodes(pd.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
+        pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3]}), "s", "d")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+
+    assert [g.gfql(query)._nodes["hops"].tolist() for _ in range(3)] == [[3], [3], [3]]
+    assert calls and len(builds) == 1
