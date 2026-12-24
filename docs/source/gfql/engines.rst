@@ -182,6 +182,13 @@ queries. If an edge frame is still lazy when the finished-row rule is evaluated,
 stays in-memory because no row count is known without collecting it; the chain path may
 materialize lazy graph frames at the traversal site before that decision.
 
+On the same engine, the first hop of a binding query is cut to the seed ids before the join when
+the filtered first node keeps at most a tenth of the nodes and the edge table has at least
+1,000,000 rows (10,000,000 when another filter already applies to that edge).
+
+These size thresholds are experimental: they were measured on an 8-vCPU host and a 24-thread
+host with Polars 2.2, and the tables and setters that hold them may change.
+
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
 ``chain()`` or Cypher queries.

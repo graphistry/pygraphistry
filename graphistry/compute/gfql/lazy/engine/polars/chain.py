@@ -941,6 +941,8 @@ def _row_finish_shape_key(calls: Sequence[ASTObject], index: int) -> "RowFinishS
     suffix = calls[index + 1:]
     if not suffix:
         return _ROW_FINISH_SHAPE_OTHER
+    if isinstance(parse_row_finish_suffix(calls, index), RowFinishAggregate):
+        return _ROW_FINISH_SHAPE_GROUP_COUNT  # the shared descriptor decides the suffixes it covers
     passthrough = {
         "where_rows", "with_", "select", "return_", "order_by", "limit", "skip",
         "drop_cols", "distinct",
