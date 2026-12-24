@@ -213,3 +213,44 @@ def test_shared_count_orders_and_projects_as_written(monkeypatch):
     assert out.select("n", "key").rows() == sorted(((n, key) for key, n in counts.items()), key=lambda row: (row[0], -row[1]))
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     assert out.equals(_served(_graph(), query)[0])
+
+
+@pytest.mark.parametrize("page", ["", " LIMIT 1"], ids=["all", "limit"])
+def test_shared_count_steps_aside_when_the_order_leaves_out_the_key(monkeypatch, page):
+    """Two middles tie, so which row survives a LIMIT is the general path's to decide."""
+    edges = [(1, 5, "T"), (3, 5, "T"), (1, 6, "T"), (4, 6, "T")]
+    ordered = " ".join(["RETURN", "u.id AS key, count(p2) AS n ORDER BY n DESC, key"])
+    query = _query("count", "T", "T", "all").replace(ordered, ordered[:-len(", key")]) + page
+    out, served = _served(_graph(edges=edges), query)
+    assert not served
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(_graph(edges=edges), query)[0])
+
+
+def test_shared_count_of_a_property_does_not_count_rows(monkeypatch):
+    """``count(p2.kind)`` skips nulls; the route counts relationships, so it must leave this to the general path."""
+    kinds = [None if node % 2 else "k" for node in NODE_IDS]
+    g = graphistry.nodes(pl.DataFrame({"id": NODE_IDS, "kind": kinds}), "id").edges(_graph()._edges, "s", "d")
+    written = " ".join(["RETURN", "u.id AS key, count(p2) AS n"])
+    query = _query("count", "T", "T", "all").replace(written, written.replace("count(p2)", "count(p2.kind)"))
+    assert "count(p2.kind)" in query
+    paths = _paths("T", "T")
+    totals = {u: sum(kinds[NODE_IDS.index(p2)] is not None for _, v, p2 in paths if v == u) for _, u, _ in paths}
+    assert totals != dict(_expected("count", "T", "T", "all")), "a null must change some count"
+    out, served = _served(g, query)
+    assert not served and out.rows() == sorted(totals.items(), key=lambda item: (-item[1], item[0]))
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(g, query)[0])
+
+
+@pytest.mark.parametrize("repeated", [1, 4, 8], ids=["seed", "far", "middle"])
+@pytest.mark.parametrize("kind", ["count", "star", "pair"])
+def test_shared_count_declines_a_repeated_id_in_each_role(monkeypatch, kind, repeated):
+    """With ``S`` then ``T`` edges, node 1 is only a seed, node 4 only a far end and node 8 only the middle,
+    so each case is caught by one of the route's duplicate checks and by no other."""
+    g = _graph(node_ids=NODE_IDS + [repeated])
+    query = _query(kind, "S", "T", "all")
+    out, served = _served(g, query)
+    assert not served
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(g, query)[0])
