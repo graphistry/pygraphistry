@@ -305,6 +305,7 @@ def _two_paths(nan_node, nan_edge, lazy):
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
+@pytest.mark.route_engaged("cypher-fast")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("where,nan_node,nan_edge", [
     ("b.score > 0", 1, None), ("b.score <> 5", 1, None), ("d.score > 0", 3, None), ("e1.w > 0", None, 0),
