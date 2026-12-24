@@ -2,6 +2,7 @@ import os
 from typing import List, Optional
 
 import graphistry, pandas as pd, pytest
+from graphistry.layout.modularity_weighted.modularity_weighted import _gpu_endpoint_communities
 from graphistry.Plottable import Plottable
 from graphistry.tests.common import NoAuthTestCase
 from graphistry.tests.gpu_lanes import requires_cudf
@@ -94,6 +95,10 @@ def test_protects_edge_bindings(source: str, destination: str, edge: str) -> Non
     ('float64', 'int64', 2**53, 2**53 + 1),
     ('int64', 'float64', 2**53 + 1, 2**53),
     ('uint64', 'int64', 2**63, 2**63 - 1),
+    ('int64', 'uint64', 2**63 - 1, 2**63),
+    ('uint64', 'int64', 2**64 - 1, -1),
+    ('int64', 'uint64', -(2**63), 2**63),
+    ('uint64', 'float64', 2**64 - 1, 2**64),
 ])
 def test_exact_mixed_numeric_endpoints(
     engine: str, side: str, node_dtype: str, edge_dtype: str, node: int, missing: int
@@ -113,6 +118,48 @@ def test_exact_mixed_numeric_endpoints(
     edges[side] = pd.Series([missing, 1, missing], dtype=edge_dtype)
     with pytest.raises(ValueError, match='source' if side == 's' else 'destination'):
         _graph(edges, nodes, engine).modularity_weighted_layout(community_col='comm')
+
+
+@pytest.mark.parametrize('engine', engines)
+@pytest.mark.parametrize('node_dtype,edge_dtype,low,high', [
+    ('uint64', 'int64', 2**53 + 1, 2**53 + 2),
+    ('int64', 'uint64', 2**63 - 2, 2**63 - 1),
+    ('uint64', 'uint64', 2**64 - 2, 2**64 - 1),
+    ('int64', 'float64', -(2**63), 2**53 + 2),
+    ('float64', 'int64', 2**53, 2**53 + 2),
+])
+def test_exact_numeric_weights(
+    engine: str, node_dtype: str, edge_dtype: str, low: int, high: int
+) -> None:
+    nodes = pd.DataFrame({'id': pd.Series([high, low, 1], dtype=node_dtype), 'comm': [4, 7, 4]})
+    edges = pd.DataFrame({
+        's': pd.Series([low, high, 1, low], dtype=edge_dtype),
+        'd': pd.Series([high, 1, low, low], dtype=edge_dtype),
+        'eid': [2**53 + 3, 8, 2**53 + 2, 5],
+    })
+    expected = edges.assign(weight=[0.3, 2.0, 0.3, 2.0], same_community=[False, True, False, True])
+    out = _graph(edges, nodes, engine).bind(edge='eid').modularity_weighted_layout(community_col='comm')
+    assert (out._node, out._source, out._destination, out._edge, out._edge_weight) == (
+        'id', 's', 'd', 'eid', 'weight'
+    )
+    actual = out._edges if engine == 'pandas' else out._edges.to_pandas()
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+
+
+def test_join_lookup_restores_physical_order() -> None:
+    # Exercise the join contract on CPU, including an out-of-order join result.
+    from unittest.mock import patch
+
+    endpoints = pd.Series([9, 2, 2], index=[4, 1, 4])
+    lookup = pd.DataFrame({'node': [2, 9], 'community': [7, 3]})
+    joined = pd.DataFrame({'index': [2, 0, 1], 'node': [2, 9, 2], 'community': [7, 3, 7]})
+    with patch('graphistry.layout.modularity_weighted.modularity_weighted.safe_merge', return_value=joined):
+        actual = _gpu_endpoint_communities(endpoints, lookup, 'source')
+    pd.testing.assert_series_equal(actual, pd.Series([3, 7, 7], index=[4, 1, 4], name='community'))
+    with pytest.raises(ValueError, match='destination.*9'):
+        _gpu_endpoint_communities(endpoints, lookup.iloc[:1], 'destination')
+    with pytest.raises(ValueError, match='ambiguous source'):
+        _gpu_endpoint_communities(endpoints, lookup.iloc[[0, 1, 0]], 'source')
 
 
 def test_large_integer_endpoint_does_not_match_rounded_node() -> None:

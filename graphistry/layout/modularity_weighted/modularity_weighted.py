@@ -9,7 +9,15 @@ from graphistry.Plottable import Plottable
 def _endpoint_communities(endpoints: SeriesT, lookup: DataFrameT, side: str) -> SeriesT:
     nodes = lookup['node']
     kinds = {endpoints.dtype.kind, nodes.dtype.kind}
-    if len(kinds) == 2 and kinds <= {'i', 'u', 'f'}:
+    if (
+        kinds == {'i', 'u'}
+        and isinstance(endpoints, pd.Series) and isinstance(nodes, pd.Series)
+        and nodes.dtype in ('int64', 'uint64') and endpoints.dtype in ('int64', 'uint64')
+        and (nodes if nodes.dtype.kind == 'i' else endpoints).min() >= 0
+    ):
+        # Every nonnegative int64 fits in uint64, including IDs above float64 precision.
+        positions = pd.Index(nodes.to_numpy(dtype='uint64')).get_indexer(endpoints.to_numpy(dtype='uint64'))
+    elif len(kinds) == 2 and kinds <= {'i', 'u', 'f'}:
         # Mixed signed/unsigned or integer/float joins can round IDs above 2**53.
         node_keys = nodes.tolist() if isinstance(nodes, pd.Series) else nodes.to_arrow().to_pylist()
         edge_keys = endpoints.tolist() if isinstance(endpoints, pd.Series) else endpoints.to_arrow().to_pylist()
