@@ -747,7 +747,8 @@ class RowPipelineMixin:
         """Per-graph cache of built igraph/cugraph state, shared by shortestPath ops and later calls.
 
         Attached to the persistent base graph, NOT the per-op adapter, and reset when the bound edge-frame
-        object changes. The temporary copy a query makes when no edge id is bound shares it. Copies of the graph that keep that frame (``g.nodes(...)``, ``g.bind(...)``) share the
+        object changes. Without a bound edge id each call runs on its own temporary graph, so nothing is kept
+        between calls. Copies of the graph that keep that frame (``g.nodes(...)``, ``g.bind(...)``) share the
         dict, so identity alone does not prove an entry current: ``_get_or_build_cached_state`` reuses one only
         while the current edge pairs equal the pairs it was built from.
         Returns None when there is no graph to attach to (caching disabled; correctness unaffected --
@@ -757,8 +758,7 @@ class RowPipelineMixin:
         if edges is None:
             return None
         cache = getattr(base_graph, "_gfql_native_sp_cache", None)
-        indexed_copy = isinstance(cache, dict) and base_graph._edge is not None and cache.get("__edge_index_column__") == base_graph._edge
-        if not isinstance(cache, dict) or (cache.get("__edges_strong_ref__") is not edges and not indexed_copy):
+        if not isinstance(cache, dict) or cache.get("__edges_strong_ref__") is not edges:
             from graphistry.compute.gfql.same_path.native_shortest_path import NativeGraphCache
             cache = NativeGraphCache({"__edges_strong_ref__": edges})
             try:
@@ -766,13 +766,6 @@ class RowPipelineMixin:
             except Exception:
                 return None  # cannot attach (e.g. frozen/slots) -> skip caching
         return cache
-
-    @staticmethod
-    def _gfql_note_edge_index_column(base_graph: "Plottable", column: str) -> None:
-        """Let a copy of this graph that only adds the edge-index ``column`` use this graph's native cache."""
-        cache = RowPipelineMixin._gfql_native_shortest_path_cache(base_graph)
-        if cache is not None:
-            cache["__edge_index_column__"] = column
 
     @staticmethod
     def _gfql_fresh_col_name(columns: Any, prefix: str) -> str:

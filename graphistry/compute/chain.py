@@ -1370,9 +1370,6 @@ def _chain_impl(
             pre_index_edges_df = g._edges
             indexed_edges_df = g._edges.copy(deep=False)
             indexed_edges_df[GFQL_EDGE_INDEX] = indexed_edges_df.index
-            # The index column changes no connectivity, so native shortest-path graphs stay cached on the caller.
-            from .gfql.row.pipeline import RowPipelineMixin
-            RowPipelineMixin._gfql_note_edge_index_column(g, GFQL_EDGE_INDEX)
             g = g.edges(indexed_edges_df, edge=GFQL_EDGE_INDEX)
             # Pass the frame this was derived FROM: only an index still valid for it may migrate.
             from graphistry.compute.gfql.index import get_registry, set_registry

@@ -618,107 +618,6 @@ def test_cugraph_cached_graph_is_rebuilt_when_the_edge_pairs_change(directed):
     assert len(build_log) == 3
 
 
-
-
-def _counting_igraph_builds(monkeypatch):
-    import graphistry.compute.gfql.same_path.native_shortest_path as nsp
-
-    builds: list = []
-    build = nsp._build_igraph_shortest_path_state
-
-    def counting_build(step_pairs, *, directed):
-        builds.append(1)
-        return build(step_pairs, directed=directed)
-
-    monkeypatch.setattr(nsp, "_build_igraph_shortest_path_state", counting_build)
-    return builds
-
-
-def _unbound_chain_graph():
-    """p0..p4 in a chain, as a plain Plottable with no edge id bound."""
-    import graphistry
-
-    nodes = pd.DataFrame({"id": ["p0", "p1", "p2", "p3", "p4"], "label__Person": [True] * 5})
-    edges = pd.DataFrame({"s": ["p0", "p1", "p2", "p3"], "d": ["p1", "p2", "p3", "p4"], "type": ["KNOWS"] * 4})
-    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-
-
-def _dist(graph, a, b):
-    return graph.gfql(_SP_QUERY, params={"a": a, "b": b})._nodes["dist"].iloc[0]
-
-
-def test_graph_without_an_edge_id_builds_its_native_graph_once(monkeypatch):
-    pytest.importorskip("igraph")
-    builds = _counting_igraph_builds(monkeypatch)
-    g = _unbound_chain_graph()
-
-    assert [_dist(g, "p0", "p4") for _ in range(3)] == [4, 4, 4]
-
-    assert len(builds) == 1
-    assert "__gfql_edge_index_0__" not in g._edges.columns and g._edge is None
-
-
-def test_graph_without_an_edge_id_rebuilds_after_a_rebind_and_on_a_result_graph(monkeypatch):
-    pytest.importorskip("igraph")
-    builds = _counting_igraph_builds(monkeypatch)
-    g = _unbound_chain_graph()
-    assert _dist(g, "p0", "p4") == 4
-
-    shorter = g.edges(g._edges.iloc[:2], "s", "d")
-    assert _dist(shorter, "p0", "p4") == -1
-    assert len(builds) == 2
-
-    result = g.gfql("GRAPH { MATCH (x:Person)-[:KNOWS]->(y:Person {id: 'p1'}) }")
-    assert len(result._edges) == 1
-    assert _dist(result, "p0", "p1") == 1
-    assert len(builds) == 3
-
-    # the caller still answers from its own cached graph
-    assert _dist(g, "p0", "p4") == 4
-    assert len(builds) == 3
-
-
-def test_native_cache_on_an_unbound_graph_holds_only_edge_pairs():
-    """The temporary edge-index column must not be retained on the caller by the cache."""
-    pytest.importorskip("igraph")
-    g = _unbound_chain_graph()
-    assert _dist(g, "p0", "p4") == 4
-
-    cache = g._gfql_native_sp_cache
-    frames = [value for value in cache.values() if isinstance(value, pd.DataFrame)]
-    pairs = [value[0] for value in cache.values() if isinstance(value, tuple)]
-    assert [list(frame.columns) for frame in frames] == [["s", "d", "type"]]
-    assert [list(frame.columns) for frame in pairs] == [[WALK_FROM_COL, WALK_TO_COL]]
-
-
-def test_in_place_edge_edit_is_seen_on_a_graph_without_an_edge_id():
-    pytest.importorskip("igraph")
-    g = _unbound_chain_graph()
-    assert _dist(g, "p0", "p4") == 4
-    g._edges.loc[0, "d"] = "p4"
-    assert _dist(g, "p0", "p4") == 1
-    g._edges.loc[[0, 3], "d"] = ["p1", "p0"]
-    assert _dist(g, "p0", "p4") == -1
-
-
-@pytest.mark.parametrize("bound", [False, True], ids=["no-edge-id", "edge-id"])
-def test_graph_that_ran_shortest_path_still_pickles_and_copies(monkeypatch, bound):
-    """The native graphs cached on a graph are rebuilt on demand, never serialized."""
-    pytest.importorskip("igraph")
-    g = _unbound_chain_graph()
-    if bound:
-        g = g.bind(edge="type")
-    assert _dist(g, "p0", "p4") == 4
-    builds = _counting_igraph_builds(monkeypatch)
-
-    for clone in (pickle.loads(pickle.dumps(g)), copy.deepcopy(g)):
-        assert _dist(clone, "p0", "p4") == 4
-
-    assert len(builds) == 2
-    assert _dist(g, "p0", "p4") == 4
-    assert len(builds) == 2
-
-
 @pytest.mark.parametrize("start_small", [False, True], ids=["node-removed", "node-restored"])
 def test_node_table_rebind_is_not_answered_from_the_cached_native_graph(start_small):
     """``g.nodes(...)`` keeps the edge frame, but the edges the native graph is built from depend on the nodes."""
@@ -837,35 +736,6 @@ def test_cudf_reuses_the_native_graph_when_the_pairs_come_back_reordered(monkeyp
     assert len(build_log) == 1
 
 
-def test_a_query_without_an_edge_id_reuses_the_native_graph_when_the_pairs_come_back_reordered(monkeypatch):
-    pytest.importorskip("igraph")
-    import graphistry
-    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
-
-    builds: list = []
-    build = native_shortest_path._build_igraph_shortest_path_state
-
-    def counting_build(step_pairs, *, directed):
-        builds.append(1)
-        return build(step_pairs, directed=directed)
-
-    orient = EdgeSemantics.orient_edges
-    calls: list = []
-
-    def orient_reordered(self, *args, **kwargs):
-        calls.append(1)
-        return _reordered(orient(self, *args, **kwargs), len(calls))
-
-    monkeypatch.setattr(native_shortest_path, "_build_igraph_shortest_path_state", counting_build)
-    monkeypatch.setattr(EdgeSemantics, "orient_edges", orient_reordered)
-    g = graphistry.nodes(pd.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(
-        pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3]}), "s", "d")
-    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
-
-    assert [g.gfql(query)._nodes["hops"].tolist() for _ in range(3)] == [[3], [3], [3]]
-    assert calls and len(builds) == 1
-
-
 def test_an_edit_of_the_frame_the_graph_was_built_from_is_seen():
     """The kept pairs are a copy: editing the very frame passed in, with its entry still current, must rebuild."""
     build_log: list = []
@@ -922,3 +792,30 @@ def test_a_cudf_query_reuses_the_native_graph(monkeypatch):
 
     assert answers == [[3], [3], [3]]
     assert calls and len(builds) == 1
+
+
+def test_a_graph_that_ran_shortest_path_pickles_and_deep_copies_without_its_native_graph():
+    """A cuGraph graph in the cache cannot be pickled (#2880); a lambda stands in for it here."""
+    pytest.importorskip("igraph")
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3], "eid": [7, 8, 9]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+    assert g.gfql(query)._nodes["hops"].tolist() == [3]
+    g._gfql_native_sp_cache["cannot be pickled"] = lambda: None
+
+    for clone in (pickle.loads(pickle.dumps(g)), copy.deepcopy(g)):
+        assert len(clone._gfql_native_sp_cache) == 0
+        assert clone.gfql(query)._nodes["hops"].tolist() == [3]
+    assert "cannot be pickled" in g._gfql_native_sp_cache  # the original keeps its cache
+
+
+@requires_cudf
+def test_a_cudf_graph_pickles_after_a_cugraph_shortest_path_query():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    edges = cudf.DataFrame({"s": [0, 1, 2, 3], "d": [1, 2, 3, 0], "eid": [7, 8, 9, 10]})
+    g = graphistry.nodes(cudf.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+    assert g.gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() == [3]
+    assert pickle.loads(pickle.dumps(g)).gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() == [3]

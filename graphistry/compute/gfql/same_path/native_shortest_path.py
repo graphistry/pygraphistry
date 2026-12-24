@@ -59,14 +59,16 @@ class _CachedState(NamedTuple):
 
 # the dict also holds the row pipeline's bookkeeping, so a value is narrowed when it is read
 NativeShortestPathCache = Dict[Hashable, object]
-NativeState = TypeVar('NativeState', IgraphShortestPathState, CugraphShortestPathState)
 
 
 class NativeGraphCache(NativeShortestPathCache):
-    """Native shortest-path graphs held on a graph; pickles and copies as empty, to be rebuilt on demand."""
+    """The cache held on a graph. A pickle or deep copy of it is empty: a cuGraph graph cannot be pickled."""
 
     def __reduce__(self) -> Tuple[Type["NativeGraphCache"], Tuple[()]]:
         return (type(self), ())
+
+
+NativeState = TypeVar('NativeState', IgraphShortestPathState, CugraphShortestPathState)
 
 
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
