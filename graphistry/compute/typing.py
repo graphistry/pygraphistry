@@ -160,6 +160,8 @@ class ArrayNamespace(Protocol):
 
     int16: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
     int8: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
+    int32: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
+    uint64: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
 
     def equal(self, a: Any, b: Any, out: "Optional[ArrayLike]" = None) -> ArrayLike:  # hygiene-ok: explicit-any -- ufunc accepts array|scalar operands (numpy/cupy)
         ...
@@ -186,6 +188,9 @@ class ArrayNamespace(Protocol):
         ...
 
     def empty(self, shape: Any, dtype: Any = ...) -> ArrayLike:  # hygiene-ok: explicit-any -- numpy/cupy shape+dtype args, same shape as zeros/ones above
+        ...
+
+    def full(self, shape: Any, fill_value: Any, dtype: Any = ...) -> ArrayLike:  # hygiene-ok: explicit-any -- numpy/cupy shape+dtype
         ...
 
     def subtract(self, a: Any, b: Any, out: "Optional[ArrayLike]" = None) -> ArrayLike:  # hygiene-ok: explicit-any -- ufunc accepts array|scalar operands (numpy/cupy)
