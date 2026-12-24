@@ -2537,60 +2537,6 @@ def _starts_from_one_empty_row(query: CypherQuery) -> bool:
     return _sole_leading_optional_match(query) and not query.is_reentry_suffix
 
 
-def _node_property_expr_aliases(
-    expr_text: str,
-    *,
-    alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
-    line: int,
-    column: int,
-) -> Optional[Set[str]]:
-    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
-
-    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
-    property chains, or expressions that do not parse here. Those keep the
-    conservative source-table path.
-    """
-    try:
-        node = _parse_row_expr(
-            expr_text,
-            params=params,
-            alias_targets=alias_targets,
-            allow_missing_params=True,
-            field="RETURN",
-            line=line,
-            column=column,
-        )
-    except (GFQLValidationError, GFQLExprParseError, ImportError):
-        return None
-    aliases: Set[str] = set()
-    valid = True
-
-    def _visit(current: ExprNode) -> None:
-        nonlocal valid
-        if not valid:
-            return
-        if isinstance(current, PropertyAccessExpr):
-            if (
-                isinstance(current.value, Identifier)
-                and current.value.name in alias_targets
-                and isinstance(alias_targets[current.value.name], ASTNode)
-            ):
-                aliases.add(current.value.name)
-                return
-            valid = False
-            return
-        if isinstance(current, Identifier):
-            if current.name in alias_targets:
-                valid = False
-            return
-        for child in iter_expr_children(current):
-            _visit(child)
-
-    _visit(node)
-    return aliases if valid else None
-
-
 def _forces_relationship_multiplicity_projection_bindings(
     query: CypherQuery,
     *,
@@ -2598,7 +2544,7 @@ def _forces_relationship_multiplicity_projection_bindings(
     relationship_count: int,
     items: Sequence[ReturnItem],
     order_by: Optional[OrderByClause],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[Mapping[str, object]] = None,
     bag_preserving_whole_row_aliases: AbstractSet[str] = frozenset(),
 ) -> bool:
     """Non-aggregate projections over relationship patterns run on binding rows:
@@ -2617,51 +2563,15 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    texts = [(item.expression.text, item.span.line, item.span.column) for item in items]
-    if order_by is not None:
-        texts.extend(
-            (order_item.expression.text, order_item.span.line, order_item.span.column)
-            for order_item in order_by.items
-        )
-    saw_node_prop_ref = False
-    referenced_aliases: Set[str] = set()
-    for text, line, column in texts:
-        stripped = text.strip()
-        if stripped in bag_preserving_whole_row_aliases and isinstance(alias_targets.get(stripped), ASTNode):
-            referenced_aliases.add(stripped)
-            saw_node_prop_ref = True
-            continue
-        if stripped == "*" or stripped in alias_targets:
-            return False
-        tokens = {
-            tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stripped)
-            if tok in alias_targets
-        }
-        if not tokens:
-            continue
-        bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
-        if bare is not None and bare.group(1) in alias_targets:
-            if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
-                return False
-            if not isinstance(alias_targets[bare.group(1)], (ASTNode, ASTEdge)):
-                return False
-            referenced_aliases.add(bare.group(1))
-            saw_node_prop_ref = True
-            continue
-        prop_aliases = _node_property_expr_aliases(
-            stripped,
-            alias_targets=alias_targets,
-            params=params,
-            line=line,
-            column=column,
-        )
-        if not prop_aliases:
-            return False
-        referenced_aliases.update(prop_aliases)
-        saw_node_prop_ref = True
-    if not saw_node_prop_ref:
-        return False
-    return True
+    from graphistry.compute.gfql.cypher import projection_planning as _projection
+
+    return _projection._projection_reads_node_properties(
+        items, order_by,
+        alias_targets=alias_targets,
+        relationship_count=relationship_count,
+        params=params,
+        bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
+    )
 
 
 def _is_pure_count_star_shortcircuit(
