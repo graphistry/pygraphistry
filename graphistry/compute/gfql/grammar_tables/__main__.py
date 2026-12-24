@@ -28,7 +28,7 @@ def wrapped(value: Value, width: int = 200) -> Iterator[str]:
     if len(text) <= width or not isinstance(value, (dict, list, tuple)):
         yield text
         return
-    opening, closing = "{}" if isinstance(value, dict) else "[]" if isinstance(value, list) else "()"
+    opening, closing = ("{", "}") if isinstance(value, dict) else ("[", "]") if isinstance(value, list) else ("(", ")")
     yield opening
     line = ""
     for key, item in value.items() if isinstance(value, dict) else enumerate(value):
