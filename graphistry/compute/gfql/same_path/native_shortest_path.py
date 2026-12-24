@@ -26,10 +26,11 @@ Backend selection (try_native_shortest_path):
 import logging
 from typing import Any, Dict, Hashable, Optional, Tuple
 
-from graphistry.Engine import ShortestPathBackend
+from graphistry.Engine import ShortestPathBackend, is_series_like
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.typing import DataFrameT, SeriesT
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,19 @@ def cugraph_shortest_path_distances(
     return result
 
 
+def _has_unanswerable_self_pair(
+    step_pairs: DataFrameT, sources: SeriesT, targets: SeriesT, *, self_loops_answered: bool
+) -> bool:
+    """A pair with the same start and end needs a cycle, which the native distance calls do not find."""
+    requested = sources[sources == targets]
+    if len(requested) == 0:
+        return False
+    if not self_loops_answered:
+        return True
+    loops = step_pairs[WALK_FROM_COL][step_pairs[WALK_FROM_COL] == step_pairs[WALK_TO_COL]]
+    return bool((~requested.isin(loops)).any())
+
+
 def try_native_shortest_path(
     step_pairs: Any,
     sources: Any,
@@ -270,7 +284,15 @@ def try_native_shortest_path(
         logger.debug("shortestPath: backend=bfs, skipping native dispatch")
         return None
 
-    if backend == "cugraph" or (backend == "auto" and engine == _Engine.CUDF):
+    use_cugraph = backend == "cugraph" or (backend == "auto" and engine == _Engine.CUDF)
+    if min_hops >= 1:
+        pairs = (sources, targets) if is_series_like(sources) else (pd.Series(sources), pd.Series(targets))
+        # cuGraph gives the start vertex distance 0, so a self-loop does not help it either
+        if _has_unanswerable_self_pair(step_pairs, *pairs, self_loops_answered=not use_cugraph):
+            logger.debug("shortestPath: same start and end with a lower bound, using BFS")
+            return None
+
+    if use_cugraph:
         try:
             result = cugraph_shortest_path_distances(
                 step_pairs, sources, targets,
