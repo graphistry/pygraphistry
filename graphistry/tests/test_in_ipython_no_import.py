@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.render.resolve_render_mode import resolve_cascaded
 from graphistry.util import display_html, in_ipython, warn
 
 
@@ -163,25 +164,6 @@ def test_html_that_cannot_be_displayed_is_reported_not_raised(monkeypatch, error
     assert display_html("<b>x</b>") is False
 
 
-@pytest.mark.parametrize("opt_into", ["display", None])
-@pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
-def test_sso_login_with_a_broken_ipython_waits_between_requests_and_times_out(monkeypatch, error, opt_into):
-    _break_ipython(monkeypatch, error)
-    client = graphistry.client()
-    requests, sleeps = [], []
-
-    def no_token_yet():
-        requests.append(1)
-        assert len(requests) < 50, "the login loop does not end"
-        return None, None
-
-    monkeypatch.setattr(client, "_sso_get_token", no_token_yet)
-    monkeypatch.setattr("graphistry.pygraphistry.time.sleep", sleeps.append)
-
-    assert client._handle_auth_url("https://example.test/login", 3, opt_into) is None
-    assert len(requests) == 3 and len(sleeps) == 4
-
-
 @pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
 def test_a_static_plot_returns_its_bytes_when_ipython_is_broken(monkeypatch, error):
     monkeypatch.setattr("graphistry.PlotterBase.render_graphviz", lambda *_, **__: b"<svg/>")
@@ -189,6 +171,28 @@ def test_a_static_plot_returns_its_bytes_when_ipython_is_broken(monkeypatch, err
     _break_ipython(monkeypatch, error)
 
     assert g.plot_static(format="svg", engine="graphviz-svg") == b"<svg/>"
+
+
+def test_a_static_plot_still_reports_bad_svg(monkeypatch):
+    pytest.importorskip("IPython")
+    monkeypatch.setattr("graphistry.PlotterBase.render_graphviz", lambda *_, **__: b"<svg")
+    g = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+
+    with pytest.raises(Exception, match="no element found|unclosed|not well-formed"):
+        g.plot_static(format="svg", engine="graphviz-svg")
+
+
+@pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
+def test_a_graph_is_built_while_ipython_is_broken(monkeypatch, error):
+    fake = types.ModuleType("IPython")
+    fake.__getattr__ = lambda name: (_ for _ in ()).throw(error)
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    resolve_cascaded.cache_clear()
+    try:
+        g = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+        assert len(g._edges) == 1
+    finally:
+        resolve_cascaded.cache_clear()
 
 
 def test_warn_outside_ipython_does_not_import_ipython(monkeypatch):

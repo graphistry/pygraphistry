@@ -2967,12 +2967,12 @@ class PlotterBase(Plottable):
             # Falls back to raw bytes if IPython not available
             try:
                 from IPython.display import SVG, Image
-                if fmt == 'svg':
-                    return SVG(result)
-                if fmt == 'png':
-                    return Image(result)
             except Exception:  # IPython missing, broken or mismatched: the raw bytes still work
-                pass
+                return result
+            if fmt == 'svg':
+                return SVG(result)
+            if fmt == 'png':
+                return Image(result)
             return result
 
         if engine == 'graphviz-dot':
