@@ -26,6 +26,7 @@ from .chain_specializations.point_rows import _try_point_rows_polars
 from .chain_specializations.hotpaths import _plain_seeded_index_hop_polars, _plain_single_hop_polars, _single_node_polars, _try_seeded_chain_polars
 
 if TYPE_CHECKING:
+    from graphistry.compute.gfql.row.prefilter import PreCollectPredicates
     import polars as pl
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.lazy import RowFinishShape
@@ -813,8 +814,18 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 if op.function == "rows" and op.params.get("binding_ops") is not None
                 else None
             )
+            pre_collect = None
+            if op.function == "rows" and op.params.get("pre_collect_predicates"):
+                from graphistry.compute.gfql.cypher.row_pushdown import carried_pre_collect_predicates
+                pre_collect = carried_pre_collect_predicates(calls, index)
+                if pre_collect is None:
+                    from graphistry.compute.gfql.index.api import record_fast_path_decision
+                    record_fast_path_decision(
+                        path="q2_scheduled_precollect", served=False,
+                        reason="no following where_rows carries the hinted predicate", engine="polars",
+                    )
             outcome = _try_native_row_op(
-                g_cur, op, edge_alias_markers=edge_alias_markers,
+                g_cur, op, edge_alias_markers=edge_alias_markers, pre_collect_predicates=pre_collect,
                 group_maintain_order=maintain_order,
                 rows_order_unobserved=rows_order_unobserved,
                 fused_aggregate=fusion_suffix,
@@ -1062,6 +1073,7 @@ def _try_native_row_op(
     rows_order_unobserved: bool = False,
     fused_aggregate: Optional[RowFinishAggregate] = None,
     row_finish_shape: "Optional[RowFinishShape]" = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> "NativeRowOpOutcome":
     """Run a row-pipeline call natively on polars, or return graph=None to defer (NIE)."""
     from graphistry.Engine import Engine
@@ -1106,7 +1118,7 @@ def _try_native_row_op(
                 preserve_order=not rows_order_unobserved,
                 fused_aggregate=fused_aggregate,
                 row_finish_shape=row_finish_shape,
-                pre_collect_predicates=op.params.get("pre_collect_predicates"),
+                pre_collect_predicates=pre_collect_predicates,
             )
             if bindings.graph is not None:
                 if not rows_order_unobserved:

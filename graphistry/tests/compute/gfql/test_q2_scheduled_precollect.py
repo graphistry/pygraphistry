@@ -569,3 +569,23 @@ def test_explain_shows_the_pre_collect_filter_only_when_engaged():
             off_seen = fast_path_decisions(_graph(), _q(), engine="polars")
     # with the route off the seam stub returns None: the seam is absent or declined
     assert off_seen.get("q2_scheduled_precollect") in (None, False)
+
+
+@pytest.mark.parametrize("after", [None, "NOT ((r1.t + 0) <= r2.t)", "(r1.t + 0) <= r2.t OR r1.t > 0", "(r1.t + 0) <= r2.t"],
+                         ids=["no-where", "negated", "disjunction", "carried"])
+def test_a_hint_no_following_where_rows_carries_never_filters(after):
+    """The hint only filters early: a hand-written chain must answer on Polars what it answers on pandas."""
+    import pandas as pd
+    from graphistry.compute.ast import call, e_forward, n, serialize_binding_ops
+
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 4], "t": [5, 1, 9]})
+    ops = serialize_binding_ops([n(name="a"), e_forward(name="r1"), n(name="b"), e_forward(name="r2"), n(name="c")])
+    hint = [{"kind": "expr", "text": "(r1.t + 0) <= r2.t", "left_column": "r1.t", "right_column": "r2.t"}]
+    chain = [call("rows", {"binding_ops": ops, "pre_collect_predicates": hint})]
+    if after is not None:
+        chain.append(call("where_rows", {"expr": after}))
+    pandas = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(chain)._nodes
+    polars = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d").gfql(
+        chain, engine="polars")._nodes
+    assert sorted((r["r1.t"], r["r2.t"]) for r in polars.to_dicts()) == sorted(zip(pandas["r1.t"], pandas["r2.t"]))

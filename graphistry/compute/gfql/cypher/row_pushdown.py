@@ -318,6 +318,20 @@ def _pre_collect_columns(parsed: ExprNode) -> Optional[Tuple[str, str]]:
     return "%s.%s" % (add_alias, add_col), "%s.%s" % (other_alias, other_col)
 
 
+def carried_pre_collect_predicates(
+    steps: Sequence[ASTObject], rows_idx: int
+) -> Optional[List[PreCollectPredicateSpec]]:
+    """The hint on the ``rows`` step, only if the ``where_rows`` after it carries every predicate in it:
+    the hint filters early and must never add a filter of its own."""
+    op = steps[rows_idx]
+    specs = op.params.get("pre_collect_predicates") if isinstance(op, ASTCall) else None
+    if not specs:
+        return None
+    targets = _binding_alias_targets(op.params["binding_ops"])
+    derived = None if targets is None else prepare_pre_collect_predicates(steps, rows_idx, *targets)
+    return specs if derived is not None and all(spec in derived for spec in specs) else None
+
+
 def prepare_pre_collect_predicates(
     steps: Sequence[ASTObject],
     rows_idx: int,
