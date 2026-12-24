@@ -27,3 +27,18 @@ def test_nan_counts_as_missing(case, lazy):
         out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
     assert out.lazy().collect().rows() == want
     assert any(step.get("seam") == "single_node_grouped_aggregate" and step.get("served") for step in map(dict, trace))
+
+
+@pytest.mark.route_engaged("polars-single-node", "cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_nan_in_a_float32_column_counts_as_missing(case, lazy):
+    nodes = pl.DataFrame(NODES, schema={"id": pl.Int64, "v": pl.Float32, "k": pl.String})
+    edges = pl.DataFrame({"s": [1], "d": [2]})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    query, want = CASES[case]
+    with index_trace() as trace:
+        out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
+    assert out.lazy().collect().rows() == want
+    assert any(step.get("seam") == "single_node_grouped_aggregate" and step.get("served") for step in map(dict, trace))
