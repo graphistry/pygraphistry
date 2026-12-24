@@ -491,15 +491,13 @@ class FrontendBinder:
                 next_scope=next_scope,
                 next_confidence=next_confidence,
             )
-        if where is not None:
-            assert subclause_state is not None
-            self._validate_expression_property_refs(state=subclause_state, expression=where, stage=where_stage)
-            predicates.append(BoundPredicate(expression=where.text))
-            _collect_parameter_names(where, out=state.parameter_names)
+            if where is not None:
+                self._validate_expression_property_refs(state=subclause_state, expression=where, stage=where_stage)
+                predicates.append(BoundPredicate(expression=where.text))
+                _collect_parameter_names(where, out=state.parameter_names)
 
-        if order_by is not None:
-            assert subclause_state is not None
-            self._validate_order_by_clause(state=subclause_state, clause=order_by, stage=order_by_stage)
+            if order_by is not None:
+                self._validate_order_by_clause(state=subclause_state, clause=order_by, stage=order_by_stage)
 
         state.scope = next_scope
         state.scope_confidence = next_confidence

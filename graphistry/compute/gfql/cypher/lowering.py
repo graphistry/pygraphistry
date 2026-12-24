@@ -4016,14 +4016,11 @@ def _lower_order_by_clause(
                 line=item.span.line,
                 column=item.span.column,
             )
-            simple_ref = True
         except GFQLValidationError:
-            simple_ref = False
             alias_name = None
             prop = None
 
-        if simple_ref:
-            assert alias_name is not None
+        if alias_name is not None:
             if prop is None:
                 if alias_name in plan.output_to_source_property:
                     order_key = (
@@ -8976,7 +8973,6 @@ def _apply_where_to_ops(
             _apply_label_where(alias_targets, left=predicate.left)
             continue
         if isinstance(predicate.right, PropertyRef):
-            assert isinstance(predicate.left, PropertyRef)
             # Reject cross-clause alias references: both sides must be in
             # this clause's alias_targets to avoid runtime ValueError.
             for ref in (predicate.left, predicate.right):
