@@ -1,4 +1,4 @@
-from typing import Any, Mapping, Optional, Protocol, runtime_checkable
+from typing import Any
 import hashlib
 import logging
 import os
@@ -210,29 +210,17 @@ def random_string(length):
     return "".join(gibberish)
 
 
-@runtime_checkable
-class _IPythonShell(Protocol):
-    config: Mapping[str, object]
-
-
-@runtime_checkable
-class _IPythonModule(Protocol):
-    def get_ipython(self) -> Optional[_IPythonShell]: ...
-
-
 def in_ipython() -> bool:
-    ipython = sys.modules.get("IPython")
-    if not isinstance(ipython, _IPythonModule):
+    # Constraint: a running kernel has already imported IPython; importing it here is slow on the first call.
+    if "IPython" not in sys.modules:
         return False
-    # Constraint: consult only an already-imported IPython; importing it here is slow on the first call.
     try:
-        cfg = ipython.get_ipython()
+        from IPython import get_ipython
+
+        shell = get_ipython()
     except ImportError:
         return False
-    if not isinstance(cfg, _IPythonShell):
-        return False
-    config = cfg.config
-    return isinstance(config, Mapping) and "IPKernelApp" in config
+    return shell is not None and "IPKernelApp" in shell.config
 
 
 def in_databricks():

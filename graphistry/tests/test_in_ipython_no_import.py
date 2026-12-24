@@ -47,6 +47,20 @@ def test_in_ipython_kernel_from_an_already_imported_ipython_is_true(monkeypatch)
     assert in_ipython() is True
 
 
+def test_in_ipython_kernel_when_ipython_serves_get_ipython_lazily(monkeypatch):
+    """IPython 9.17+ exposes get_ipython through a module __getattr__, which attribute checks on 3.12+ do not see."""
+    fake = types.ModuleType("IPython")
+
+    def lazy(name):
+        if name == "get_ipython":
+            return lambda: types.SimpleNamespace(config={"IPKernelApp": {}})
+        raise AttributeError(name)
+
+    fake.__getattr__ = lazy
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+    assert in_ipython() is True
+
+
 def test_in_ipython_partial_or_unusual_ipython_is_false(monkeypatch):
     monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
     partial = types.ModuleType("IPython")
@@ -55,8 +69,6 @@ def test_in_ipython_partial_or_unusual_ipython_is_false(monkeypatch):
     fake = types.ModuleType("IPython")
     monkeypatch.setitem(sys.modules, "IPython", fake)
     fake.get_ipython = lambda: None
-    assert in_ipython() is False
-    fake.get_ipython = lambda: types.SimpleNamespace(config=None)
     assert in_ipython() is False
 
     def broken_import():

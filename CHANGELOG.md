@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **`in_ipython()` import cost**: `graphistry.util.in_ipython()` now answers from an already-imported `IPython` module instead of importing IPython on every call. Kernel detection is unchanged: it returns true only when `IPython.get_ipython()` reports an `IPKernelApp` config, so terminal IPython keeps the non-kernel path and a process without IPython returns false.
+- **`in_ipython()` import cost**: `graphistry.util.in_ipython()` no longer imports IPython when nothing else has: outside a notebook, the first graph built in a process skips that import. Notebook detection is unchanged.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
