@@ -529,3 +529,55 @@ def test_the_id_kind_check_reads_dtypes_only(monkeypatch: pytest.MonkeyPatch) ->
 
     assert CG._node_ids_are_text_over_numeric_edges(graph) is True
     assert scanned == []
+
+
+def _install_path_solvers(monkeypatch: pytest.MonkeyPatch, harness: _Harness, source_marker: Any) -> None:
+    """bfs and sssp as cuGraph shapes them: predecessors are vertex ids, in the dtype the graph was built with."""
+    module = harness.make_module()
+
+    def solve(graph: Any, **kwargs: Any) -> Any:
+        harness.solver_calls.append("path")
+        frame = graph.edge_frame
+        vertices = sorted(set(frame[graph.source].tolist()) | set(frame[graph.destination].tolist()))  # those on an edge
+        predecessors = pd.Series([source_marker, *vertices[:-1]], dtype=graph.edge_frame[graph.source].dtype)
+        return _FakeCudfFrame({"vertex": vertices, "distance": list(range(len(vertices))), "predecessor": predecessors})
+
+    module.bfs = module.sssp = solve  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cugraph", module)
+
+
+def _path_graph(edge_dtype: Any, node_ids: List[str]) -> Any:
+    edges = {"s": np.asarray([10, 20], dtype=edge_dtype), "d": np.asarray([20, 30], dtype=edge_dtype)}
+    return _graph(edges, node_ids=np.asarray(node_ids, dtype=object))
+
+
+# cuGraph's own marker for "no predecessor" is -1; on text ids it can come back as a null or as the text "-1"
+@pytest.mark.parametrize("source_marker", [None, "-1"], ids=["null-marker", "text-marker"])
+@pytest.mark.parametrize("edge_dtype, restored", [(np.int64, "int64"), (np.int32, "int32"), (np.uint32, "int64")])
+@pytest.mark.parametrize("alg", ["bfs", "sssp"])
+def test_a_cast_run_gives_predecessors_the_edge_id_dtype(
+    monkeypatch: pytest.MonkeyPatch, alg: str, edge_dtype: Any, restored: str, source_marker: Any
+) -> None:
+    harness = _Harness(fail_on_numeric=False)
+    _install_path_solvers(monkeypatch, harness, source_marker)
+
+    result = _path_graph(edge_dtype, ["10", "20", "30"]).compute_cugraph(alg)
+
+    nodes = result._nodes.sort_values("id")
+    assert harness.edge_kinds == ["string"]
+    assert str(nodes["predecessor"].dtype) == restored
+    assert nodes["predecessor"].tolist() == [-1, 10, 20]
+
+
+@pytest.mark.parametrize("fail_on_numeric", [False, True], ids=["cast-first", "retry"])
+def test_a_node_outside_the_graph_has_no_predecessor(monkeypatch: pytest.MonkeyPatch, fail_on_numeric: bool) -> None:
+    """Node 40 touches no edge: it stays null, as on the numeric solve, and does not get the -1 marker."""
+    harness = _Harness(fail_on_numeric=fail_on_numeric)
+    _install_path_solvers(monkeypatch, harness, None)
+    graph = (_path_graph(np.int64, ["10", "20", "30", "40"]) if not fail_on_numeric
+             else _graph(_two_edges(), node_ids=np.asarray([10, 20, 30, 40], dtype=np.int64)))
+
+    nodes = graph.compute_cugraph("bfs")._nodes.sort_values("id")
+
+    assert nodes["predecessor"].tolist()[:3] == [-1, 10, 20] and pd.isna(nodes["predecessor"].tolist()[3])
+    assert pd.api.types.is_numeric_dtype(nodes["predecessor"].dtype)
