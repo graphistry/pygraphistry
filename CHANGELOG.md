@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **cuGraph node results attached by position on dense ids**: when the node table's id column is exactly `0..n-1` in row order and a cuGraph node algorithm returns one row per node, the result columns are scattered by vertex id on the device instead of joined with a keyed merge, which lowers peak device memory (measured on PageRank). A result column holding nulls is sorted by vertex id instead. Other ids, other row counts and non-numeric result columns use the keyed merge as before. `get_degrees` attaches its cuDF node columns the same way.
 - **GFQL Polars: a filtered destination cuts the edges by membership** instead of a semi join when it keeps at most 10,000 nodes, on tables of a million edges or more (CPU). For example `MATCH (a)-[]->(b)-[]->(c) WHERE c.id = 1 RETURN count(*)`.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 - **GFQL Polars two-alias predicate before the collect**: in a binding query such as `MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.CRSArrTime + 100 <= r2.CRSDepTime RETURN count(*)`, the predicate also filters the binding rows before they are collected (CPU Polars, Int64 columns). Rows are unchanged.
@@ -79,6 +80,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+- **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
+- **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
 
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.

@@ -29,6 +29,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/dispatch/test_dispatch.py
     graphistry/tests/plugins/dispatch/test_dispatch_edge_matrix.py
     graphistry/tests/plugins/dispatch/test_dispatch_polars_shape_amplification.py
+    graphistry/tests/compute/test_device_order.py
     graphistry/tests/compute/gfql/cypher/test_cross_alias_where_correctness.py
     graphistry/tests/compute/gfql/test_date_predicates_date32_and_params.py
     graphistry/tests/compute/gfql/cypher/test_relationship_projection_multiplicity.py
@@ -233,6 +234,9 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
     graphistry/tests/compute/gfql/test_fast_path_engagement.py
+    graphistry/tests/compute/gfql/test_polars_node_group_missing_values.py
+    graphistry/tests/compute/gfql/test_polars_fast_routes_missing_values.py
+    graphistry/tests/compute/gfql/test_polars_seeded_lazy_missing_values.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
