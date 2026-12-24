@@ -2088,7 +2088,7 @@ def _split_reentry_cross_row_suffix(
             return list(chain_ops[:index + 1]), _sum_per_row_counts(operation) + list(chain_ops[index + 1:])
         if operation.function in ("group_by", "distinct", "order_by", "skip", "limit"):
             combined = list(chain_ops[index:])
-            reduction = _per_row_reduction(combined)
+            reduction: List[ASTObject] = list(_per_row_reduction(combined))
             return list(chain_ops[:index]) + reduction, combined
     return None
 
