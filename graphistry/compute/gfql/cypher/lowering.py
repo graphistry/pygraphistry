@@ -9494,6 +9494,7 @@ def compile_cypher_query(
 
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
+    source_query = query
     normalizer = ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
     _reject_named_path_alias_references(query, params=params)
@@ -9535,7 +9536,8 @@ def compile_cypher_query(
             return compile_cypher_query(flattened_optional, params=params)
         from graphistry.compute.gfql.cypher.reentry import compiletime as _reentry_compiletime
 
-        return _attach_graph_context(_reentry_compiletime._compile_bounded_reentry_query(query, params=params))
+        bounded = _reentry_compiletime.compile_bounded_or_refuse(query, source_query, params=params)
+        return _attach_graph_context(bounded)
     if query.call is not None:
         return _attach_graph_context(_compile_call_query(query, params=params))
     if query.row_sequence:
