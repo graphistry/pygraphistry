@@ -1,8 +1,7 @@
-"""Tests for device-side write-back ordering (scatter default, sort fallback) on cuDF frames.
+"""Tests for device-side write-back ordering on cuDF frames.
 
-Uses the shared strict fake cuDF/cuGraph/CuPy/RMM modules (pandas/numpy backed) that reject what the real
-stack rejected on Spark: exact Graph type, undirected-only connected_components, unordered vertex output,
-isolates omitted from WCC, no implicit NumPy conversion of device arrays, and cuDF Series.to_numpy(copy=False).
+The stand-in cuDF/cuGraph of ``strict_fake_cugraph`` is used except by the ``TEST_CUDF=1`` test, which runs the
+scatter and the attach on real cuDF.
 """
 from __future__ import annotations
 
@@ -39,39 +38,85 @@ def test_ordered_vertex_ids_accepts_dense_and_refuses_other_ids(strict):
     assert DO.ordered_vertex_ids(pd.Series([], dtype=np.int64)) is False
     assert DO.ordered_vertex_ids(cudf.Series(np.arange(4, dtype=np.int64))) is True
     assert DO.ordered_vertex_ids(cudf.Series(np.asarray([1, 0, 2, 3], dtype=np.int64))) is False
+    assert DO.ordered_vertex_ids(pd.Series([0, 1, 1, 3], dtype=np.int64)) is False  # right span, not strict
+    assert DO.ordered_vertex_ids(pd.Series([0], dtype=np.int32)) is True
     assert DO.ordered_vertex_ids(None) is False
     assert DO.ordered_vertex_ids([0, 1, 2]) is False  # type: ignore[arg-type]
 
 
-def test_scatter_dense_columns_orders_by_vertex_and_refuses_ineligible_frames(strict):
-    cudf, _ = _modules()
-    out = cudf.DataFrame({"id": np.asarray([2, 0, 1], dtype=np.int64), "val": np.asarray([20.0, 0.0, 10.0])})
-    scattered = DO.scatter_dense_columns(out, "id")
-    assert scattered is not None
-    assert list(scattered["id"]) == [0, 1, 2]
-    assert list(scattered["val"]) == [0.0, 10.0, 20.0]
-    assert isinstance(scattered, cudf.DataFrame)
-    assert DO.scatter_dense_columns(pd.DataFrame({"id": [0, 1], "val": [1.0, 2.0]}), "id") is None
-    assert DO.scatter_dense_columns(cudf.DataFrame({"id": np.asarray([0, 1, 2]), "val": [1.0, None, 3.0]}), "id") is None
-    assert DO.scatter_dense_columns(cudf.DataFrame({"id": np.asarray([0, 0, 1]), "val": [1.0, 2.0, 3.0]}), "id") is None
-    assert DO.scatter_dense_columns(cudf.DataFrame({"id": np.asarray([0, 1, 7]), "val": [1.0, 2.0, 3.0]}), "id") is None
-    assert DO.scatter_dense_columns(cudf.DataFrame({"id": np.asarray([0.0, 1.0, 2.0])}), "id") is None
+def _outputs(cudf, ids, score, dtype=np.int64):
+    return cudf.DataFrame({"id": np.asarray(ids, dtype=dtype), "score": score})
 
 
-def test_device_ordered_output_scatters_and_falls_back_to_sort_then_merge(strict):
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_device_ordered_output_scatters_a_permutation(strict, dtype):
     cudf, _ = _modules()
-    nodes = cudf.DataFrame({"id": np.arange(3, dtype=np.int64), "meta": ["a", "b", "c"]})
-    shuffled = cudf.DataFrame({"id": np.asarray([1, 2, 0], dtype=np.int64), "score": [11.0, 12.0, 10.0]})
-    by_scatter = DO.device_ordered_output(nodes, shuffled, "id")
-    assert by_scatter is not None and list(by_scatter["score"]) == [10.0, 11.0, 12.0]
-    # scatter refuses a null value -> device sort fallback
-    with_null = cudf.DataFrame({"id": np.asarray([1, 2, 0], dtype=np.int64), "score": [1.0, None, 3.0]})
-    by_sort = DO.device_ordered_output(nodes, with_null, "id")
-    assert by_sort is not None
-    assert list(by_sort["id"]) == [0, 1, 2]
-    # duplicates: scatter refuses and the sorted ids are not dense -> None (caller merges)
-    duplicate = cudf.DataFrame({"id": np.asarray([0, 0, 1], dtype=np.int64), "score": [1.0, 2.0, 3.0]})
-    assert DO.device_ordered_output(nodes, duplicate, "id") is None
+    out = _outputs(cudf, [2, 0, 1], [20.0, 0.0, 10.0], dtype)
+    out["part"] = np.asarray([7, 5, 6], dtype=dtype)
+    ordered = DO.device_ordered_output(out, "id")
+    assert ordered is not None and isinstance(ordered, cudf.DataFrame)
+    assert list(ordered.columns) == ["score", "part"]  # the node table keeps its own id column
+    assert list(ordered["score"]) == [0.0, 10.0, 20.0] and list(ordered["part"]) == [5, 6, 7]
+    assert str(ordered["part"].dtype) == np.dtype(dtype).name
+
+
+def test_device_ordered_output_sorts_only_when_a_value_is_null(strict):
+    cudf, _ = _modules()
+    ordered = DO.device_ordered_output(_outputs(cudf, [1, 2, 0], [1.0, None, 3.0]), "id")
+    assert ordered is not None and list(ordered["id"]) == [0, 1, 2]
+    assert float(ordered["score"].iloc[0]) == 3.0 and pd.isna(ordered["score"].iloc[2])
+
+
+@pytest.mark.parametrize("ids", [[0, 0, 1], [0, 1, 7], [0.0, 1.0, 2.0]], ids=["duplicate", "out-of-range", "float"])
+def test_ids_that_are_not_a_permutation_go_to_the_merge_without_a_sort(strict, monkeypatch, ids):
+    cudf, _ = _modules()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("sorted an output that no sort can make 0..n-1")
+
+    monkeypatch.setattr(cudf.DataFrame, "sort_values", refuse)
+    out = cudf.DataFrame({"id": np.asarray(ids), "score": [1.0, None, 3.0]})
+    assert DO.device_ordered_output(out, "id") is None
+
+
+@pytest.mark.parametrize("values", [["a", "b", "c"], [[1], [2], [3]]], ids=["text", "list"])
+def test_a_column_that_is_not_numeric_goes_to_the_merge(strict, values):
+    cudf, _ = _modules()
+    assert DO.device_ordered_output(_outputs(cudf, [2, 0, 1], values), "id") is None
+
+
+def test_only_cudf_frames_are_reordered(strict):
+    assert DO.device_ordered_output(pd.DataFrame({"id": [1, 0], "score": [1.0, 2.0]}), "id") is None
+
+
+def _counting_distinct(monkeypatch, cudf):
+    counted = []
+    original = pd.Series.nunique
+
+    def nunique(self, *args, **kwargs):
+        if isinstance(self, cudf.Series):
+            counted.append(len(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cudf.Series, "nunique", nunique)
+    return counted
+
+
+def test_proving_the_node_table_order_takes_no_distinct_count(strict, monkeypatch):
+    cudf, _ = _modules()
+    counted = _counting_distinct(monkeypatch, cudf)
+    assert DO.ordered_vertex_ids(cudf.Series(np.arange(5, dtype=np.int64))) is True
+    assert DO.ordered_vertex_ids(cudf.Series(np.asarray([1, 0, 2], dtype=np.int64))) is False
+    assert counted == []
+
+
+@pytest.mark.parametrize("alg", ["pagerank", "bfs"])
+def test_one_distinct_count_per_write_back(strict, monkeypatch, alg):
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(4), [0, 1, 2, 0], [1, 2, 3, 3])
+    counted = _counting_distinct(monkeypatch, cudf)
+    graph.compute_cugraph(alg, params={"start": 0} if alg == "bfs" else {})
+    assert counted == [4]
 
 
 def test_attach_ordered_node_columns_never_uses_to_numpy_copy_false(strict):
@@ -99,9 +144,9 @@ def _counting_merge(monkeypatch):
     return calls
 
 
-def _graph(cudf, node_ids, src, dst):
-    nodes = cudf.DataFrame({"id": np.asarray(node_ids, dtype=np.int64), "meta": list(range(len(node_ids)))})
-    edges = cudf.DataFrame({"s": np.asarray(src, dtype=np.int64), "d": np.asarray(dst, dtype=np.int64)})
+def _graph(cudf, node_ids, src, dst, dtype=np.int64):
+    nodes = cudf.DataFrame({"id": np.asarray(node_ids, dtype=dtype), "meta": list(range(len(node_ids)))})
+    edges = cudf.DataFrame({"s": np.asarray(src, dtype=dtype), "d": np.asarray(dst, dtype=dtype)})
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
@@ -149,7 +194,7 @@ def test_non_dense_node_ids_keep_the_keyed_merge(strict, monkeypatch):
     calls = _counting_merge(monkeypatch)
     result = graph.compute_cugraph("connected_components", directed=False)
     assert calls, "merge should be used for non-dense node ids"
-    assert list(result._nodes["id"]) == [10, 20, 30, 40]
+    assert sorted(result._nodes["id"]) == [10, 20, 30, 40]
 
 
 def test_get_degrees_cudf_dense_attach_matches_values_and_uses_device_order(strict, monkeypatch):
@@ -159,15 +204,15 @@ def test_get_degrees_cudf_dense_attach_matches_values_and_uses_device_order(stri
     cudf, _ = _modules()
     graph = _graph(cudf, np.arange(4), [0, 0, 1, 2], [1, 2, 3, 3])
     seen = []
-    original = CM.device_ordered_output
+    original = CM.attach_ordered_node_columns
 
     def counting(nodes_base, out, node_id):
         seen.append(node_id)
         return original(nodes_base, out, node_id)
 
-    monkeypatch.setattr(CM, "device_ordered_output", counting)
+    monkeypatch.setattr(CM, "attach_ordered_node_columns", counting)
     result = graph.get_degrees()
-    assert seen == ["id"], "dense cuDF node ids should take the device-ordered attach"
+    assert seen == ["id"], "dense cuDF node ids should attach by position, not by a merge"
     assert list(result._nodes["id"]) == [0, 1, 2, 3]
     assert list(result._nodes["degree_in"]) == [0, 1, 1, 2]
     assert list(result._nodes["degree_out"]) == [2, 1, 1, 0]
@@ -177,7 +222,7 @@ def test_get_degrees_cudf_dense_attach_matches_values_and_uses_device_order(stri
     other = _graph(cudf, [10, 20, 30, 40], [10, 10, 20, 30], [20, 30, 40, 40])
     result2 = other.get_degrees()
     assert seen == []
-    assert list(result2._nodes["id"]) == [10, 20, 30, 40]
+    assert sorted(result2._nodes["id"]) == [10, 20, 30, 40]
     assert list(result2._nodes["degree"]) == [2, 2, 2, 2]
 
 
@@ -200,48 +245,48 @@ def test_product_path_never_imports_cupy(strict, monkeypatch):
     shuffled = cudf.DataFrame({"id": np.asarray([2, 0, 3, 1], dtype=np.int64), "score": [20.0, 0.0, 30.0, 10.0]})
     assert DO.ordered_vertex_ids(nodes["id"]) is True
     assert DO.ordered_vertex_ids(shuffled["id"]) is False
-    scattered = DO.scatter_dense_columns(shuffled, "id")
-    assert scattered is not None
-    assert list(scattered["id"]) == [0, 1, 2, 3]
-    assert list(scattered["score"]) == [0.0, 10.0, 20.0, 30.0]
-    ordered = DO.device_ordered_output(nodes, shuffled, "id")
+    ordered = DO.device_ordered_output(shuffled, "id")
     assert ordered is not None and list(ordered["score"]) == [0.0, 10.0, 20.0, 30.0]
     attached = DO.attach_ordered_node_columns(nodes, ordered, "id")
     assert list(attached["meta"]) == [0, 1, 2, 3]
     assert not any(name == "cupy" or name.startswith("cupy.") for name in sys.modules)
 
 
-def test_bfs_with_unreachable_vertices_takes_sort_fallback(strict, monkeypatch):
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_bfs_marks_unreachable_vertices_and_is_still_scattered(strict, monkeypatch, dtype):
     cudf, _ = _modules()
-    graph = _graph(cudf, np.arange(6), [0, 1], [1, 2])
+    graph = _graph(cudf, np.arange(5), [0, 1, 3], [1, 2, 4], dtype)
     calls = _counting_merge(monkeypatch)
     result = graph.compute_cugraph("bfs", params={"start": 0})
-    assert calls == [], "scatter refuses nulls, so the device sort fallback must handle the payload without a merge"
-    assert list(result._nodes["id"]) == list(range(6))
-    distance = list(result._nodes["bfs"])
-    assert [int(value) for value in distance[:3]] == [0, 1, 2]
-    assert all(pd.isna(value) for value in distance[3:])
-    predecessor = list(result._nodes["predecessor"])
-    assert pd.isna(predecessor[0]) and int(predecessor[1]) == 0 and int(predecessor[2]) == 1
-    assert all(pd.isna(value) for value in predecessor[3:])
+    assert calls == []
+    far = int(np.iinfo(dtype).max)
+    assert [int(v) for v in result._nodes["bfs"]] == [0, 1, 2, far, far]
+    assert [int(v) for v in result._nodes["predecessor"]] == [-1, 0, 1, -1, -1]
+    assert str(result._nodes["bfs"].dtype) == np.dtype(dtype).name
 
 
-def test_device_order_matches_keyed_merge_result_including_dtypes_and_row_order(strict, monkeypatch):
+def test_bfs_with_a_vertex_outside_the_edges_keeps_the_keyed_merge(strict, monkeypatch):
+    cudf, _ = _modules()
+    graph = _graph(cudf, np.arange(5), [0, 1], [1, 2])
+    calls = _counting_merge(monkeypatch)
+    result = graph.compute_cugraph("bfs", params={"start": 0})
+    assert calls
+    rows = _by_id(result._nodes)
+    assert [int(v) for v in rows["bfs"].iloc[:3]] == [0, 1, 2] and rows["bfs"].iloc[3:].isna().all()
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_device_order_matches_the_keyed_merge_row_for_row_and_keeps_the_node_order(strict, monkeypatch, dtype):
     import importlib
 
     PL = importlib.import_module("graphistry.plugins.cugraph")
     cudf, _ = _modules()
-    graph = _graph(cudf, np.arange(6), [0, 1, 2, 3, 0, 2], [1, 2, 0, 4, 1, 2])
+    graph = _graph(cudf, np.arange(6), [0, 1, 2, 3, 0, 2], [1, 2, 0, 4, 1, 2], dtype)
     device = graph.compute_cugraph("connected_components", directed=False)
     monkeypatch.setattr(PL, "ordered_vertex_ids", lambda ids: False)
     merged = graph.compute_cugraph("connected_components", directed=False)
-    assert list(device._nodes["id"]) == list(merged._nodes["id"]) == list(range(6))
-    assert list(device._nodes.columns) == list(merged._nodes.columns)
-    for column in device._nodes.columns:
-        left = device._nodes[column].reset_index(drop=True)
-        right = merged._nodes[column].reset_index(drop=True)
-        assert str(left.dtype) == str(right.dtype), column
-        assert left.equals(right), column
+    assert list(device._nodes["id"]) == list(range(6))
+    _assert_same_frame(device._nodes, merged._nodes)
 
 
 NON_DEFAULT_INDEXES = [
@@ -263,7 +308,13 @@ def _graph_with_index(cudf, index, src=(0, 1, 2, 3, 0, 2), dst=(1, 2, 0, 4, 1, 2
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
+def _by_id(frame):
+    """A left merge promises no row order, so compare it row for row by node id."""
+    return frame.sort_values("id").reset_index(drop=True)
+
+
 def _assert_same_frame(left, right):
+    left, right = _by_id(left), _by_id(right)
     assert list(left.columns) == list(right.columns)
     assert list(left.index) == list(right.index)
     for column in left.columns:
@@ -373,7 +424,7 @@ def test_float_node_ids_keep_the_keyed_merge(strict, monkeypatch):
     calls = _counting_merge(monkeypatch)
     result = graphistry.nodes(nodes, "id").edges(edges, "s", "d").compute_cugraph("pagerank")
     assert calls, "merge should be used for non-integer node ids"
-    assert list(result._nodes["id"]) == [0.0, 1.0, 2.0, 3.0]
+    assert sorted(result._nodes["id"]) == [0.0, 1.0, 2.0, 3.0]
 
 
 def test_string_node_ids_keep_the_keyed_merge_in_get_degrees(strict, monkeypatch):
@@ -388,7 +439,7 @@ def test_string_node_ids_keep_the_keyed_merge_in_get_degrees(strict, monkeypatch
     monkeypatch.setattr(CM, "device_ordered_output", refuse)
     nodes = cudf.DataFrame({"id": ["a", "b", "c"]})
     edges = cudf.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
-    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").get_degrees()._nodes
+    out = _by_id(graphistry.nodes(nodes, "id").edges(edges, "s", "d").get_degrees()._nodes)
     assert list(out["id"]) == ["a", "b", "c"]
     assert [int(value) for value in out["degree"]] == [1, 2, 1]
 
@@ -469,4 +520,4 @@ def test_compute_cugraph_does_not_size_a_node_table_it_cannot_reorder(strict, mo
     sized = _sized_columns(monkeypatch, PL)
     result = graph.compute_cugraph("pagerank")
     assert ("id", "meta") not in sized
-    assert list(result._nodes["id"]) == [0, 1, 2, 3]
+    assert sorted(result._nodes["id"]) == [0, 1, 2, 3]

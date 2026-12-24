@@ -7,8 +7,11 @@ Modelled real-stack behaviours exercised by ``graphistry/tests/compute/test_devi
 3. unordered vertex output: pagerank, bfs and connected_components return a shuffled vertex order;
 4. isolates omitted from connected_components: only vertices touching an edge are returned;
 5. cuDF Series/DataFrame.to_numpy() refuses copy=False and columns with nulls;
-6. bfs returns nullable Int64 distance/predecessor columns with pd.NA for unreachable vertices;
-7. Series assignment into a fake frame aligns on the index (pandas semantics, as cuDF does), so an
+6. bfs has rows for edge endpoints only, distance and predecessor in the vertex dtype, the dtype's maximum as the
+   distance of an unreachable vertex (our real-stack receipts) and -1 as its predecessor (cuGraph's documentation);
+7. a merge does not promise the left frame's row order: rows come back rotated (cuDF gives no order guarantee);
+8. results use int32 ids when the edge columns are int32;
+9. Series assignment into a fake frame aligns on the index (pandas semantics, as cuDF does), so an
    attachment built for a different (or default) index lands on the wrong rows or as nulls.
 
 Only ``test_device_order.py`` uses this module on this branch.
@@ -29,7 +32,9 @@ BEHAVIOURS = (
     "isolates_omitted_from_wcc",
     "cudf_to_numpy_copy_false_refused",
     "cudf_to_numpy_nulls_refused",
-    "bfs_nulls_unreachable",
+    "bfs_marks_unreachable_with_the_dtype_maximum",
+    "merge_row_order_not_promised",
+    "vertex_dtype_follows_the_edges",
     "series_assignment_aligns_on_index",
 )
 
@@ -45,6 +50,17 @@ class FakeCudfSeries(pd.Series):
             super().__init__(data, index=index, dtype=dtype, name=name)
         else:
             super().__init__(data, index=index, dtype=dtype, name=name, copy=copy)
+
+    @property
+    def _constructor(self) -> type:  # cuDF operations on a series stay cuDF
+        return FakeCudfSeries
+
+    @property
+    def _constructor_expanddim(self) -> type:
+        return FakeCudfFrame
+
+    def value_counts(self, *args: Any, **kwargs: Any) -> Any:  # pandas builds a plain Series here
+        return FakeCudfSeries(super().value_counts(*args, **kwargs))
 
     @property
     def values(self) -> Any:
@@ -74,6 +90,12 @@ class FakeCudfFrame(pd.DataFrame):
 
     def to_pandas(self) -> pd.DataFrame:
         return pd.DataFrame(self)
+
+    def merge(self, *args: Any, **kwargs: Any) -> Any:
+        out = super().merge(*args, **kwargs)
+        if len(out) < 2:
+            return out
+        return out.iloc[np.roll(np.arange(len(out)), len(out) // 2)].reset_index(drop=True)
 
     def to_numpy(self, *args: Any, **kwargs: Any) -> Any:
         if bool(self.to_pandas().isna().to_numpy().any()):
@@ -233,6 +255,9 @@ def make_cugraph(cudf_mod: types.ModuleType, *, shuffle_seed: int = 20261223) ->
             return np.zeros(0, dtype=np.int64)
         return np.unique(np.concatenate([graph.src, graph.dst]))
 
+    def _ids(graph: Graph) -> Any:
+        return np.int32 if graph.edge_dtype == "int32" else np.int64
+
     def _shuffle(values: np.ndarray) -> np.ndarray:
         if len(values) <= 1:
             return values
@@ -261,36 +286,32 @@ def make_cugraph(cudf_mod: types.ModuleType, *, shuffle_seed: int = 20261223) ->
         labels = np.asarray([find(int(v)) for v in vertices], dtype=np.int64)
         ordered = _shuffle(vertices)
         index = np.searchsorted(vertices, ordered)
-        return cudf_mod.DataFrame({"vertex": ordered, "labels": labels[index]})
+        return cudf_mod.DataFrame({"vertex": ordered.astype(_ids(graph)), "labels": labels[index].astype(_ids(graph))})
 
     def bfs(graph: Graph, start: int = 0, **kwargs: Any) -> Any:
         _require_graph(graph)
-        vertices = graph.vertices if graph.vertices is not None else _endpoint_vertices(graph)
-        n = int(len(vertices))
+        vertices = _endpoint_vertices(graph)  # a vertex known only from the node table has no row
         adjacency: Dict[int, List[int]] = {}
         for s, d in zip(graph.src.tolist(), graph.dst.tolist()):
             adjacency.setdefault(int(s), []).append(int(d))
-        sentinel = np.iinfo(np.int64).max
-        dist = np.full(n, sentinel, dtype=np.int64)
-        pred = np.full(n, -1, dtype=np.int64)
-        from collections import deque
-        dist[int(start)] = 0
-        queue = deque([int(start)])
-        while queue:
-            node = queue.popleft()
-            for other in adjacency.get(node, []):
-                if dist[other] == sentinel:
-                    dist[other] = dist[node] + 1
-                    pred[other] = node
-                    queue.append(other)
-        order = _shuffle(np.arange(n, dtype=np.int64))
-        dist_out = pd.array(dist[order], dtype="Int64")
-        pred_out = pd.array(pred[order], dtype="Int64")
-        unreachable = dist[order] == sentinel
-        dist_out[unreachable] = pd.NA
-        pred_out[(pred[order] < 0) | unreachable] = pd.NA
+        dist = {int(start): 0}
+        pred: Dict[int, int] = {}
+        frontier = [int(start)]
+        while frontier:
+            step: List[int] = []
+            for node in frontier:
+                for other in adjacency.get(node, []):
+                    if other not in dist:
+                        dist[other], pred[other] = dist[node] + 1, node
+                        step.append(other)
+            frontier = step
+        ids = _ids(graph)
+        ordered = _shuffle(vertices)
+        far = np.iinfo(ids).max
         return cudf_mod.DataFrame({
-            "vertex": np.asarray(vertices)[order], "distance": dist_out, "predecessor": pred_out,
+            "vertex": ordered.astype(ids),
+            "distance": np.asarray([dist.get(int(v), far) for v in ordered], dtype=ids),
+            "predecessor": np.asarray([pred.get(int(v), -1) for v in ordered], dtype=ids),
         })
 
     def pagerank(graph: Graph, alpha: float = 0.85, tol: float = 1e-12, max_iter: int = 100, **kwargs: Any) -> Any:
@@ -318,7 +339,7 @@ def make_cugraph(cudf_mod: types.ModuleType, *, shuffle_seed: int = 20261223) ->
                 break
             x = y
         order = _shuffle(np.arange(n, dtype=np.int64))
-        return cudf_mod.DataFrame({"vertex": np.asarray(vertices)[order], "pagerank": x[order]})
+        return cudf_mod.DataFrame({"vertex": np.asarray(vertices)[order].astype(_ids(graph)), "pagerank": x[order]})
 
     module.Graph = Graph  # type: ignore[attr-defined]
     module.MultiGraph = Graph  # type: ignore[attr-defined]

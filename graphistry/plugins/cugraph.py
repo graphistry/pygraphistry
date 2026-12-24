@@ -905,7 +905,7 @@ def compute_cugraph_core(
             if ordered_vertex_ids(out[node_col]):
                 nodes_gdf = attach_ordered_node_columns(nodes_base, out, node_col)
             else:
-                ordered = device_ordered_output(nodes_base, out, node_col)
+                ordered = device_ordered_output(out, node_col)
                 if ordered is not None:
                     nodes_gdf = attach_ordered_node_columns(nodes_base, ordered, node_col)
         if nodes_gdf is None:
