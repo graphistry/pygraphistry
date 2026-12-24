@@ -52,20 +52,38 @@ def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> Igr
     return graph, node_index, self_loop_nodes
 
 
+def _in_canonical_order(step_pairs: DataFrameT) -> DataFrameT:
+    return step_pairs.sort_values(by=[WALK_FROM_COL, WALK_TO_COL]).reset_index(drop=True)
+
+
 def _get_or_build_cached_state(
     cache: Optional[NativeShortestPathCache],
     key: Optional[Hashable],
     step_pairs: DataFrameT,
     build_fn: Callable[[], NativeState],
 ) -> NativeState:
-    """The native state for ``key``, reused only while it was built from exactly these edge pairs."""
+    """The native state for ``key``, reused only while it was built from exactly these edge pairs, in any order."""
     if cache is None or key is None:
         return build_fn()
     entry = cache.get(key)
-    if entry is None or not entry[0].equals(step_pairs):
-        # a deep copy: an edit of the bound edges must never reach the pairs we compare against
-        entry = cache[key] = (step_pairs.copy(), build_fn())
-    return entry[1]
+    if entry is not None:
+        kept, is_sorted, state = entry
+        if kept.equals(step_pairs):
+            return state
+        # a device engine may hand back the same pairs in another row order on every call
+        if len(kept) == len(step_pairs):
+            try:
+                if not is_sorted:
+                    kept = _in_canonical_order(kept)
+                    cache[key] = (kept, True, state)
+                if kept.equals(_in_canonical_order(step_pairs)):
+                    return state
+            except TypeError:  # ids of mixed types have no order: rebuild
+                pass
+    state = build_fn()
+    # a deep copy: an edit of the bound edges must never reach the pairs we compare against
+    cache[key] = (step_pairs.copy(), False, state)
+    return state
 
 
 def igraph_shortest_path_distances(
