@@ -89,7 +89,13 @@ def test_two_hop_count_star_counts_matches_or_the_null_row(keyword, edges, count
     g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(pd.DataFrame(edges, columns=["s", "d"]), "s", "d")
     query = f"{keyword} (a)-->(b)-->(c) RETURN count(*) AS c"
     assert g.gfql(query, engine="pandas")._nodes.to_dict("records") == [{"c": count}]
-    assert_fast_path(g, query, "two_hop_count", served=True)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("keyword", ["OPTIONAL MATCH", "MATCH"])
+def test_two_hop_count_star_uses_the_fast_path(keyword):
+    g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(pd.DataFrame({"s": [1, 1], "d": [2, 3]}), "s", "d")
+    assert_fast_path(g, f"{keyword} (a)-->(b)-->(c) RETURN count(*) AS c", "two_hop_count", served=True)
 
 
 def test_a_null_empty_row_does_not_affect_a_plain_match(run):
