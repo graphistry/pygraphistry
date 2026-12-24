@@ -211,7 +211,7 @@
       "graphistry/compute/gfql/cypher/lowering.py": 59,
       "graphistry/compute/gfql/cypher/parser.py": 52,
       "graphistry/compute/gfql/cypher/procedures/common.py": 1,
-      "graphistry/compute/gfql/cypher/procedures/networkx.py": 5,
+      "graphistry/compute/gfql/cypher/procedures/networkx.py": 3,
       "graphistry/compute/gfql/cypher/projection_planning.py": 2,
       "graphistry/compute/gfql/cypher/reentry/compiletime.py": 1,
       "graphistry/compute/gfql/cypher/reentry/execution.py": 24,
