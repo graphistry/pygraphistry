@@ -1,6 +1,7 @@
 """The seeded converging route must not depend on the row order of a lazy edge frame."""
 import itertools
 from collections import Counter
+from datetime import datetime
 
 import pytest
 
@@ -90,6 +91,28 @@ def test_expected_counts_are_not_trivial():
     assert _expected_counts("per_middle", "two_into_one", "same") == [(10, 4)]
     assert _expected_counts("per_far", "two_into_one", "same") == [(1, 1), (2, 1), (3, 1)]
     assert _expected_counts("per_middle", "two_middles", "other_type") == [(11, 1)]
+
+
+TWO_SPELLINGS = {
+    "datetime": ("ts", [datetime(2024, 1, 1)], "2024-01-01", "2024-01-01T00:00:00"),
+    "label_list": ("labels", [["A", "B"]], "A", "B"),
+}
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("returns", [
+    "DISTINCT x.id AS id", "x.id AS id, count(b) AS n ORDER BY id", "b.id AS id, count(DISTINCT x) AS n ORDER BY id"])
+@pytest.mark.parametrize("case", sorted(TWO_SPELLINGS))
+def test_one_edge_matched_by_two_different_strings_is_still_one_edge(case, returns):
+    column, values, first, second = TWO_SPELLINGS[case]
+    edges = pl.DataFrame({"s": [1], "d": [10], column: values})
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 10]}), "id").edges(edges, "s", "d")
+    query = (f"MATCH (a)-[e1 {{{column}: '{first}'}}]->(x)<-[e2 {{{column}: '{second}'}}]-(b) "
+             f"WHERE a.id IN [1] RETURN {returns}")
+    with index_trace() as trace:
+        out = g.gfql(query, engine="polars")._nodes
+    assert any(step.get("seam") == "seeded_lazy_converging" and step.get("served") for step in map(dict, trace))
+    assert out.height == 0  # the only edge cannot be both e1 and e2
 
 
 def test_expected_answers_are_not_trivial():
