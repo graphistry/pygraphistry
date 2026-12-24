@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import types
 
 import pandas as pd
 import pytest
@@ -281,5 +282,106 @@ def test_per_call_backend_reuses_the_native_graph_cached_on_the_caller(monkeypat
 
     for _ in range(2):
         assert _records(graph.gfql(query, shortest_path_backend="igraph")._nodes, "pandas") == [{"hops": 2}]
+
+    assert len(builds) == 1
+
+
+_MATCH_QUERY = (
+    "MATCH (a:Person {id:'p1'}), (b:Person {id:'p3'}) "
+    "OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(path) AS hops"
+)
+
+
+@pytest.mark.parametrize("backend", ["igraph", "cugraph"])
+def test_a_named_native_backend_is_the_one_an_ordinary_query_calls(backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand-ins for both native routines, so this runs without either library installed."""
+    seen: list[str] = []
+
+    def stand_in(name: str):
+        def distances(*args, **kwargs):
+            seen.append(name)
+            raise ImportError(f"stand-in for {name}")
+
+        return distances
+
+    for name in ("igraph", "cugraph"):
+        monkeypatch.setattr(native_shortest_path, f"{name}_shortest_path_distances", stand_in(name))
+
+    # a named backend that cannot run is an error, not a silent fallback
+    with pytest.raises(GFQLCallExecutionError, match=f"stand-in for {backend}"):
+        _graph("pandas").gfql(_MATCH_QUERY, shortest_path_backend=backend)
+
+    assert seen == [backend]
+
+
+def test_a_default_call_after_a_named_one_is_default_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _graph("pandas")
+    seen = _record_backend(monkeypatch)
+
+    graph.gfql(_MATCH_QUERY, shortest_path_backend="bfs")
+    graph.gfql(_MATCH_QUERY)
+
+    assert seen == ["bfs", "auto"]
+
+
+def test_a_with_match_reentry_query_preserves_the_per_call_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _graph("pandas")
+    seen = _record_backend(monkeypatch)
+    query = (
+        "MATCH path = shortestPath((a:Person {id:'p1'})-[:KNOWS*]->(b:Person {id:'p3'})) "
+        "WITH length(path) AS hops MATCH (m:Person {id:'p2'}) RETURN m.id AS m, hops"
+    )
+
+    result = graph.gfql(query, shortest_path_backend="bfs")
+
+    assert seen == ["bfs"]
+    assert _records(result._nodes, "pandas") == [{"m": "p2", "hops": 2}]
+
+
+def _install_pandas_cugraph(monkeypatch: pytest.MonkeyPatch, builds: list) -> None:
+    """pandas-backed cudf and a small cuGraph, so the reuse test needs neither igraph nor a GPU."""
+    class _Arrow:
+        def __init__(self, values):
+            self.values = values
+
+        def tolist(self):
+            return self.values
+
+    unique = pd.Series.unique
+    monkeypatch.setattr(pd.Series, "unique", lambda self: pd.Series(unique(self), dtype=self.dtype))
+    monkeypatch.setattr(pd.Series, "to_arrow", lambda self: _Arrow(self.tolist()), raising=False)
+    cudf_mod = types.ModuleType("cudf")
+    cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.concat = pd.DataFrame, pd.Series, pd.concat  # type: ignore[attr-defined]
+
+    class _Graph:
+        def __init__(self, directed=False):
+            builds.append(1)
+
+        def from_cudf_edgelist(self, edges, source, destination):
+            self.pairs = list(zip(edges[source].tolist(), edges[destination].tolist()))
+
+    def bfs(graph, start):
+        hops, frontier = {start: 0}, [start]
+        while frontier:
+            step = [y for x, y in graph.pairs if x in frontier and y not in hops]
+            hops.update({y: hops[frontier[0]] + 1 for y in step})
+            frontier = step
+        return pd.DataFrame({"vertex": list(hops), "distance": list(hops.values())})
+
+    cugraph_mod = types.ModuleType("cugraph")
+    cugraph_mod.Graph, cugraph_mod.bfs = _Graph, bfs  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cudf", cudf_mod)
+    monkeypatch.setitem(sys.modules, "cugraph", cugraph_mod)
+
+
+def test_a_named_cugraph_backend_reuses_the_native_graph_across_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    builds: list = []
+    _install_pandas_cugraph(monkeypatch, builds)
+    # with no bound edge id every call derives a new edge frame, so reuse needs one here (see PR 2881)
+    graph = _graph("pandas")
+    graph = graph.edges(graph._edges.assign(eid=[0, 1]), "s", "d").bind(edge="eid")
+
+    for _ in range(3):
+        assert _records(graph.gfql(_MATCH_QUERY, shortest_path_backend="cugraph")._nodes, "pandas") == [{"hops": 2}]
 
     assert len(builds) == 1
