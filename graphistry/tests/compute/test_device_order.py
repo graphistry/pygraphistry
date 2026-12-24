@@ -68,7 +68,7 @@ def test_device_ordered_output_sorts_only_when_a_value_is_null(strict):
     assert float(ordered["score"].iloc[0]) == 3.0 and pd.isna(ordered["score"].iloc[2])
 
 
-@pytest.mark.parametrize("ids", [[0, 0, 1], [0, 1, 7], [0.0, 1.0, 2.0]], ids=["duplicate", "out-of-range", "float"])
+@pytest.mark.parametrize("ids", [[0, 0, 2], [0, 1, 7], [0.0, 1.0, 2.0]], ids=["duplicate", "out-of-range", "float"])
 def test_ids_that_are_not_a_permutation_go_to_the_merge_without_a_sort(strict, monkeypatch, ids):
     cudf, _ = _modules()
 
@@ -339,10 +339,12 @@ def _by_id(frame):
     return frame.sort_values("id").reset_index(drop=True)
 
 
-def _assert_same_frame(left, right):
-    left, right = _by_id(left), _by_id(right)
+def _assert_same_frame(attached, merged):
+    # the attached frame keeps the node table's order on a fresh index; the merge promises neither, so sort for values
+    assert [int(i) for i in attached.index] == list(range(len(attached)))
+    assert [int(i) for i in attached["id"]] == list(range(len(attached)))
+    left, right = _by_id(attached), _by_id(merged)
     assert list(left.columns) == list(right.columns)
-    assert list(left.index) == list(right.index)
     for column in left.columns:
         assert str(left[column].dtype) == str(right[column].dtype), column
         assert left[column].equals(right[column]), column
