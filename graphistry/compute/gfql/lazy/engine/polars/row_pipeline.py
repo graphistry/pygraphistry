@@ -18,7 +18,6 @@ import operator
 import re
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from typing_extensions import Literal, Protocol, assert_never
@@ -1444,6 +1443,7 @@ _BINDING_ROWS_DECLINED = BindingRowsOutcome(graph=None)
 def _fused_row_finish_frame(
     joined_state: "pl.LazyFrame",
     fused: RowFinishAggregate,
+    rows_graph: Plottable,
 ) -> FusedRowFinishFrame:
     """Apply a fused count-by-key suffix on the lazy binding rows.
 
@@ -1460,8 +1460,7 @@ def _fused_row_finish_frame(
         return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
     state = joined_state
     for text in fused.filters:
-        schema = state.collect_schema()
-        lowered = _lower_with_schema_map(schema, partial(lower_expr_str, text, list(schema.names())))
+        lowered = _lower_row_predicate(rows_graph, _active_table(rows_graph), text)
         if lowered is None:
             return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
         state = state.filter(lowered)
@@ -1650,10 +1649,16 @@ def _finish_binding_rows_polars(
                     )
         out_df: Optional["pl.DataFrame"] = None
         if fused_aggregate is not None:
-            fused = _fused_row_finish_frame(joined_state, fused_aggregate)
+            hidden = {WALK_CURRENT_COL, binding_order}
+            table_schema = {k: v for k, v in joined_state.collect_schema().items() if k not in hidden}
+            rows_graph = _binding_rows_graph(g, ops, pl.DataFrame(schema=table_schema))
+            fused = _fused_row_finish_frame(joined_state, fused_aggregate, rows_graph)
             fusion = RowFinishFusion(applied=fused.frame is not None, reason=fused.reason)
             if fused.frame is not None:
-                out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+                try:
+                    out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+                except pl.exceptions.SchemaError:  # the per-op path must raise or answer, not be declined away
+                    fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
         if out_df is None:
             if preserve_order:
                 joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
@@ -1665,20 +1670,26 @@ def _finish_binding_rows_polars(
             raise
         return _BINDING_ROWS_DECLINED
 
-    out = _rewrap(g, out_df)
-    edge_aliases = {
-        alias
-        for op in ops[1::2]
-        for alias in [op._name]
-        if isinstance(alias, str)
-    }
-    out._gfql_rows_edge_aliases = edge_aliases
-    out._gfql_rows_node_aliases = {
-        op._name
-        for op in ops
-        if isinstance(op, ASTNode) and isinstance(op._name, str)
-    }
-    return BindingRowsOutcome(graph=out, fusion=fusion)
+    return BindingRowsOutcome(graph=_binding_rows_graph(g, ops, out_df), fusion=fusion)
+
+
+def _binding_rows_graph(g: Plottable, ops: "Sequence[ASTObject]", table: "pl.DataFrame") -> Plottable:
+    """``table`` as the active bindings-row table of ``ops``, with their declared aliases."""
+    from graphistry.compute.ast import ASTNode
+
+    out = _rewrap(g, table)
+    out._gfql_rows_edge_aliases = {op._name for op in ops[1::2] if isinstance(op._name, str)}
+    out._gfql_rows_node_aliases = {op._name for op in ops if isinstance(op, ASTNode) and isinstance(op._name, str)}
+    return out
+
+
+def _lower_row_predicate(g: Plottable, table: "pl.DataFrame", expr: str) -> "Optional[pl.Expr]":
+    """A ``where_rows`` expression over ``table``, lowered with the row graph's identity and aliases."""
+    columns = list(table.columns)
+    return _lower_with_schema(
+        table, lambda: lower_expr_str(expr, columns), node_id=_active_node_id(g),
+        node_aliases=_declared_node_aliases(g), g=g,
+    )
 
 
 _LowerT = TypeVar("_LowerT")
@@ -2265,10 +2276,7 @@ def where_rows_polars(
     if expr is not None:
         if not isinstance(expr, str):
             return None
-        lowered = _lower_with_schema(
-            table, lambda: lower_expr_str(expr, columns), node_id=_active_node_id(g),
-            node_aliases=_declared_node_aliases(g), g=g,
-        )
+        lowered = _lower_row_predicate(g, table, expr)
         if lowered is None:
             return None
         preds.append(lowered)
@@ -3543,8 +3551,6 @@ def _binding_rows_polars_outcome(
         )
     except pl.exceptions.SchemaError:
         return _BINDING_ROWS_DECLINED
-
-
 
 
 def binding_rows_polars(
