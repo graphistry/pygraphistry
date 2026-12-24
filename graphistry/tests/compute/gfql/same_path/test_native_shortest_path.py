@@ -26,7 +26,7 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, requires_cudf
 from graphistry.tests.test_compute import CGFull
 
 # ---------------------------------------------------------------------------
@@ -429,22 +429,115 @@ def test_cugraph_unreachable_sentinel_is_null_for_each_distance_dtype(monkeypatc
     assert _hops(result, 0, 1) == 1
     assert _hops(result, 0, 3) is None
 
+# issue 2870: two components, and the asked-for pair spans them
+_UNCONNECTED = (
+    "MATCH (a:Person {id: $a}), (b:Person {id: $b}) "
+    "OPTIONAL MATCH p = shortestPath((a)-[*]-(b)) RETURN length(p) AS hops"
+)
+_UNCONNECTED_PLAIN = (
+    "MATCH (a:Person {id: $a}), (b:Person {id: $b}) "
+    "MATCH p = shortestPath((a)-[*]-(b)) RETURN length(p) AS hops"
+)
 
-@pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
-@pytest.mark.parametrize("dtype", ["int32", "int64"])
-def test_cugraph_unreachable_pair_has_null_hops_on_the_real_library(dtype):
+
+def _two_components(ids, frame=pd.DataFrame):
+    a, b, c, d = ids
+    nodes = frame({"id": list(ids), "label__Person": [True] * 4})
+    edges = frame({"s": [a, c], "d": [b, d], "type": ["KNOWS"] * 2})
+    return _mk_graph(nodes, edges)
+
+
+def _install_int32_marker_cugraph(monkeypatch, searches):
+    """pandas-backed cudf and a BFS that, like cuGraph on renumbered ids, marks unreached with int32's max."""
+    unique = pd.Series.unique
+    monkeypatch.setattr(pd.Series, "unique", lambda self: pd.Series(unique(self), dtype=self.dtype))
+    monkeypatch.setattr(pd.Series, "to_arrow", lambda self: _FakeArrow(self.tolist()), raising=False)
+    cudf_mod = types.ModuleType("cudf")
+    cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.concat = pd.DataFrame, pd.Series, pd.concat  # type: ignore[attr-defined]
+
+    class _Graph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(self, edges, source, destination):
+            self.pairs = list(zip(edges[source].tolist(), edges[destination].tolist()))
+
+    def bfs(graph, start):
+        searches.append(start)
+        both = graph.pairs if graph.directed else graph.pairs + [(y, x) for x, y in graph.pairs]
+        vertices = list(dict.fromkeys(v for pair in graph.pairs for v in pair))
+        hops = {start: 0}
+        frontier = [start]
+        while frontier:
+            step = [y for x, y in both if x in frontier and y not in hops]
+            hops.update({y: hops[frontier[0]] + 1 for y in step})
+            frontier = step
+        far = int(np.iinfo(np.int32).max)
+        return pd.DataFrame({"vertex": vertices,
+                             "distance": pd.Series([hops.get(v, far) for v in vertices], dtype="int32")})
+
+    cugraph_mod = types.ModuleType("cugraph")
+    cugraph_mod.Graph, cugraph_mod.bfs = _Graph, bfs  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cudf", cudf_mod)
+    monkeypatch.setitem(sys.modules, "cugraph", cugraph_mod)
+
+
+@pytest.mark.parametrize("ids", [["a", "b", "c", "d"], [0, 1, 2, 3]], ids=["str", "int"])
+def test_public_query_on_an_unconnected_pair_is_null_or_no_row(monkeypatch, ids):
+    """With pandas frames "auto" never reaches cuGraph, so name it where the query calls the native code."""
+    from graphistry.compute.gfql.same_path import native_shortest_path as native
+
+    dispatch = native.try_native_shortest_path
+    monkeypatch.setattr(native, "try_native_shortest_path", lambda *args, **kwargs: dispatch(*args, **{**kwargs, "backend": "cugraph"}))
+    searches = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    g = _two_components(ids)
+    params = {"a": ids[0], "b": ids[3]}
+
+    optional = g.gfql(_UNCONNECTED, params=params, engine="pandas")._nodes
+    plain = g.gfql(_UNCONNECTED_PLAIN, params=params, engine="pandas")._nodes
+
+    assert len(searches) == 2  # both answers came from the cuGraph route
+    assert optional["hops"].isna().tolist() == [True]
+    assert len(plain) == 0
+
+
+@requires_cudf
+@pytest.mark.parametrize("ids", [["a", "b", "c", "d"], [0, 1, 2, 3]], ids=["str", "int"])
+def test_public_query_on_an_unconnected_pair_with_the_default_backend_on_cudf(ids):
     cudf = pytest.importorskip("cudf")
     pytest.importorskip("cugraph")
-    step_pairs = cudf.DataFrame({
-        WALK_FROM_COL: cudf.Series([0, 1, 2, 3], dtype=dtype),
-        WALK_TO_COL: cudf.Series([1, 0, 3, 2], dtype=dtype),
-    })
-    result = cugraph_shortest_path_distances(
-        step_pairs, cudf.Series([0, 0], dtype=dtype), cudf.Series([1, 3], dtype=dtype),
-        max_hops=None, directed=True,
-    ).to_pandas()
-    assert _hops(result, 0, 1) == 1
-    assert _hops(result, 0, 3) is None
+    g = _two_components(ids, cudf.DataFrame)
+    params = {"a": ids[0], "b": ids[3]}
+
+    optional = g.gfql(_UNCONNECTED, params=params, engine="cudf")._nodes
+    plain = g.gfql(_UNCONNECTED_PLAIN, params=params, engine="cudf")._nodes
+
+    assert optional["hops"].to_arrow().to_pylist() == [None]
+    assert len(plain) == 0
+
+
+@requires_cudf
+@pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "int64", "uint32", "uint64", "str"])
+def test_cudf_unreachable_pair_is_null_whatever_the_id_dtype(dtype):
+    """cuGraph marks an unreached vertex with a number, and ids it renumbers may change which number."""
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    ids = [f"n{i}" for i in range(4)] if dtype == "str" else [0, 1, 2, 3]
+
+    def series(values):
+        return cudf.Series([ids[v] for v in values], dtype="object" if dtype == "str" else dtype)
+
+    # 0 and 1 reach each other (cuGraph 25.02 wants an incoming edge on the start); nothing leads to 3 from 0
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: series([0, 1, 2]), WALK_TO_COL: series([1, 0, 3])})
+
+    result = try_native_shortest_path(
+        step_pairs, series([0, 0]), series([1, 3]),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph",  # explicit: no silent fallback
+    )
+
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert hops == {ids[1]: 1, ids[3]: None}
 
 
 @pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
@@ -613,27 +706,3 @@ class TestNativeShortestPathCacheWiring:
             # The original graph still yields the correct cached distance.
             assert self._run(g, "p0", "p4") == 4
             assert len(builds) == 2
-
-
-@pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "int64", "uint32", "uint64", "str"])
-def test_cudf_unreachable_pair_is_null_whatever_the_id_dtype(dtype):
-    """cuGraph marks an unreached vertex with a number, and ids it renumbers may change which number."""
-    if not CUDF_LANE:
-        pytest.skip("cuDF lane off: set TEST_CUDF=1")
-    cudf = pytest.importorskip("cudf")
-    pytest.importorskip("cugraph")
-    ids = [f"n{i}" for i in range(4)] if dtype == "str" else [0, 1, 2, 3]
-
-    def series(values):
-        return cudf.Series([ids[v] for v in values], dtype="object" if dtype == "str" else dtype)
-
-    # 0 and 1 reach each other (cuGraph 25.02 wants an incoming edge on the start); nothing leads to 3 from 0
-    step_pairs = cudf.DataFrame({WALK_FROM_COL: series([0, 1, 2]), WALK_TO_COL: series([1, 0, 3])})
-
-    result = try_native_shortest_path(
-        step_pairs, series([0, 0]), series([1, 3]),
-        max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph",  # explicit: no silent fallback
-    )
-
-    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
-    assert hops == {ids[1]: 1, ids[3]: None}
