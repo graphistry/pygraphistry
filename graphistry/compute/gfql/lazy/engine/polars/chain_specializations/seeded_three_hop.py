@@ -172,6 +172,10 @@ def try_execute_seeded_three_hop(
         items.append((output, reference[len(target):]))
     if not items:
         return None
+    calls = [op for op in suffix if isinstance(op, ASTCall)]
+    ordered = {key for op in calls if op.function == "order_by" for key, _ in op.params.get("keys", [])}
+    if any(op.function in ("skip", "limit") for op in calls) and not {output for output, _ in items} <= ordered:
+        return None  # which rows survive would depend on the general path's row order
 
     small = all(isinstance(frame, pl.DataFrame) and frame.height <= _SMALL_FRAME_ROWS for frame in (nodes, edges))
     output_frame = _three_hop_targets(
@@ -199,6 +203,7 @@ def _three_hop_targets(
     the repeats imply the third."""
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+    from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
 
     tail = _fresh_temp_name(taken, "__gfql_hop3_from__")
     head = _fresh_temp_name(taken, "__gfql_hop3_to__")
@@ -237,11 +242,13 @@ def _three_hop_targets(
     third = leaving(matches[2], second.get_column(head).unique(), [])
     targets = _collect(third.select(head).unique(), stream)
 
-    def target_rows(kept: "pl.DataFrame") -> "pl.DataFrame":
+    def target_rows(kept: "pl.DataFrame") -> Optional["pl.DataFrame"]:
         columns = list(dict.fromkeys(prop for _, prop in items))
         rows = _collect(_filter_ids(
             filter_by_dict_polars(nodes, node_ops[3].filter_dict), node, kept.get_column(head),
         ).select(columns), stream)
+        if _columns_have_temporal_constructor_text(rows, [c for c in columns if rows.schema[c] == pl.String]):
+            return None  # the general path normalizes or declines this text; never return it raw
         return rows.select([pl.col(prop).alias(output) for output, prop in items])
 
     loop = pl.col(tail) == pl.col(head)

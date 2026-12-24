@@ -145,3 +145,29 @@ def test_only_small_eager_inputs_leave_the_streaming_engine(monkeypatch, lazy):
     del streamed[:]
     assert _run(_graph(edges, lazy), _query([0, 1], R3))[0] == got
     assert set(streamed) == {True}
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("tail, routed", [
+    ("d.id AS id ORDER BY id LIMIT 1", True),
+    ("d.id AS id ORDER BY id SKIP 1", True),
+    ("d.id AS id, d.kind AS kind ORDER BY id, kind LIMIT 1", True),
+    ("d.id AS id LIMIT 1", False),
+    ("d.id AS id SKIP 1", False),
+    ("d.id AS id, d.kind AS kind ORDER BY kind LIMIT 1", False),
+])
+def test_three_hop_cuts_rows_only_under_a_total_order(monkeypatch, tail, routed):
+    edges = [(0, 1, "R"), (1, 2, "R"), (2, 3, "R"), (2, 4, "R"), (2, 5, "R")]
+    query = _query([0], R3).split(" RETURN ")[0] + " RETURN DISTINCT " + tail
+    got, served = _run(_graph(edges, False), query)
+    assert served == routed
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert _run(_graph(edges, False), query)[0] == got
+
+
+def test_three_hop_never_returns_temporal_constructor_text():
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3], "note": ["a", "a", "a", "date({year: 2020})"]})
+    edges = pl.DataFrame({"src": [0, 1, 2], "dst": [1, 2, 3]})
+    query = "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.note AS note"
+    with pytest.raises(NotImplementedError):
+        graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(query, engine="polars")
