@@ -58,46 +58,6 @@ from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
 from graphistry.compute.gfql.polars_compat import literal_replace_many_broadcasts_here, round_mode_supported_here
-
-SeedFirstPrefilterState = Literal["with_prefilter", "no_prefilter"]
-# Smallest resident edge table at which cutting the first hop to the seed ids pays.
-CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
-    "no_prefilter": 1_000_000,
-    "with_prefilter": 10_000_000,
-}
-# Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
-CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
-_seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
-register_exempt(
-    "_seed_first_min_edge_rows_override",
-    "A user setting, not a memo: clearing caches must not undo it.",
-)
-
-
-def cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState) -> int:
-    """Resident edge-row threshold for the seed-first first-hop restriction."""
-    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
-        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
-    override = _seed_first_min_edge_rows_override.get(prefilter)
-    return override if override is not None else CPU_SEED_FIRST_MIN_EDGE_ROWS[prefilter]
-
-
-def set_cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState, value: Optional[int]) -> None:
-    """Override one prefilter state's seed-first edge-row threshold; ``None`` restores the table."""
-    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
-        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
-    if value is None:
-        _seed_first_min_edge_rows_override.pop(prefilter, None)
-        return
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError("seed-first edge-row threshold must be a non-negative int or None")
-    _seed_first_min_edge_rows_override[prefilter] = value
-
-
-def _seed_first_admits(edge_rows: int, has_other_prefilter: bool) -> bool:
-    """Whether resident edge rows justify restricting the first hop to the seed ids."""
-    state: SeedFirstPrefilterState = "with_prefilter" if has_other_prefilter else "no_prefilter"
-    return edge_rows >= cpu_seed_first_min_edge_rows(state)
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
     is_float as _dtype_is_float,
@@ -155,6 +115,47 @@ from graphistry.compute.gfql.row.integer_text import (
     ASCII_EXACT_INT64_PATTERN,
     POLARS_DIGIT_REPLACEMENTS,
 )
+
+SeedFirstPrefilterState = Literal["with_prefilter", "no_prefilter"]
+# Smallest resident edge table at which cutting the first hop to the seed ids pays.
+CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
+    "no_prefilter": 1_000_000,
+    "with_prefilter": 10_000_000,
+}
+# Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
+CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
+_seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
+register_exempt(
+    "_seed_first_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
+
+
+def cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState) -> int:
+    """Resident edge-row threshold for the seed-first first-hop restriction."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    override = _seed_first_min_edge_rows_override.get(prefilter)
+    return override if override is not None else CPU_SEED_FIRST_MIN_EDGE_ROWS[prefilter]
+
+
+def set_cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState, value: Optional[int]) -> None:
+    """Override one prefilter state's seed-first edge-row threshold; ``None`` restores the table."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    if value is None:
+        _seed_first_min_edge_rows_override.pop(prefilter, None)
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("seed-first edge-row threshold must be a non-negative int or None")
+    _seed_first_min_edge_rows_override[prefilter] = value
+
+
+def _seed_first_admits(edge_rows: int, has_other_prefilter: bool) -> bool:
+    """Whether resident edge rows justify restricting the first hop to the seed ids."""
+    state: SeedFirstPrefilterState = "with_prefilter" if has_other_prefilter else "no_prefilter"
+    return edge_rows >= cpu_seed_first_min_edge_rows(state)
+
 
 # Ops needing the NaN guard: polars treats NaN as the LARGEST value (>/>=/== TRUE), but
 # IEEE/Python/pandas/Cypher compare NaN as FALSE (!= TRUE; Neo4j TCK agrees). Float operands

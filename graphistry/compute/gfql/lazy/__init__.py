@@ -175,16 +175,11 @@ _ROW_FINISH_SHAPE_GROUP_COUNT: RowFinishShape = "group-count"
 _ROW_FINISH_SHAPE_GROUP_COUNT_DISTINCT: RowFinishShape = "group-count-distinct"
 _ROW_FINISH_SHAPE_KEYLESS: RowFinishShape = "keyless"
 _ROW_FINISH_SHAPE_OTHER: RowFinishShape = "other"
-_ROW_FINISH_STREAMING_SHAPES: FrozenSet[RowFinishShape] = frozenset({
-    _ROW_FINISH_SHAPE_PROJECTION,
-    _ROW_FINISH_SHAPE_GROUP_COUNT,
-})
+_ROW_FINISH_STREAMING_SHAPES: FrozenSet[RowFinishShape] = frozenset({_ROW_FINISH_SHAPE_GROUP_COUNT})
 _ROW_FINISH_THREAD_BAND_HIGH_MIN: int = 24
 # Smallest resident edge table at which a streaming finish pays, per thread band and result shape.
 CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS: Dict[Tuple[RowFinishThreadBand, RowFinishShape], int] = {
-    ("low", _ROW_FINISH_SHAPE_PROJECTION): 10_000_000,
     ("low", _ROW_FINISH_SHAPE_GROUP_COUNT): 3_000_000,
-    ("high", _ROW_FINISH_SHAPE_PROJECTION): 1_000_000,
     ("high", _ROW_FINISH_SHAPE_GROUP_COUNT): 1_000_000,
 }
 
