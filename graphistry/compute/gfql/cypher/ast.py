@@ -336,6 +336,7 @@ class CypherQuery:
     graph_bindings: Tuple[GraphBinding, ...] = ()
     use: Optional[UseClause] = None
     return_is_reentry_carry: bool = False
+    is_reentry_suffix: bool = False
 
     @property
     def match(self) -> Optional[MatchClause]:

@@ -901,6 +901,7 @@ def _compile_bounded_reentry_query(
         reentry_matches=rewritten_remaining_reentry_matches,
         reentry_wheres=rewritten_remaining_reentry_wheres,
         reentry_unwinds=(),
+        is_reentry_suffix=True,
     )
     suffix_compiled = compile_cypher_query(suffix_query, params=params)
     if not isinstance(suffix_compiled, CompiledCypherQuery):

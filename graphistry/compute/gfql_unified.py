@@ -271,6 +271,20 @@ def _apply_empty_result_row(
     return out
 
 
+def _count_the_null_row(
+    result: Plottable, empty_result_row: Optional[Mapping[str, object]], *, engine: Union[EngineAbstract, str],
+) -> Plottable:
+    """``result`` holds one plain ``count(*)``; the empty row's count is 1 only for a lone OPTIONAL MATCH."""
+    rows_df = result._nodes
+    if rows_df is None or not empty_result_row or 1 not in list(empty_result_row.values()):
+        return result
+    if int(rows_df[next(iter(empty_result_row))].sum()) != 0:
+        return result
+    out = result.bind()
+    out._nodes = _slice_rows(rows_df, 0, 0)
+    return _apply_empty_result_row(out, engine=engine, empty_result_row=empty_result_row)
+
+
 def _slice_rows(rows_df: DataFrameT, start: int, stop: int) -> DataFrameT:
     """Positional half-open row slice ``[start, stop)``, engine-dispatched."""
     if is_polars_df(rows_df):
@@ -1800,7 +1814,7 @@ def _execute_compiled_query_via_physical_plan(
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
         if fast_count is not None:
-            return fast_count
+            return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
             "seeded_typed_hop",
             lambda: _execute_seeded_typed_hop_fast_path(
