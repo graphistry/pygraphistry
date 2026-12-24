@@ -49,9 +49,10 @@ def _null_scans(plan: Any) -> List[str]:
 
     def walk(node: int) -> None:
         tree.set_node(node)
-        if type(tree.view_current_node()).__name__ == "DataFrameScan":
+        inputs = tree.get_inputs()
+        if not inputs:  # the frame scans; viewing a node is not possible for every join on every Polars version
             found.extend(name for name, dtype in tree.get_schema().items() if dtype == pl.Null)
-        for child in tree.get_inputs():
+        for child in inputs:
             walk(child)
 
     walk(tree.get_node())
