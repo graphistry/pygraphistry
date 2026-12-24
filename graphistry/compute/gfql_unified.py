@@ -10,6 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
@@ -733,10 +734,15 @@ def _apply_connected_optional_match(
         if len(joined) == 0 or shared_key_all_null:
             # No required row can match: zero-row frames yield the arm schema only.
             arm_graph = base_graph.bind()
-            if arm_graph._nodes is not None:
-                arm_graph._nodes = arm_graph._nodes[:0]
             if arm_graph._edges is not None:
                 arm_graph._edges = arm_graph._edges[:0]
+            if arm_graph._nodes is not None:
+                arm_graph._nodes = arm_graph._nodes[:0]
+            elif arm_graph._edges is not None:
+                # Edges-only: typed empty id frame, else join keys mismatch.
+                arm_graph = arm_graph.materialize_nodes(
+                    engine=EngineAbstract(concrete_engine.value)
+                )
         opt_rows_result = _chain_dispatch(
             arm_graph,
             opt_with_rows,
@@ -789,6 +795,11 @@ def _apply_connected_optional_match(
     joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
     joined_plottable._nodes = joined
     joined_plottable._edges = df_ctor()
+    if len(joined) == 0 and base_graph._edges is not None:
+        # Edges-only empty stream: keep edge schema + id binding for post-join.
+        joined_plottable._edges = base_graph._edges[:0]
+        if joined_plottable._node is None and DEFAULT_NODE_ID_COLUMN in joined.columns:
+            joined_plottable._node = DEFAULT_NODE_ID_COLUMN
     binding_ops = [*plan.base_chain.chain]
     for arm in plan.arms:
         binding_ops.extend(arm.chain.chain)

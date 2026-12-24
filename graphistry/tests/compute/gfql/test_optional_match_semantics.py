@@ -1007,3 +1007,28 @@ def test_2765_empty_base_reverse_arm_identities_and_grouped_schema(engine):
         ),
         [{"n": 1, "nc": 0}],
     )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_2765_empty_base_edges_only_graph(engine):
+    """Edges-only graph (no nodes frame): the zero-row optional arm must
+    still return the identity row, not raise a join-key dtype merge error."""
+    if engine == "polars" and not HAS_POLARS:
+        pytest.skip("polars not installed")
+    edges = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
+    g = graphistry.edges(edges, "s", "d")
+    out = g.gfql(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN count(*) AS n",
+        engine=engine,
+    )._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    _assert_rows(out.reset_index(drop=True), [{"n": 0}])
+    out = g.gfql(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN b.id AS bid",
+        engine=engine,
+    )._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    assert list(out.columns) == ["bid"]
+    assert len(out) == 0
