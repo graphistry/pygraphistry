@@ -773,7 +773,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
     from graphistry.compute.exceptions import (
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
-    from .row_pipeline import PropertyOfValueError
+    from .row_pipeline import RowValueError
     from graphistry.compute.gfql.index.api import record_fast_path_decision
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
     unobserved_until = -1
@@ -867,7 +867,7 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 field="function",
                 value=op.function,
             ) from validation_error
-        except PropertyOfValueError as value_error:
+        except RowValueError as value_error:
             from graphistry.Engine import Engine as _Engine
             from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
             raise GFQLCallExecutionError(  # the E306 wrapping `execute_call` gives the pandas twin
