@@ -7,11 +7,25 @@ import warnings
 from graphistry.util import in_ipython, warn
 
 
-def test_in_ipython_does_not_import_ipython(monkeypatch):
+def _record_ipython_imports(monkeypatch):
+    """Attempts to import IPython, recorded so that a test also fails where IPython is not installed."""
+    tried = []
+
+    class Record:
+        def find_spec(self, name, path=None, target=None):
+            if name == "IPython":
+                tried.append(name)
+
     monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Record(), *sys.meta_path])
+    return tried
+
+
+def test_in_ipython_does_not_import_ipython(monkeypatch):
+    tried = _record_ipython_imports(monkeypatch)
     monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
     assert in_ipython() is False
-    assert "IPython" not in sys.modules
+    assert tried == [] and "IPython" not in sys.modules
 
 
 def test_in_ipython_terminal_ipython_flag_is_not_a_kernel(monkeypatch):
@@ -53,10 +67,10 @@ def test_in_ipython_partial_or_unusual_ipython_is_false(monkeypatch):
 
 
 def test_warn_outside_ipython_does_not_import_ipython(monkeypatch):
-    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    tried = _record_ipython_imports(monkeypatch)
     monkeypatch.delattr(builtins, "__IPYTHON__", raising=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         warn("hello")
     assert any("hello" in str(w.message) for w in caught)
-    assert "IPython" not in sys.modules
+    assert tried == [] and "IPython" not in sys.modules

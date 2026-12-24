@@ -224,7 +224,7 @@ def in_ipython() -> bool:
     ipython = sys.modules.get("IPython")
     if not isinstance(ipython, _IPythonModule):
         return False
-    # Constraint: consult only an already-imported IPython; importing it here costs about 0.5 s on the first call.
+    # Constraint: consult only an already-imported IPython; importing it here is slow on the first call.
     try:
         cfg = ipython.get_ipython()
     except ImportError:
