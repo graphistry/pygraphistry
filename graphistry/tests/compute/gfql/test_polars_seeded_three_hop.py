@@ -212,3 +212,15 @@ def test_contradicting_relationship_filters_match_nothing():
         "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] AND e1.t = 'S' "
         "RETURN DISTINCT d.id AS id ORDER BY id"))
     assert got == []
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_three_hop_nan_ids_never_connect(monkeypatch):
+    nan = float("nan")
+    nodes = pl.DataFrame({"id": [0.0, 1.0, 2.0, nan]})
+    edges = pl.DataFrame({"src": [0.0, nan, 2.0], "dst": [nan, 2.0, 1.0]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    query = _query([0], ("R", "R", "R")).replace(" {t: 'R'}", "")
+    assert _run(g, query) == ([], True)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert _run(g, query) == ([], False)

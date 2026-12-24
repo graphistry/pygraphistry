@@ -177,6 +177,9 @@ def try_execute_seeded_three_hop(
     if any(op.function in ("skip", "limit") for op in calls) and not {output for output, _ in items} <= ordered:
         return None  # which rows survive would depend on the general path's row order
 
+    if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
     small = all(isinstance(frame, pl.DataFrame) and frame.height <= _SMALL_FRAME_ROWS for frame in (nodes, edges))
     output_frame = _three_hop_targets(
         nodes.lazy(), edges.lazy(), node_ops, matches, items, node, source, destination,
