@@ -355,6 +355,11 @@ def _query_with_terminal_stage_folded_into_return(
         if item.alias is None and is_bare_identifier(text) and text in match_aliases:
             bare_carries.add(name)
     stage_aggregates = _stage_has_aggregates(stage)
+    returned = {item.expression.text.strip() for item in query.return_.items}
+    # a carried alias is still read when RETURN takes one of its properties
+    consumed = returned | ({text.split(".", 1)[0] for text in returned if "." in text} & bare_carries)
+    if stage_aggregates and not set(stage_items) <= consumed:
+        return None
     new_items = []
     for ret_item in query.return_.items:
         text = ret_item.expression.text.strip()

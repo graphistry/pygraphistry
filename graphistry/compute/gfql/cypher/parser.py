@@ -377,7 +377,7 @@ NUMBER: /[+-]?(?:0[xX][0-9A-Fa-f]+|0[oO][0-7]+|(?:\d+\.\d+(?:[eE][+-]?\d+)?|\.\d
 INT: /[0-9]+/
 STRING : /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/
 EXISTS_SUBQUERY.3: /(?i:EXISTS)(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/)*\{(?:[^{}]|\{[^{}]*\})*\}/
-WHERE_PATTERN: /\([^)\n]*\)\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\)(?:\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\))*?(?:\s+AND\s+\([^)\n]*\)\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\)(?:\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\))*)*/
+WHERE_PATTERN: /\([^)\n]*\)\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\)(?:\s*(?:<--|-->|--|<-\[[^\]\n]*\]-|-\[[^\]\n]*\]->|-\[[^\]\n]*\]-)\s*\([^)\n]*\))*/
 REL_FWD_SIMPLE: /-->/
 REL_REV_SIMPLE: /<--/
 REL_UNDIR_SIMPLE: /--/
@@ -1227,12 +1227,8 @@ def _build_transformer(source: str) -> _TransformerLike:
             return WherePatternPredicate(pattern=cast(Tuple[PatternElement, ...], pattern_node), span=span)
 
         def pattern_atom(self, meta: Any, items: Sequence[Any]) -> BooleanExpr:
-            # The ``WHERE_PATTERN`` lexer token is greedy and gobbles
-            # ``pattern AND pattern AND ...`` chains as a single match.  Split it
-            # back into individual pattern-item texts here and emit one
-            # ``BooleanExpr(op="pattern")`` per item; multi-item input becomes an
-            # AND-tree that ``_split_top_level_and_pattern_leaves`` upstream
-            # reassembles as N pattern leaves (#1031 slice 3).
+            # One WHERE_PATTERN token is one pattern. AND between patterns is left to the
+            # grammar so that NOT binds to a single pattern.
             if len(items) != 1:
                 raise _to_syntax_error("Invalid WHERE pattern predicate", line=meta.line, column=meta.column)
             span = _span_from_meta(meta)

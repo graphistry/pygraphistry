@@ -6520,6 +6520,19 @@ def _where_expr_tree_pattern_predicates(expr: BooleanExpr) -> List[WherePatternP
     return out
 
 
+def _reject_pattern_predicate_property_expressions(predicate: WherePatternPredicate) -> None:
+    for element in predicate.pattern:
+        for entry in element.properties:
+            if isinstance(entry.value, ExpressionText):
+                raise _unsupported(
+                    "Cypher WHERE pattern predicates support only literal or parameter property values",
+                    field="where",
+                    value=entry.value.text,
+                    line=entry.span.line,
+                    column=entry.span.column,
+                )
+
+
 def _lower_pattern_predicate_to_row_marker(
     predicate: WherePatternPredicate,
     *,
@@ -6528,6 +6541,7 @@ def _lower_pattern_predicate_to_row_marker(
     out_col: str,
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
+    _reject_pattern_predicate_property_expressions(predicate)
     if len(predicate.pattern) < 3:
         raise _unsupported(
             "Cypher WHERE pattern predicates must include a relationship",
@@ -6675,6 +6689,7 @@ def _lower_negated_pattern_predicate_to_row_filter(
     params: Optional[Mapping[str, Any]],
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
+    _reject_pattern_predicate_property_expressions(predicate)
     if len(predicate.pattern) < 3:
         raise _unsupported(
             "Cypher WHERE pattern predicates must include a relationship",
