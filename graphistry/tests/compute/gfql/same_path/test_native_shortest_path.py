@@ -581,23 +581,20 @@ def _cross_engine_frames(engine):
 
 
 @requires_cudf
-@pytest.mark.parametrize("backend,engine", CROSS_ENGINE)
-def test_other_library_backend_answers_in_the_callers_frames(backend, engine):
+def test_igraph_backend_answers_cudf_frames_in_cudf():
     cudf = pytest.importorskip("cudf")
-    pytest.importorskip(backend)
-    nodes, edges = _cross_engine_frames(engine)
-    frame_type = cudf.DataFrame if engine == Engine.CUDF else pd.DataFrame
+    pytest.importorskip("igraph")
+    nodes, edges = _cross_engine_frames(Engine.CUDF)
 
     result = try_native_shortest_path(
         edges.rename(columns={"s": WALK_FROM_COL, "d": WALK_TO_COL}),
         nodes["id"].iloc[[0, 0]].reset_index(drop=True), nodes["id"].iloc[[2, 3]].reset_index(drop=True),
-        max_hops=None, directed=True, engine=engine, backend=backend,
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="igraph",
     )
 
-    assert isinstance(result, frame_type)
-    host = result.to_pandas() if engine == Engine.CUDF else result
-    hops = dict(zip(host["__sp_target__"].tolist(), host["__sp_hops__"].tolist()))
-    assert hops[2] == 2 and pd.isna(hops[3])
+    assert isinstance(result, cudf.DataFrame) and result["__sp_hops__"].dtype.kind == "i"
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert hops == {2: 2, 3: None}
 
 
 @requires_cudf
@@ -632,22 +629,14 @@ def test_igraph_on_cudf_without_igraph_says_so():
         )
 
 
-def test_a_cudf_answer_for_pandas_frames_is_handed_back_as_pandas(monkeypatch):
-    converted = pd.DataFrame({"__sp_source__": [0], "__sp_target__": [1], "__sp_hops__": [1]})
-
-    class _CudfAnswer:
-        def to_pandas(self):
-            return converted
-
-    _CudfAnswer.__module__ = "cudf.core.dataframe"  # how the engine converter recognises a cuDF frame
-    cudf_mod = types.ModuleType("cudf")
-    cudf_mod.DataFrame = _CudfAnswer  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "cudf", cudf_mod)
-    monkeypatch.setattr(native_shortest_path, "cugraph_shortest_path_distances", lambda *args, **kwargs: _CudfAnswer())
+def test_a_cudf_answer_for_pandas_frames_is_not_converted_early(monkeypatch):
+    """Converting it while unreachable rows are still in it would turn the hop counts into floats."""
+    answer = object()
+    monkeypatch.setattr(native_shortest_path, "cugraph_shortest_path_distances", lambda *args, **kwargs: answer)
 
     result = try_native_shortest_path(
         pd.DataFrame({WALK_FROM_COL: [0], WALK_TO_COL: [1]}), pd.Series([0]), pd.Series([1]),
         max_hops=None, directed=True, engine=Engine.PANDAS, backend="cugraph",
     )
 
-    assert result is converted
+    assert result is answer

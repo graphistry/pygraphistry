@@ -238,10 +238,11 @@ def cugraph_shortest_path_distances(
 
 
 def _in_caller_engine(result: DataFrameT, engine: Engine) -> DataFrameT:
-    """The caller merges the answer with its own frames, whichever library computed it."""
+    """A pandas answer is converted for cuDF frames. A cuDF answer already merges into pandas frames, and converting
+    it here, with its unreachable rows still in it, would turn the hop counts into floats."""
     if engine == Engine.CUDF and isinstance(result, pd.DataFrame):
-        result = result.astype({"__sp_hops__": "Int64"})  # an unreachable pair must not make hop counts floats
-    return df_to_engine(result, engine)
+        return df_to_engine(result.astype({"__sp_hops__": "Int64"}), engine)
+    return result
 
 
 def try_native_shortest_path(
