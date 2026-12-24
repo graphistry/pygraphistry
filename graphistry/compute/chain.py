@@ -452,15 +452,15 @@ def combine_steps(
     inside, outside = [], []
     for idx, ((op, g_step), (op_label, g_label)) in enumerate(zip(steps, label_steps)):
         labels = g_label._nodes if kind == 'nodes' else g_label._edges
-        label_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
-        if label_col is None or not {id, label_col} <= set(labels.columns):
+        hop_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
+        if hop_col is None or not {id, hop_col} <= set(labels.columns):
             continue
         kept = apply_output_slice(op, op_label, labels)
         if kept is not labels:
             walked = g_step._nodes[id] if kind == 'nodes' else g_step._edges[id]
             if kind == 'nodes' and idx + 1 < len(steps):  # an edge step holds its start nodes, the next step its ends
                 walked = concat([walked, steps[idx + 1][1]._nodes[id]])
-            reached = kept[id][kept[label_col] > 0]
+            reached = kept[id][kept[hop_col] > 0]
             inside.append(reached[endpoint_isin(reached, walked, engine)])
             outside.append(labels[id][~endpoint_isin(labels[id], kept[id], engine)])
     if outside:
