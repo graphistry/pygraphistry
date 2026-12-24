@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.ast import n, e_forward, rows, serialize_binding_ops
+from graphistry.compute.ast import n, e_forward, rows, select, serialize_binding_ops
 
 pl = pytest.importorskip("polars")
 
@@ -1273,3 +1273,121 @@ def test_signed_zero_oracles_distinguish_bit_patterns():
         signs = [math.copysign(1.0, row["k"]) for row in result]
         assert signs == [1.0, -1.0]
     assert (0.0).hex() != (-0.0).hex()
+
+
+# #2865: a pattern that carries no column must still give one binding row per match. Polars 1.x frames
+# without columns have no height, so a count over them returned 1, also with no match at all.
+def _uncarried_graph(engine: str, edges: str) -> Any:
+    ends: Tuple[List[int], List[int]] = ([], []) if edges == "none" else ([0, 1, 2, 3], [1, 2, 3, 4])
+    frame = pd.DataFrame({"s": pd.Series(ends[0], dtype="int64"), "d": pd.Series(ends[1], dtype="int64")})
+    if edges == "with-columns":
+        frame = frame.assign(w=[1, 1, 1, 1], type=["F", "F", "F", "F"])
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3, 4]})
+    if engine == "polars":
+        return graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(frame), "s", "d")
+    return graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+
+
+def _result_rows(graph: Any, query: str, engine: str) -> List[Tuple[Any, ...]]:
+    table = _to_pandas(graph.gfql(query, engine=engine)._nodes)
+    return [tuple(None if pd.isna(v) else int(v) for v in row) for row in table.itertuples(index=False, name=None)]
+
+
+# tail -> rows expected for n matches
+ROW_COUNT_TAILS = {
+    "RETURN count(*) AS c": lambda n: [(n,)],
+    "RETURN count(1) AS c": lambda n: [(n,)],
+    "WITH 1 AS k, count(*) AS c RETURN k, c": lambda n: [(1, n)] if n else [],
+    "WITH null AS k, count(*) AS c RETURN k, c": lambda n: [(None, n)] if n else [],
+    "WITH count(*) AS c RETURN c": lambda n: [(n,)],
+    "RETURN 1 AS v": lambda n: [(1,)] * n,
+    "RETURN DISTINCT 1 AS v": lambda n: [(1,)] if n else [],
+    "RETURN 1 AS v LIMIT 2": lambda n: [(1,)] * min(n, 2),
+    "RETURN 1 AS v SKIP 1": lambda n: [(1,)] * max(n - 1, 0),
+}
+
+
+@pytest.mark.parametrize("tail", list(ROW_COUNT_TAILS))
+@pytest.mark.parametrize(
+    "head,edges,matches",
+    [
+        ("MATCH ()-[r]->()", "endpoints", 4),
+        ("MATCH ()-[r]->()", "with-columns", 4),
+        ("MATCH ()-[r]->()", "none", 0),
+        ("MATCH (a)-[r]->(b)", "endpoints", 4),
+        ("MATCH (a)-[r]->(b)", "with-columns", 4),
+        ("MATCH (n)", "endpoints", 5),
+    ],
+)
+def test_pattern_with_no_carried_column_keeps_one_row_per_match(
+    head: str, edges: str, matches: int, tail: str
+) -> None:
+    query = f"{head} {tail}"
+    expected = ROW_COUNT_TAILS[tail](matches)
+
+    assert _result_rows(_uncarried_graph("pandas", edges), query, "pandas") == expected
+    assert _result_rows(_uncarried_graph("polars", edges), query, "polars") == expected
+
+
+def test_indexed_pattern_with_no_carried_column_keeps_one_row_per_match() -> None:
+    graph = _uncarried_graph("polars", "endpoints").gfql_index_all(engine="polars")
+
+    assert _result_rows(graph, "MATCH ()-[r]->() RETURN count(*) AS c", "polars") == [(4,)]
+
+
+def test_raw_binding_rows_with_nothing_carried_expose_no_helper_column() -> None:
+    bindings = serialize_binding_ops([n(), e_forward(), n()])
+    graph = _uncarried_graph("polars", "endpoints")
+
+    assert graph.gfql([rows(binding_ops=bindings)], engine="polars")._nodes.columns == []
+    projected = graph.gfql([rows(binding_ops=bindings), select([("v", "1")])], engine="polars")._nodes
+    assert projected.columns == ["v"] and projected["v"].to_list() == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->() UNWIND [1] AS u RETURN u", [(1,)] * 4),
+        ("MATCH ()-[r]->() WITH 1 AS k MATCH (a) RETURN k, count(a) AS c", [(1, 20)]),
+    ],
+    ids=["unwind", "reentry"],
+)
+def test_uncarried_rows_feed_the_next_stage(query: str, expected: List[Tuple[Any, ...]]) -> None:
+    assert _result_rows(_uncarried_graph("pandas", "endpoints"), query, "pandas") == expected
+    assert _result_rows(_uncarried_graph("polars", "endpoints"), query, "polars") == expected
+
+
+# #2865 as released: two-hop and anonymous seeded counts also returned 1.
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->()-[s]->() RETURN count(*) AS c", [(2,)]),
+        ("MATCH ({id: 1})-[r]->() RETURN count(*) AS c", [(2,)]),
+        ("MATCH ({id: 4})-[r]->() RETURN count(*) AS c", [(0,)]),
+    ],
+    ids=["two-hop", "anonymous-seeded", "anonymous-seeded-no-match"],
+)
+def test_two_hop_and_anonymous_seeded_counts_with_nothing_carried(query: str, expected: List[Tuple[Any, ...]]) -> None:
+    edges = pd.DataFrame({"s": [1, 1, 2, 3], "d": [2, 3, 4, 4]})
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    pandas_graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    polars_graph = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+
+    assert _result_rows(pandas_graph, query, "pandas") == expected
+    assert _result_rows(polars_graph, query, "polars") == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) RETURN 1 AS __gfql_rows_height__",
+        "MATCH (a)-[r]->(b) WITH a.id AS __gfql_rows_height__ RETURN __gfql_rows_height__",
+    ],
+    ids=["return", "with"],
+)
+def test_user_alias_named_like_the_helper_column_is_returned(query: str) -> None:
+    graph: Any = BASE
+    result = graph.gfql(query, engine="polars")._nodes
+
+    assert result.columns == ["__gfql_rows_height__"]
+    assert result.height == len(graph.gfql(query, engine="pandas")._nodes)
