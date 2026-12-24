@@ -1,11 +1,189 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional, Set
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+import pandas as pd
 
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import (
+    BooleanExpr,
+    CypherQuery,
+    ExpressionText,
+    LimitClause,
+    MatchClause,
+    ReturnClause,
+    ReturnItem,
+    WhereClause,
+)
+from graphistry.compute.ast import ASTCall, ASTNode, ASTObject
+from graphistry.compute.gfql.cypher.shortest_path_aliases import _ShortestPathAliasSpec
 from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_identifiers, parse_expr
+
+if TYPE_CHECKING:
+    from graphistry.compute.chain import Chain
+
+
+@dataclass(frozen=True)
+class RequiredBindingsExistencePlan:
+    """Backend-native existence check for the required MATCH bindings.
+
+    ``chain`` is the full required input compiled alone as
+    ``RETURN 1 AS n LIMIT 1``: it yields a row iff the required MATCH
+    clauses together (including every WHERE, correlated filters
+    included) produced an incoming binding for an OPTIONAL MATCH to
+    null-extend. The check runs through normal chain execution on the
+    query's engine -- no node columns are materialized into Python.
+    """
+
+    chain: "Chain"
+    independent_nodes: Tuple[ASTNode, ...] = ()
+
+
+def required_match_aliases(
+    query: CypherQuery,
+    clause_aliases: Callable[[MatchClause], Set[str]],
+) -> Set[str]:
+    """Aliases bound by non-optional MATCH clauses (the incoming
+    bindings an OPTIONAL MATCH null-extends on a miss)."""
+    out: Set[str] = set()
+    for clause in query.matches:
+        if not clause.optional:
+            out.update(clause_aliases(clause))
+    return out
+
+
+def required_bindings_existence_query(query: CypherQuery) -> Optional[CypherQuery]:
+    """The required MATCH clauses alone, as an existence query.
+
+    Returns None when there is no required clause: the single incoming
+    empty row always null-extends, so no check is needed.
+    """
+    required = tuple(clause for clause in query.matches if not clause.optional)
+    if not required:
+        return None
+    # One merged clause: separate clauses lose correlated filters.
+    wheres = [clause.where for clause in required if clause.where is not None]
+    # Optional WHERE stays optional: it gates optional bindings only.
+    merged_where: Optional[WhereClause] = None
+    if wheres:
+        expr_tree: Optional[BooleanExpr] = None
+        for where in wheres:
+            if where.expr_tree is None:
+                continue
+            expr_tree = (
+                where.expr_tree
+                if expr_tree is None
+                else BooleanExpr(op="and", span=where.span, left=expr_tree, right=where.expr_tree)
+            )
+        merged_where = WhereClause(
+            predicates=tuple(p for where in wheres for p in where.predicates),
+            span=wheres[-1].span,
+            expr_tree=expr_tree,
+        )
+    pattern_kinds = tuple(
+        kind for clause in required for kind in clause.resolved_pattern_alias_kinds
+    )
+    merged = MatchClause(
+        patterns=tuple(p for clause in required for p in clause.patterns),
+        span=required[-1].span,
+        optional=False,
+        pattern_aliases=tuple(
+            alias
+            for clause in required
+            for alias in (
+                clause.pattern_aliases
+                if len(clause.pattern_aliases) == len(clause.patterns)
+                else (None,) * len(clause.patterns)
+            )
+        ),
+        where=merged_where,
+        pattern_alias_kinds=pattern_kinds,
+    )
+    span = query.return_.span
+    return replace(
+        query,
+        matches=(merged,),
+        where=merged_where,
+        call=None,
+        unwinds=(),
+        with_stages=(),
+        row_sequence=(),
+        reentry_matches=(),
+        reentry_wheres=(),
+        reentry_unwinds=(),
+        order_by=None,
+        skip=None,
+        limit=LimitClause(value=1, span=span),
+        return_=ReturnClause(
+            items=(
+                ReturnItem(
+                    expression=ExpressionText(text="1", span=span),
+                    alias="n",
+                    span=span,
+                ),
+            ),
+            distinct=False,
+            kind="return",
+            span=span,
+        ),
+    )
+
+
+def shortest_path_empty_result_seed_df(
+    *,
+    specs: Mapping[str, _ShortestPathAliasSpec],
+    alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
+) -> pd.DataFrame:
+    row: Dict[str, Any] = {}
+    for spec in specs.values():
+        row[spec.hop_column] = pd.NA
+        if spec.end_alias is not None:
+            row[f"{spec.end_alias}.{spec.hop_column}"] = pd.NA
+    for alias, target in alias_targets.items():
+        if not isinstance(target, ASTNode):
+            continue
+        if target.filter_dict is None:
+            continue
+        # Optional-only aliases null-extend: their pattern literals must not leak into the row.
+        for key, value in target.filter_dict.items():
+            row[f"{alias}.{key}"] = value if alias in required_aliases else pd.NA
+    return pd.DataFrame([row])
+
+
+def shortest_path_empty_result_row_for_row_steps(
+    *,
+    row_steps: Sequence[ASTObject],
+    specs: Mapping[str, _ShortestPathAliasSpec],
+    alias_targets: Mapping[str, ASTObject],
+    required_aliases: AbstractSet[str],
+    graph_factory: Callable[[pd.DataFrame], Any],  # hygiene-ok: explicit-any -- synthetic row-graph stand-in from lowering
+) -> Optional[Dict[str, Any]]:  # hygiene-ok: explicit-any -- heterogeneous projected row values
+    from graphistry.compute.gfql.row.pipeline import execute_row_pipeline_call
+
+    seed_df = shortest_path_empty_result_seed_df(
+        specs=specs,
+        alias_targets=alias_targets,
+        required_aliases=required_aliases,
+    )
+    graph: Any = graph_factory(seed_df)
+    start_idx = 0
+    if (
+        row_steps
+        and isinstance(row_steps[0], ASTCall)
+        and row_steps[0].function == "rows"
+        and "binding_ops" in row_steps[0].params
+    ):
+        start_idx = 1
+    for step in row_steps[start_idx:]:
+        if not isinstance(step, ASTCall):
+            return None
+        graph = execute_row_pipeline_call(graph, step.function, step.params)
+    if graph._nodes is None or len(graph._nodes) == 0:
+        return None
+    return graph._nodes.iloc[0].to_dict()
 
 
 def _expr_mentions_alias(expr_text: str, aliases: Set[str]) -> bool:
@@ -32,7 +210,7 @@ def reject_shortest_path_alias_references_after_follow_on_match(
     alias_match_index: Dict[str, int] = {}
     for match_index, clause in enumerate(query.matches):
         pattern_aliases = clause.pattern_aliases or tuple(None for _ in clause.patterns)
-        pattern_kinds = clause.pattern_alias_kinds or tuple("pattern" for _ in clause.patterns)
+        pattern_kinds = clause.resolved_pattern_alias_kinds
         for alias, kind in zip(pattern_aliases, pattern_kinds):
             if alias is not None and kind == "shortestPath":
                 alias_match_index[alias] = match_index

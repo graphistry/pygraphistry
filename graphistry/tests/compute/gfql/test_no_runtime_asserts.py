@@ -23,6 +23,20 @@ NO_ASSERT_FILES = [
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/admission.py",
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/hotpaths.py",
     "graphistry/compute/gfql/lazy/engine/polars/chain_specializations/point_rows.py",
+    "graphistry/compute/gfql/index/api.py",
+    "graphistry/compute/gfql/index/array_bindings.py",
+    "graphistry/compute/gfql/index/bindings.py",
+    "graphistry/compute/gfql/index/degrees.py",
+    "graphistry/compute/gfql/index/property_keys.py",
+    "graphistry/compute/gfql/index/traverse.py",
+    "graphistry/compute/gfql/cypher/call_procedures.py",
+    "graphistry/compute/gfql/cypher/lowering.py",
+    "graphistry/compute/gfql/cypher/parser.py",
+    "graphistry/compute/gfql/cypher/procedures/common.py",
+    "graphistry/compute/gfql/cypher/procedures/networkx.py",
+    "graphistry/compute/gfql/cypher/reentry/compiletime.py",
+    "graphistry/compute/gfql/cypher/reentry/rewrite.py",
+    "graphistry/compute/gfql/frontends/cypher/binder.py",
 ]
 
 

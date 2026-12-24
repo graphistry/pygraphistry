@@ -33,6 +33,7 @@ from graphistry.compute.gfql.cypher.ast import (
     MatchClause,
     NodePattern,
     ParameterRef,
+    PathPatternKind,
     PatternElement,
     ProjectionStage,
     PropertyRef,
@@ -47,6 +48,7 @@ from graphistry.compute.gfql.cypher.ast import (
     WhereClause,
     WherePatternPredicate,
     WherePredicate,
+    WhereTerm,
 )
 
 
@@ -528,12 +530,14 @@ def _build_where_with_pattern_lift(
     # ast_normalizer dispatches by the negated flag.
     pattern_preds: List[WherePatternPredicate] = []
     for leaf in pattern_leaves:
-        assert leaf.pattern is not None, "pattern_atom invariant: pattern payload always set"
+        if leaf.pattern is None:  # pragma: no cover - pattern_atom always sets the pattern payload
+            raise RuntimeError("Cypher WHERE pattern: pattern leaf has no pattern payload")
         pattern_preds.append(WherePatternPredicate(
             pattern=leaf.pattern, span=leaf.span, negated=False,
             pattern_origin=leaf.pattern_origin, pattern_neq=leaf.pattern_neq))
     for leaf in negated_pattern_leaves:
-        assert leaf.pattern is not None, "pattern_atom invariant: pattern payload always set"
+        if leaf.pattern is None:  # pragma: no cover - pattern_atom always sets the pattern payload
+            raise RuntimeError("Cypher WHERE pattern: negated pattern leaf has no pattern payload")
         pattern_preds.append(WherePatternPredicate(
             pattern=leaf.pattern, span=leaf.span, negated=True,
             pattern_origin=leaf.pattern_origin, pattern_neq=leaf.pattern_neq))
@@ -1060,7 +1064,7 @@ def _build_transformer(source: str) -> _TransformerLike:
                 raise _to_syntax_error(f"Cypher {clause_name} clause cannot be empty", line=meta.line, column=meta.column)
             patterns: List[Tuple[PatternElement, ...]] = []
             pattern_aliases: List[Optional[str]] = []
-            pattern_alias_kinds: List[Literal["pattern", "shortestPath", "allShortestPaths"]] = []
+            pattern_alias_kinds: List[PathPatternKind] = []
             for item in items:
                 if isinstance(item, _BoundPattern):
                     patterns.append(item.pattern)
@@ -1250,7 +1254,8 @@ def _build_transformer(source: str) -> _TransformerLike:
                     pattern=pattern_pred.pattern,
                 ))
             tree = _rebuild_and_tree(atoms)
-            assert tree is not None  # gated above by `if not pattern_item_texts`
+            if tree is None:  # pragma: no cover - pattern_item_texts is non-empty (checked above)
+                raise RuntimeError("Cypher WHERE pattern: no pattern atoms to combine")
             return tree
 
         def exists_subquery_atom(self, meta: Any, items: Sequence[Any]) -> BooleanExpr:
@@ -1486,6 +1491,24 @@ def _build_transformer(source: str) -> _TransformerLike:
                 expr_tree=expr_tree,
                 span=span,
             )
+
+        def _conjoin_wheres(self, wheres: Sequence[WhereClause]) -> WhereClause:
+            """AND the WHEREs of several required MATCH clauses, in the shape one WHERE parses to."""
+            span = wheres[-1].span
+            if all(where.expr_tree is None for where in wheres):
+                return WhereClause(predicates=tuple(term for where in wheres for term in where.predicates), span=span)
+            # Lowering skips simple predicates that sit beside a tree, so only pattern predicates may.
+            patterns: List[WhereTerm] = []
+            tree: Optional[BooleanExpr] = None
+            for where in wheres:
+                patterns.extend(term for term in where.predicates if isinstance(term, WherePatternPredicate))
+                part = where.expr_tree
+                if part is None and any(isinstance(term, WherePredicate) for term in where.predicates):
+                    text = self._slice(where.span)[len("WHERE"):].strip()
+                    part = BooleanExpr(op="atom", span=where.span, atom_text=text, atom_span=where.span)
+                if part is not None:
+                    tree = part if tree is None else BooleanExpr(op="and", span=span, left=tree, right=part)
+            return WhereClause(predicates=tuple(patterns), span=span, expr_tree=tree)
 
         def unwind_clause(self, meta: Any, items: Sequence[Any]) -> UnwindClause:
             if len(items) != 2:
@@ -1740,12 +1763,7 @@ def _build_transformer(source: str) -> _TransformerLike:
                             line=item.span.line,
                             column=item.span.column,
                         )
-                    # WHERE is bundled onto its MATCH by the grammar. Route it as
-                    # the source spells it: a primary MATCH keeps its WHERE on the
-                    # clause (and it also becomes the query's top-level WHERE,
-                    # last-clause-wins, so each MATCH scopes its own predicate); a
-                    # post-WITH re-entry MATCH's WHERE lives in reentry_wheres with
-                    # the clause itself carrying none.
+                    # A primary MATCH keeps its WHERE on the clause; a post-WITH MATCH's WHERE moves to reentry_wheres.
                     match_where = item.where
                     if match_where is not None and call_clause is not None:
                         raise _to_syntax_error(
@@ -1891,6 +1909,10 @@ def _build_transformer(source: str) -> _TransformerLike:
                 )
             if not match_clauses and where_clause is None:
                 row_sequence = tuple(ordered_row_items)
+            if not any(clause.optional for clause in match_clauses):
+                match_wheres = [clause.where for clause in match_clauses if clause.where is not None]
+                if len(match_wheres) > 1:
+                    where_clause = self._conjoin_wheres(match_wheres)
             return CypherQuery(
                 matches=tuple(match_clauses),
                 where=where_clause,

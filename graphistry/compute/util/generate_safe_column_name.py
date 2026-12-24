@@ -2,7 +2,7 @@
 Generate safe column names that avoid conflicts with existing DataFrame columns.
 """
 
-from typing import Iterable
+from typing import Collection, Iterable
 
 
 def generate_safe_column_name_from(
@@ -61,3 +61,13 @@ def generate_safe_column_name(base_name: str, df, prefix: str = "__gfql_", suffi
     return generate_safe_column_name_from(
         base_name, names if names is not None else df.columns, prefix, suffix
     )
+
+
+def allocated_hop_label_col(requested: str, existing: Collection[str]) -> str:
+    """Column a hop writes for a requested label: suffixed when the frame already has that name."""
+    if requested not in existing:
+        return requested
+    counter = 1
+    while f"{requested}_{counter}" in existing:
+        counter += 1
+    return f"{requested}_{counter}"

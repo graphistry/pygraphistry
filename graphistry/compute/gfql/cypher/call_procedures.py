@@ -114,13 +114,14 @@ def _invalid_call_argument(
     call: CallClause,
     value: Any,
     field: str = "call.args",
+    suggestion: str = "Use no arguments or a single literal / parameter map of compute_* options.",
 ) -> GFQLValidationError:
     return GFQLValidationError(
         ErrorCode.E108,
         message,
         field=field,
         value=value,
-        suggestion="Use no arguments or a single literal / parameter map of compute_* options.",
+        suggestion=suggestion,
         line=call.span.line,
         column=call.span.column,
         language="cypher",
@@ -280,7 +281,8 @@ def _resolve_procedure_definition(call: CallClause) -> _ProcedureDefinition:
             row_kind=nx_spec[0],
         )
 
-    assert backend_name == "cugraph"
+    if backend_name != "cugraph":  # pragma: no cover - backend_name is checked against the known set above
+        raise RuntimeError(f"Cypher CALL: unhandled procedure backend {backend_name!r}")
     if algorithm not in _CUGRAPH_COMPUTE_ALGS:
         raise _unsupported_call(
             "Unsupported graphistry.cugraph.* procedure in the local compiler",
@@ -421,7 +423,8 @@ def _normalized_value_columns(
         return ()
     value_cols = list(_source_value_columns(definition))
     if definition.backend == "cugraph" and value_cols:
-        assert definition.algorithm is not None
+        if definition.algorithm is None:  # pragma: no cover - cugraph definitions always carry an algorithm
+            raise RuntimeError(f"Cypher CALL {definition.procedure}: cugraph procedure has no algorithm")
         value_cols[0] = definition.algorithm
     if value_cols and call_params.get("out_col") is not None:
         if len(value_cols) > 1:
@@ -463,9 +466,10 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
         return ()
     if definition.backend == "degree":
         return _DEGREE_OUTPUTS[1:]
+    if definition.algorithm is None:  # pragma: no cover - only backends/degree/index lack one; index returns earlier
+        raise RuntimeError(f"Cypher CALL {definition.procedure}: {definition.backend} procedure has no algorithm")
 
     if definition.backend == "scipy":
-        assert definition.algorithm is not None
         if definition.algorithm in {"minimum_spanning_tree", "breadth_first_tree", "depth_first_tree", "reconstruct_path", "maximum_bipartite_matching"}:
             return ()
         if definition.algorithm == "min_weight_full_bipartite_matching":
@@ -499,17 +503,15 @@ def _source_value_columns(definition: _ProcedureDefinition) -> Tuple[str, ...]:
         return (definition.algorithm,)
 
     if definition.backend == "graphblas":
-        assert definition.algorithm is not None
         return _graphblas_output_columns(definition.algorithm)
     if definition.backend in {"igraph", "networkit", "dispatch"}:
-        assert definition.algorithm is not None
         return (definition.algorithm,)
 
     if definition.backend == "networkx":
         return networkx_source_value_columns(definition.algorithm)
 
-    assert definition.backend == "cugraph"
-    assert definition.algorithm is not None
+    if definition.backend != "cugraph":  # pragma: no cover - every other backend returns above
+        raise RuntimeError(f"Cypher CALL {definition.procedure}: unhandled procedure backend {definition.backend!r}")
 
     if definition.algorithm in node_compute_algs_to_attr:
         raw_cols = node_compute_algs_to_attr[definition.algorithm]
@@ -626,7 +628,8 @@ def _normalize_call_params(
 
     raw_options = _parse_call_options(definition, call, params=params)
     if definition.backend == "index":
-        assert definition.call_function is not None
+        if definition.call_function is None:  # pragma: no cover - index definitions always name their call function
+            raise RuntimeError(f"Cypher CALL {definition.procedure}: index procedure has no call function")
         try:
             return dict(validate_call_params(definition.call_function, raw_options))
         except GFQLTypeError as exc:
@@ -697,16 +700,16 @@ def _normalize_call_params(
                 value=out_col,
                 field="call.args.out_col",
             )
-        directed = call_params.get("directed")
-        if directed is not None and not isinstance(directed, bool):
+        if "directed" in call_params and not isinstance(call_params["directed"], bool):
             raise _invalid_call_argument(
-                "graphistry.nx.* directed must be a boolean when provided",
+                "graphistry.nx.* directed must be true or false when provided; omit it to use the default (true)",
                 call=call,
-                value=directed,
+                value=call_params["directed"],
                 field="call.args.directed",
             )
         return call_params
-    assert definition.call_function is not None
+    if definition.call_function is None:  # pragma: no cover - backend definitions always name their call function
+        raise RuntimeError(f"Cypher CALL {definition.procedure}: procedure has no call function")
     try:
         return dict(validate_call_params(definition.call_function, call_params))
     except GFQLTypeError as exc:
@@ -734,6 +737,23 @@ def _compiled_procedure_call(
     )
 
 
+def _raise_if_out_col_replaces_identifier(
+    outputs: Tuple[str, ...],
+    call: CallClause,
+    call_params: Mapping[str, object],
+) -> None:
+    if len(set(outputs)) == len(outputs):
+        return
+    out_col = call_params.get("out_col")
+    raise _invalid_call_argument(
+        f"{call.procedure} out_col {out_col!r} is also the name of an identifier column in its result",
+        call=call,
+        value=out_col,
+        field="call.args.out_col",
+        suggestion="Use a different out_col. YIELD ... AS can still rename any result column.",
+    )
+
+
 def compile_cypher_call(
     call: CallClause,
     *,
@@ -749,6 +769,11 @@ def compile_cypher_call(
             value=call.procedure,
         )
 
+    available_outputs = _default_output_names(definition, call_params)
+    # NetworkX .write() calls build the same identifier + value rows before merging them back.
+    if definition.result_kind != "graph" or definition.backend == "networkx":
+        _raise_if_out_col_replaces_identifier(available_outputs, call, call_params)
+
     if definition.result_kind == "graph":
         if call.yield_items:
             raise _unsupported_call(
@@ -758,7 +783,6 @@ def compile_cypher_call(
             )
         return _compiled_procedure_call(definition, call, call_params=call_params)
 
-    available_outputs = _default_output_names(definition, call_params)
     if not call.yield_items:
         output_columns = tuple(
             ProcedureOutputColumn(source_name=name, output_name=name)
@@ -854,8 +878,8 @@ def _project_outputs(rows_df: DataFrameT, outputs: Tuple[ProcedureOutputColumn, 
 
 def _degree_rows(base_graph: Plottable) -> DataFrameT:
     graph_with_degrees = _materialized_graph(base_graph).get_degrees()
-    assert graph_with_degrees._nodes is not None
-    assert graph_with_degrees._node is not None
+    if graph_with_degrees._nodes is None or graph_with_degrees._node is None:  # pragma: no cover
+        raise RuntimeError("Cypher CALL graphistry.degree: node table or node id binding missing after get_degrees")
     node_id_col = graph_with_degrees._node
     return cast(
         DataFrameT,
@@ -1045,7 +1069,8 @@ def execute_cypher_call(
         return _graph_row_result(base_graph, _project_outputs(rows, compiled_call.output_columns))
     if compiled_call.backend == "index":
         from graphistry.compute.gfql.call.executor import execute_call
-        assert compiled_call.call_function is not None
+        if compiled_call.call_function is None:  # pragma: no cover - compiled from an index definition, which names one
+            raise RuntimeError(f"Cypher CALL {compiled_call.procedure}: index procedure has no call function")
         return execute_call(
             base_graph, compiled_call.call_function, dict(compiled_call.call_params),
             resolved_engine,

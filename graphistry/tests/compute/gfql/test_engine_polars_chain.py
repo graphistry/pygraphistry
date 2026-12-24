@@ -396,7 +396,7 @@ def test_polars_chain_adversarial_multihop_parity(cname):
 
 
 # ---- Adversarial UNDIRECTED-multi-edge parity (Stage 3: native single-hop undirected in
-# multi-edge chains; the seed-18 defect class — backward pass must thread BOTH endpoints) ----
+# multi-edge chains; the seed-18 defect class — intermediate node filters between undirected edges) ----
 UND_CHAINS = {
     # seed-18 class: >1 undirected edge + intermediate node filter (the original drop-a-node bug)
     "und-und-midfilter":  [n({"id": ["a"]}), e_undirected(), n({"kind": "y"}), e_undirected(), n()],
@@ -415,7 +415,7 @@ UND_CHAINS = {
     "und-hops2-midfilter": [n({"id": ["a"]}), e_undirected(hops=2), n({"kind": "z"}), e_undirected(), n()],
     "und-hops2-mixed":    [n({"id": ["a"]}), e_undirected(hops=2), n(), e_forward(), n()],
     # undirected SINGLE-hop + directed FIXED multi-hop (the recompute must not collide with the
-    # undirected both-endpoint backward override on the shared middle wavefront)
+    # undirected backward wavefront shared with the middle node step)
     "und-then-fwdhops2":  [n({"id": ["a"]}), e_undirected(), n(), e_forward(hops=2), n()],
     "fwdhops2-then-und":  [n({"id": ["a"]}), e_forward(hops=2), n(), e_undirected(), n()],
     "und-mid-fwdhops2":   [n({"id": ["a"]}), e_undirected(), n({"kind": "y"}), e_forward(hops=2), n({"kind": "z"})],
@@ -992,6 +992,7 @@ def test_gpu_collect_all_uses_individual_collects(monkeypatch):
 
 def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
     import polars as pl
+    from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
 
     attempted = []
@@ -1006,6 +1007,7 @@ def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
             collected.append(engine)
             return "collected"
 
+    monkeypatch.setattr(lazy, "named_collect_engines_supported_here", lambda: True)
     monkeypatch.setattr(pl, "collect_all", unsupported_collect_all)
     with target_mode(ExecutionTarget.CPU):
         frames = [FakeLazyFrame(), FakeLazyFrame()]
@@ -1049,7 +1051,7 @@ def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     assert isinstance(normalized._nodes, pl.DataFrame)
     assert isinstance(normalized._edges, pl.DataFrame)
     assert isinstance(normalized_seeds, pl.DataFrame)
-    assert captured == ["streaming", "streaming", "streaming"]
+    assert captured == ["streaming" if lazy.named_collect_engines_supported_here() else None] * 3
 
 
 def test_cpu_collect_is_used_for_lazy_reentry_and_count_table():
@@ -1392,3 +1394,11 @@ class TestVarlenAliasHopGate:
         gp = g_pd.chain(ch, engine="pandas")
         gl = g_pl.chain(ch, engine="polars")
         assert set(gp._nodes["id"].tolist()) == set(gl._nodes["id"].to_list())
+
+
+def test_consecutive_forward_steps_keep_all_edges_polars():
+    edges = pl.DataFrame({'s': [1, 2], 'd': [2, 3], 'eid': [10, 11]})
+    nodes = pl.DataFrame({'id': [1, 2, 3]})
+    g = graphistry.edges(edges, 's', 'd').nodes(nodes, 'id')
+    out = g.gfql([n({'id': 1}), e_forward(), e_forward()], engine='polars')
+    assert sorted(out._edges['eid'].to_list()) == [10, 11]

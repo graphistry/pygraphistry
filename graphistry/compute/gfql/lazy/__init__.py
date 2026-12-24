@@ -26,6 +26,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
 
+from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
 from graphistry.compute.gfql.cache_registry import (
     register_exempt as _register_exempt,
     register_process_singleton as _register_process_singleton,
@@ -442,6 +443,15 @@ def _gpu_raise(exc: Exception) -> "NotImplementedError":
     )
 
 
+def _accepted_engine(
+    target: ExecutionTarget, engine: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]],
+) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
+    """``engine`` as this Polars release accepts it: names are dropped where they are not accepted."""
+    if not isinstance(engine, str) or named_collect_engines_supported_here():
+        return engine
+    return None if target == ExecutionTarget.CPU else _engine_for(target)
+
+
 def collect(
     lf: "pl.LazyFrame",
     *,
@@ -450,7 +460,7 @@ def collect(
 ) -> "pl.DataFrame":
     """Collect on the active target using the centralized policy."""
     target = active_target()
-    eng = _collect_engine(target, site, engine)
+    eng = _accepted_engine(target, _collect_engine(target, site, engine))
     if target == ExecutionTarget.CPU:
         return lf.collect(engine=eng) if eng is not None else lf.collect()
     if eng is not None:
@@ -486,6 +496,7 @@ def collect_cpu(
     """
     eng = _cpu_collect_engine(site, engine)
     _log_collect_choice(site, eng)
+    eng = _accepted_engine(ExecutionTarget.CPU, eng)
     return lf.collect(engine=eng) if eng is not None else lf.collect()
 
 
@@ -499,7 +510,7 @@ def collect_all(
     with the active GPU engine because cuDF-Polars ``collect_all`` does not accept that engine."""
     import polars as pl
     target = active_target()
-    eng = _collect_engine(target, site, engine)
+    eng = _accepted_engine(target, _collect_engine(target, site, engine))
     if target == ExecutionTarget.GPU and eng is not None:
         # Keep GPU engine per frame; collect_all is rejected on cuDF-Polars (#2523). # guard-ok: issue-rationale -- owner request
         return [collect(lf, site=site, engine=engine) for lf in lfs]

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, cast
 
+import numpy as np
 import pandas as pd
 
-from graphistry.Engine import safe_merge
+from graphistry.Engine import is_polars_df, safe_merge
 from graphistry.Plottable import Plottable
 from graphistry.compute.engine_coercion import ensure_pandas, restore_engine
-from graphistry.compute.typing import DataFrameT
-from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
+from graphistry.compute.typing import DataFrameT, SeriesT
+from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 
 NetworkXResultKind = Literal["node", "edge", "graph"]
@@ -139,11 +140,11 @@ def _networkx_pagerank_scores(
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (
-        (graph_nx.out_degree, graph_nx.predecessors)
-        if graph_nx.is_directed()
-        else (graph_nx.degree, graph_nx.neighbors)
-    )
+    if graph_nx.is_directed():
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
+    else:
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
         dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
@@ -250,6 +251,66 @@ def _networkx_graph(base_graph: Plottable, nx: Any, *, directed: bool, G: Option
     return graph_with_nodes, graph_nx
 
 
+def _missing_endpoint_mask(series: SeriesT) -> Optional[SeriesT]:
+    """Null or NaN per row, or None for a pandas numpy int/bool column, which can hold neither."""
+    dtype = series.dtype
+    numpy_backed = isinstance(series, pd.Series) and isinstance(dtype, np.dtype)
+    if numpy_backed and dtype.kind in "iub":
+        return None
+    mask = series.isna()
+    if dtype.kind == "f" and not numpy_backed:
+        # cuDF and pandas nullable floats keep NaN apart from null; numpy-backed pandas isna already covers NaN
+        mask = mask | (series != series).fillna(False)
+    return mask
+
+
+def missing_endpoint_count(edges: DataFrameT, edge_columns: Sequence[str]) -> int:
+    """Count rows of an eager edge frame whose source or destination is null or NaN.
+
+    The row-level count is only built when some endpoint column has a missing value; Polars Object
+    columns are always scanned, because their NaN values are not nulls.
+    """
+    columns = list(edge_columns)
+    if is_polars_df(edges):
+        import polars as pl
+
+        assert isinstance(edges, pl.DataFrame), "endpoint IDs are checked on materialized edges"
+        missing_rows: Optional[pl.Series] = None
+        for name in columns:
+            values = edges.get_column(name).alias("endpoint")
+            if values.dtype == pl.Object:
+                mask = pl.Series(pd.isna(values.to_numpy()))
+            elif values.dtype.is_float():
+                if not values.null_count() and not values.is_nan().any():
+                    continue
+                mask = values.is_nan().fill_null(True)
+            elif values.null_count():
+                mask = values.is_null()
+            else:
+                continue
+            missing_rows = mask if missing_rows is None else missing_rows | mask
+        return 0 if missing_rows is None else int(missing_rows.sum())
+    masks = [mask for mask in (_missing_endpoint_mask(edges[col]) for col in columns) if mask is not None and bool(mask.any())]
+    if not masks:
+        return 0
+    rows = masks[0]
+    for mask in masks[1:]:
+        rows = rows | mask
+    return int(rows.sum())
+
+
+def _reject_missing_endpoint_ids(graph_with_nodes: Plottable, alg: str) -> None:
+    edges, source, destination = graph_with_nodes._edges, graph_with_nodes._source, graph_with_nodes._destination
+    if edges is not None and source is not None and destination is not None:
+        missing = missing_endpoint_count(edges, (source, destination))
+        if missing:
+            # NetworkX would score missing IDs as one shared node, or as no edge in a supplied G.
+            raise ValueError(
+                f"compute_networkx({alg!r}) cannot score {missing} edge(s) with a missing source or "
+                f"destination ID in {[source, destination]}; drop or fill them first"
+            )
+
+
 def _normalized_value_columns(alg: str, out_col: Optional[str]) -> Tuple[str, ...]:
     _, value_columns = NETWORKX_COMPUTE_ALGORITHMS[alg]
     if out_col is None or not value_columns:
@@ -325,22 +386,11 @@ def _merge_node_property_columns(base_graph: Plottable, rows_df: pd.DataFrame, v
 def _merge_edge_property_rows(base_graph: Plottable, rows_df: pd.DataFrame, source_value_col: str, output_value_col: str) -> Plottable:
     if base_graph._edges is None or base_graph._source is None or base_graph._destination is None:
         raise ValueError("compute_networkx() requires an edge table for edge-enriching algorithms.")
-    source_col = base_graph._source
-    destination_col = base_graph._destination
     edges_pdf = ensure_pandas(base_graph._edges)
-    merge_base = edges_pdf.drop(columns=[output_value_col]) if output_value_col in edges_pdf.columns else edges_pdf
-    projected_rows = rows_df.rename(
-        columns={
-            "source": source_col,
-            "destination": destination_col,
-            source_value_col: output_value_col,
-        }
-    )[[source_col, destination_col, output_value_col]]
-    merged_edges = cast(
-        DataFrameT,
-        safe_merge(merge_base, projected_rows, on=[source_col, destination_col], how="left"),
-    )
-    return base_graph.edges(merged_edges, source_col, destination_col)
+    # One score per edge in edge order; a join on endpoints would multiply parallel edges.
+    merged_edges = edges_pdf.copy(deep=False)
+    merged_edges[output_value_col] = rows_df[source_value_col].to_numpy()
+    return base_graph.edges(merged_edges, base_graph._source, base_graph._destination)
 
 
 def _merge_undirected_reverse_edge_attrs(
@@ -424,7 +474,7 @@ def compute_networkx(
 
     :param alg: Explicitly supported NetworkX algorithm name.
     :type alg: str
-    :param out_col: Optional output column name for single-column node/edge algorithms.
+    :param out_col: Optional output column name for single-column node/edge algorithms. Replaces an existing column of that name, but raises ``ValueError`` for a bound node ID, source, destination or edge ID column.
     :type out_col: Optional[str]
     :param params: Keyword parameters forwarded to the selected NetworkX algorithm.
     :type params: Optional[Mapping[str, Any]]
@@ -456,9 +506,18 @@ def compute_networkx(
     original_nodes = self._nodes
     original_edges = self._edges
     nx = _networkx_module()
-    graph_with_nodes, graph_nx = _networkx_graph(self, nx, directed=directed, G=G)
     result_kind, _ = NETWORKX_COMPUTE_ALGORITHMS[alg]
+    graph = self
+    if result_kind == "edge":
+        # validate the materialized edges that are scored and written back, read once
+        graph = _materialized_graph(self)
+        _reject_missing_endpoint_ids(graph, alg)
+    graph_with_nodes, graph_nx = _networkx_graph(graph, nx, directed=directed, G=G)
     value_columns = _normalized_value_columns(alg, out_col)
+    if result_kind != "graph":
+        error = structural_output_error(graph_with_nodes, result_kind, value_columns)
+        if error is not None:
+            raise ValueError(f"compute_networkx({alg!r}) {error}")
 
     if result_kind == "node":
         rows_df = _networkx_node_rows(
