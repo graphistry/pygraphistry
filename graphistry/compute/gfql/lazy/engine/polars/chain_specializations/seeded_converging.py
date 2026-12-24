@@ -250,8 +250,8 @@ def try_execute_seeded_converging_two_hop(
     edge_schema = edges.collect_schema()
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
-        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
     may_repeat = e1_op.relationship_scope != e2_op.relationship_scope  # separate MATCH clauses may reuse a relationship
     used = set(node_schema.names()) | set(edge_schema.names())
@@ -429,9 +429,9 @@ def try_execute_seeded_converging_two_hop(
     target_columns = list(dict.fromkeys(
         [node] + [prop for _, _, prop in select_items if prop != node]
     ))
-    target_rows = _collect_frontier(target_plan.select(
+    target_rows = _pl_nan_to_null(_collect_frontier(target_plan.select(
         [pl.col(prop).alias(mid_key if prop == node else prop) for prop in target_columns]
-    ))
+    )))
     if target_rows.height == 0:
         return empty_result()
     output_frame = target_rows.select([

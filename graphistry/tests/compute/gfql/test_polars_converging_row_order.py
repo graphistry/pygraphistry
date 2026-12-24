@@ -133,3 +133,17 @@ def test_nan_ids_never_connect(lazy):
         out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
     assert any(step.get("seam") == "seeded_lazy_converging" and step.get("served") for step in map(dict, trace))
     assert out.height == 0
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+@pytest.mark.route_engaged("cypher-fast")
+def test_a_missing_property_is_one_null_whether_stored_as_nan_or_null(lazy):
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4, 5], "v": [1.0, 2.0, float("nan"), None, 0.5]})
+    edges = pl.DataFrame({"s": [1, 2, 1, 2, 1, 2], "d": [3, 3, 4, 4, 5, 5]})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    query = "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [1] RETURN DISTINCT x.v AS v ORDER BY v"
+    with index_trace() as trace:
+        out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
+    assert out.lazy().collect().rows() == [(0.5,), (None,)]
+    assert any(step.get("seam") == "seeded_lazy_converging" and step.get("served") for step in map(dict, trace))
