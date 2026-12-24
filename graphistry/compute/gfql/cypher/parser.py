@@ -48,6 +48,7 @@ from graphistry.compute.gfql.cypher.ast import (
     WhereClause,
     WherePatternPredicate,
     WherePredicate,
+    WhereTerm,
 )
 
 
@@ -1483,6 +1484,24 @@ def _build_transformer(source: str) -> _TransformerLike:
                 span=span,
             )
 
+        def _conjoin_wheres(self, wheres: Sequence[WhereClause]) -> WhereClause:
+            """AND the WHEREs of several required MATCH clauses, in the shape one WHERE parses to."""
+            span = wheres[-1].span
+            if all(where.expr_tree is None for where in wheres):
+                return WhereClause(predicates=tuple(term for where in wheres for term in where.predicates), span=span)
+            # Lowering skips simple predicates that sit beside a tree, so only pattern predicates may.
+            patterns: List[WhereTerm] = []
+            tree: Optional[BooleanExpr] = None
+            for where in wheres:
+                patterns.extend(term for term in where.predicates if isinstance(term, WherePatternPredicate))
+                part = where.expr_tree
+                if part is None and any(isinstance(term, WherePredicate) for term in where.predicates):
+                    text = self._slice(where.span)[len("WHERE"):].strip()
+                    part = BooleanExpr(op="atom", span=where.span, atom_text=text, atom_span=where.span)
+                if part is not None:
+                    tree = part if tree is None else BooleanExpr(op="and", span=span, left=tree, right=part)
+            return WhereClause(predicates=tuple(patterns), span=span, expr_tree=tree)
+
         def unwind_clause(self, meta: Any, items: Sequence[Any]) -> UnwindClause:
             if len(items) != 2:
                 raise _to_syntax_error("Invalid UNWIND clause", line=meta.line, column=meta.column)
@@ -1736,12 +1755,7 @@ def _build_transformer(source: str) -> _TransformerLike:
                             line=item.span.line,
                             column=item.span.column,
                         )
-                    # WHERE is bundled onto its MATCH by the grammar. Route it as
-                    # the source spells it: a primary MATCH keeps its WHERE on the
-                    # clause (and it also becomes the query's top-level WHERE,
-                    # last-clause-wins, so each MATCH scopes its own predicate); a
-                    # post-WITH re-entry MATCH's WHERE lives in reentry_wheres with
-                    # the clause itself carrying none.
+                    # A primary MATCH keeps its WHERE on the clause; a post-WITH MATCH's WHERE moves to reentry_wheres.
                     match_where = item.where
                     if match_where is not None and call_clause is not None:
                         raise _to_syntax_error(
@@ -1887,6 +1901,10 @@ def _build_transformer(source: str) -> _TransformerLike:
                 )
             if not match_clauses and where_clause is None:
                 row_sequence = tuple(ordered_row_items)
+            if not any(clause.optional for clause in match_clauses):
+                match_wheres = [clause.where for clause in match_clauses if clause.where is not None]
+                if len(match_wheres) > 1:
+                    where_clause = self._conjoin_wheres(match_wheres)
             return CypherQuery(
                 matches=tuple(match_clauses),
                 where=where_clause,
