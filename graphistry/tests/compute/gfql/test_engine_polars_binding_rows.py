@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.tests.compute.gfql.polars_test_utils import skip_unless_collect_engine_names
 from graphistry.compute.ast import distinct, e_forward, limit, n, rows, select, serialize_binding_ops, skip
 from graphistry.tests.compute.gfql.routes.switch import ROUTES, routes_off
 
@@ -790,6 +791,7 @@ def test_polars_unbounded_varlen_no_matching_edges_keeps_zero_hop_rows():
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    skip_unless_collect_engine_names()
     import polars as pl
     from graphistry.compute.gfql import lazy
 
@@ -815,6 +817,7 @@ def test_row_finish_collect_selects_in_memory_and_honors_streaming(monkeypatch, 
 
 @pytest.mark.parametrize("streaming,expected", [(False, "in-memory"), (True, "streaming")])
 def test_chain_collect_all_selects_in_memory_and_honors_streaming(monkeypatch, streaming, expected):
+    skip_unless_collect_engine_names()
     import polars as pl
     from graphistry.compute.gfql import lazy
 
