@@ -75,7 +75,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
-- **GFQL Polars seeded one-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
+- **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
 
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.
