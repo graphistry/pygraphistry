@@ -55,7 +55,9 @@ from graphistry.validate import (
     ring_categorical_axis_payload_error,
     ring_continuous_axis_payload_error,
 )
-from graphistry.compute.gfql.row.prefilter import is_alias_prefilters, is_edge_join_predicates
+from graphistry.compute.gfql.row.prefilter import (
+    is_alias_prefilters, is_edge_join_predicates, is_pre_collect_predicates,
+)
 from graphistry.compute.gfql.cache_registry import register_process_singleton
 from graphistry.compute.gfql.row.order_expr import (
     is_order_aggregate_alias_ast,
@@ -490,6 +492,7 @@ def _semi_apply_mark_added_node_cols(params: Dict[str, object]) -> Set[str]:
 SAFELIST_V1: Dict[str, Dict[str, Any]] = {
     'rows': _safelist_entry(
         {'table', 'source', 'alias_endpoints', 'binding_ops', 'alias_prefilters', 'edge_join_predicates',
+         'pre_collect_predicates',
          'attach_prop_aliases', 'attach_prop_columns', 'identity_aliases'},
         param_validators={
             'table': lambda v: v in ['nodes', 'edges'],
@@ -498,6 +501,7 @@ SAFELIST_V1: Dict[str, Dict[str, Any]] = {
             'binding_ops': is_list_of_dicts,
             'alias_prefilters': is_alias_prefilters,
             'edge_join_predicates': is_edge_join_predicates,
+            'pre_collect_predicates': is_pre_collect_predicates,
             'attach_prop_aliases': lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v),
             'attach_prop_columns': lambda v: isinstance(v, dict) and all(
                 isinstance(k, str) and isinstance(cols, list) and all(isinstance(c, str) for c in cols)
