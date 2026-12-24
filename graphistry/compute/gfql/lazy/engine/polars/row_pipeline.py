@@ -834,8 +834,9 @@ def _lower_in(left: pl.Expr, items: Sequence[ExprNode], columns: Sequence[str]) 
         # `n.ts_txt IN [datetime('...')]` never matched what `= datetime('...')` matches.
         values = [v[:-1] if _is_utc_z_iso_temporal_text(v) else v for v in values]
         member_expr = _strip_utc_z_expr(left)
-    return pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
+    result = pl.when(left.is_null()).then(pl.lit(None, dtype=pl.Boolean)).otherwise(
         is_in_values(member_expr, values, lhs_dtype))
+    return result if left.meta.root_names() else result.first()
 
 
 def _is_node_binding(alias: str, columns: Sequence[str]) -> bool:
