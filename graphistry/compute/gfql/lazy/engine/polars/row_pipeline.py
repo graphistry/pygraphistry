@@ -24,11 +24,13 @@ from typing_extensions import Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import polars as pl
+    from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
     from graphistry.compute.ast import ASTEdge, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
+    from graphistry.compute.gfql.row.prefilter import PreCollectPredicates
 
     # Within ONE call the path bag and its per-alias frames are the same polars
     # flavour — the generic builder works in LazyFrames, the indexed one in eager
@@ -37,7 +39,7 @@ if TYPE_CHECKING:
     PolarsFrameT = TypeVar("PolarsFrameT", "pl.DataFrame", "pl.LazyFrame")
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.gfql.cache_registry import register_clearable_dict
+from graphistry.compute.gfql.cache_registry import register_clearable_dict, register_exempt
 from graphistry.utils.json import JSONVal
 _INT64_LIMIT_HIGH = 2**63
 _INT64_MIN = -(2**63)
@@ -72,7 +74,7 @@ from .literal_inference import (
     equality_literal_prefilters as _equality_literal_prefilters,
     lazy_schema as _lazy_schema,
 )
-from .membership import is_in_values
+from .membership import is_in_ids, is_in_values
 # Same-package sibling holding the var-length specializations. Safe at module scope:
 # `varlen_rows` has no runtime module-level imports of its own (polars and the pandas
 # mixin are both function-local there), so it cannot cycle back through this module.
@@ -113,6 +115,47 @@ from graphistry.compute.gfql.row.integer_text import (
     ASCII_EXACT_INT64_PATTERN,
     POLARS_DIGIT_REPLACEMENTS,
 )
+
+SeedFirstPrefilterState = Literal["with_prefilter", "no_prefilter"]
+# Smallest resident edge table at which cutting the first hop to the seed ids pays.
+CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
+    "no_prefilter": 1_000_000,
+    "with_prefilter": 10_000_000,
+}
+# Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
+CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
+_seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
+register_exempt(
+    "_seed_first_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
+
+
+def cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState) -> int:
+    """Resident edge-row threshold for the seed-first first-hop restriction."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    override = _seed_first_min_edge_rows_override.get(prefilter)
+    return override if override is not None else CPU_SEED_FIRST_MIN_EDGE_ROWS[prefilter]
+
+
+def set_cpu_seed_first_min_edge_rows(prefilter: SeedFirstPrefilterState, value: Optional[int]) -> None:
+    """Override one prefilter state's seed-first edge-row threshold; ``None`` restores the table."""
+    if prefilter not in CPU_SEED_FIRST_MIN_EDGE_ROWS:
+        raise ValueError("unknown seed-first prefilter state %r" % (prefilter,))
+    if value is None:
+        _seed_first_min_edge_rows_override.pop(prefilter, None)
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("seed-first edge-row threshold must be a non-negative int or None")
+    _seed_first_min_edge_rows_override[prefilter] = value
+
+
+def _seed_first_admits(edge_rows: int, has_other_prefilter: bool) -> bool:
+    """Whether resident edge rows justify restricting the first hop to the seed ids."""
+    state: SeedFirstPrefilterState = "with_prefilter" if has_other_prefilter else "no_prefilter"
+    return edge_rows >= cpu_seed_first_min_edge_rows(state)
+
 
 # Ops needing the NaN guard: polars treats NaN as the LARGEST value (>/>=/== TRUE), but
 # IEEE/Python/pandas/Cypher compare NaN as FALSE (!= TRUE; Neo4j TCK agrees). Float operands
@@ -1533,6 +1576,62 @@ def _fused_row_finish_frame(
     return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
 
 
+def _apply_pre_collect_predicates(
+    joined_state: "pl.LazyFrame",
+    specs: "Optional[PreCollectPredicates]",
+) -> "Optional[pl.LazyFrame]":
+    """Filter the binding rows by the scheduled residual predicates before the ROW_FINISH collect.
+
+    CPU-only: the GPU target declines the seam (pre-collect filtering is a host-side plan
+    edit), and every decline records its own reason on the ``q2_scheduled_precollect`` seam
+    so ``gfql_explain`` shows why the seam did or did not serve.
+    """
+    import polars as pl
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    def _record(served: bool, reason: str) -> None:
+        record_fast_path_decision(
+            path="q2_scheduled_precollect",
+            served=served,
+            reason=reason,
+            engine="polars",
+        )
+
+    if not specs:
+        return None
+    if active_target() is ExecutionTarget.GPU:
+        _record(False, "GPU target declines the pre-collect seam")
+        return None
+    schema = joined_state.collect_schema()
+    names_list = schema.names()
+    lowered_exprs: List[pl.Expr] = []
+    for spec in specs:
+        if spec.get("kind") != "expr":
+            _record(False, "pre-collect predicate kind is not expr")
+            return None
+        text, left_col, right_col = spec.get("text"), spec.get("left_column"), spec.get("right_column")
+        if text is None or left_col is None or right_col is None:
+            _record(False, "pre-collect predicate spec is incomplete")
+            return None
+        if left_col not in names_list or right_col not in names_list:
+            _record(False, "pre-collect predicate column is not in the joined state")
+            return None
+        if schema[left_col] != pl.Int64 or schema[right_col] != pl.Int64:
+            _record(False, "pre-collect predicate columns are not Int64")
+            return None
+        predicate: str = text
+        lowered = _lower_with_schema_map(schema, lambda: lower_expr_str(predicate, names_list))
+        if lowered is None:
+            _record(False, "pre-collect predicate expression is not lowerable")
+            return None
+        lowered_exprs.append(lowered)
+    for lowered in lowered_exprs:
+        joined_state = joined_state.filter(lowered)
+    _record(True, "pre-collect seam applied the scheduled predicate(s)")
+    return joined_state
+
+
 def _finish_binding_rows_polars(
     g: Plottable,
     ops: "Sequence[ASTObject]",
@@ -1545,6 +1644,9 @@ def _finish_binding_rows_polars(
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    known_edge_rows: Optional[int] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Canonical property attachment/materialization for generic or indexed state.
 
@@ -1681,6 +1783,9 @@ def _finish_binding_rows_polars(
                         f"{alias}.{col}"
                         for col in state_hidden_cols
                     )
+        _filtered_state = _apply_pre_collect_predicates(joined_state, pre_collect_predicates)
+        if _filtered_state is not None:
+            joined_state = _filtered_state
         out_df: Optional["pl.DataFrame"] = None
         if fused_aggregate is not None:
             hidden = {WALK_CURRENT_COL, binding_order}
@@ -1690,7 +1795,10 @@ def _finish_binding_rows_polars(
             fusion = RowFinishFusion(applied=fused.frame is not None, reason=fused.reason)
             if fused.frame is not None:
                 try:
-                    out_df = _lazy_collect(fused.frame, site=CpuCollectSite.ROW_FINISH)
+                    out_df = _lazy_collect(
+                        fused.frame, site=CpuCollectSite.ROW_FINISH,
+                        known_rows=known_edge_rows, shape_key=row_finish_shape,
+                    )
                 except pl.exceptions.SchemaError:  # the per-op path must raise or answer, not be declined away
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
         if out_df is None:
@@ -1698,7 +1806,10 @@ def _finish_binding_rows_polars(
                 joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
             else:
                 joined_state = joined_state.drop([WALK_CURRENT_COL])
-            out_df = _lazy_collect(joined_state, site=CpuCollectSite.ROW_FINISH)
+            out_df = _lazy_collect(
+                joined_state, site=CpuCollectSite.ROW_FINISH,
+                known_rows=known_edge_rows, shape_key=row_finish_shape,
+            )
     except pl.exceptions.SchemaError:
         if not decline_on_schema_error:
             raise
@@ -1869,6 +1980,27 @@ def _origins_thunk(
 ) -> "Callable[[], Mapping[str, str]]":
     """Memoized ``_alias_column_origins`` bound to THIS alias's frame (a function scope, so later hops cannot rebind it)."""
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
+
+
+def _seed_first_restrict(
+    edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
+    edge_rows: int, has_other_prefilter: bool,
+) -> "Optional[pl.LazyFrame]":
+    """Restrict first-hop edges to the current seed ids; return None to decline."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu as _lazy_collect_cpu
+
+    if not _seed_first_admits(edge_rows, has_other_prefilter):
+        return None
+    if edges_f.collect_schema().get(from_col) != state.collect_schema().get(WALK_CURRENT_COL):
+        return None
+    # Counted before the ids are deduplicated; a repeated id can only make this decline more.
+    if _lazy_collect_cpu(candidates.select(pl.len())).item() > node_count * CPU_SEED_FIRST_MAX_SEED_SHARE:
+        return None
+    seeds = _lazy_collect_cpu(state.select(WALK_CURRENT_COL).unique())
+    if seeds.height >= node_count:
+        return None
+    return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
 
 
 def _orient_alias_edges(
@@ -2378,7 +2510,12 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     )
     if lowered is None:
         return None
-    exprs, descending = lowered
+    # Polars cannot sort by a key that reads no column, and such a key orders nothing.
+    keyed = [(expr, desc) for expr, desc in zip(*lowered) if expr.meta.root_names()]
+    if not keyed:
+        return _rewrap(g, table)
+    exprs = [expr for expr, _ in keyed]
+    descending = [desc for _, desc in keyed]
     if _order_keys_hold_list_like_values(table, exprs):
         return None  # legacy list-orderability semantics -> defer (NIE)
     # openCypher orders NULL as the LARGEST value: ASC -> nulls last, DESC -> nulls FIRST.
@@ -2956,6 +3093,8 @@ def _binding_rows_polars_outcome(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> BindingRowsOutcome:
     """Native polars bindings-row table for connected alias patterns (#1709).
 
@@ -3027,6 +3166,7 @@ def _binding_rows_polars_outcome(
             nodes = _mat_to_engine(nodes, _MatEngine.POLARS)
     if nodes is None or edges is None or node_id is None or src is None or dst is None:
         return _BINDING_ROWS_DECLINED
+    known_edge_rows = edges.height if isinstance(edges, pl.DataFrame) else None
     seed_ids_lf: Optional[Any] = None  # LazyFrame; Any avoids the union-typed seed_nodes.join mismatch
     seed_row_col: Optional[str] = None
     start_nodes = g._gfql_start_nodes
@@ -3119,9 +3259,12 @@ def _binding_rows_polars_outcome(
             str(node_id),
             attach_prop_aliases,
             attach_prop_columns=attach_prop_columns,
+            pre_collect_predicates=pre_collect_predicates,
             decline_on_schema_error=False,  # our own state: a schema clash is a bug
             preserve_order=preserve_order,
             fused_aggregate=fused_aggregate,
+            known_edge_rows=known_edge_rows,
+            row_finish_shape=row_finish_shape,
         )
 
     for idx, op in enumerate(ops):
@@ -3333,6 +3476,7 @@ def _binding_rows_polars_outcome(
             sem = EdgeSemantics.from_edge(edge_op)
             from graphistry.compute.gfql.index.property_lookup import property_candidate_positions
             from graphistry.compute.gfql.index.engine_arrays import take_rows_polars
+            from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
             import numpy as np
 
             positions = property_candidate_positions(
@@ -3400,6 +3544,38 @@ def _binding_rows_polars_outcome(
                         )
                     except (NotImplementedError, GFQLValidationError, ValueError):
                         equality_literals.pop((edge_alias, own_col), None)
+            if (
+                edge_idx == 1 and not sem.is_multihop and not sem.is_undirected
+                and (bool(first_op.filter_dict) or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters))
+                and reentry_token_col is None and seed_row_col is None and seed_ids_lf is None
+                and active_target() is not ExecutionTarget.GPU
+                and _has_label_destination_probe_col(edge_op, ops[edge_idx + 1], nodes.columns, sem.is_multihop) is None
+            ):
+                _other_prefilter = (
+                    bool(edge_op.edge_match)
+                    or (isinstance(alias_prefilters, dict) and bool(alias_prefilters.get(edge_alias)))
+                    or any(k[0] == edge_alias for k in equality_literals)
+                )
+                _restricted = (
+                    _seed_first_restrict(
+                        edges_f, state, seed_nodes, dst if sem.is_reverse else src, nodes.height, known_edge_rows,
+                        _other_prefilter,
+                    )
+                    if known_edge_rows is not None and isinstance(nodes, pl.DataFrame) else None  # counts need eager frames
+                )
+                if _restricted is not None:
+                    edges_f = _restricted
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+                record_fast_path_decision(
+                    path="seed_first_edge_restriction",
+                    served=_restricted is not None,
+                    reason=(
+                        "restricted first-hop edges to the seed ids"
+                        if _restricted is not None
+                        else "edge-row threshold, seed share or shape declined"
+                    ),
+                    engine="polars",
+                )
             edges_f, oriented = _orient_alias_edges(
                 edges_f, edge_alias, edge_op, sem, src, dst, _ident_col, attach_prop_columns,
             )
@@ -3573,14 +3749,16 @@ def _binding_rows_polars_outcome(
                     )
                 trail_cols_pl = trail_cols_pl + [_new_trail]
 
-            # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
-            state = state.join(
-                next_node_ids,
-                left_on=WALK_CURRENT_COL,
-                right_on=node_id,
-                how="semi",
-                maintain_order="left" if sem.is_multihop else "none",
-            )
+            if sem.is_multihop:
+                # Variable-length rows carry no ordinal to re-sort by, so this join must keep the walk order.
+                state = state.join(
+                    next_node_ids,
+                    left_on=WALK_CURRENT_COL,
+                    right_on=node_id,
+                    how="semi",
+                    maintain_order="left",
+                )
+            # Non-multihop: the pre-join semi on next_node_ids already guarantees WALK_CURRENT_COL membership.
             if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
             next_alias = next_op._name
@@ -3608,6 +3786,9 @@ def _binding_rows_polars_outcome(
             attach_prop_columns=attach_prop_columns,
             preserve_order=preserve_order,
             fused_aggregate=fused_aggregate,
+            known_edge_rows=known_edge_rows,
+            row_finish_shape=row_finish_shape,
+            pre_collect_predicates=pre_collect_predicates,
         )
     except pl.exceptions.SchemaError:
         return _BINDING_ROWS_DECLINED
@@ -3623,13 +3804,16 @@ def binding_rows_polars(
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
     preserve_order: bool = True,
     fused_aggregate: Optional[RowFinishAggregate] = None,
+    row_finish_shape: Optional[RowFinishShape] = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
 ) -> Optional[Plottable]:
     """The bindings-row graph (None = decline); see ``_binding_rows_polars_outcome``."""
     return _binding_rows_polars_outcome(
         g, binding_ops, attach_prop_aliases, alias_prefilters=alias_prefilters,
         attach_prop_columns=attach_prop_columns, edge_alias_markers=edge_alias_markers,
         edge_join_predicates=edge_join_predicates, preserve_order=preserve_order,
-        fused_aggregate=fused_aggregate,
+        fused_aggregate=fused_aggregate, row_finish_shape=row_finish_shape,
+        pre_collect_predicates=pre_collect_predicates,
     ).graph
 
 def can_select_native(items: Sequence[SelectItem], columns: Sequence[str]) -> bool:
