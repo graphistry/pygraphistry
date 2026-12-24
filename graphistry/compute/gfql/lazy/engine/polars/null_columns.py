@@ -59,7 +59,13 @@ def type_null_columns(g: Plottable) -> Optional[TypedNullColumns]:
         if frame is None or not names:
             continue
         flags.update(name for name in names if name.startswith(_LABEL_PREFIX))
-        typed = frame.with_columns(
-            pl.col(name).cast(pl.Boolean if name.startswith(_LABEL_PREFIX) else stand_in) for name in names)
+        dtypes = {name: pl.Boolean if name.startswith(_LABEL_PREFIX) else stand_in for name in names}
+        typed: Union[pl.DataFrame, pl.LazyFrame]
+        if isinstance(frame, pl.LazyFrame) and len(names) < len(schemas[index]):
+            # drop, not cast, so the scan never reads them; an all-Null frame keeps the cast so its height survives
+            typed = frame.drop(names).with_columns(
+                pl.lit(None, dtype=dtype).alias(name) for name, dtype in dtypes.items()).select(list(schemas[index]))
+        else:
+            typed = frame.with_columns(pl.col(name).cast(dtype) for name, dtype in dtypes.items())
         out = out.nodes(typed) if index == 0 else out.edges(typed)
     return TypedNullColumns(out, stand_in, frozenset(flags))

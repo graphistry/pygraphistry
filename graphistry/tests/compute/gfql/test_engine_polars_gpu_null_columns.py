@@ -33,13 +33,15 @@ QUERIES = (
 )
 
 
-def _graph(null_in: str) -> Any:
+def _graph(null_in: str, lazy_input: bool = False) -> Any:
     nodes = pl.DataFrame({"id": [1, 2, 3], "name": ["a", "b", "c"], "label__Foo": [True, False, True]})
     edges = pl.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
     if null_in == "nodes":
         nodes = nodes.with_columns(pl.Series(name, [None] * 3, dtype=pl.Null) for name in ("empty", "label__Foo"))
     elif null_in == "edges":
         edges = edges.with_columns(pl.Series("blank", [None] * 2, dtype=pl.Null))
+    if lazy_input:
+        return graphistry.nodes(nodes.lazy(), "id").edges(edges.lazy(), "s", "d")
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
@@ -86,10 +88,21 @@ def _assert_matches_cpu(graph: Any, query: str) -> None:
     assert actual.rows() == expected.rows(), query
 
 
+@pytest.mark.parametrize("lazy_input", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("null_in", ["nodes", "edges"])
 @pytest.mark.parametrize("query", QUERIES)
-def test_null_column_graph_answers_like_cpu(gpu_refuses_null_scans: None, null_in: str, query: str) -> None:
-    _assert_matches_cpu(_graph(null_in), query)
+def test_null_column_graph_answers_like_cpu(gpu_refuses_null_scans: None, null_in: str, query: str,
+                                            lazy_input: bool) -> None:
+    _assert_matches_cpu(_graph(null_in, lazy_input), query)
+
+
+def test_frame_of_only_null_columns_keeps_its_rows(gpu_refuses_null_scans: None) -> None:
+    from graphistry.compute.gfql.lazy.engine.polars.null_columns import type_null_columns
+
+    empty = pl.DataFrame({"a": pl.Series([None] * 3, dtype=pl.Null), "b": pl.Series([None] * 3, dtype=pl.Null)})
+    typed = type_null_columns(graphistry.nodes(empty.lazy()))
+    assert typed is not None
+    assert typed.graph._nodes.collect().height == 3
 
 
 @pytest.mark.parametrize("query", ["MATCH (n) RETURN n.empty AS e", "MATCH (n {id: 1}) RETURN n.empty AS e",
@@ -124,7 +137,8 @@ def test_graph_without_null_columns_is_left_alone() -> None:
 
 
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="polars-gpu lane off: set TEST_POLARS_GPU=1")
+@pytest.mark.parametrize("lazy_input", [False, True], ids=["eager", "lazy"])
 @pytest.mark.parametrize("null_in", ["nodes", "edges"])
 @pytest.mark.parametrize("query", QUERIES)
-def test_null_column_graph_on_a_real_gpu(null_in: str, query: str) -> None:
-    _assert_matches_cpu(_graph(null_in), query)
+def test_null_column_graph_on_a_real_gpu(null_in: str, query: str, lazy_input: bool) -> None:
+    _assert_matches_cpu(_graph(null_in, lazy_input), query)
