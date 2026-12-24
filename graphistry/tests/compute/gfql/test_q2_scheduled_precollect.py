@@ -172,7 +172,7 @@ def _attached(query):
     return seen
 
 
-@pytest.mark.route_engaged("q2-scheduled-precollect")
+@pytest.mark.route_engaged("q2-scheduled-precollect", "edge-where-pushdown")
 def test_metadata_attached_and_default_on_engages():
     q = _q()
     assert _attached(q) == [[{"kind": "expr", "text": "(r1.CRSArrTime + 100) <= r2.CRSDepTime",
@@ -211,7 +211,7 @@ def test_ties_nulls_and_duplicate_multiplicity():
     assert rows == _oracle()
 
 
-@pytest.mark.route_engaged("q2-scheduled-precollect")
+@pytest.mark.route_engaged("q2-scheduled-precollect", "edge-where-pushdown")
 def test_scope_shrinks_row_finish_collect():
     q = _q()
     off, on = _row_finish_heights(q, False), _row_finish_heights(q, True)
@@ -345,7 +345,7 @@ def test_cudf_engine_accepts_and_ignores_the_hint():
     assert off == on
 
 
-@pytest.mark.route_engaged("q2-scheduled-precollect")
+@pytest.mark.route_engaged("q2-scheduled-precollect", "edge-where-pushdown")
 def test_cache_crossing_contract_compile_once_scope_per_run():
     """Contract: the compiled chain carries the advisory spec regardless of scope; engagement is decided
     per execution by the scope active when the engine applies it (no cache clear needed between runs)."""
