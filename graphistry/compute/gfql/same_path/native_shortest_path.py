@@ -24,19 +24,42 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import Any, Dict, Hashable, Optional, Tuple, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, NamedTuple, Optional, Set, Tuple, Type, TypeVar, Union
 
 from graphistry.Engine import ShortestPathBackend
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.compute.typing import DataFrameT
+from graphistry.compute.typing import DataFrameT, SeriesT
+
+if TYPE_CHECKING:
+    import cugraph
+    import igraph
 
 logger = logging.getLogger(__name__)
 
-IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
-NativeShortestPathCache = Dict[Hashable, Any]
-NativeState = TypeVar('NativeState')
+
+
+class IgraphShortestPathState(NamedTuple):
+    graph: "igraph.Graph"
+    node_index: Dict[Hashable, int]
+    self_loop_nodes: Set[Hashable]
+
+
+class CugraphShortestPathState(NamedTuple):
+    graph: "cugraph.Graph"
+    vertices: SeriesT
+
+
+class _CachedState(NamedTuple):
+    pairs: DataFrameT  # the edge pairs the state was built from
+    in_canonical_order: bool
+    state: Union[IgraphShortestPathState, CugraphShortestPathState]
+
+
+# the dict also holds the row pipeline's bookkeeping, so a value is narrowed when it is read
+NativeShortestPathCache = Dict[Hashable, object]
+NativeState = TypeVar('NativeState', IgraphShortestPathState, CugraphShortestPathState)
 
 
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
@@ -49,7 +72,7 @@ def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> Igr
     edges = [(node_index[f], node_index[t]) for f, t in zip(sp_frm, sp_to)]
     graph = ig.Graph(n=len(all_nodes), edges=edges, directed=directed)
     self_loop_nodes = {f for f, t in zip(sp_frm, sp_to) if f == t}
-    return graph, node_index, self_loop_nodes
+    return IgraphShortestPathState(graph, node_index, self_loop_nodes)
 
 
 def _in_canonical_order(step_pairs: DataFrameT) -> DataFrameT:
@@ -60,29 +83,30 @@ def _get_or_build_cached_state(
     cache: Optional[NativeShortestPathCache],
     key: Optional[Hashable],
     step_pairs: DataFrameT,
+    state_type: Type[NativeState],
     build_fn: Callable[[], NativeState],
 ) -> NativeState:
     """The native state for ``key``, reused only while it was built from exactly these edge pairs, in any order."""
     if cache is None or key is None:
         return build_fn()
     entry = cache.get(key)
-    if entry is not None:
-        kept, is_sorted, state = entry
+    if isinstance(entry, _CachedState) and isinstance(entry.state, state_type):
+        kept, state = entry.pairs, entry.state
         if kept.equals(step_pairs):
             return state
         # a device engine may hand back the same pairs in another row order on every call
         if len(kept) == len(step_pairs):
             try:
-                if not is_sorted:
+                if not entry.in_canonical_order:
                     kept = _in_canonical_order(kept)
-                    cache[key] = (kept, True, state)
+                    cache[key] = _CachedState(kept, True, state)
                 if kept.equals(_in_canonical_order(step_pairs)):
                     return state
             except TypeError:  # ids of mixed types have no order: rebuild
                 pass
     state = build_fn()
     # a deep copy: an edit of the bound edges must never reach the pairs we compare against
-    cache[key] = (step_pairs.copy(), False, state)
+    cache[key] = _CachedState(step_pairs.copy(), False, state)
     return state
 
 
@@ -112,6 +136,7 @@ def igraph_shortest_path_distances(
         cache,
         graph_key,
         step_pairs,
+        IgraphShortestPathState,
         lambda: _build_igraph_shortest_path_state(step_pairs, directed=directed),
     )
     mode = "out" if directed else "all"
@@ -189,7 +214,7 @@ def cugraph_shortest_path_distances(
     import cudf
     import cugraph
 
-    def _build_graph() -> Tuple[object, object]:
+    def _build_graph() -> CugraphShortestPathState:
         edges_gdf = cudf.DataFrame({
             "src": step_pairs[WALK_FROM_COL],
             "dst": step_pairs[WALK_TO_COL],
@@ -200,10 +225,10 @@ def cugraph_shortest_path_distances(
         ).unique()
         graph = cugraph.Graph(directed=directed)
         graph.from_cudf_edgelist(edges_gdf, source="src", destination="dst")
-        return graph, graph_vertices
+        return CugraphShortestPathState(graph, graph_vertices)
 
     graph_key = ("cugraph", cache_key, directed) if cache_key is not None else None
-    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, step_pairs, _build_graph)
+    G, graph_vertices = _get_or_build_cached_state(cache, graph_key, step_pairs, CugraphShortestPathState, _build_graph)
 
     # Pair table: one row per (source, target) request - stays on GPU
     pair_df = cudf.DataFrame({"__sp_source__": sources, "__sp_target__": targets})
