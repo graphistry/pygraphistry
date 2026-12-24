@@ -12,7 +12,7 @@ from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, is_polars_series
 from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from .ast import Direction
-from .typing import ArrayLike, ArrayNamespace, DataFrameT, FilterDict, ScalarFilterDict, SeedFilterDict, SeedFilterValue, SeriesT
+from .typing import ArrayLike, ArrayNamespace, DataFrameT, FilterDict, ScalarFilterDict, ScalarFilterValue, SeedFilterDict, SeedFilterValue, SeriesT
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import AdjacencyIndex, GfqlIndexRegistry, NodeIdIndex
@@ -205,6 +205,34 @@ def _resident_seed_indexes(
     return cast("NodeIdIndex", nid), cast("AdjacencyIndex", adj), xp, engine
 
 
+def _seed_list_as_array(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> ArrayLike:
+    """Convert a Python list once; keep integer ids exact when inference would widen them."""
+    try:
+        arr = xp.asarray(vals)
+    except OverflowError as exc:
+        exact = _in_range_integer_keys(vals, keys, xp)
+        if exact is None:
+            raise ValueError("seed list is not convertible to the index key dtype") from exc
+        return exact
+    if arr.dtype.kind in "iu":
+        return arr
+    # Inference turns a list spanning int64 and uint64 into float64 or object, which merges ids.
+    exact = _in_range_integer_keys(vals, keys, xp)
+    return arr if exact is None else exact
+
+
+def _in_range_integer_keys(vals: Sequence[ScalarFilterValue], keys: ArrayLike, xp: ArrayNamespace) -> Optional[ArrayLike]:
+    import numpy as np
+
+    if keys.dtype.kind not in "iu":
+        return None
+    ints = [val for val in vals if type(val) is int]
+    if len(ints) != len(vals):
+        return None
+    bounds = np.iinfo(keys.dtype)
+    return xp.asarray([val for val in ints if bounds.min <= val <= bounds.max], dtype=keys.dtype)
+
+
 def _ids_to_key_array(
     vals: Union["SeriesT", Sequence[Any]], keys: ArrayLike, xp: ArrayNamespace,
 ) -> Optional[ArrayLike]:
@@ -227,19 +255,36 @@ def _ids_to_key_array(
         elif hasattr(vals, "to_numpy"):
             raw = vals.to_numpy()
         else:
-            raw = vals
+            raw = _seed_list_as_array(vals, keys, xp)
         arr = xp.asarray(raw)
         if arr.dtype.kind == "f":
             arr = arr[~xp.isnan(arr)]
         if arr.dtype.kind not in "iuf" or keys.dtype.kind not in "iuf":
             return None  # numeric id families only: object/str ids keep the scan path (null-object semantics)
         if arr.dtype != keys.dtype:
-            common = xp.promote_types(arr.dtype, keys.dtype)
-            if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
-                # int64<->uint64 promotes to float64, which collapses distinct ids
-                # >= 2^53 into false matches; the scan path compares exactly -> decline.
-                return None
-            arr = arr.astype(common)
+            if arr.dtype.kind == "f" and keys.dtype.kind in "iu":
+                # Never widen integer keys to float: it merges ids >= 2^53.
+                bits = 8 * keys.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if keys.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if keys.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(arr < low) & (arr < high)
+                cast = xp.where(bounded, arr, arr.dtype.type(0)).astype(keys.dtype)
+                arr = cast[bounded & (cast.astype(arr.dtype) == arr)]
+            elif arr.dtype.kind in "iu" and keys.dtype.kind == "f":
+                # Keep only integers exactly representable in the float key dtype.
+                as_float = arr.astype(keys.dtype)
+                bits = 8 * arr.dtype.itemsize
+                low = float(-(1 << (bits - 1))) if arr.dtype.kind == "i" else 0.0
+                high = float(1 << (bits - 1)) if arr.dtype.kind == "i" else float(1 << bits)
+                bounded = ~(as_float < low) & (as_float < high)
+                back = xp.where(bounded, as_float, keys.dtype.type(0)).astype(arr.dtype)
+                arr = as_float[bounded & (back == arr)]
+            else:
+                common = xp.promote_types(arr.dtype, keys.dtype)
+                if arr.dtype.kind in "iu" and keys.dtype.kind in "iu" and common.kind == "f":
+                    # int64<->uint64 -> float64 collapses ids >= 2^53; scan compares exactly, so decline.
+                    return None
+                arr = arr.astype(common)
         if cudf_series and int(arr.shape[0]) <= 1:
             return arr.copy()
         from graphistry.compute.gfql.index.engine_arrays import sorted_unique
