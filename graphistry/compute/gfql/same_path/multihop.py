@@ -5,6 +5,7 @@ from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL, WALK_FROM_COL, WALK_TO_COL
 from graphistry.compute.gfql.same_path_types import (
+    ComparisonOp,
     EQ_NEQ_WHERE_OPS,
     INEQ_WHERE_OPS,
     OP_FLIP,
@@ -88,15 +89,20 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
         op.strip() for op in non_adj_value_ops_raw.split(",") if op.strip()
     } if non_adj_value_ops_raw else (set(EQ_NEQ_WHERE_OPS) if auto_mode else {"=="})
     value_mode_ops = {op for op in value_mode_ops if op in SUPPORTED_WHERE_OPS} or {"=="}
-    endpoint_clauses: Dict[Tuple[int, int], List[Tuple["WhereComparison", int, int, str, str]]] = defaultdict(list)
+    endpoint_clauses: Dict[Tuple[int, int], List[Tuple["WhereComparison", int, int, str, str, ComparisonOp]]] = defaultdict(list)
     endpoint_eq_clauses: Dict[Tuple[int, int], List[Tuple["WhereComparison", str, str]]] = defaultdict(list)
     for clause in executor.inputs.where:
         if not (left_binding := executor.inputs.alias_bindings.get(clause.left.alias)) or not (right_binding := executor.inputs.alias_bindings.get(clause.right.alias)) or left_binding.kind != "node" or right_binding.kind != "node" or executor.meta.are_steps_adjacent_nodes(left_binding.step_index, right_binding.step_index):
             continue
-        start_idx, end_idx, start_col, end_col = (left_binding.step_index, right_binding.step_index, clause.left.column, clause.right.column) if left_binding.step_index <= right_binding.step_index else (right_binding.step_index, left_binding.step_index, clause.right.column, clause.left.column)
+        if left_binding.step_index <= right_binding.step_index:
+            start_idx, end_idx, start_col, end_col, op = left_binding.step_index, right_binding.step_index, clause.left.column, clause.right.column, clause.op
+        else:
+            # Clause written with the later alias on the left: flip it so op applies start to end
+            start_idx, end_idx, start_col, end_col = right_binding.step_index, left_binding.step_index, clause.right.column, clause.left.column
+            op = OP_FLIP.get(clause.op, clause.op)
         key = (start_idx, end_idx)
-        endpoint_clauses[key].append((clause, start_idx, end_idx, start_col, end_col))
-        if clause.op == "==":
+        endpoint_clauses[key].append((clause, start_idx, end_idx, start_col, end_col, op))
+        if op == "==":
             endpoint_eq_clauses[key].append((clause, start_col, end_col))
     if not endpoint_clauses:
         return state
@@ -233,7 +239,7 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                 _apply_pairs_and_backprop(start_node_idx, end_node_idx, valid_starts_df["__start__"], valid_ends_df[WALK_CURRENT_COL])
     for clause_entries in endpoint_clauses.values():
         endpoint_clause_count = len(clause_entries)
-        for clause, start_idx, end_idx, _, _ in clause_entries:
+        for clause, start_idx, end_idx, start_col, end_col, op in clause_entries:
             if id(clause) in processed_clause_ids:
                 continue
             edge_idxs = edge_idxs_by_span.get((start_idx, end_idx), [])
@@ -243,8 +249,8 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                 continue
             if start_nodes is None or end_nodes is None:
                 continue
-            left_vals = _attr_frame(start_nodes, [clause.left.column], "__start__", ["__start_val__"])
-            right_vals = _attr_frame(end_nodes, [clause.right.column], WALK_CURRENT_COL, ["__end_val__"])
+            left_vals = _attr_frame(start_nodes, [start_col], "__start__", ["__start_val__"])
+            right_vals = _attr_frame(end_nodes, [end_col], WALK_CURRENT_COL, ["__end_val__"])
             if left_vals is None or right_vals is None:
                 continue
             if _empty_pair(left_vals, right_vals, start_idx, end_idx):
@@ -253,9 +259,9 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
             right_vals_df = right_vals
             left_domain = series_values(left_vals_df["__start_val__"])
             right_domain = series_values(right_vals_df["__end_val__"])
-            value_mode_requested = composite_value_enabled and clause.op in value_mode_ops
+            value_mode_requested = composite_value_enabled and op in value_mode_ops
             if non_adj_mode in {"prefilter", "value_prefilter", "auto_prefilter"}:
-                if clause.op == "==":
+                if op == "==":
                     allowed_values = domain_intersect(left_domain, right_domain)
                     if domain_is_empty(allowed_values):
                         _set_empty_nodes(start_idx, end_idx)
@@ -269,31 +275,31 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                         _set_empty_nodes(start_idx, end_idx)
                         continue
                     if left_count == 1 and right_count == 1:
-                        if not evaluate_clause(left_domain[0], clause.op, right_domain[0]):
+                        if not evaluate_clause(left_domain[0], op, right_domain[0]):
                             _set_empty_nodes(start_idx, end_idx)
                             continue
                     elif left_count == 1:
                         left_val = left_domain[0]
-                        right_vals_df = right_vals_df[evaluate_clause(right_vals_df["__end_val__"], OP_FLIP.get(clause.op, clause.op), left_val)]
+                        right_vals_df = right_vals_df[evaluate_clause(right_vals_df["__end_val__"], OP_FLIP.get(op, op), left_val)]
                         if len(right_vals_df) == 0:
                             _set_empty_nodes(start_idx, end_idx)
                             continue
                     elif right_count == 1:
                         right_val = right_domain[0]
-                        left_vals_df = left_vals_df[evaluate_clause(left_vals_df["__start_val__"], clause.op, right_val)]
+                        left_vals_df = left_vals_df[evaluate_clause(left_vals_df["__start_val__"], op, right_val)]
                         if len(left_vals_df) == 0:
                             _set_empty_nodes(start_idx, end_idx)
                             continue
                 _apply_pairs_and_backprop(start_idx, end_idx, left_vals_df["__start__"], right_vals_df[WALK_CURRENT_COL], backprop=False)
                 left_domain = series_values(left_vals_df["__start_val__"])
                 right_domain = series_values(right_vals_df["__end_val__"])
-            if bounds_enabled and clause.op in INEQ_WHERE_OPS:
+            if bounds_enabled and op in INEQ_WHERE_OPS:
                 left_values, right_values = left_vals_df["__start_val__"], right_vals_df["__end_val__"]
                 if len(left_values) > 0 and len(right_values) > 0:
                     left_min = left_values.min()
                     right_max = right_values.max()
-                    left_mask = evaluate_clause(left_values, clause.op, right_max)
-                    right_mask = evaluate_clause(right_values, OP_FLIP.get(clause.op, clause.op), left_min)
+                    left_mask = evaluate_clause(left_values, op, right_max)
+                    right_mask = evaluate_clause(right_values, OP_FLIP.get(op, op), left_min)
                     left_vals_df = left_vals_df[left_mask]
                     right_vals_df = right_vals_df[right_mask]
                     if _empty_pair(left_vals_df, right_vals_df, start_idx, end_idx):
@@ -323,7 +329,7 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
             value_mode_enabled = value_mode_requested and (
                 value_card_max is None or value_cardinality <= value_card_max
             )
-            if (domain_semijoin_enabled or domain_semijoin_auto) and clause.op in SUPPORTED_WHERE_OPS and len(edge_idxs) == 2 and not (value_mode_enabled and domain_semijoin_auto and not domain_semijoin_enabled and endpoint_clause_count <= 1):
+            if (domain_semijoin_enabled or domain_semijoin_auto) and op in SUPPORTED_WHERE_OPS and len(edge_idxs) == 2 and not (value_mode_enabled and domain_semijoin_auto and not domain_semijoin_enabled and endpoint_clause_count <= 1):
                 edge_idx_left, edge_idx_right = edge_idxs
                 edge_left = executor.inputs.chain[edge_idx_left]
                 edge_right = executor.inputs.chain[edge_idx_right]
@@ -354,7 +360,7 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                             and domain_semijoin_auto
                             and auto_mode
                             and not value_mode_enabled
-                            and clause.op in EQ_NEQ_WHERE_OPS
+                            and op in EQ_NEQ_WHERE_OPS
                             and value_card_max is not None
                             and value_cardinality > value_card_max
                         )
@@ -364,7 +370,7 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                             left_pairs, right_pairs = _pairs_from_endpoints(pairs_left, pairs_right, start_val_df, end_val_df, ["__value__"], ["__value__"])
                             if _empty_pair(left_pairs, right_pairs, start_idx, end_idx):
                                 continue
-                            left_eval, right_eval, mid_values = semijoin_eval_pairs(left_pairs, right_pairs, clause.op, left_value="__value__", right_value="__value__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__start__"], right_keep=[WALK_CURRENT_COL])
+                            left_eval, right_eval, mid_values = semijoin_eval_pairs(left_pairs, right_pairs, op, left_value="__value__", right_value="__value__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__start__"], right_keep=[WALK_CURRENT_COL])
                             if mid_values is not None:
                                 if left_eval is None or right_eval is None:
                                     _set_empty_nodes(start_idx, end_idx)
@@ -385,7 +391,7 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                 continue
             pairs_df = state_df.merge(right_vals, on=WALK_CURRENT_COL, how="inner") if value_mode_enabled else state_df.merge(left_vals, on="__start__", how="inner").merge(right_vals, on=WALK_CURRENT_COL, how="inner")
             left_col = state_label_col if value_mode_enabled else "__start_val__"
-            mask = evaluate_clause(pairs_df[left_col], clause.op, pairs_df["__end_val__"], null_safe=True)
+            mask = evaluate_clause(pairs_df[left_col], op, pairs_df["__end_val__"], null_safe=True)
             valid_pairs = pairs_df[mask]
             if value_mode_enabled:
                 start_series = left_vals[left_vals["__start_val__"].isin(series_values(valid_pairs[left_col]))]["__start__"]
