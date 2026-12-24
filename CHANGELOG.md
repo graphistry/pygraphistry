@@ -80,7 +80,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
-- **`collapse` with a numeric start node**: `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
+- **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
