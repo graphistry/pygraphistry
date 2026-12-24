@@ -294,12 +294,6 @@ def test_labels_projection_matches_pandas_in_every_lowering_chokepoint(engine, k
         pd.testing.assert_frame_equal(actual, expected, check_dtype=False, check_index_type=False)
 
     alias_query = "MATCH (a), (b) WHERE a.id = 1 AND b.id = 2 RETURN labels(a) AS a_labels, labels(b) AS b_labels"
-    if engine == "polars-gpu" and kind == "null_dtype":
-        # This Cartesian plan scans the Null-typed source column. cuDF Polars must
-        # decline explicitly rather than silently retrying the query on CPU.
-        with pytest.raises((NotImplementedError, pl.exceptions.ComputeError), match="Null column dtype"):
-            actual_graph.gfql(alias_query, engine=engine)
-        return
     if engine == "polars-gpu":
         # cuDF-Polars 25.02 cannot execute this Cartesian SELECT+RETURN plan. The
         # 26.02 engine serves it; both versions must retain parity-or-explicit-decline.
