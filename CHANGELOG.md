@@ -47,6 +47,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - NetworKit plugin: add `stable_partition_nodes` for supplied partition labels.
 
 ### Infra
+- **The hosted tck-gfql job also checks native Polars** (`TEST_POLARS=1`; the `tck` lock profile adds `polars`, so it starts at Python 3.9).
 
 - **GFQL check scripts on macOS** (#2851): `./bin/check-gfql.sh` without extra pytest arguments and `bin/test-routes-off.sh` no longer stop with `unbound variable` on bash 3.2, the version macOS ships.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.

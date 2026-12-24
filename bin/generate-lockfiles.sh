@@ -99,7 +99,7 @@ PROFILE_DEFS=(
     "rtd:docs,pygraphviz:3.12:3.12::"
     "spark::3.14:3.14::requirements/spark-py3.14.in"
     "build:build:3.8:::"
-    "tck:test,networkx:3.8:::"
+    "tck:test,networkx,polars:3.9:::"
 )
 if [[ -n "${PROFILES:-}" ]]; then
     read -r -a PROFILES <<< "$PROFILES"
