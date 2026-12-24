@@ -54,6 +54,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Infra
 
 - **GFQL check scripts on macOS** (#2851): `./bin/check-gfql.sh` without extra pytest arguments and `bin/test-routes-off.sh` no longer stop with `unbound variable` on bash 3.2, the version macOS ships.
+- **`routes_off(["cypher-fast"])` turns off the lazy two-hop and converging routes** (#2990): the test helper now also turns off the Polars seeded lazy two-hop and converging two-hop routes, which the dispatcher imports at call time, without `GFQL_ROUTES_OFF`. A comparison such as `MATCH (a {id: 0})-[r {rel: 'F'}]->(b)-[q {rel: 'F'}]->(c) RETURN DISTINCT c.id AS i` against `routes_off(["cypher-fast"])` now runs the general path. A guard test checks that every fast path the dispatcher tries is covered.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
