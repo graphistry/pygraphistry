@@ -326,3 +326,64 @@ def test_polars_null_in_a_pattern_like_source_column_is_rejected_before_scoring(
         else:
             g.gfql(CALL, engine="polars")
     assert scoring_calls == []
+
+
+_EDGE_WRITE = "CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})"
+_BOUND_ROUTES = [
+    ("GRAPH {{ {call} }}", 1),
+    ("GRAPH g1 = GRAPH {{ MATCH (a)-[e]->(b) }} GRAPH {{ USE g1 {call} }}", 0),
+    ("GRAPH g1 = GRAPH {{ MATCH (a)-[e]->(b) }} GRAPH g2 = GRAPH {{ USE g1 {call} }} GRAPH {{ USE g2 MATCH (x)-[r]->(y) }}", 0),
+    ("GRAPH g1 = GRAPH {{ MATCH (a) }} GRAPH {{ USE g1 {call} }}", 1),
+    ("GRAPH g1 = GRAPH {{ CALL graphistry.nx.pagerank.write({{out_col: 'pr'}}) }} GRAPH {{ USE g1 {call} }}", 1),
+]
+
+
+def _float_graph(engine: str, dst):
+    nodes = pd.DataFrame({"id": [1.0, 2.0, 3.0]})
+    edges = pd.DataFrame({"src": [1.0, 2.0, 1.0], "dst": dst, "eid": [1, 2, 3]})
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges, nan_to_null=False)
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _scores(g):
+    edges = g._edges.to_pandas() if hasattr(g._edges, "to_pandas") else g._edges
+    return sorted((int(eid), round(float(score), 6)) for eid, score in zip(edges["eid"], edges["score"]))
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("query, checks", _BOUND_ROUTES)
+def test_edge_write_back_skips_the_check_only_for_an_edge_matched_binding(engine, query, checks, endpoint_checks):
+    g = _float_graph(engine, [2.0, 3.0, 3.0])
+    expected = _scores(g.gfql(_EDGE_WRITE, engine=engine))
+    del endpoint_checks[:]
+    out = g.gfql(query.format(call=_EDGE_WRITE), engine=engine)
+    assert len(endpoint_checks) == checks
+    if len(out._edges):
+        assert _scores(out) == expected
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_edge_matched_binding_drops_a_nan_endpoint_and_unbound_routes_still_reject_it(engine, endpoint_checks):
+    g = _float_graph(engine, [2.0, float("nan"), 3.0])
+    with pytest.raises(GFQLValidationError, match=r"cannot score 1 edge\(s\)"):
+        g.gfql(_EDGE_WRITE, engine=engine)
+    with pytest.raises(GFQLValidationError, match=r"cannot score 1 edge\(s\)"):
+        g.gfql(_BOUND_ROUTES[4][0].format(call=_EDGE_WRITE), engine=engine)
+    del endpoint_checks[:]
+    out = g.gfql(_BOUND_ROUTES[1][0].format(call=_EDGE_WRITE), engine=engine)
+    assert endpoint_checks == []
+    assert [eid for eid, _ in _scores(out)] == [1, 3]
+
+
+def test_edge_matched_binding_with_a_bound_edge_id_still_checks_endpoints(endpoint_checks):
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.index import with_index_policy
+
+    nodes = pl.DataFrame({"id": [1.0, 2.0, 3.0]})
+    edges = pl.DataFrame({"src": [1.0, 2.0, 1.0], "dst": [2.0, float("nan"), 3.0], "eid": [7, 7, 8]})
+    g = with_index_policy(graphistry.nodes(nodes, "id").edges(edges, "src", "dst", edge="eid"), "force")
+    with pytest.raises(GFQLValidationError, match=r"cannot score 1 edge\(s\)"):
+        g.gfql(_BOUND_ROUTES[1][0].format(call=_EDGE_WRITE), engine="polars")
+    assert len(endpoint_checks) == 1
