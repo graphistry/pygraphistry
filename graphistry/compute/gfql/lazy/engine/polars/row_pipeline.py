@@ -1460,7 +1460,7 @@ def _fused_row_finish_frame(
         return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
     state = joined_state
     for text in fused.filters:
-        lowered = _lower_row_predicate(rows_graph, _active_table(rows_graph), text)
+        lowered = _lower_row_predicate(rows_graph, _active_table(rows_graph), text, data_known=False)
         if lowered is None:
             return FusedRowFinishFrame(None, f"where_rows expression {text!r} is not lowerable")
         state = state.filter(lowered)
@@ -1683,12 +1683,15 @@ def _binding_rows_graph(g: Plottable, ops: "Sequence[ASTObject]", table: "pl.Dat
     return out
 
 
-def _lower_row_predicate(g: Plottable, table: "pl.DataFrame", expr: str) -> "Optional[pl.Expr]":
-    """A ``where_rows`` expression over ``table``, lowered with the row graph's identity and aliases."""
+def _lower_row_predicate(
+    g: Plottable, table: "pl.DataFrame", expr: str, *, data_known: bool = True
+) -> "Optional[pl.Expr]":
+    """A ``where_rows`` expression over ``table``, lowered with the row graph's identity and aliases.
+    ``data_known=False``: ``table`` only carries a schema, its rows say nothing."""
     columns = list(table.columns)
     return _lower_with_schema(
         table, lambda: lower_expr_str(expr, columns), node_id=_active_node_id(g),
-        node_aliases=_declared_node_aliases(g), g=g,
+        node_aliases=_declared_node_aliases(g), g=g, data_known=data_known,
     )
 
 
@@ -1710,9 +1713,9 @@ def _active_node_id(g: Plottable) -> Optional[str]:
 
 def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
                        node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
-                       g: Optional[Plottable] = None) -> _LowerT:
+                       g: Optional[Plottable] = None, data_known: bool = True) -> _LowerT:
     """Run a lowering callable with schema, node identity/aliases and projected value columns in context."""
-    value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table) if g is not None else None)
+    value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
     try:
         return _lower_with_schema_map(
             dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
@@ -1721,7 +1724,9 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
         _VALUE_COLUMNS.reset(value_token)
 
 
-def _projected_value_columns(g: Plottable, table: "Union[pl.DataFrame, pl.LazyFrame]") -> Optional[Dict[str, ValueColumnRead]]:
+def _projected_value_columns(
+    g: Plottable, table: "Union[pl.DataFrame, pl.LazyFrame]", data_known: bool = True
+) -> Optional[Dict[str, ValueColumnRead]]:
     """Columns that are neither a carried MATCH alias (pandas ``_gfql_alias_marker_like``) nor internal,
     mapped to how pandas answers a dotted read of them: a type error for a boolean, number or list, null when
     every value is null, and a decline where the pandas answer depends on the values (strings, maps, temporals)."""
@@ -1735,12 +1740,13 @@ def _projected_value_columns(g: Plottable, table: "Union[pl.DataFrame, pl.LazyFr
     for name, dtype in schema.items():
         if name in aliases or _is_reserved_row_column(name):
             continue
-        if isinstance(table, pl.DataFrame) and table.get_column(name).null_count() == table.height:
+        eager = isinstance(table, pl.DataFrame) and data_known
+        if eager and table.get_column(name).null_count() == table.height:
             out[name] = "null"
-        elif isinstance(table, pl.DataFrame) and (dtype == pl.Boolean or _dtype_is_numeric(dtype) or isinstance(dtype, (pl.List, pl.Array))):
+        elif eager and (dtype == pl.Boolean or _dtype_is_numeric(dtype) or isinstance(dtype, (pl.List, pl.Array))):
             out[name] = "type_error"
         else:
-            out[name] = "decline"  # value-dependent on pandas, or a lazy frame whose nulls need a collect
+            out[name] = "decline"  # value-dependent on pandas, or the nulls are not known without a collect
     return out
 
 
