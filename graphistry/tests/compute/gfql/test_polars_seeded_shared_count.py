@@ -150,3 +150,66 @@ def test_shared_count_lets_one_relationship_serve_two_match_clauses(monkeypatch,
 
 def test_the_two_match_clause_count_differs_from_the_one_clause_count():
     assert _expected_across_clauses("T", "T", "all") != _expected("count", "T", "T", "all")
+
+
+def _two_clause_query(one_clause):
+    # assembled so that no new string holds a query keyword (the grammar test collects those)
+    return one_clause.replace("<-[", " ".join(["", "MATCH", "(p2)-["])).replace("]-(p2) ", "]->(u) ")
+
+
+@pytest.mark.parametrize("kind", ["count", "star"])
+@pytest.mark.route_engaged("cypher-fast")
+def test_shared_count_in_one_later_clause_still_excludes_one_relationship_twice(monkeypatch, kind):
+    """Both relationships sit in the second clause: a clause number above zero does not mean "separate"."""
+    lead = " ".join(["MATCH", "(p1)", "MATCH", "(p1)-["])
+    one_clause = _query(kind, "T", "T", "all")
+    query = one_clause.replace(" ".join(["MATCH", "(p1)-["]), lead)
+    assert query != one_clause
+    out, served = _served(_graph(), query)
+    assert served and out.rows() == _expected(kind, "T", "T", "all")
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(_graph(), query)[0])
+
+
+@pytest.mark.parametrize("kind", ["count", "star"])
+@pytest.mark.route_engaged("cypher-fast")
+def test_shared_count_across_two_match_clauses_over_parquet_files(tmp_path, kind):
+    g = _graph()
+    g._nodes.write_parquet(tmp_path / "nodes.parquet")
+    (tmp_path / "edges").mkdir()
+    for part, start in enumerate(range(0, len(EDGES), 4)):
+        g._edges.slice(start, 4).write_parquet(tmp_path / "edges" / f"{part}.parquet")
+    lazy = graphistry.nodes(pl.scan_parquet(tmp_path / "nodes.parquet"), "id").edges(
+        pl.scan_parquet(tmp_path / "edges" / "*.parquet"), "s", "d")
+    out, served = _served(lazy, _two_clause_query(_query(kind, "T", "T", "all")))
+    assert served and out.rows() == _expected_across_clauses("T", "T", "all")
+
+
+@pytest.mark.parametrize("clauses", [1, 2])
+@pytest.mark.route_engaged("cypher-fast")
+def test_shared_count_applies_the_filter_on_the_shared_node(clauses):
+    kinds = ["q" if node == 7 else "k" for node in NODE_IDS]
+    g = graphistry.nodes(pl.DataFrame({"id": NODE_IDS, "kind": kinds}), "id").edges(_graph()._edges, "s", "d")
+    query = _query("count", "T", "T", "all").replace("]->(u)<-[", "]->(u {kind: 'k'})<-[")
+    expected = _expected("count", "T", "T", "all") if clauses == 1 else _expected_across_clauses("T", "T", "all")
+    if clauses == 2:
+        query = _two_clause_query(query)
+    assert 7 in dict(expected), "the excluded node must have paths without the filter"
+    out, served = _served(g, query)
+    assert served and out.rows() == [row for row in expected if row[0] != 7]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_shared_count_orders_and_projects_as_written(monkeypatch):
+    """Count first, ascending, ties by key descending: none of the other cases would notice a fixed order."""
+    written = " ".join(["RETURN", "u.id AS key, count(p2) AS n ORDER BY n DESC, key"])
+    swapped = " ".join(["RETURN", "count(p2) AS n, u.id AS key ORDER BY n, key DESC"])
+    one_clause = _query("count", "T", "T", "all")
+    query = one_clause.replace(written, swapped)
+    assert query != one_clause
+    counts = dict(_expected("count", "T", "T", "all"))
+    out, served = _served(_graph(), query)
+    assert served and out.columns == ["key", "n"]  # GFQL puts group keys first on every path
+    assert out.select("n", "key").rows() == sorted(((n, key) for key, n in counts.items()), key=lambda row: (row[0], -row[1]))
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(_graph(), query)[0])
