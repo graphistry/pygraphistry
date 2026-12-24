@@ -1,4 +1,5 @@
 from collections import defaultdict
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 from graphistry.compute.ast import ASTEdge
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
@@ -94,7 +95,11 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
     for clause in executor.inputs.where:
         if not (left_binding := executor.inputs.alias_bindings.get(clause.left.alias)) or not (right_binding := executor.inputs.alias_bindings.get(clause.right.alias)) or left_binding.kind != "node" or right_binding.kind != "node" or executor.meta.are_steps_adjacent_nodes(left_binding.step_index, right_binding.step_index):
             continue
-        start_idx, end_idx, start_col, end_col = (left_binding.step_index, right_binding.step_index, clause.left.column, clause.right.column) if left_binding.step_index <= right_binding.step_index else (right_binding.step_index, left_binding.step_index, clause.right.column, clause.left.column)
+        if left_binding.step_index > right_binding.step_index:  # the walk starts at the right side, so mirror the comparison
+            clause = replace(clause, left=clause.right, op=OP_FLIP.get(clause.op, clause.op), right=clause.left)
+            left_binding, right_binding = right_binding, left_binding
+        start_idx, end_idx = left_binding.step_index, right_binding.step_index
+        start_col, end_col = clause.left.column, clause.right.column
         key = (start_idx, end_idx)
         endpoint_clauses[key].append((clause, start_idx, end_idx, start_col, end_col))
         if clause.op == "==":
