@@ -120,6 +120,8 @@ def try_execute_seeded_three_hop(
     edge_ops = [op for op in pattern[1::2] if isinstance(op, ASTEdge)]
     if len(node_ops) != 4 or len(edge_ops) != 3 or any(op.query is not None for op in node_ops):
         return None
+    if len({edge.relationship_scope for edge in edge_ops}) != 1:
+        return None  # separate MATCH clauses may reuse a relationship
     for edge in edge_ops:
         if (
             edge.direction != "forward" or edge.to_fixed_point or not edge.is_simple_single_hop()
