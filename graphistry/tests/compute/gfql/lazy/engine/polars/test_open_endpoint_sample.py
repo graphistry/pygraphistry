@@ -19,7 +19,7 @@ def _frames(every):
     return nodes, edges
 
 
-@pytest.mark.route_engaged("polars-open-endpoint")
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
 @pytest.mark.parametrize("every, wide", [(2, True), (7, True), (41, False), (1001, False)])
 def test_same_rows_either_way(every, wide, monkeypatch):
     nodes, edges = _frames(every)
