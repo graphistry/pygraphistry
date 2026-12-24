@@ -2339,6 +2339,8 @@ class RowPipelineMixin:
                 inner = values[0]
                 if hasattr(inner, "abs"):
                     return True, inner.abs()
+                if is_null_scalar(inner):
+                    return True, None
                 return True, abs(inner)
 
             if fn == "sqrt" and len(values) == 1:

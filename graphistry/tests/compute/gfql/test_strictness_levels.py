@@ -273,6 +273,7 @@ ABSENT_ARITHMETIC = [
     "n.nope_col ^ n.nope_col",
     "n.id ^ n.nope_col",
     "-n.nope_col ^ 2",
+    "abs(-n.nope_col + 1)",
     "-null",
 ]
 
@@ -282,6 +283,13 @@ ABSENT_ARITHMETIC = [
 @pytest.mark.parametrize("expr", ABSENT_ARITHMETIC)
 def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engine: str) -> None:
     result = _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict=level)
+    assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize("expr", ["abs(-n.nope_col)", "abs(null)"])
+def test_abs_of_null_is_null(expr: str, engine: str) -> None:
+    result = _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="warn")
     assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
 
 
