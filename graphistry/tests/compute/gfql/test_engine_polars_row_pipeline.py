@@ -508,6 +508,7 @@ def test_polars_unwind_list_column_semantics_unit():
 def test_unwind_mixed_int_float_literals(engine, query, expected):
     """An integer first used to fix the column as Int64 and raise on the first float."""
     values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_pandas() if engine == "cudf" else values
     assert [None if pd.isna(v) else v for v in values.to_list()] == expected
 
 
@@ -519,6 +520,7 @@ def test_polars_unwind_declines_literals_no_dtype_holds(items):
     """Declined, not a constructor TypeError and not a changed value (``true`` as ``1.0``)."""
     with pytest.raises(NotImplementedError, match="unwind"):
         BASE.gfql(f"UNWIND [{items}] AS x RETURN x", engine="polars")
+
 
 def test_polars_unwind_declines_non_list_and_collisions():
     """Non-list column / name collision / unknown identifier UNWIND declines (None -> NIE),
