@@ -3099,8 +3099,8 @@ class PlotterBase(Plottable):
 
         if isinstance(graph, pd.DataFrame) \
                 or isinstance(graph, pa.Table) \
-                or ( not (maybe_cudf() is None) and isinstance(graph, maybe_cudf().DataFrame) ) \
-                or ( not (maybe_dask_cudf() is None) and isinstance(graph, maybe_dask_cudf().DataFrame) ) \
+                or ( 'cudf' in sys.modules and not (maybe_cudf() is None) and isinstance(graph, maybe_cudf().DataFrame) ) \
+                or ( 'dask_cudf' in sys.modules and not (maybe_dask_cudf() is None) and isinstance(graph, maybe_dask_cudf().DataFrame) ) \
                 or ( not (maybe_dask_dataframe() is None) and isinstance(graph, maybe_dask_dataframe().DataFrame) ) \
                 or ( not (maybe_spark() is None) and isinstance(graph, maybe_spark().sql.dataframe.DataFrame) ) \
                 or ( not (maybe_polars() is None) and isinstance(graph, (maybe_polars().DataFrame, maybe_polars().LazyFrame)) ):
@@ -3493,7 +3493,7 @@ class PlotterBase(Plottable):
                 schema_validate=schema_validate,
             )
 
-        if not (maybe_cudf() is None) and isinstance(table, maybe_cudf().DataFrame):
+        if 'cudf' in sys.modules and not (maybe_cudf() is None) and isinstance(table, maybe_cudf().DataFrame):
             hashed = None
             if memoize:
                 hashed = (
@@ -3536,7 +3536,7 @@ class PlotterBase(Plottable):
             )
 
         # TODO: per-gdf hashing?
-        if not (maybe_dask_cudf() is None) and isinstance(table, maybe_dask_cudf().DataFrame):
+        if 'dask_cudf' in sys.modules and not (maybe_dask_cudf() is None) and isinstance(table, maybe_dask_cudf().DataFrame):
             logger.debug('dgdf->arrow via gdf hash check')
             dgdf = table.persist()
             gdf = dgdf.compute()

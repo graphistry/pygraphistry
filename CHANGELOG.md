@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **Lazy cuDF import**: `import graphistry` no longer imports cuDF or its GPU libraries. cuDF is imported only on code paths that already hold a cuDF object, so pandas and Polars users skip it.
+- **Lazy cuDF import**: `import graphistry` no longer imports cuDF or its GPU libraries, and binding pandas or Polars frames, querying them with GFQL and uploading them does not import it either. An error converting a cuDF argument in `embed()` or `predict_links()` is now raised at the conversion instead of being swallowed.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.

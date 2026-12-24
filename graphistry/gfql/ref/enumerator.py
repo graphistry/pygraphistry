@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import pandas as pd
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.dataframe_utils import is_cudf_obj
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain import Chain
 from graphistry.compute.filter_by_dict import filter_by_dict
@@ -359,11 +358,6 @@ def _coerce_ops(ops: Sequence[ASTObject]) -> List[ASTObject]:
 def _to_pandas(df_like: Any) -> pd.DataFrame:
     if isinstance(df_like, pd.DataFrame):
         return df_like.copy()
-    if is_cudf_obj(df_like):
-        import cudf
-
-        if isinstance(df_like, cudf.DataFrame):
-            return df_like.to_pandas().copy()
     if hasattr(df_like, "to_pandas"):
         converted = df_like.to_pandas()
         return converted.copy() if isinstance(converted, pd.DataFrame) else pd.DataFrame(converted)

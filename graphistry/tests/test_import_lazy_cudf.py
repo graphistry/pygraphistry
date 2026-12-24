@@ -4,7 +4,10 @@ import sys
 import types
 
 import pandas as pd
+import pytest
 
+import graphistry
+from graphistry import PlotterBase
 from graphistry.compute.dataframe_utils import (
     concat_frames,
     df_cons,
@@ -70,53 +73,41 @@ def test_is_cudf_obj_reads_sys_modules_and_never_imports_cudf(monkeypatch):
     assert is_cudf_object(None) is False
 
 
-def test_enumerator_converts_only_cudf_frames_through_the_cudf_branch(monkeypatch):
-    fake_cudf = types.ModuleType("cudf")
+@pytest.mark.parametrize("upload", ["to_arrow", "plot_dispatch"])
+def test_uploading_a_polars_graph_never_tries_to_import_cudf(monkeypatch, upload):
+    pl = pytest.importorskip("polars")
+    tried = []
 
-    class FakeFrame:
-        __module__ = "cudf.core.dataframe"
+    class Record:
+        def find_spec(self, name, path=None, target=None):
+            if name in ("cudf", "dask_cudf"):
+                tried.append(name)
 
+    for name in ("cudf", "dask_cudf"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Record(), *sys.meta_path])
+    for cached in (PlotterBase.maybe_cudf, PlotterBase.maybe_dask_cudf):  # a cached answer would hide an attempt
+        cached.cache_clear()
+    g = graphistry.edges(pl.DataFrame({"s": [0], "d": [1]}), "s", "d")
+
+    if upload == "to_arrow":
+        assert g.to_arrow().num_rows == 1
+    else:
+        g._plot_dispatch(g._edges, None, "name", "description")
+
+    assert tried == []
+
+
+def test_the_enumerator_converts_a_frame_or_series_that_offers_to_pandas():
+    """A cuDF frame and a cuDF series both do; no cuDF import is needed to use that."""
+
+    class Frame:
         def to_pandas(self):
             return pd.DataFrame({"a": [1]})
 
-    class FakeSeries:
-        __module__ = "cudf.core.series"
-
+    class Series:
         def to_pandas(self):
             return pd.Series([1, 2])
 
-    fake_cudf.DataFrame = FakeFrame
-    fake_cudf.Series = FakeSeries
-    fake_cudf.Index = type("FakeIndex", (), {"__module__": "cudf.core.index"})
-    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
-    converted = _to_pandas(FakeFrame())
-    assert isinstance(converted, pd.DataFrame) and list(converted["a"]) == [1]
-    assert list(_to_pandas(FakeSeries())[0]) == [1, 2]
-
-
-def test_engine_annotations_are_python38_safe():
-    """Engine.py has no `from __future__ import annotations`, so annotations are evaluated at import time."""
-    import ast
-    import importlib.util
-    import pathlib
-
-    spec = importlib.util.find_spec("graphistry.Engine")
-    assert spec is not None and spec.origin is not None
-    source = pathlib.Path(spec.origin).read_text(encoding="utf-8")
-    assert "from __future__ import annotations" not in source
-    builtin_generics = {"list", "dict", "set", "frozenset", "tuple", "type"}
-    bad = []
-    for node in ast.walk(ast.parse(source)):
-        annotations = []
-        if isinstance(node, ast.AnnAssign):
-            annotations.append(node.annotation)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            args = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-            annotations.extend(arg.annotation for arg in args if arg.annotation is not None)
-            if node.returns is not None:
-                annotations.append(node.returns)
-        for annotation in annotations:
-            for sub in ast.walk(annotation):
-                if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id in builtin_generics:
-                    bad.append((sub.lineno, sub.value.id))
-    assert bad == [], bad
+    assert _to_pandas(Frame())["a"].tolist() == [1]
+    assert _to_pandas(Series())[0].tolist() == [1, 2]

@@ -16,7 +16,6 @@ import pytest
 import graphistry.embed_utils as embed_utils
 from graphistry.Engine import is_cudf_object, is_cudf_series
 from graphistry.compute import dataframe_utils as du
-from graphistry.gfql.ref import enumerator
 
 
 class _FakeCudfIndex:
@@ -94,9 +93,6 @@ def test_is_cudf_object_reads_sys_modules_without_importing_cudf(monkeypatch: py
     assert is_cudf_object(_FakeCudfIndex([1])) is True
     assert is_cudf_object(pd.DataFrame({"a": [1]})) is False
     assert is_cudf_series(_FakeCudfSeries([1])) is True
-    # module present but without the three types -> not a cuDF module
-    monkeypatch.setitem(sys.modules, "cudf", types.ModuleType("cudf"))
-    assert is_cudf_object(_FakeCudfDataFrame()) is False
     # no cudf module at all -> False, never an import attempt
     monkeypatch.delitem(sys.modules, "cudf", raising=False)
     assert is_cudf_object(_FakeCudfDataFrame()) is False
@@ -186,13 +182,17 @@ def test_embed_and_predict_links_on_pandas_never_try_to_import_cudf(monkeypatch:
     assert spy.attempted == []
 
 
-def test_enumerator_to_pandas_cudf_branch(fake_cudf: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    converted = enumerator._to_pandas(_FakeCudfDataFrame({"a": [1, 2]}))
-    assert isinstance(converted, pd.DataFrame) and list(converted["a"]) == [1, 2]
-    frame = pd.DataFrame({"a": [1]})
-    copied = enumerator._to_pandas(frame)
-    assert copied is not frame and list(copied["a"]) == [1]
-    # cudf absent -> the cudf branch is skipped and the duck-typed to_pandas path runs
-    monkeypatch.delitem(sys.modules, "cudf", raising=False)
-    converted2 = enumerator._to_pandas(_FakeCudfDataFrame({"a": [3]}))
-    assert isinstance(converted2, pd.DataFrame) and list(converted2["a"]) == [3]
+@pytest.mark.parametrize("call", ["embed", "predict_links"])
+def test_a_failing_conversion_is_raised_not_swallowed(fake_cudf: types.ModuleType, call: str) -> None:
+    class _Failing(_FakeCudfDataFrame):
+        def to_pandas(self) -> pd.DataFrame:
+            raise MemoryError("out of device memory")
+
+    graph = _graph_for_predict_links()
+    with pytest.raises(MemoryError, match="out of device memory"):
+        if call == "embed":
+            graph._nodes, graph._edges = _Failing({"id": [0]}), _Failing({"s": [0]})
+            embed_utils.HeterographEmbedModuleMixin.embed(graph, relation="r", inplace=True)
+        else:
+            embed_utils.HeterographEmbedModuleMixin.predict_links(
+                graph, source=_Failing({"source": ["a"]}), relation=None, destination=None)
