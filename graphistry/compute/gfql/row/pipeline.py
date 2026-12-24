@@ -5530,8 +5530,8 @@ class RowPipelineMixin:
                         subset=[WALK_FROM_COL, WALK_TO_COL, ident_col], keep="first"
                     )
 
-            # shortestPath always takes the bounded search, one hop included: the rule for its start lives there
-            if sem.is_multihop or shortest_path_mode:
+            # a named one-hop shortestPath keeps the plain merge, which carries the relationship's columns
+            if sem.is_multihop or (shortest_path_mode and edge_alias is None):
                 step_cols = [WALK_FROM_COL, WALK_TO_COL] + (
                     [ident_col]
                     if not shortest_path_mode and ident_col in oriented.columns
@@ -5609,6 +5609,9 @@ class RowPipelineMixin:
                 )
                 trail_cols = trail_cols + segment_trail_cols
             else:
+                if shortest_path_mode:
+                    # the start counts as reached: over one hop that rules out exactly the self-loops
+                    oriented = oriented[oriented[WALK_FROM_COL] != oriented[WALK_TO_COL]]
                 path_order = None
                 if engine == Engine.CUDF:
                     path_order = generate_safe_column_name_from("__gfql_path_order__", list(state_df.columns) + list(oriented.columns))
@@ -5618,6 +5621,8 @@ class RowPipelineMixin:
                     tie_cols = [ident_col] if ident_col in state_df.columns else []
                     state_df = state_df.sort_values([path_order, *tie_cols]).drop(columns=[path_order])
                 state_df = state_df.drop(columns=[WALK_CURRENT_COL, WALK_FROM_COL]).rename(columns={WALK_TO_COL: WALK_CURRENT_COL})
+                if shortest_path_mode:
+                    state_df[hop_column] = 1  # node hop labels are blank on seeds under an undirected arrow
                 if not shortest_path_mode and ident_col in state_df.columns:
                     state_df = RowPipelineMixin._gfql_drop_reused_relationship_rows(
                         state_df, trail_cols, ident_col

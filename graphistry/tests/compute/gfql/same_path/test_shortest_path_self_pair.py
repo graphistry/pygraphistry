@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 from graphistry.compute.gfql.same_path import native_shortest_path as native
 from graphistry.tests.gpu_lanes import requires_cudf
@@ -150,6 +151,41 @@ def test_an_upper_bound_of_one_over_all_pairs(monkeypatch, name, pattern, arrow,
     if arrow == "-":
         edges |= {(b, a) for a, b in edges}
     assert _hops(out) == [1 if a != b and (a, b) in edges else None for a in range(3) for b in range(3)]
+
+
+def _weighted(src, dst, weights):
+    nodes = pd.DataFrame({"id": [0, 1, 2], "label__N": [True] * 3})
+    return graphistry.nodes(nodes, "id").edges(pd.DataFrame({"s": src, "d": dst, "w": weights}), "s", "d")
+
+
+@pytest.mark.parametrize("pattern", ["*..1", "*1", "*1..1"])
+def test_a_named_one_hop_relationship_keeps_its_properties(pattern):
+    g = _weighted([0, 1], [1, 2], [1, 5])
+    query = f"MATCH p = shortestPath((a)-[r{pattern}]->(b)) MATCH (b)-[t]->(c) WHERE r.w < t.w RETURN c.id AS cid"
+
+    assert g.gfql(query)._nodes["cid"].tolist() == [2]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("arrow", ["->", "-"], ids=["directed", "undirected"])
+@pytest.mark.parametrize("name", ["self-loop", "single-edge", "no-cycle"])
+def test_a_named_one_hop_relationship_over_all_pairs(monkeypatch, name, arrow, backend):
+    """The named form keeps a plain one-hop merge: still no self pair, and adjacent pairs that are both seeds."""
+    _use(monkeypatch, backend)
+    query = (f"MATCH (a:N), (b:N) OPTIONAL MATCH p = shortestPath((a)-[r*..1]{arrow}(b)) "
+             "RETURN a.id AS src, b.id AS dst, length(p) AS hops")
+
+    out = _graph(name).gfql(query)._nodes.sort_values(["src", "dst"])
+
+    edges = set(zip(*GRAPHS[name]))
+    if arrow == "-":
+        edges |= {(b, a) for a, b in edges}
+    assert _hops(out) == [1 if a != b and (a, b) in edges else None for a in range(3) for b in range(3)]
+
+
+def test_projecting_a_named_variable_length_relationship_is_still_declined():
+    with pytest.raises(GFQLValidationError, match="variable-length relationship aliases"):
+        _graph("single-edge").gfql("MATCH p = shortestPath((a)-[r*..1]->(b)) RETURN r")
 
 
 @requires_cudf
