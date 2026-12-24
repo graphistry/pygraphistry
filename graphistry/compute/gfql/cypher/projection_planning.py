@@ -3,7 +3,7 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+from typing import AbstractSet, List, Mapping, Tuple
 
 from graphistry.compute.ast import ASTNode, ASTObject
 from graphistry.compute.gfql.cypher import lowering as _lowering
@@ -766,9 +766,36 @@ def _whole_node_distinct_temporary_names(plan: _ProjectionPlan) -> List[str]:
 
 
 def _whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
+    return list(
+        dict.fromkeys(
+            [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
+            + _whole_node_distinct_temporary_names(plan)
+        )
+    )
+
+
+def _uses_whole_node_binding_distinct(
+    plan: _ProjectionPlan,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    allowed_match_aliases: AbstractSet[str],
+) -> bool:
     return (
-        [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
-        + _whole_node_distinct_temporary_names(plan)
+        bool(plan.whole_row_output_names)
+        and bool(allowed_match_aliases)
+        and all(
+            isinstance(alias_targets.get(alias_name), ASTNode)
+            for alias_name in plan.whole_row_sources.values()
+        )
+    )
+
+
+def _stage_whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
+    return list(
+        dict.fromkeys(
+            [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
+            + [name for name, _ in plan.projection_items]
+        )
     )
 
 
