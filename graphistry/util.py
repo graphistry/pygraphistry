@@ -224,6 +224,24 @@ def in_ipython() -> bool:
         return False
 
 
+def prompt_user(message: str) -> None:
+    """Tell the person at the screen what to do next, whatever the logging setup, and leave it out of the logs."""
+    print(message, flush=True)  # noqa: T201 -- an interactive prompt, not a log message
+
+
+def display_html(html: str) -> bool:
+    """Show ``html`` through IPython. False when IPython is missing or broken; a front end may still draw nothing."""
+    try:
+        from IPython.core.display import HTML
+        from IPython.display import display
+
+        display(HTML(html))
+        return True
+    except Exception:  # whatever is wrong with an IPython install, a login must not depend on it
+        setup_logger(__name__).debug("Cannot display HTML through IPython", exc_info=True)
+        return False
+
+
 def in_databricks():
     # FIXME: this is a hack
     if "DATABRICKS_RUNTIME_VERSION" in os.environ:

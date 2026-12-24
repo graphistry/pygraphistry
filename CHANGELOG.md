@@ -52,7 +52,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
-- **Logging: last T201 batch** (#2534): `graphistry/pygraphistry.py` routes its SSO instructions, countdown and success messages through the module logger at info level and its token-expired and engine-ignored messages at warning level instead of `print()`; the T201 per-file-ignore and `PRINT_BASELINE` ratchet are now empty.
+- **Logging: last T201 batch** (#2534): `graphistry/pygraphistry.py` routes its token-expired and engine-ignored messages through the module logger at warning level instead of `print()`; the T201 per-file-ignore and `PRINT_BASELINE` ratchet are now empty.
 - **RAPIDS and Polars hazards skill for GFQL** (#2632): a short checklist for contributors and reviewers covering silent dtype and order changes, release differences that have hit GFQL, hidden copies, and executor behavior.
 - **CI: RAPIDS API boundary guard** (#2629): keep direct `pylibcudf` access behind the GFQL compatibility seam and prevent product code from reading or changing cuDF's process-global pandas-compatible mode.
 - **PR hygiene: flag master bases without a hotfix reason** (#2626): report the base issue for all fork pull requests targeting `master` and same-repository `master` pull requests without a `Hotfix: <reason>` description line, including drafts.
@@ -75,6 +75,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
+- **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and the steps to finish the login again, in a terminal, a script and a notebook. The address is no longer written to the logs. Waiting for the token no longer depends on a working IPython.
 - **A broken IPython no longer breaks graphistry**: with a missing, broken or mismatched IPython install, the notebook check answers "not a notebook" and `plot_static()` returns the raw bytes, whatever error the install raises. The notebook check also no longer imports IPython when nothing else has, so the first graph built outside a notebook skips that import.
 
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.
