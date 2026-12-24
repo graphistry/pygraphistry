@@ -240,7 +240,6 @@ def try_execute_seeded_converging_two_hop(
         or e1_op._name is None or e2_op._name is None
         or len({a_op._name, x_op._name, b_op._name}) != 3
         or e1_op._name == e2_op._name
-        or e1_op.relationship_scope != e2_op.relationship_scope  # separate MATCH clauses may reuse a relationship
         or rows_op.params.get("table") != "nodes"
         or not {"table", "binding_ops"} <= set(rows_op.params)
         or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_columns"}
@@ -251,6 +250,10 @@ def try_execute_seeded_converging_two_hop(
     edge_schema = edges.collect_schema()
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
+    if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
+    may_repeat = e1_op.relationship_scope != e2_op.relationship_scope  # separate MATCH clauses may reuse a relationship
     used = set(node_schema.names()) | set(edge_schema.names())
     for alias in (a_op._name, x_op._name, b_op._name):
         if alias in used:
@@ -337,7 +340,7 @@ def try_execute_seeded_converging_two_hop(
         )
         if left_edges.height == 0 or right_edges.height == 0:
             return empty_result()
-        both = _edges_matching_both(
+        both = left_edges.clear() if may_repeat else _edges_matching_both(
             left_edges, e1_op.edge_match, e2_op.edge_match, edges, a_ids, source, destination, a_key, mid_key)
         entities = _middles_with_two_edges(
             left_edges, right_edges, both.join(b_ids.to_frame(b_key), left_on=a_key, right_on=b_key, how="semi"), mid_key)
@@ -375,7 +378,8 @@ def try_execute_seeded_converging_two_hop(
                 side,
                 left_edges.join(middle_nodes, on=mid_key, how="semi"),
                 far_edges.join(far_nodes, on=b_key, how="semi").join(middle_nodes, on=mid_key, how="semi"),
-                _edges_matching_both(
+                # no pair is one relationship twice when the two sit in separate clauses
+                left_edges.clear() if may_repeat else _edges_matching_both(
                     left_edges, e1_op.edge_match, e2_op.edge_match, edges, a_ids, source, destination,
                     a_key, mid_key, stream=stream),
                 counts, a_key, mid_key, b_key, temporary_names)
@@ -389,7 +393,7 @@ def try_execute_seeded_converging_two_hop(
             valid_sources=filter_by_dict_polars(nodes, b_op.filter_dict).select(node),
             source_key=node,
         )
-        both = _edges_matching_both(
+        both = left_edges.clear() if may_repeat else _edges_matching_both(
             left_edges, e1_op.edge_match, e2_op.edge_match, edges, a_ids, source, destination, a_key, mid_key)
         entities = _middles_with_two_edges(left_edges, opposite_plan, both, mid_key)
     else:
@@ -413,7 +417,7 @@ def try_execute_seeded_converging_two_hop(
             valid_sources=filter_by_dict_polars(nodes, a_op.filter_dict).select(node),
             source_key=node,
         )
-        both = _edges_matching_both(
+        both = right_edges.clear() if may_repeat else _edges_matching_both(
             right_edges, e2_op.edge_match, e1_op.edge_match, edges, b_ids, source, destination, b_key, mid_key)
         entities = _middles_with_two_edges(right_edges, opposite_plan, both, mid_key)
     if entities.height == 0:

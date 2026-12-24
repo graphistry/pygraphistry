@@ -120,3 +120,33 @@ def test_shared_count_over_several_parquet_files(tmp_path, kind):
     out, served = _served(lazy, _query(kind, "T", "T", "all"))
     assert served
     assert out.rows() == _expected(kind, "T", "T", "all")
+
+
+def _expected_across_clauses(first, second, page):
+    """Both seeds and far nodes, one relationship allowed to serve both clauses."""
+    nodes = set(NODE_IDS)
+    paths = [(p1, u1, p2) for p1, u1, t1 in EDGES for p2, u2, t2 in EDGES
+             if t1 == first and t2 == second and u1 == u2 and u1 in nodes and p1 in SEEDS and p2 in nodes]
+    counts = Counter(u for _, u, _ in paths)
+    _, skip, limit = PAGES[page]
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[skip:]
+    return ordered if limit is None else ordered[:limit]
+
+
+@pytest.mark.parametrize("page", sorted(PAGES))
+@pytest.mark.parametrize("first, second", TYPES)
+@pytest.mark.parametrize("kind", ["count", "star"])  # GFQL rejects the pair form across two clauses
+@pytest.mark.route_engaged("cypher-fast")
+def test_shared_count_lets_one_relationship_serve_two_match_clauses(monkeypatch, kind, first, second, page):
+    one_clause = _query(kind, first, second, page)
+    # assembled so that no new string holds a query keyword (the grammar test collects those)
+    query = one_clause.replace("<-[", " ".join(["", "MATCH", "(p2)-["])).replace("]-(p2) ", "]->(u) ")
+    assert query != one_clause and query.count("MATCH") == 2
+    out, served = _served(_graph(), query)
+    assert served and out.rows() == _expected_across_clauses(first, second, page)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert out.equals(_served(_graph(), query)[0])
+
+
+def test_the_two_match_clause_count_differs_from_the_one_clause_count():
+    assert _expected_across_clauses("T", "T", "all") != _expected("count", "T", "T", "all")

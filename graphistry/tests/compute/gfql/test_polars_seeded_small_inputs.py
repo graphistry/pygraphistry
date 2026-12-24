@@ -2,6 +2,7 @@
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import seeded_converging
 
 pl = pytest.importorskip("polars")
@@ -48,4 +49,4 @@ def test_other_inputs_stream_as_before_with_the_same_answer(monkeypatch, lazy, l
     rows, engines = _run(monkeypatch, _graph(lazy))
     assert rows == [(5, 6)]
     if not lazy:
-        assert "streaming" in engines
+        assert ("streaming" in engines) == named_collect_engines_supported_here()

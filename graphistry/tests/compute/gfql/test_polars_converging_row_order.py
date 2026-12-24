@@ -118,3 +118,18 @@ def test_one_edge_matched_by_two_different_strings_is_still_one_edge(case, retur
 def test_expected_answers_are_not_trivial():
     assert _expected("a", "same") == [10]
     assert _expected("both", "other_type") == [11]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_nan_ids_never_connect(lazy):
+    nan = float("nan")
+    nodes = pl.DataFrame({"id": [0.0, 2.0, nan]})
+    edges = pl.DataFrame({"s": [0.0, nan], "d": [2.0, 2.0]})
+    if lazy:
+        nodes, edges = nodes.lazy(), edges.lazy()
+    query = "MATCH (a)-[e1]->(x)<-[e2]-(b) WHERE a.id IN [0] RETURN DISTINCT x.id AS id"
+    with index_trace() as trace:
+        out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
+    assert any(step.get("seam") == "seeded_lazy_converging" and step.get("served") for step in map(dict, trace))
+    assert out.height == 0
