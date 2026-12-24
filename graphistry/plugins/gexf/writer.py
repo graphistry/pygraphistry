@@ -17,7 +17,7 @@ EXPORT_VERSION_CONFIG = {
 XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 
 # Characters outside the XML 1.0 Char range; ElementTree writes them out, but no parser accepts them.
-_XML_INVALID_CHARS = re.compile("[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_XML_INVALID_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 ScalarValue = Optional[Union[int, float, bool, str]]
 AttrExportDef = Dict[str, Tuple[str, str]]
 def _is_na(value: Any) -> bool:
