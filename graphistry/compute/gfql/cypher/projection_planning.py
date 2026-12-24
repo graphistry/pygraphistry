@@ -790,28 +790,81 @@ def _uses_whole_node_binding_distinct(
     )
 
 
-def _reject_unprojected_aliases_after_distinct(
+_ENTITY_FUNCTIONS = frozenset({"id", "elementid", "labels", "keys", "type", "properties", "__node_keys__", "__edge_keys__"})
+
+
+def _names_lost_by_distinct(
+    node: ExprNode,
+    *,
+    projected: Sequence[ExprNode],
+    entities: AbstractSet[str],
+    scalars: AbstractSet[str],
+    in_scope: AbstractSet[str],
+) -> Set[str]:
+    """Names ``node`` reads that are neither projected nor part of a projected expression."""
+    if node in projected:
+        return set()
+    if isinstance(node, Identifier):
+        root = node.name if node.quoted else node.name.split(".", 1)[0]
+        visible = root in entities or (root == node.name and root in scalars)
+        return {root} if root in in_scope and not visible else set()
+    if isinstance(node, (QuantifierExpr, ListComprehension)):
+        inner = [node.predicate] if isinstance(node, QuantifierExpr) else [node.predicate, node.projection]
+        lost = _names_lost_by_distinct(node.source, projected=projected, entities=entities, scalars=scalars, in_scope=in_scope)
+        for child in inner:
+            if child is not None:
+                lost |= _names_lost_by_distinct(
+                    child, projected=projected, entities=entities, scalars=scalars, in_scope=in_scope - {node.var},
+                )
+        return lost
+    reads_entity = isinstance(node, PropertyAccessExpr) or (
+        isinstance(node, FunctionCall) and node.name.lower() in _ENTITY_FUNCTIONS
+    )
+    children = list(iter_expr_children(node))
+    if isinstance(node, FunctionCall) and node.name in {"__node_keys__", "__edge_keys__"}:
+        children = children[:1]
+    lost = set()
+    for child in children:
+        child_scalars = frozenset() if reads_entity and isinstance(child, Identifier) else scalars
+        lost |= _names_lost_by_distinct(
+            child, projected=projected, entities=entities, scalars=child_scalars, in_scope=in_scope,
+        )
+    return lost
+
+
+def _reject_unprojected_names_after_distinct(
     stage: ProjectionStage,
     plan: _ProjectionPlan,
     *,
-    alias_targets: Mapping[str, ASTObject],
+    scope: _StageScope,
     params: Optional[Mapping[str, object]],
 ) -> None:
     """DISTINCT keeps one row per projected value, so a value it does not project is arbitrary afterwards."""
-    visible = set(plan.whole_row_sources.values()) | _projection_output_names(plan)
-    projected = {item.expression.text.strip() for item in stage.clause.items}
     refs = [("with.where", stage.where.text, stage.where.span)] if stage.where is not None else []
     if stage.order_by is not None:
-        refs += [
-            ("order_by", item.expression.text, item.span)
-            for item in stage.order_by.items if item.expression.text.strip() not in projected
-        ]
+        refs += [("order_by", item.expression.text, item.span) for item in stage.order_by.items]
+    if not refs:
+        return
+
+    def _parse(field: str, text: str, span: SourceSpan) -> ExprNode:
+        return _parse_row_expr(
+            text, params=params, alias_targets=scope.alias_targets, allow_missing_params=True,
+            field=field, line=span.line, column=span.column,
+        )
+
+    projected = [_parse(stage.clause.kind, item.expression.text, item.span) for item in stage.clause.items]
     for field, text, span in refs:
-        used = _expr_match_aliases(text, alias_targets=alias_targets, params=params, field=field, line=span.line, column=span.column)
-        hidden = sorted(used - visible)
-        if hidden:
+        lost = _names_lost_by_distinct(
+            _parse(field, text, span),
+            projected=projected,
+            entities=set(plan.whole_row_sources) | set(plan.whole_row_sources.values()),
+            scalars={name for name, _ in plan.projection_items},
+            in_scope=set(scope.alias_targets) | set(scope.projected_columns),
+        )
+        if lost:
             raise _unsupported_at_span(
-                f"Cypher WITH DISTINCT does not project {', '.join(hidden)}, so its WHERE and ORDER BY cannot use it",
+                f"Cypher {stage.clause.kind.upper()} DISTINCT does not project {', '.join(sorted(lost))}, "
+                "so its WHERE and ORDER BY cannot use it",
                 field=field, value=text, span=span,
             )
 

@@ -232,8 +232,16 @@ def test_with_distinct_keys_on_the_projected_nodes(engine: str, query: str, expe
         "MATCH (a), (b) WITH DISTINCT a WHERE b.v = 6 RETURN a.id AS i",
         "MATCH (a)-[r]->(b) WHERE a.v = 5 OR b.v = 6 WITH DISTINCT a, b WHERE r.w = 6 RETURN count(*) AS n",
         "MATCH (a), (b) WITH DISTINCT a.v AS av, b ORDER BY a.id DESC LIMIT 1 RETURN av",
+        "MATCH (a), (b) WITH DISTINCT a WHERE id(b) = 1 RETURN a.id AS i",
+        "MATCH (a), (b) WITH DISTINCT a, b.v AS b WHERE b.id = 1 RETURN a.id AS i",
+        "MATCH (a), (b) WITH DISTINCT b.v AS b, a ORDER BY b.id DESC LIMIT 1 RETURN a.id AS i",
+        "MATCH (a), (b) WITH a, b.v AS w WITH DISTINCT a WHERE w = 6 RETURN a.id AS i",
+        "MATCH (a), (b) WITH a, b.v AS w WITH DISTINCT a ORDER BY w LIMIT 1 RETURN a.id AS i",
     ],
-    ids=["where-node", "where-relationship", "order-by"],
+    ids=[
+        "where-node", "where-relationship", "order-by", "where-id-function", "where-property-of-a-scalar",
+        "order-by-property-of-a-scalar", "where-earlier-scalar", "order-by-earlier-scalar",
+    ],
 )
 def test_with_distinct_rejects_a_filter_or_sort_on_an_alias_it_drops(query: str) -> None:
     with pytest.raises(GFQLValidationError, match="does not project"):
@@ -248,13 +256,29 @@ def test_with_distinct_rejects_a_filter_or_sort_on_an_alias_it_drops(query: str)
         ("MATCH (a), (b) WITH DISTINCT a ORDER BY a.id DESC LIMIT 1 RETURN a.id AS i", [4]),
         ("MATCH (a), (b) WITH DISTINCT a.v AS av, b ORDER BY a.v DESC, b.id LIMIT 1 RETURN av AS i", [6]),
         ("MATCH (a), (b) WITH DISTINCT a.v AS av, b WHERE av = 6 RETURN count(*) AS i", [4]),
+        ("MATCH (a), (b) WITH DISTINCT a.v AS av, b WHERE a.v = 6 RETURN count(*) AS i", [4]),
+        ("MATCH (a), (b) WITH DISTINCT a.v AS av, b ORDER BY a.v + 1 DESC, b.id LIMIT 1 RETURN av AS i", [6]),
+        ("MATCH (a), (b) WITH DISTINCT a.v+1 AS k, b ORDER BY a.v + 1 DESC, b.id LIMIT 1 RETURN k AS i", [7]),
+        ("MATCH (a), (b) WITH DISTINCT a AS x, b ORDER BY x.v DESC, b.id LIMIT 1 RETURN b.id AS i", [1]),
+        ("MATCH (a), (b) WITH DISTINCT b.id AS k, b.v AS b, a WHERE b = 6 RETURN count(*) AS i", [4]),
+        ("MATCH (a), (b) WITH a, b.v AS w WITH DISTINCT a, w WHERE w = 6 RETURN count(*) AS i", [4]),
     ],
-    ids=["where-kept-node", "order-by-kept-node", "order-by-projected-expression", "where-output-name"],
+    ids=[
+        "where-kept-node", "order-by-kept-node", "order-by-projected-expression", "where-output-name",
+        "where-projected-expression", "order-by-over-projected-expression", "order-by-other-spacing",
+        "order-by-renamed-node", "where-scalar-named-like-a-node", "where-kept-earlier-scalar",
+    ],
 )
 def test_with_distinct_filters_and_sorts_on_what_it_projects(engine: str, query: str, expected: List[int]) -> None:
     nodes_df = pd.DataFrame({"id": [1, 2, 3, 4], "v": [5, 6, 5, 5]})
     g = _build_graph(engine, pd.DataFrame({"s": [1], "d": [2]}), nodes_df)
     assert [row["i"] for row in _to_records(g.gfql(query, engine=engine))] == expected
+
+
+def test_with_distinct_filter_may_bind_a_local_named_like_a_dropped_alias() -> None:
+    g = _build_graph("pandas", pd.DataFrame({"s": [1], "d": [2]}), pd.DataFrame({"id": [1, 2, 3, 4], "v": [5, 6, 5, 5]}))
+    query = "MATCH (a), (b) WITH DISTINCT a WHERE any(b IN [6] WHERE b = a.v) RETURN a.id AS i"
+    assert _to_records(g.gfql(query, engine="pandas")) == [{"i": 2}]
 
 
 def test_with_distinct_compiles_explicit_node_subset() -> None:
