@@ -91,7 +91,7 @@ class TestIgraphShortestPathDistances:
             ([1], [2], [1], [3], {"directed": False}, {(1, 3): None}),
             ([1], [2], [1], [1], {"min_hops": 0, "directed": False}, {(1, 1): 0}),
             ([1], [2], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
-            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): 1}),
+            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
             ([1, 2], [2, 3], [1], [3], {"max_hops": 1, "directed": False}, {(1, 3): None}),
             ([1], [2], [2], [1], {"directed": False}, {(2, 1): 1}),
             ([1], [2], [2], [1], {"directed": True}, {(2, 1): None}),

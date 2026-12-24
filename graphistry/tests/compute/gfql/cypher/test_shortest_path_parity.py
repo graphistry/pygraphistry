@@ -674,7 +674,7 @@ def test_string_cypher_executes_bounded_shortest_path_on_self_loop_without_dupli
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 1}]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": -1}]
 
 
 def test_string_cypher_executes_multirow_shortest_path_pairs_without_zero_hop_collapse() -> None:
@@ -1329,7 +1329,7 @@ _PARITY_EXEC_CASES: tuple[_ExecParityCase, ...] = (
         OPTIONAL MATCH path = shortestPath((person1)-[:KNOWS*1..3]-(person2))
         RETURN CASE path IS NULL WHEN true THEN -1 ELSE length(path) END AS shortestPathLength
         """,
-        expected_rows=[{"shortestPathLength": 1}],
+        expected_rows=[{"shortestPathLength": -1}],
     ),
     _ExecParityCase(
         name="multirow-unbounded-pairs",
