@@ -39,7 +39,7 @@ done
 # explicit pytest selector. xdist startup/worker/collection errors are
 # converted to a nonzero Python exit code by graphistry/tests/conftest.py.
 PYTEST_FILTERED=0
-for arg in "${PYTEST_ARGS[@]}"; do
+for arg in ${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}; do
   case "$arg" in
     -k|--keyword|-m|--markexpr|--ignore|--ignore-glob|--deselect|-k?*|-m?*|--keyword=*|--markexpr=*|--ignore=*|--ignore-glob=*|--deselect=*)
       PYTEST_FILTERED=1
