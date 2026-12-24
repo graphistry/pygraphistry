@@ -413,8 +413,7 @@ def _query_with_terminal_stage_folded_into_return(
         with_stages=(),
         return_=replace(stage.clause, kind="return", items=tuple(new_items)),
     )
-    # the general route cannot drop an added key, so it gets the query without them, and only where no
-    # key was unread: what it served before keys were added
+    # The general route cannot drop added keys, so it runs without them, and only where every key is read.
     general = None if aggregates and not set(stage_items) - aggregates <= consumed else replace(
         folded, return_=replace(folded.return_, items=tuple(new_items[:len(new_items) - len(hidden)])))
     return folded, None, tuple(hidden), general
