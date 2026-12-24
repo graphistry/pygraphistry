@@ -34,6 +34,7 @@ def _expected(seeds, matches):
         if i != j and e[1] == f[1] and first(e) and second(f) and e[0] in a_ids and f[0] in b_ids})
 
 
+@pytest.mark.route_engaged("cypher-fast")
 @pytest.mark.parametrize("reordering", [False, True], ids=["stable", "reordering"])
 @pytest.mark.parametrize("matches", sorted(MATCHES))
 @pytest.mark.parametrize("seeds", sorted(SEEDS))
