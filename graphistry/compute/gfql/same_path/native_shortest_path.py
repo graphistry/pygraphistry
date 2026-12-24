@@ -30,6 +30,7 @@ from graphistry.Engine import ShortestPathBackend
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.typing import DataFrameT, SeriesT
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +144,39 @@ def igraph_shortest_path_distances(
     return pd.DataFrame(rows, columns=["__sp_source__", "__sp_target__", "__sp_hops__"])
 
 
+def _cugraph_on_signed_ids(
+    step_pairs: DataFrameT,
+    sources: SeriesT,
+    targets: SeriesT,
+    *,
+    min_hops: int,
+    max_hops: Optional[int],
+    directed: bool,
+    cache: Optional[NativeShortestPathCache],
+    cache_key: Optional[Hashable],
+) -> DataFrameT:
+    """Search unsigned ids as int64 and hand them back as given.
+
+    cuGraph 25.02 ``bfs`` raises ``TypeError`` on unsigned vertex ids (cugraph/traversal/bfs.py:256, ``fillna(-1)``).
+    Ids above the int64 range have no signed form: ``ValueError``, which the automatic backend turns into BFS.
+    """
+    columns = (step_pairs[WALK_FROM_COL], step_pairs[WALK_TO_COL], sources, targets)
+    if any(len(column) and int(column.max()) > 2 ** 63 - 1 for column in columns):
+        raise ValueError("the cugraph shortest-path backend cannot search unsigned node ids above the int64 range")
+    signed_pairs = step_pairs.assign(**{
+        WALK_FROM_COL: step_pairs[WALK_FROM_COL].astype("int64"),
+        WALK_TO_COL: step_pairs[WALK_TO_COL].astype("int64"),
+    })
+    result = cugraph_shortest_path_distances(
+        signed_pairs, sources.astype("int64"), targets.astype("int64"),
+        min_hops=min_hops, max_hops=max_hops, directed=directed, cache=cache, cache_key=cache_key,
+    )
+    return result.assign(
+        __sp_source__=result["__sp_source__"].astype(sources.dtype),
+        __sp_target__=result["__sp_target__"].astype(targets.dtype),
+    )
+
+
 def cugraph_shortest_path_distances(
     step_pairs: Any,
     sources: Any,
@@ -161,6 +195,11 @@ def cugraph_shortest_path_distances(
     Returns a cuDF DataFrame with __sp_source__, __sp_target__, __sp_hops__.
     Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
     """
+    if pd.api.types.is_unsigned_integer_dtype(step_pairs[WALK_FROM_COL].dtype):
+        return _cugraph_on_signed_ids(
+            step_pairs, sources, targets, min_hops=min_hops, max_hops=max_hops, directed=directed,
+            cache=cache, cache_key=cache_key,
+        )
     import cudf
     import cugraph
 
