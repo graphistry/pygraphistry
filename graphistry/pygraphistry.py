@@ -32,8 +32,8 @@ from .io.metadata import deserialize_plottable_metadata
 from . import util
 from . import bolt_util
 from .plotter import Plotter
-from .util import in_databricks, setup_logger, in_ipython
-from .exceptions import SsoRetrieveTokenTimeoutException, TokenExpireException, SsoStateInvalidException
+from .util import display_html, in_databricks, setup_logger, in_ipython
+from .exceptions import TokenExpireException, SsoStateInvalidException
 
 from .messages import (
     MSG_REGISTER_MISSING_PASSWORD,
@@ -279,14 +279,12 @@ class GraphistryClient(AuthManagerProtocol):
         SSO Login logic.
 
         """
-        if in_ipython() or in_databricks() or sso_opt_into_type == 'display':  # If run in notebook, just display the HTML
-            from IPython.core.display import HTML
-            from IPython.display import display
-            display(HTML(f'<a href="{auth_url}" target="_blank">Login SSO</a>'))
+        in_notebook = in_ipython() or in_databricks() or sso_opt_into_type == 'display'
+        link_shown = in_notebook and display_html(f'<a href="{auth_url}" target="_blank">Login SSO</a>')
+        if link_shown:
             logger.info("Please click the above URL to open browser to login")
             logger.info("If you cannot see the URL, please open browser, browse to this URL: %s", auth_url)
             logger.info("Please close browser tab after SSO login to back to notebook")
-            # return HTML(make_iframe(auth_url, 20, extra_html=extra_html, override_html_style=override_html_style))
         elif sso_opt_into_type == 'browser':
             logger.info("Please minimize browser after your SSO login and go back to pygraphistry")
 
@@ -295,35 +293,26 @@ class GraphistryClient(AuthManagerProtocol):
             # open browser to auth_url
             webbrowser.open(auth_url)
         else:
-            logger.info("Please open a browser, browse to this URL, and sign in: %s", auth_url)
-            logger.info("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
+            logger.warning("Please open a browser, browse to this URL, and sign in: %s", auth_url)
+            logger.warning("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
 
         if sso_timeout is not None:
             time.sleep(1)
             elapsed_time = 1
-            token = None
-
             while True:
                 token, org_name = self._sso_get_token()
-                try:
-                    if not token:
-                        if elapsed_time % 10 == 1:
-                            count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                            logger.info("%s", count_down)
-                            from IPython.core.display import HTML
-                            from IPython.display import display
-                            display(HTML(f'<strong>{count_down}</strong>'))
-                        time.sleep(1)
-                        elapsed_time = elapsed_time + 1
-                        if elapsed_time > sso_timeout:
-                            raise SsoRetrieveTokenTimeoutException("[SSO] Get token timeout")
-                    else:
-                        break
-                except SsoRetrieveTokenTimeoutException as toe:
-                    logger.debug(toe, exc_info=1)
+                if token:
                     break
-                except Exception:
-                    token = None
+                if elapsed_time % 10 == 1:
+                    count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
+                    logger.info("%s", count_down)
+                    if link_shown:
+                        display_html(f'<strong>{count_down}</strong>')
+                time.sleep(1)
+                elapsed_time = elapsed_time + 1
+                if elapsed_time > sso_timeout:
+                    logger.debug("[SSO] Get token timeout")
+                    break
             if token:
                 # set org_name to sso org
                 self.session.org_name = org_name
@@ -333,7 +322,7 @@ class GraphistryClient(AuthManagerProtocol):
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
-                logger.info("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
+                logger.warning("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
                 return None
         else:
             # print("Start getting token ...")
@@ -348,7 +337,7 @@ class GraphistryClient(AuthManagerProtocol):
             #     print("Keep trying to get token ...")
             #     time.sleep(5)
 
-            logger.info("Please run graphistry.sso_get_token() to complete the authentication")
+            logger.warning("Please run graphistry.sso_get_token() to complete the authentication")
             return None
 
     def sso_get_token(self) -> Optional[str]:

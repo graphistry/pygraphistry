@@ -226,6 +226,19 @@ def in_ipython():
     return False
 
 
+def display_html(html: str) -> bool:
+    """Show ``html`` in the notebook. False, and nothing shown, when IPython is missing or broken."""
+    try:
+        from IPython.core.display import HTML
+        from IPython.display import display
+
+        display(HTML(html))
+        return True
+    except Exception:  # whatever is wrong with an IPython install, a login must not depend on it
+        setup_logger(__name__).debug("Cannot display HTML through IPython", exc_info=True)
+        return False
+
+
 def in_databricks():
     # FIXME: this is a hack
     if "DATABRICKS_RUNTIME_VERSION" in os.environ:
