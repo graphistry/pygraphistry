@@ -713,16 +713,16 @@ def _case_branch_value_kind(dt: Optional[pl.DataType]) -> Optional[str]:
     return None
 
 
-def _align_list_operand_ints(left: pl.Expr, right: pl.Expr) -> Tuple[pl.Expr, pl.Expr]:
-    """Widen signed integers of differing width to Int64 when either operand is a list.
+def _align_list_operand_ints(
+    left: pl.Expr, right: pl.Expr, ldt: Optional[pl.DataType], rdt: Optional[pl.DataType],
+) -> Tuple[pl.Expr, pl.Expr]:
+    """Widen signed integers of differing width to Int64; at least one operand is a list.
 
     An integer literal types as Int32 and a ``collect()`` output as Int64, so ``xs + 3``
     matched neither the join nor the append case."""
     import polars as pl
 
-    dtypes = [_expr_output_dtype(expr) for expr in (left, right)]
-    if not any(isinstance(dt, pl.List) for dt in dtypes):
-        return left, right
+    dtypes = [ldt, rdt]
     scalars = [dt.inner if isinstance(dt, pl.List) else dt for dt in dtypes]
     if scalars[0] == scalars[1] or not all(dt in (pl.Int8, pl.Int16, pl.Int32, pl.Int64) for dt in scalars):
         return left, right
@@ -1111,8 +1111,10 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
             return None
         ldt = rdt = None
         if node.op in _ARITH_OPS:
-            left, right = _align_list_operand_ints(left, right)
             ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if isinstance(ldt, pl.List) or isinstance(rdt, pl.List):
+                left, right = _align_list_operand_ints(left, right, ldt, rdt)
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
         if node.op == "+":
             if isinstance(ldt, pl.List) and rdt == ldt:
                 return left.list.concat(right)
@@ -1133,7 +1135,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
             # decline (NIE): numeric-vs-string-like makes polars raise (compare AND arithmetic;
             # incl. AllOf-nested, all-null→String, Categorical). Output dtypes catch
             # int/int→Float division + function results AST inference missed.
-            ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
+            if node.op not in _ARITH_OPS:
+                ldt, rdt = _expr_output_dtype(left), _expr_output_dtype(right)
             if _is_cross_type(ldt, rdt):
                 return None
             # decline (NIE): Boolean modulo — pandas raises GFQLTypeError on n.flag % 2 while
