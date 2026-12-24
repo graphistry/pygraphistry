@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import sys
 import types
+from decimal import Decimal
 from typing import cast
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -25,7 +27,7 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, requires_cudf
 from graphistry.tests.test_compute import CGFull
 
 # ---------------------------------------------------------------------------
@@ -396,6 +398,152 @@ def test_cugraph_missing_source_and_repeated_requests_keep_pair_multiplicity(mon
     ].tolist() == [2]
 
 
+@pytest.mark.parametrize("dtype", ["int32", "int64"])
+def test_cugraph_unreachable_sentinel_is_null_for_each_distance_dtype(monkeypatch, dtype):
+    """cuGraph reports an unreachable vertex as the distance dtype's max; int32's is below 2**31."""
+    unique = pd.Series.unique
+    monkeypatch.setattr(pd.Series, "unique", lambda self: pd.Series(unique(self), dtype=self.dtype))
+    monkeypatch.setattr(pd.Series, "to_arrow", lambda self: _FakeArrow(self.tolist()), raising=False)
+    cudf_mod = types.ModuleType("cudf")
+    cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.concat = pd.DataFrame, pd.Series, pd.concat  # type: ignore[attr-defined]
+
+    class _Graph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(self, edges, source, destination):
+            self.edges = edges
+
+    def bfs(graph, start):
+        far = int(np.iinfo(dtype).max)
+        return pd.DataFrame({"vertex": pd.Series([0, 1, 2, 3], dtype=dtype),
+                             "distance": pd.Series([0, 1, far, far], dtype=dtype)})
+
+    cugraph_mod = types.ModuleType("cugraph")
+    cugraph_mod.Graph, cugraph_mod.bfs = _Graph, bfs  # type: ignore[attr-defined]
+    step_pairs = _step_pairs(pd.Series([0, 1, 2, 3], dtype=dtype), pd.Series([1, 0, 3, 2], dtype=dtype))
+    with patch.dict(sys.modules, {"cudf": cudf_mod, "cugraph": cugraph_mod}):
+        result = cugraph_shortest_path_distances(
+            step_pairs, pd.Series([0, 0], dtype=dtype), pd.Series([1, 3], dtype=dtype),
+            max_hops=None, directed=True,
+        )
+    assert _hops(result, 0, 1) == 1
+    assert _hops(result, 0, 3) is None
+
+# issue 2870: two components, and the asked-for pair spans them
+_UNCONNECTED = (
+    "MATCH (a:Person {id: $a}), (b:Person {id: $b}) "
+    "OPTIONAL MATCH p = shortestPath((a)-[*]-(b)) RETURN length(p) AS hops"
+)
+_UNCONNECTED_PLAIN = (
+    "MATCH (a:Person {id: $a}), (b:Person {id: $b}) "
+    "MATCH p = shortestPath((a)-[*]-(b)) RETURN length(p) AS hops"
+)
+
+
+def _two_components(ids, frame=pd.DataFrame):
+    a, b, c, d = ids
+    nodes = frame({"id": list(ids), "label__Person": [True] * 4})
+    edges = frame({"s": [a, c], "d": [b, d], "type": ["KNOWS"] * 2})
+    return _mk_graph(nodes, edges)
+
+
+def _install_int32_marker_cugraph(monkeypatch, searches):
+    """pandas-backed cudf and a BFS that, like cuGraph on renumbered ids, marks unreached with int32's max."""
+    unique = pd.Series.unique
+    monkeypatch.setattr(pd.Series, "unique", lambda self: pd.Series(unique(self), dtype=self.dtype))
+    monkeypatch.setattr(pd.Series, "to_arrow", lambda self: _FakeArrow(self.tolist()), raising=False)
+    cudf_mod = types.ModuleType("cudf")
+    cudf_mod.DataFrame, cudf_mod.Series, cudf_mod.concat = pd.DataFrame, pd.Series, pd.concat  # type: ignore[attr-defined]
+
+    class _Graph:
+        def __init__(self, directed=False):
+            self.directed = directed
+
+        def from_cudf_edgelist(self, edges, source, destination):
+            self.ids = edges[source].dtype
+            self.pairs = list(zip(edges[source].tolist(), edges[destination].tolist()))
+
+    def bfs(graph, start):
+        searches.append(start)
+        if graph.ids.kind == "u":  # cugraph/traversal/bfs.py:256, result_df.fillna(-1, inplace=True), seen on 25.02
+            raise TypeError(f"Cannot safely cast non-equivalent int to {graph.ids.name}")
+        both = graph.pairs if graph.directed else graph.pairs + [(y, x) for x, y in graph.pairs]
+        vertices = list(dict.fromkeys(v for pair in graph.pairs for v in pair))
+        hops = {start: 0}
+        frontier = [start]
+        while frontier:
+            step = [y for x, y in both if x in frontier and y not in hops]
+            hops.update({y: hops[frontier[0]] + 1 for y in step})
+            frontier = step
+        far = int(np.iinfo(np.int32).max)
+        return pd.DataFrame({"vertex": vertices,
+                             "distance": pd.Series([hops.get(v, far) for v in vertices], dtype="int32")})
+
+    cugraph_mod = types.ModuleType("cugraph")
+    cugraph_mod.Graph, cugraph_mod.bfs = _Graph, bfs  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cudf", cudf_mod)
+    monkeypatch.setitem(sys.modules, "cugraph", cugraph_mod)
+
+
+@pytest.mark.parametrize("ids", [["a", "b", "c", "d"], [0, 1, 2, 3]], ids=["str", "int"])
+def test_public_query_on_an_unconnected_pair_is_null_or_no_row(monkeypatch, ids):
+    """With pandas frames "auto" never reaches cuGraph, so name it where the query calls the native code."""
+    from graphistry.compute.gfql.same_path import native_shortest_path as native
+
+    dispatch = native.try_native_shortest_path
+    monkeypatch.setattr(native, "try_native_shortest_path", lambda *args, **kwargs: dispatch(*args, **{**kwargs, "backend": "cugraph"}))
+    searches = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    g = _two_components(ids)
+    params = {"a": ids[0], "b": ids[3]}
+
+    optional = g.gfql(_UNCONNECTED, params=params, engine="pandas")._nodes
+    plain = g.gfql(_UNCONNECTED_PLAIN, params=params, engine="pandas")._nodes
+
+    assert len(searches) == 2  # both answers came from the cuGraph route
+    assert optional["hops"].isna().tolist() == [True]
+    assert len(plain) == 0
+
+
+@requires_cudf
+@pytest.mark.parametrize("ids", [["a", "b", "c", "d"], [0, 1, 2, 3]], ids=["str", "int"])
+def test_public_query_on_an_unconnected_pair_with_the_default_backend_on_cudf(ids):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    g = _two_components(ids, cudf.DataFrame)
+    params = {"a": ids[0], "b": ids[3]}
+
+    optional = g.gfql(_UNCONNECTED, params=params, engine="cudf")._nodes
+    plain = g.gfql(_UNCONNECTED_PLAIN, params=params, engine="cudf")._nodes
+
+    assert optional["hops"].to_arrow().to_pylist() == [None]
+    assert len(plain) == 0
+
+
+@requires_cudf
+@pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "int64", "uint32", "uint64", "str"])
+def test_cudf_unreachable_pair_is_null_whatever_the_id_dtype(dtype):
+    """cuGraph marks an unreached vertex with a number, and ids it renumbers may change which number."""
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    ids = [f"n{i}" for i in range(4)] if dtype == "str" else [0, 1, 2, 3]
+
+    def series(values):
+        return cudf.Series([ids[v] for v in values], dtype="object" if dtype == "str" else dtype)
+
+    # 0 and 1 reach each other (cuGraph 25.02 wants an incoming edge on the start); nothing leads to 3 from 0
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: series([0, 1, 2]), WALK_TO_COL: series([1, 0, 3])})
+
+    result = try_native_shortest_path(
+        step_pairs, series([0, 0]), series([1, 3]),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph",  # explicit: no silent fallback
+    )
+
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert hops == {ids[1]: 1, ids[3]: None}
+
+
 @pytest.mark.skipif(not CUDF_LANE, reason="cuGraph shortest paths require TEST_CUDF=1")
 def test_cugraph_destination_only_vertex_is_a_present_source():
     cudf = pytest.importorskip("cudf")
@@ -562,3 +710,89 @@ class TestNativeShortestPathCacheWiring:
             # The original graph still yields the correct cached distance.
             assert self._run(g, "p0", "p4") == 4
             assert len(builds) == 2
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint32", "uint64"])
+def test_unsigned_ids_are_searched_as_signed_and_handed_back_as_given(monkeypatch, dtype):
+    """cuGraph 25.02 raises TypeError from bfs on unsigned ids, so they must never reach it unsigned."""
+    searches: list = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    step_pairs = _step_pairs(pd.Series([0, 1, 2], dtype=dtype), pd.Series([1, 0, 3], dtype=dtype))
+
+    result = try_native_shortest_path(
+        step_pairs, pd.Series([0, 0], dtype=dtype), pd.Series([1, 3], dtype=dtype),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph",
+    )
+
+    assert searches == [0]
+    assert result["__sp_source__"].dtype == dtype and result["__sp_target__"].dtype == dtype
+    assert _hops(result, 0, 1) == 1 and _hops(result, 0, 3) is None
+    assert step_pairs[WALK_FROM_COL].dtype == dtype  # the caller's frame is left alone
+
+
+@pytest.mark.parametrize("backend", ["cugraph", "auto"])
+def test_unsigned_ids_too_large_for_int64_are_declined_by_name_or_to_bfs(monkeypatch, backend):
+    searches: list = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    big = 2 ** 63 + 5
+    step_pairs = _step_pairs(pd.Series([big, 1], dtype="uint64"), pd.Series([1, big], dtype="uint64"))
+    ask = lambda: try_native_shortest_path(  # noqa: E731
+        step_pairs, pd.Series([big], dtype="uint64"), pd.Series([1], dtype="uint64"),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend=backend,
+    )
+
+    if backend == "auto":
+        assert ask() is None  # the caller falls back to the dataframe BFS
+    else:
+        with pytest.raises(ValueError, match="unsigned node ids above the int64 range"):
+            ask()
+    assert searches == []
+
+
+@pytest.mark.parametrize("backend", ["cugraph", "auto"])
+def test_unsigned_edges_with_ids_that_are_not_integers_are_declined(monkeypatch, backend):
+    """Casting 1.5 to int64 would search from node 1."""
+    searches: list = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    step_pairs = _step_pairs(pd.Series([1, 2], dtype="uint32"), pd.Series([2, 1], dtype="uint32"))
+    ask = lambda: try_native_shortest_path(  # noqa: E731
+        step_pairs, pd.Series([1.5]), pd.Series([2.0]),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend=backend,
+    )
+
+    if backend == "auto":
+        assert ask() is None
+    else:
+        with pytest.raises(ValueError, match="needs integer node ids"):
+            ask()
+    assert searches == []
+
+
+@requires_cudf
+def test_cudf_unsigned_ids_above_the_int64_range_are_declined_to_bfs():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    big = 2 ** 63 + 5
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: cudf.Series([big, 1], dtype="uint64"),
+                                 WALK_TO_COL: cudf.Series([1, big], dtype="uint64")})
+    args = (step_pairs, cudf.Series([big], dtype="uint64"), cudf.Series([1], dtype="uint64"))
+
+    assert try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF) is None
+    with pytest.raises(ValueError, match="unsigned node ids above the int64 range"):
+        try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph")
+
+
+@requires_cudf
+def test_cudf_decimal_seed_next_to_unsigned_edges_is_declined():
+    """Casting the seed 1.5 to int64 would search from node 1."""
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: cudf.Series([1, 2], dtype="uint32"),
+                                 WALK_TO_COL: cudf.Series([2, 1], dtype="uint32")})
+    seed = cudf.Series([Decimal("1.5")])
+    assert str(seed.dtype).lower().startswith("decimal")
+    args = (step_pairs, seed, cudf.Series([2], dtype="uint32"))
+
+    assert try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF) is None
+    with pytest.raises(ValueError, match="needs integer node ids"):
+        try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph")
