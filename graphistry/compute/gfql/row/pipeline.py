@@ -759,7 +759,8 @@ class RowPipelineMixin:
             return None
         cache = getattr(base_graph, "_gfql_native_sp_cache", None)
         if not isinstance(cache, dict) or cache.get("__edges_strong_ref__") is not edges:
-            cache = {"__edges_strong_ref__": edges}
+            from graphistry.compute.gfql.same_path.native_shortest_path import NativeGraphCache
+            cache = NativeGraphCache({"__edges_strong_ref__": edges})
             try:
                 base_graph._gfql_native_sp_cache = cache
             except Exception:

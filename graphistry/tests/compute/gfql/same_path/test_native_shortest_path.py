@@ -10,6 +10,8 @@ Structure:
 
 from __future__ import annotations
 
+import copy
+import pickle
 import sys
 import types
 from typing import cast
@@ -790,3 +792,30 @@ def test_a_cudf_query_reuses_the_native_graph(monkeypatch):
 
     assert answers == [[3], [3], [3]]
     assert calls and len(builds) == 1
+
+
+def test_a_graph_that_ran_shortest_path_pickles_and_deep_copies_without_its_native_graph():
+    """A cuGraph graph in the cache cannot be pickled (#2880); a lambda stands in for it here."""
+    pytest.importorskip("igraph")
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pd.DataFrame({"s": [0, 1, 2], "d": [1, 2, 3], "eid": [7, 8, 9]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+    assert g.gfql(query)._nodes["hops"].tolist() == [3]
+    g._gfql_native_sp_cache["cannot be pickled"] = lambda: None
+
+    for clone in (pickle.loads(pickle.dumps(g)), copy.deepcopy(g)):
+        assert len(clone._gfql_native_sp_cache) == 0
+        assert clone.gfql(query)._nodes["hops"].tolist() == [3]
+    assert "cannot be pickled" in g._gfql_native_sp_cache  # the original keeps its cache
+
+
+@requires_cudf
+def test_a_cudf_graph_pickles_after_a_cugraph_shortest_path_query():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    edges = cudf.DataFrame({"s": [0, 1, 2, 3], "d": [1, 2, 3, 0], "eid": [7, 8, 9, 10]})
+    g = graphistry.nodes(cudf.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+    assert g.gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() == [3]
+    assert pickle.loads(pickle.dumps(g)).gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() == [3]

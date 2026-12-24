@@ -24,7 +24,7 @@ Backend selection (try_native_shortest_path):
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, NamedTuple, Optional, Set, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, NamedTuple, Optional, Set, Tuple, Type, TypeVar, Union
 
 from graphistry.Engine import ShortestPathBackend
 import pandas as pd
@@ -59,6 +59,15 @@ class _CachedState(NamedTuple):
 
 # the dict also holds the row pipeline's bookkeeping, so a value is narrowed when it is read
 NativeShortestPathCache = Dict[Hashable, object]
+
+
+class NativeGraphCache(NativeShortestPathCache):
+    """The cache held on a graph. A pickle or deep copy of it is empty: a cuGraph graph cannot be pickled."""
+
+    def __reduce__(self) -> Tuple[Type["NativeGraphCache"], Tuple[()]]:
+        return (type(self), ())
+
+
 NativeState = TypeVar('NativeState', IgraphShortestPathState, CugraphShortestPathState)
 
 
