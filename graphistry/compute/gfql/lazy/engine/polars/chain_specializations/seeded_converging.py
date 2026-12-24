@@ -83,12 +83,16 @@ def _edges_matching_both(
     source_alias: str, middle_alias: str,
 ) -> "pl.DataFrame":
     """The rows of ``seed_edges`` that the far relationship matches too: one edge that could fill both roles."""
+    import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 
     seed, far = seed_match or {}, far_match or {}
     if seed == far:
         return seed_edges
+    schema = edges.collect_schema()
+    # Two different strings exclude each other only on text; a datetime has spellings, a list has members.
     if any(isinstance(seed[key], str) and isinstance(far[key], str) and seed[key] != far[key]
+           and schema[key] in (pl.String, pl.Categorical, pl.Enum)
            for key in seed.keys() & far.keys()):
         return seed_edges.clear()
     return _edge_frontier(
