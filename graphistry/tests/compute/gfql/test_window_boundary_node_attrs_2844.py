@@ -13,14 +13,14 @@ _NODES = pd.DataFrame({"id": [1, 2, 3, 4], "w": [10, 20, 30, 40], "t": ["a", "b"
 _EDGES = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 4]})
 
 
-def _run(ops, engine, nodes=_NODES):
-    edges = _EDGES
+def _run(ops, engine, nodes=_NODES, edges=_EDGES):
     if engine == "cudf":
         if not CUDF_LANE:
             pytest.skip("cudf tests need TEST_CUDF=1")
         import cudf
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
-    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(ops, engine=engine)._nodes
+    g = graphistry.edges(edges, "s", "d") if nodes is None else graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql(ops, engine=engine)._nodes
     out = out.to_pandas() if engine == "cudf" else out
     return out.sort_values("id").reset_index(drop=True)
 
@@ -51,3 +51,9 @@ def test_duplicate_node_ids_do_not_duplicate_the_boundary_node(engine):
     out = _run([n({"id": 1}), e_forward(hops=3, output_min_hops=2), n()], engine, nodes)
     assert out["id"].tolist() == [2, 3, 4]
     assert out["w"].tolist() == [20, 30, 40]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_edges_only_graph_returns_the_same_ids(engine):
+    out = _run([n({"id": 1}), e_forward(hops=3, output_min_hops=2), n()], engine, None)
+    assert out["id"].tolist() == [2, 3, 4]
