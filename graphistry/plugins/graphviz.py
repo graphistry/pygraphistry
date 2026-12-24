@@ -27,6 +27,8 @@ def g_to_pgv(
     include_positions: bool = False
 ) -> AGraph:
 
+    from graphistry.compute.lazy_frames import with_eager_frames
+    g = with_eager_frames(g)
     assert g._nodes is not None
     assert g._edges is not None
 
@@ -402,10 +404,12 @@ def render_graphviz(
         g = g.materialize_nodes()
         assert g._nodes is not None
 
-    if max_nodes is not None and len(g._nodes) > max_nodes:
-        raise ValueError(f"Graph has {len(g._nodes)} nodes; exceeds max_nodes={max_nodes}")
-    if max_edges is not None and len(g._edges) > max_edges:
-        raise ValueError(f"Graph has {len(g._edges)} edges; exceeds max_edges={max_edges}")
+    from graphistry.compute.lazy_frames import frame_row_count, with_eager_frames
+    if max_nodes is not None and frame_row_count(g._nodes) > max_nodes:
+        raise ValueError(f"Graph has {frame_row_count(g._nodes)} nodes; exceeds max_nodes={max_nodes}")
+    if max_edges is not None and frame_row_count(g._edges) > max_edges:
+        raise ValueError(f"Graph has {frame_row_count(g._edges)} edges; exceeds max_edges={max_edges}")
+    g = with_eager_frames(g)
 
     if format not in FORMATS:
         raise ValueError(f"Unknown format {format}, expected one of {FORMATS}")

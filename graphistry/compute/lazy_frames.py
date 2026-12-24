@@ -1,0 +1,46 @@
+"""Frame probes that are safe on a Polars ``LazyFrame``; eager frames keep their own calls."""
+from typing import TYPE_CHECKING, List
+
+from graphistry.Engine import ensure_eager_df as ensure_eager, is_polars_df
+
+if TYPE_CHECKING:
+    import polars as pl
+    from typing_extensions import TypeIs
+
+    from graphistry.Plottable import Plottable
+    from graphistry.compute.typing import DataFrameT
+
+__all__ = ["ensure_eager", "frame_columns", "frame_row_count", "is_lazy", "with_eager_frames"]
+
+
+def is_lazy(frame: object) -> "TypeIs[pl.LazyFrame]":
+    """True for a ``pl.LazyFrame``; does not import Polars for other frames."""
+    if not is_polars_df(frame):
+        return False
+    import polars as pl
+    return isinstance(frame, pl.LazyFrame)
+
+
+def frame_columns(frame: "DataFrameT") -> List[str]:
+    """Column names; a LazyFrame reads its schema and no data."""
+    if is_lazy(frame):
+        return list(frame.collect_schema().names())
+    return list(frame.columns)
+
+
+def frame_row_count(frame: "DataFrameT") -> int:
+    """``len(frame)``; a LazyFrame runs a count-only query."""
+    if is_lazy(frame):
+        import polars as pl
+        return int(frame.select(pl.len()).collect().item())
+    return len(frame)
+
+
+def with_eager_frames(g: "Plottable") -> "Plottable":
+    """``g`` with lazy node and edge frames collected; ``g`` itself when both are eager."""
+    if not is_lazy(g._nodes) and not is_lazy(g._edges):
+        return g
+    out = g.bind()
+    out._nodes = ensure_eager(g._nodes)
+    out._edges = ensure_eager(g._edges)
+    return out

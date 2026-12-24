@@ -2,6 +2,8 @@
 
 from typing import TypedDict, TYPE_CHECKING
 
+from graphistry.compute.lazy_frames import frame_columns, frame_row_count, is_lazy
+
 if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
 
@@ -35,6 +37,8 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
         """Get length safely for any DataFrame type."""
         if df is None:
             return 0
+        if is_lazy(df):
+            return frame_row_count(df)
         try:
             # Works for pandas, cudf, and most DataFrames
             return len(df)
@@ -56,6 +60,9 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
         """Get memory usage safely, with estimates for dask."""
         if df is None:
             return 0
+
+        if is_lazy(df):
+            return safe_len(df) * 50 * len(frame_columns(df))
 
         try:
             # pandas/cudf have memory_usage
