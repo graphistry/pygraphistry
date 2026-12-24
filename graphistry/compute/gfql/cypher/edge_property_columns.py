@@ -137,3 +137,16 @@ def binding_rows(
         binding_ops=serialize_binding_ops(lowered_query),
         attach_prop_columns=binding_edge_property_columns(query, alias_targets, params),
     )
+
+
+def unaliased_match_rows(
+    lowered_query: Sequence[ASTObject],
+    query: CypherQuery,
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
+) -> ASTCall:
+    """Row source for a query whose pattern names nothing: one row per match."""
+    from graphistry.compute.ast import rows
+
+    if any(isinstance(op, ASTEdge) for op in lowered_query):
+        return binding_rows(lowered_query, query, {}, params)
+    return rows(table="nodes")

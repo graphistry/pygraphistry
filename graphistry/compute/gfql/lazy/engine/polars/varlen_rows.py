@@ -161,7 +161,11 @@ def _directed_fixed_point_binding_rows_polars(
         depth = hop
     if not exhausted:
         RowPipelineMixin._gfql_bindings_error(
-            "Cypher multi-alias row bindings currently require terminating variable-length segments"
+            "Cypher multi-alias row bindings currently require terminating variable-length segments",
+            suggestion=(
+                "Use engine='pandas', or give the path a maximum length, such as [*1..5], "
+                "if that covers the paths you need."
+            ),
         )
 
     # (b) the SAME bounded expansion the `-[*1..k]->` arm runs, with max_hops = depth.

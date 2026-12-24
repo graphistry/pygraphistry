@@ -415,3 +415,158 @@ def test_cudf_bag_and_identity_parity():
     grouped = _run("MATCH (a)-->(b) RETURN a.id AS id, count(*) AS c", "cudf")
     got = sorted((int(r["id"]), int(r["c"])) for r in grouped.to_dict("records"))
     assert got == [(1, 2), (2, 1), (3, 1)]
+
+
+# Edges 1->2, 2->3, 3->1, 1->3: 4 matched relationships but only 3 matched nodes, so a
+# node-table row source cannot give the right answer by accident.
+UNNAMED_PATTERN_EDGES = pd.DataFrame({"s": [1, 2, 3, 1], "d": [2, 3, 1, 3]})
+
+UNNAMED_PATTERN_MATCHES = [
+    ("()-[]->()", 4),
+    ("()-->()", 4),
+    ("()<-[]-()", 4),
+    ("({id: 1})-[]->()", 2),
+    ("({id: 5})-[]->()", 0),
+    ("()-[]-()", 8),  # each relationship from both ends
+    ("()-[]->()-[]->()", 5),  # 1-2-3, 2-3-1, 3-1-2, 3-1-3, 1-3-1
+    ("()-[]->()<-[]-()", 2),  # only node 3 has two incoming relationships, in both orders
+    ("()-[*1..2]->()", 9),  # 4 of length one, 5 of length two
+    ("()-[*2]->()", 5),
+    ("()-->()-->()-->()", 5),  # 1-2-3-1, 2-3-1-2, 2-3-1-3, 3-1-2-3, 1-3-1-2
+]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("pattern,matches", UNNAMED_PATTERN_MATCHES)
+def test_with_after_unnamed_pattern_counts_matches(engine: str, pattern: str, matches: int) -> None:
+    out = _run(f"MATCH {pattern} WITH count(*) AS c RETURN c", engine, UNNAMED_PATTERN_EDGES)
+    assert list(out.columns) == ["c"]
+    assert out["c"].tolist() == [matches]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("pattern,matches", UNNAMED_PATTERN_MATCHES)
+def test_with_constant_after_unnamed_pattern_keeps_one_row_per_match(
+    engine: str, pattern: str, matches: int
+) -> None:
+    out = _run(f"MATCH {pattern} WITH 1 AS k RETURN *", engine, UNNAMED_PATTERN_EDGES)
+    assert list(out.columns) == ["k"]
+    assert out["k"].tolist() == [1] * matches
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("tail,expected", [
+    ("WITH count(1) AS v RETURN v", [4]),
+    ("WITH sum(1) AS v RETURN v", [4]),
+    ("WITH count(*) + 1 AS v RETURN v", [5]),
+    ("WITH 1 AS k WITH k, count(*) AS v RETURN v", [4]),
+    ("WITH 1 AS v SKIP 1 RETURN v", [1, 1, 1]),
+    ("UNWIND [10, 20] AS x WITH count(*) AS v RETURN v", [8]),
+    ("UNWIND [10, 20] AS x WITH x, count(*) AS v RETURN v", [4, 4]),
+    ("UNWIND [10, 20] AS v RETURN v", [10] * 4 + [20] * 4),
+    ("WITH count(*) AS v RETURN v UNION ALL MATCH () WITH count(*) AS v RETURN v", [4, 5]),
+])
+def test_clauses_after_unnamed_pattern_see_one_row_per_match(engine: str, tail: str, expected: list) -> None:
+    out = _run(f"MATCH ()-[]->() {tail}", engine, UNNAMED_PATTERN_EDGES)
+    assert sorted(out["v"].tolist()) == expected
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("query,expected", [
+    ("MATCH () WITH count(*) AS v RETURN v", [5]),
+    ("MATCH () WITH 1 AS v RETURN v", [1] * 5),
+    ("MATCH ({id: 1}) WITH count(*) AS v RETURN v", [1]),
+    ("MATCH () UNWIND [10, 20] AS v RETURN v", [10] * 5 + [20] * 5),
+])
+def test_unnamed_node_only_pattern_keeps_one_row_per_node(engine: str, query: str, expected: list) -> None:
+    out = _run(query, engine, UNNAMED_PATTERN_EDGES)
+    assert sorted(out["v"].tolist()) == expected
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+@pytest.mark.parametrize("pattern,edges,matches", [
+    # Three relationships between the same two nodes are three matches.
+    ("()-[]->()", [(1, 2, "R")] * 3, 3),
+    # 1->2 from both ends, the self-loop once.
+    ("()-[]-()", [(1, 1, "R"), (1, 2, "R")], 3),
+    # Node 9 is not in the node table, so 2->9 does not match.
+    ("()-[]->()", [(1, 2, "R"), (2, 9, "R")], 1),
+    ("()-[]->()", [], 0),
+    # 1-R->2-S->3 and 3-R->1-S->3.
+    ("()-[:R]->()-[:S]->()", [(1, 2, "R"), (2, 3, "S"), (1, 3, "S"), (3, 1, "R")], 2),
+], ids=["parallel", "self-loop", "missing-endpoint", "no-edges", "typed-two-hop"])
+def test_unnamed_pattern_counts_matches_on_awkward_graphs(
+    engine: str, pattern: str, edges: list, matches: int
+) -> None:
+    frame = pd.DataFrame(edges, columns=["s", "d", "type"]).astype({"s": "int64", "d": "int64", "type": "str"})
+    out = _run(f"MATCH {pattern} WITH count(*) AS c RETURN c", engine, frame)
+    assert out["c"].tolist() == [matches]
+
+
+# Relationships are not reused within a path, so the longest path has 4 of them. By length:
+# 4 + 5 + 5 (1-2-3-1, 2-3-1-2, 2-3-1-3, 3-1-2-3, 1-3-1-2) + 2 (1-2-3-1-3, 1-3-1-2-3) = 16.
+UNNAMED_CYCLE_PATHS = 16
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_bounded_unnamed_path_on_a_cycle_counts_matches(engine: str) -> None:
+    out = _run("MATCH ()-[*1..4]->() WITH count(*) AS c RETURN c", engine, UNNAMED_PATTERN_EDGES)
+    assert out["c"].tolist() == [UNNAMED_CYCLE_PATHS]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_unbounded_unnamed_path_on_a_cycle_counts_matches_or_declines(engine: str) -> None:
+    query = "MATCH ()-[*]->() WITH count(*) AS c RETURN c"
+    if engine == "polars":
+        with pytest.raises(GFQLValidationError, match="require terminating variable-length segments") as error:
+            _run(query, engine, UNNAMED_PATTERN_EDGES)
+        assert "Use engine='pandas', or give the path a maximum length" in str(error.value)
+        return
+    assert _run(query, engine, UNNAMED_PATTERN_EDGES)["c"].tolist() == [UNNAMED_CYCLE_PATHS]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("pattern,matches", [
+    ("()-[*3]->()", 5),  # the same five as ()-->()-->()-->()
+    ("({id: 1})-[*2]->()", 2),  # 1-2-3, 1-3-1
+    # Length 0: 5 nodes. Length 1: 8. Length 2: nodes 1, 2, 3 touch 3, 2, 3 relationships,
+    # so 3*2 + 2*1 + 3*2 = 14 ordered pairs.
+    ("()-[*0..2]-()", 27),
+])
+def test_unnamed_minimum_length_path_counts_matches_or_declines(engine: str, pattern: str, matches: int) -> None:
+    query = f"MATCH {pattern} WITH count(*) AS c RETURN c"
+    if engine == "polars":
+        with pytest.raises(NotImplementedError, match="use engine='pandas'"):
+            _run(query, engine, UNNAMED_PATTERN_EDGES)
+        return
+    assert _run(query, engine, UNNAMED_PATTERN_EDGES)["c"].tolist() == [matches]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("pattern,edges,matches", [
+    # The first hop has used the only relationship, so only zero-length tails are left.
+    ("()--()-[*0..]->()", [(1, 2)], 2),
+    ("()<--()-[*]->()", [(1, 2)], 0),
+    # After 1->2 only 1->3 is left; after 1->3, 1->2 and 1->2->3; after 2->3, nothing.
+    ("()<--()-[*]->()", [(1, 2), (2, 3), (1, 3)], 3),
+])
+def test_unnamed_unbounded_path_does_not_reuse_earlier_relationships(
+    engine: str, pattern: str, edges: list, matches: int
+) -> None:
+    out = _run(f"MATCH {pattern} WITH count(*) AS c RETURN c", engine, pd.DataFrame(edges, columns=["s", "d"]))
+    assert out["c"].tolist() == [matches]
+
+
+@polars_only
+def test_unnamed_minimum_length_path_falls_back_to_pandas_by_default() -> None:
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3, 4, 5]}), "id").edges(
+        pl.from_pandas(UNNAMED_PATTERN_EDGES), "s", "d")
+    out = g.gfql("MATCH ()-[*3]->() WITH count(*) AS c RETURN c")._nodes
+    assert isinstance(out, pd.DataFrame)
+    assert out["c"].tolist() == [5]
+
+
+@pytest.mark.parametrize("engine", ALL_ENGINES)
+def test_return_count_after_unnamed_pattern_is_refused(engine: str) -> None:
+    with pytest.raises(GFQLValidationError, match="repeated MATCH rows"):
+        _run("MATCH ()-[]->() RETURN count(*) AS c", engine, UNNAMED_PATTERN_EDGES)
