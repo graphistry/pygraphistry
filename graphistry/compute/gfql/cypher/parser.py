@@ -9,9 +9,10 @@ import ast as pyast
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import re
-from typing import Any, Callable, List, Literal, NoReturn, Optional, Protocol, Sequence, Tuple, Type, Union, cast
+from typing import Any, Callable, Dict, List, Literal, NoReturn, Optional, Protocol, Sequence, Tuple, Type, Union, cast
 
 from graphistry.compute.exceptions import ErrorCode, GFQLSyntaxError, GFQLValidationError
+from graphistry.compute.gfql.grammar_tables import ParserOptions, load_or_build
 from graphistry.compute.gfql.identifiers import parse_cypher_backtick_identifier
 from graphistry.compute.gfql.cypher.ast import (
     BooleanExpr,
@@ -644,20 +645,20 @@ class _BoundPattern:
     kind: Literal["pattern", "shortestPath", "allShortestPaths"] = "pattern"
 
 
+# parser= is always lalr; these are the other Lark options of each parser over _GRAMMAR, also read by the table generator
+PARSER_OPTIONS: Dict[str, ParserOptions] = {
+    name: {"start": start, "maybe_placeholders": False, "propagate_positions": True}
+    for name, start in (("query", "start"), ("pattern", "pattern"), ("where_chain", "where_predicate_chain"))
+}
+
+
 @lru_cache(maxsize=1)
 def _parser_lalr() -> _ParserLike:
-    Lark, _, _, _ = _lark_imports()
+    _lark_imports()  # the same error as before when lark is missing
     # Sole whole-query parser. The unified WHERE grammar is LALR(1)-parseable, so
     # this accepts every supported query (~80x faster than the former Earley
     # parser); generic_where_clause lifts the structured predicates back out.
-    parser = Lark(
-        _GRAMMAR,
-        start="start",
-        parser="lalr",
-        maybe_placeholders=False,
-        propagate_positions=True,
-    )
-    return cast(_ParserLike, parser)
+    return load_or_build("query", _GRAMMAR, PARSER_OPTIONS["query"])
 
 
 register_process_singleton(_parser_lalr, "Lark LALR(1) tables for the whole-query grammar; function of the grammar, built once per process, and far dearer than any single parse it serves")
@@ -665,17 +666,10 @@ register_process_singleton(_parser_lalr, "Lark LALR(1) tables for the whole-quer
 
 @lru_cache(maxsize=1)
 def _pattern_parser() -> _ParserLike:
-    Lark, _, _, _ = _lark_imports()
+    _lark_imports()  # the same error as before when lark is missing
     # Parses a single pattern fragment (e.g. ``(n)-[:R]->()``) for WHERE pattern
     # predicates. LALR(1) accepts the pattern grammar, so no Earley is needed here.
-    parser = Lark(
-        _GRAMMAR,
-        start="pattern",
-        parser="lalr",
-        maybe_placeholders=False,
-        propagate_positions=True,
-    )
-    return cast(_ParserLike, parser)
+    return load_or_build("pattern", _GRAMMAR, PARSER_OPTIONS["pattern"])
 
 
 register_process_singleton(_pattern_parser, "Lark LALR(1) tables for the pattern-fragment start rule; same reasoning as the whole-query tables")
@@ -683,19 +677,12 @@ register_process_singleton(_pattern_parser, "Lark LALR(1) tables for the pattern
 
 @lru_cache(maxsize=1)
 def _where_predicate_chain_parser() -> _ParserLike:
-    Lark, _, _, _ = _lark_imports()
+    _lark_imports()  # the same error as before when lark is missing
     # Parses a flat ``where_predicate ("AND" where_predicate)*`` chain to lift a WHERE
     # body into structured (filter_dict) form. Parens / OR / XOR / NOT / arithmetic make
     # the body NOT a flat chain, so this parse fails and the clause stays on the
     # ``where_rows`` row-filter path (see _lift_and_spine_predicates for why).
-    parser = Lark(
-        _GRAMMAR,
-        start="where_predicate_chain",
-        parser="lalr",
-        maybe_placeholders=False,
-        propagate_positions=True,
-    )
-    return cast(_ParserLike, parser)
+    return load_or_build("where_chain", _GRAMMAR, PARSER_OPTIONS["where_chain"])
 
 
 register_process_singleton(_where_predicate_chain_parser, "Lark LALR(1) tables for the flat WHERE-chain start rule; same reasoning as the whole-query tables")

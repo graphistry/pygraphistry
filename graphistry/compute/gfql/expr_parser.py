@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Protocol, Sequence, Set, Tuple, Type, Union, cast
 
+from graphistry.compute.gfql.grammar_tables import ParserOptions, load_or_build
 from graphistry.compute.gfql.identifiers import parse_cypher_backtick_identifier
 from graphistry.compute.gfql.string_literals import parse_cypher_string_token
 from graphistry.compute.gfql.language_defs import (
@@ -322,11 +323,14 @@ def _lark_imports() -> Tuple[type, type, Type[Exception]]:
         ) from exc
 
 
+# parser= is always lalr; also read by the table generator
+PARSER_OPTIONS: Dict[str, ParserOptions] = {"expr": {"start": "start", "maybe_placeholders": False}}
+
+
 @lru_cache(maxsize=1)
 def _parser() -> _ParserLike:
-    Lark, _, _ = _lark_imports()
-    parser = Lark(_GRAMMAR, start="start", parser="lalr", maybe_placeholders=False)
-    return cast(_ParserLike, parser)
+    _lark_imports()  # the same error as before when lark is missing
+    return load_or_build("expr", _GRAMMAR, PARSER_OPTIONS["expr"])
 
 
 register_process_singleton(_parser, "Lark LALR(1) tables for the row-expression grammar; function of the grammar, built once per process")

@@ -1,1 +1,2 @@
 graphistry/_version.py export-subst
+graphistry/compute/gfql/grammar_tables/[!_]*.py linguist-generated=true
