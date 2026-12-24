@@ -992,6 +992,7 @@ def test_gpu_collect_all_uses_individual_collects(monkeypatch):
 
 def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
     import polars as pl
+    from graphistry.compute.gfql import lazy
     from graphistry.compute.gfql.lazy import ExecutionTarget, collect_all, target_mode
 
     attempted = []
@@ -1006,6 +1007,7 @@ def test_collect_all_falls_back_when_engine_keyword_is_unsupported(monkeypatch):
             collected.append(engine)
             return "collected"
 
+    monkeypatch.setattr(lazy, "named_collect_engines_supported_here", lambda: True)
     monkeypatch.setattr(pl, "collect_all", unsupported_collect_all)
     with target_mode(ExecutionTarget.CPU):
         frames = [FakeLazyFrame(), FakeLazyFrame()]
@@ -1049,7 +1051,7 @@ def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     assert isinstance(normalized._nodes, pl.DataFrame)
     assert isinstance(normalized._edges, pl.DataFrame)
     assert isinstance(normalized_seeds, pl.DataFrame)
-    assert captured == ["streaming", "streaming", "streaming"]
+    assert captured == ["streaming" if lazy.named_collect_engines_supported_here() else None] * 3
 
 
 def test_cpu_collect_is_used_for_lazy_reentry_and_count_table():
