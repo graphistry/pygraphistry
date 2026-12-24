@@ -789,7 +789,7 @@ register_process_singleton(
 
 
 def _build_transformer() -> _TransformerLike:
-    """A fresh transformer instance, over a class loaded or built once per process.
+    """A fresh transformer instance, over a class built once per process.
 
     Instantiation is cheap -- ``_AstBuilder.__init__`` only forwards ``visit_tokens=True`` to
     Lark and assigns no attributes. Building the class is what was expensive; see
