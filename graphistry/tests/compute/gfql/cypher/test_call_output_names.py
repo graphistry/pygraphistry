@@ -123,3 +123,18 @@ def test_identifiers_survive_custom_names_and_aliases(engine) -> None:
     rows = _records(edges)
     assert [(row["s"], row["d"]) for row in rows] == EDGES
     assert [row["source"] for row in rows] == pytest.approx([1 / 3] * 3)
+
+
+@pytest.mark.parametrize(
+    "call, params",
+    [
+        ("graphistry.nx.pagerank({out_col: 123})", None),
+        ("graphistry.nx.pagerank.write({out_col: false})", None),
+        ("graphistry.nx.edge_betweenness_centrality({out_col: $col})", {"col": 123}),
+    ],
+)
+def test_networkx_out_col_that_is_not_text_is_rejected(call, params) -> None:
+    with pytest.raises(GFQLValidationError) as exc_info:
+        compile_cypher(f"CALL {call}", params=params)
+    assert exc_info.value.code == ErrorCode.E108
+    assert exc_info.value.context["field"] == "call.args.out_col"
