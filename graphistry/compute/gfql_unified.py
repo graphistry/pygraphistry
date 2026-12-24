@@ -10,7 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
+from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
 from .chain import Chain, chain as chain_impl
@@ -68,6 +68,7 @@ from graphistry.compute.gfql.cypher.reentry.execution import (
     union_scalar_reentry_results as _union_scalar_reentry_results,
 )
 from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedureCall, execute_cypher_call
+from graphistry.compute.gfql.cypher.shortest_path_guards import RequiredBindingsExistencePlan
 from graphistry.compute.gfql.cypher.result_postprocess import (
     apply_result_projection,
     entity_projection_presence_for_rows,
@@ -215,13 +216,49 @@ def _empty_reentry_output_frame(
     return df_cons(concrete_engine)(data)
 
 
+def _required_bindings_exist(
+    guard: RequiredBindingsExistencePlan,
+    base_graph: Plottable,
+    engine: Union[EngineAbstract, str],
+    policy: Optional[PolicyDict],
+    context: ExecutionContext,
+) -> bool:
+    nodes = base_graph._nodes
+    if guard.independent_nodes and policy is None and (type(nodes) is pd.DataFrame or _is_cudf_frame(nodes)):
+        native = resolve_engine(EngineAbstract.AUTO, nodes)
+        abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
+        if native in (Engine.PANDAS, Engine.CUDF) and native == resolve_engine(abstract_engine, base_graph):
+            from graphistry.compute.filter_by_dict import filter_mask_by_dict
+
+            # Avoid building the Cartesian product just to test whether it is empty.
+            return all(
+                bool(filter_mask_by_dict(nodes, op.filter_dict, engine=native).any())
+                if op.filter_dict else len(nodes) > 0
+                for op in guard.independent_nodes
+            )
+    rows = _chain_dispatch(base_graph, guard.chain, engine, policy, context)._nodes
+    return rows is not None and len(rows) > 0
+
+
 def _apply_empty_result_row(
     result: Plottable,
     *,
     engine: Union[EngineAbstract, str],
     empty_result_row: Mapping[str, Any],
+    guard: Optional[RequiredBindingsExistencePlan] = None,
+    base_graph: Optional[Plottable] = None,
+    policy: Optional[PolicyDict] = None,
+    context: Optional[ExecutionContext] = None,
 ) -> Plottable:
     rows_df = result._nodes
+    if guard is not None and base_graph is not None and context is not None:
+        # Guard applies to synthesized rows too, not just null-extension.
+        if not _required_bindings_exist(guard, base_graph, engine, policy, context):
+            if rows_df is None or len(rows_df) == 0:
+                return result
+            out = result.bind()
+            out._nodes = _slice_rows(rows_df, 0, 0)
+            return out
     if rows_df is not None and len(rows_df) > 0:
         return result
     concrete_engine = resolve_engine(cast(Any, engine), result)
@@ -232,6 +269,20 @@ def _apply_empty_result_row(
     if edges_df is not None:
         out._edges = edges_df[:0]
     return out
+
+
+def _count_the_null_row(
+    result: Plottable, empty_result_row: Optional[Mapping[str, object]], *, engine: Union[EngineAbstract, str],
+) -> Plottable:
+    """``result`` holds one plain ``count(*)``; the empty row's count is 1 only for a lone OPTIONAL MATCH."""
+    rows_df = result._nodes
+    if rows_df is None or not empty_result_row or 1 not in list(empty_result_row.values()):
+        return result
+    if int(rows_df[next(iter(empty_result_row))].sum()) != 0:
+        return result
+    out = result.bind()
+    out._nodes = _slice_rows(rows_df, 0, 0)
+    return _apply_empty_result_row(out, engine=engine, empty_result_row=empty_result_row)
 
 
 def _slice_rows(rows_df: DataFrameT, start: int, stop: int) -> DataFrameT:
@@ -441,8 +492,15 @@ def _null_extend_full_arm_binding_schema(
 def _synthesize_bare_alias_from_prefixed_column(
     joined: DataFrameT,
     opt_only_aliases: Sequence[str],
+    preferred_suffixes: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
-    """Bare ``alias`` column mirrored from that alias's first ``alias.`` prefixed column."""
+    """Bare ``alias`` column mirrored from an ``alias.`` prefixed column.
+
+    The bare column marks whether the alias matched (``count(r)``, ``r IS
+    NULL``), so it must mirror an identity/endpoint column, which is non-null
+    exactly on matched rows -- mirroring a property column would report a
+    matched relationship whose property is null as absent.
+    """
     polars = is_polars_df(joined)
     if polars:
         import polars as pl
@@ -452,7 +510,16 @@ def _synthesize_bare_alias_from_prefixed_column(
         if alias in joined.columns:
             continue
         prefix = f"{alias}."
-        marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
+        marker_col = next(
+            (
+                f"{prefix}{suffix}"
+                for suffix in (preferred_suffixes or {}).get(alias, ())
+                if f"{prefix}{suffix}" in joined.columns
+            ),
+            None,
+        )
+        if marker_col is None:
+            marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
         if marker_col is None:
             continue
         if polars:
@@ -732,7 +799,20 @@ def _apply_connected_optional_match(
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 
-        joined = _synthesize_bare_alias_from_prefixed_column(joined, arm.opt_only_aliases)
+        preferred_suffixes: Dict[str, Tuple[str, ...]] = {}
+        for op in opt_binding_chain:
+            if isinstance(op, ASTEdge) and isinstance(op._name, str):
+                preferred_suffixes[op._name] = (
+                    EDGE_IDENTITY_COLUMN,
+                    str(base_graph._source),
+                    str(base_graph._destination),
+                    op._name,
+                )
+            elif isinstance(op, ASTNode) and isinstance(op._name, str):
+                preferred_suffixes[op._name] = (NODE_IDENTITY_COLUMN, node_col)
+        joined = _synthesize_bare_alias_from_prefixed_column(
+            joined, arm.opt_only_aliases, preferred_suffixes
+        )
 
     # Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
@@ -1763,7 +1843,7 @@ def _execute_compiled_query_via_physical_plan(
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
         if fast_count is not None:
-            return fast_count
+            return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
             "seeded_typed_hop",
             lambda: _execute_seeded_typed_hop_fast_path(
@@ -1908,6 +1988,10 @@ def _execute_compiled_query_chain_non_union(
             result,
             engine=engine,
             empty_result_row=compiled_query.empty_result_row,
+            guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+            base_graph=base_graph,
+            policy=policy,
+            context=context,
         )
     if compiled_query.result_projection is not None:
         row_guard_needs_single_column_entity_text = (
@@ -2182,6 +2266,10 @@ def _execute_compiled_query_with_reentry_impl(
                         combined_result,
                         engine=engine,
                         empty_result_row=compiled_query.empty_result_row,
+                        guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+                        base_graph=base_graph,
+                        policy=policy,
+                        context=context,
                     )
                 return combined_result
             compiled_base_graph, start_nodes = _compiled_query_freeform_reentry_state(
@@ -2260,6 +2348,10 @@ def _execute_compiled_query_with_reentry_impl(
                 empty_result,
                 engine=engine,
                 empty_result_row=compiled_query.empty_result_row,
+                guard=compiled_query.post_processing.empty_result_row_guard if compiled_query.post_processing is not None else None,
+                base_graph=base_graph,
+                policy=policy,
+                context=context,
             )
         return empty_result
     result = _execute_compiled_query(

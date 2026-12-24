@@ -1,0 +1,72 @@
+"""count(r) after OPTIONAL MATCH counts matched relationships, null properties or not (#2944)."""
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
+
+
+@pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
+def run(request):
+    engine = request.param
+    if engine in {"polars", "polars-gpu"}:
+        pytest.importorskip("polars", reason=f"{engine} engine lane requires Polars")
+    if engine == "cudf" and not CUDF_LANE:
+        pytest.skip("cudf tests need TEST_CUDF=1")
+    if engine == "polars-gpu" and not POLARS_GPU_LANE:
+        pytest.skip("requires actual polars-gpu")
+    # Node 3 has no outgoing edge; the 1->2 edge's only properties are null.
+    nodes = pd.DataFrame({"id": [1, 2, 3]})
+    edges = pd.DataFrame({
+        "src": [1, 2],
+        "dst": [2, 1],
+        "w": [None, 5.0],
+        "id": [None, 9.0],
+    })
+    if engine == "cudf":
+        import cudf
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    elif engine in {"polars", "polars-gpu"}:
+        import polars as pl
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+    def _run(query):
+        frame = g.gfql(query, engine=engine)._nodes
+        if hasattr(frame, "to_pandas"):
+            frame = frame.to_pandas()
+        return frame.to_dict("records")
+
+    return _run
+
+
+def test_count_relationship_skips_only_unmatched_rows(run):
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) "
+        "RETURN count(r) AS v, count(*) AS s, count(b) AS c, count(r.w) AS cw"
+    )
+    assert run(query) == [{"v": 2, "s": 3, "c": 2, "cw": 1}]
+
+
+def test_grouped_count_relationship_with_null_property(run):
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) "
+        "RETURN a.id AS id, count(r) AS v ORDER BY id"
+    )
+    assert run(query) == [
+        {"id": 1, "v": 1},
+        {"id": 2, "v": 1},
+        {"id": 3, "v": 0},
+    ]
+
+
+def test_relationship_is_null_only_when_unmatched(run):
+    query = (
+        "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) "
+        "RETURN a.id AS id, r IS NULL AS missing ORDER BY id"
+    )
+    assert run(query) == [
+        {"id": 1, "missing": False},
+        {"id": 2, "missing": False},
+        {"id": 3, "missing": True},
+    ]
