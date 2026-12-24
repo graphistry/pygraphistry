@@ -141,21 +141,17 @@ def is_simple_equality_node_match(
 def _sorted_id_mask(values: ArrayLike, sorted_ids: ArrayLike, xp: ArrayNamespace) -> ArrayLike:
     """Boolean mask over ``values`` marking membership in sorted-unique ``ids``.
 
-    Promotes BOTH sides to a common dtype (never narrows the query side — the
-    int64-cast lesson from the typed edge positions applies to id comparisons too).
+    Keep mixed integer probes exact, including values outside the key domain.
     """
     n = int(values.shape[0])
     if n == 0 or int(sorted_ids.shape[0]) == 0:
         return xp.zeros(n, dtype=bool)
-    v = values
-    keys = sorted_ids
-    if v.dtype != keys.dtype:
-        common = xp.promote_types(v.dtype, keys.dtype)
-        v = v.astype(common)
-        keys = keys.astype(common)
+    from .lookup import _align_query
+    v, keys, in_range = _align_query(values, sorted_ids, xp)
     pos = xp.searchsorted(keys, v)
     pos_clipped = xp.where(pos < int(keys.shape[0]), pos, int(keys.shape[0]) - 1)
-    return keys[pos_clipped] == v
+    hit = keys[pos_clipped] == v
+    return hit if in_range is None else hit & in_range
 
 
 def _sorted_intersection(a: ArrayLike, b: ArrayLike, xp: ArrayNamespace) -> ArrayLike:
@@ -410,11 +406,30 @@ def index_seeded_hop(
         if _candidate_edge_mask_enabled() else 0  # 0 => build the whole-column mask up front
     )
 
-    # Do NOT narrow the seed to the index key dtype (a node-id int64 seed cast to
-    # an int32 edge-endpoint key wraps large ids → false match). lookup promotes both
-    # sides to a common dtype; numpy/cupy set ops promote on concat. So we keep ids at
-    # their natural width throughout and only ever widen.
+    # Adjacent IDs above 2**53 collide if mixed integer arrays promote to float64.
     seed = sorted_unique(xp, ids_to_array(nodes, node_col, engine))
+
+    domain_keys: Optional[ArrayLike] = None
+
+    def exact_parts(parts: List[ArrayLike]) -> Optional[List[ArrayLike]]:
+        nonlocal domain_keys
+        if {part.dtype.kind for part in parts} != {"i", "u"}:
+            return parts
+        from .lookup import _align_query
+        if domain_keys is None:
+            kind = col_to_array(g._nodes[:0], node_col, engine).dtype.kind
+            if kind not in "iu":
+                return None
+            domain_keys = xp.empty(0, dtype="uint64" if kind == "u" else "int64")
+        result: List[ArrayLike] = []
+        for part in parts:
+            values, _, valid = _align_query(part, domain_keys, xp)
+            if valid is not None:
+                values = values[valid]
+                if values.shape != part.shape:
+                    return None
+            result.append(values)
+        return result
 
     frontier = seed
     visited = seed[:0]
@@ -468,6 +483,12 @@ def index_seeded_hop(
             neigh_parts.append(ix.other_values[rows])
             matched_parts.append(matched)
 
+        if len(neigh_parts) > 1:
+            aligned_neigh = exact_parts(neigh_parts)
+            aligned_matched = exact_parts(matched_parts)
+            if aligned_neigh is None or aligned_matched is None:
+                return None
+            neigh_parts, matched_parts = aligned_neigh, aligned_matched
         neighbors = neigh_parts[0] if len(neigh_parts) == 1 else xp.concatenate(neigh_parts)
         if first and not return_as_wave_front:
             if edge_filter is None and dest_allowed is None:
@@ -484,6 +505,10 @@ def index_seeded_hop(
             visited = sorted_unique(xp, matched_all)
         first = False
 
+        aligned = exact_parts([visited, neighbors])
+        if aligned is None:
+            return None
+        visited, neighbors = aligned
         cand = sorted_unique(xp, neighbors)
         new_frontier = set_difference(cand, visited, xp)
         visited = union1d(visited, new_frontier, xp)
@@ -506,7 +531,11 @@ def index_seeded_hop(
     if materialize_endpoints and int(all_rows.shape[0]) > 0:
         src_vals = col_to_array(out_edges, src, engine)
         dst_vals = col_to_array(out_edges, dst, engine)
-        endpoints = sorted_unique(xp, xp.concatenate([src_vals, dst_vals]))  # natural dtype, never narrowed
+        aligned = exact_parts([needed, src_vals, dst_vals])
+        if aligned is None:
+            return None
+        needed, src_vals, dst_vals = aligned
+        endpoints = sorted_unique(xp, xp.concatenate([src_vals, dst_vals]))
         needed = union1d(needed, endpoints, xp)
 
     # Materialize node rows: node_id index searchsorted gather when available, else isin scan.
@@ -518,10 +547,19 @@ def index_seeded_hop(
         node_rows = xp.sort(node_rows)
         out_nodes = take_rows(g._nodes, node_rows, engine)
     else:
+        from .lookup import _align_query
+        node_domain = col_to_array(g._nodes[:0], node_col, engine)
+        needed, _, representable = _align_query(needed, node_domain, xp)
+        if representable is not None and needed[representable].shape != needed.shape:
+            return None
         out_nodes = select_by_ids(g._nodes, node_col, needed, engine)
 
     present = col_to_array(out_nodes, node_col, engine)
     present_unique = sorted_unique(xp, present)
+    aligned = exact_parts([needed, present_unique])
+    if aligned is None:
+        return None
+    needed, present_unique = aligned
     reached_an_endpoint_with_no_node_row = (
         int(set_difference(needed, present_unique, xp).shape[0]) > 0)
     if reached_an_endpoint_with_no_node_row:

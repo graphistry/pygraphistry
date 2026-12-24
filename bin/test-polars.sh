@@ -96,6 +96,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
     graphistry/tests/compute/gfql/test_polars_compat.py
+    graphistry/tests/compute/gfql/test_polars_constant_in.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
     # polars, and the polars params (native size() lowering must keep declining a
@@ -111,6 +112,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_networkx_call_directed.py
     graphistry/tests/compute/gfql/cypher/test_null_equality_conjunction.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_2262.py
+    graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_two_hop_2829.py
     # #2318 empty-map patterns are engine-parametrized; polars params only run here
     graphistry/tests/compute/gfql/cypher/test_issue_2318_empty_map_relationship.py
     # #2374 non-literal string predicate operands are engine-parametrized; Polars declines run only in this lane
@@ -172,6 +174,8 @@ POLARS_TEST_FILES=(
     # polars params (bound validation, hops=None run-to-closure, edges-only node output)
     # only ever run in this lane
     graphistry/tests/compute/gfql/test_hop_semantics_1918.py
+    # #2796 hop-alias separation: pandas + Polars CPU ordinary-path and output_min_hops decline
+    graphistry/tests/compute/gfql/test_hop_alias_separation.py
     graphistry/tests/compute/gfql/test_node_dtypes_memo_2029.py
     graphistry/tests/compute/gfql/test_seeded_converging.py
     # latency contract: the polars params (fast-path served pins + ratio pins) only run here
@@ -221,6 +225,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
     graphistry/tests/compute/gfql/test_semi_join_key_frame.py
     graphistry/tests/compute/gfql/test_fast_path_engagement.py
+    graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py
@@ -249,6 +254,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_chain_duplicate_node_rows_2051.py
     graphistry/tests/compute/gfql/cypher/test_variable_column_collision.py
     graphistry/tests/compute/test_chain_alias_column_collision.py
+    graphistry/tests/plugins/test_networkx_missing_endpoint_ids.py
     graphistry/tests/compute/test_gfql_op_list_hides_internal_columns.py
     graphistry/tests/compute/gfql/routes/test_route_harness.py
     graphistry/tests/compute/gfql/routes/test_point_boundaries.py
@@ -335,6 +341,12 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
+    # #2780 OPTIONAL MATCH post-aggregate guard: the polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_optional_match_post_aggregate_2780.py
+    # #2845 aggregates over an unmatched OPTIONAL MATCH: the polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
+    # #2846 WHERE on several MATCH clauses: the polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2797 exact mixed numeric IDs: the module needs polars, so it only runs here

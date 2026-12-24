@@ -122,20 +122,20 @@ Advanced Configuration Example
         KeplerEncoding()
         .with_dataset(KeplerDataset(id="cities", type="nodes", label="Cities"))
         .with_dataset(KeplerDataset(id="routes", type="edges", label="Routes"))
-        .with_layer(KeplerLayer(
-            id="city-points",
-            type="point",
-            config={
+        .with_layer(KeplerLayer({
+            "id": "city-points",
+            "type": "point",
+            "config": {
                 "dataId": "cities",
                 "columns": {"lat": "latitude", "lng": "longitude"},
                 "color": [255, 140, 0],
                 "visConfig": {"radius": 10, "opacity": 0.8}
             }
-        ))
-        .with_layer(KeplerLayer(
-            id="route-arcs",
-            type="arc",
-            config={
+        }))
+        .with_layer(KeplerLayer({
+            "id": "route-arcs",
+            "type": "arc",
+            "config": {
                 "dataId": "routes",
                 "columns": {
                     "lat0": "edgeSourceLatitude",
@@ -146,7 +146,7 @@ Advanced Configuration Example
                 "color": [0, 200, 255],
                 "visConfig": {"opacity": 0.3}
             }
-        ))
+        }))
         .with_options(centerMap=True)
     )
 
