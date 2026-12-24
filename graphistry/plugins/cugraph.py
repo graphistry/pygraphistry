@@ -918,6 +918,24 @@ graph_compute_algs = [
 
 compute_algs: List[str] = list(node_compute_algs_to_attr.keys()) + list(edge_compute_algs_to_attr.keys()) + graph_compute_algs
 
+# result columns that hold vertex ids, and the edge id dtype they get back when the solve ran on ids cast to text
+_VERTEX_ID_COLUMNS = ['predecessor']
+_CAST_EDGE_ID_DTYPE: ContextVar[Optional[np.dtype]] = ContextVar('graphistry_cugraph_cast_edge_id_dtype', default=None)
+
+
+def _restore_vertex_id_columns(out: DataFrameT) -> DataFrameT:
+    """Give cuGraph's vertex-valued result columns the edge id dtype back; -1 still means no predecessor."""
+    dtype = _CAST_EDGE_ID_DTYPE.get()
+    if dtype is None:
+        return out
+    if pd.api.types.is_unsigned_integer_dtype(dtype):
+        dtype = np.dtype('int64')  # -1 has no unsigned form
+    for column in _VERTEX_ID_COLUMNS:
+        if column in out.columns and pd.api.types.is_string_dtype(out[column].dtype):
+            out[column] = out[column].fillna('-1').astype(dtype)
+    return out
+
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
@@ -1048,6 +1066,7 @@ def compute_cugraph_core(
                 out, g._nodes, g._node, component_col, component_labels,
                 cudf.Series, cudf.concat,
             )
+        out = _restore_vertex_id_columns(out)
         nodes_gdf = (g
             ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
             .merge(out, how='left', on=g._node)
@@ -1200,9 +1219,13 @@ def _run_with_string_ids(
             g2._node: g2._nodes[g2._node].astype(str)
         }
         g2 = g2.nodes(g2._nodes.assign(**node_string_columns))
-    g_computed = core_fn(g2, *args, **kwargs)
-    # revert to original dtype
     dtype = self._edges[self._source].dtype
+    token = _CAST_EDGE_ID_DTYPE.set(dtype)
+    try:
+        g_computed = core_fn(g2, *args, **kwargs)
+    finally:
+        _CAST_EDGE_ID_DTYPE.reset(token)
+    # revert to original dtype
     source, destination = g_computed._source, g_computed._destination
     assert source is not None and destination is not None
     g_out = g2.edges(g_computed._edges.assign(
