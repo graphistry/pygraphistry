@@ -1876,7 +1876,7 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
     try:
         return _lower_with_schema_map(
-            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
+            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
         _VALUE_COLUMNS.reset(value_token)
@@ -1918,11 +1918,13 @@ def _is_reserved_row_column(name: str) -> bool:
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
                            node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
-                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None,
+                           source: "Optional[pl.DataFrame]" = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
-    probe_token = _SCHEMA_PROBE.set(None)
+    # an empty slice of the table being lowered is the same probe, without building it column by column
+    probe_token = _SCHEMA_PROBE.set(None if source is None else (_SCHEMA.get(), source.clear().lazy()))
     node_id_token = _NODE_ID.set(node_id)
     node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
     frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)

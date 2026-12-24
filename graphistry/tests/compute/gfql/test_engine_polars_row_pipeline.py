@@ -1410,7 +1410,7 @@ def _schema_frames_built(monkeypatch):
     return built
 
 
-def test_one_lowering_builds_its_dtype_probe_frame_once(monkeypatch):
+def test_lowering_over_a_table_builds_no_probe_frame_from_the_schema(monkeypatch):
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
 
@@ -1418,6 +1418,17 @@ def test_one_lowering_builds_its_dtype_probe_frame_once(monkeypatch):
     expr = "x > y AND y > z AND x < z AND x <> y AND s = 'a'"
     built = _schema_frames_built(monkeypatch)
     lowered = row_pipeline._lower_with_schema(table, lambda: row_pipeline.lower_expr_str(expr, table.columns))
+    assert lowered is not None and built == []  # the table's own empty slice serves as the probe
+
+
+def test_lowering_over_a_schema_builds_its_probe_frame_once(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    schema = {"x": pl.Int64, "y": pl.Int64, "z": pl.Float64}
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema_map(
+        schema, lambda: row_pipeline.lower_expr_str("x > y AND y > z AND x < z AND x <> y", list(schema)))
     assert lowered is not None and len(built) == 1
 
 
