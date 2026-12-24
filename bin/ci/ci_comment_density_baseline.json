@@ -48,7 +48,7 @@
       "graphistry/compute/gfql/index/engine_arrays.py": 1,
       "graphistry/compute/gfql/index/explain.py": 1,
       "graphistry/compute/gfql/index/registry.py": 4,
-      "graphistry/compute/gfql/index/traverse.py": 13,
+      "graphistry/compute/gfql/index/traverse.py": 12,
       "graphistry/compute/gfql/index/types.py": 3,
       "graphistry/compute/gfql/index/wire.py": 2,
       "graphistry/compute/gfql/ir/pushdown_safety.py": 5,
