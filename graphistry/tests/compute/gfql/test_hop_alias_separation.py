@@ -38,18 +38,18 @@ def _normalize_edges(df: pd.DataFrame, alias_name: str) -> pd.DataFrame:
 def _assert_nodes_match_input(
     result_nodes: pd.DataFrame,
     input_nodes: pd.DataFrame,
-    expected_present_ids: list,
-    expected_missing_ids: list,
+    in_window_ids: list,
+    boundary_ids: list,
     alias_col: Optional[str],
     expected_alias_true_ids: set,
 ) -> None:
     got = result_nodes.sort_values('id').reset_index(drop=True)
-    expected_all_ids = sorted(expected_present_ids + expected_missing_ids)
+    expected_all_ids = sorted(in_window_ids + boundary_ids)
     assert got['id'].tolist() == expected_all_ids
 
     by_id = got.set_index('id')
     in_by_id = input_nodes.set_index('id')
-    for nid in expected_present_ids:
+    for nid in expected_all_ids:
         for col_name in in_by_id.columns:
             assert col_name in by_id.columns
             val = by_id.loc[nid, col_name]
@@ -58,10 +58,6 @@ def _assert_nodes_match_input(
                 assert pd.isna(val)
             else:
                 assert val == exp
-
-    for nid in expected_missing_ids:
-        for col_name in in_by_id.columns:
-            assert pd.isna(by_id.loc[nid, col_name])
 
     if alias_col is not None:
         assert alias_col in got.columns
@@ -115,8 +111,8 @@ def test_output_slice_invariant_to_hop_substring_node_alias(alias_name):
     _assert_nodes_match_input(
         renamed._nodes,
         g._nodes,
-        expected_present_ids=['c', 'd'],
-        expected_missing_ids=['b'],
+        in_window_ids=['c', 'd'],
+        boundary_ids=['b'],
         alias_col=alias_name,
         expected_alias_true_ids=set(),
     )
@@ -138,8 +134,8 @@ def test_output_slice_preserves_hop_substring_payload_column(alias_name):
     _assert_nodes_match_input(
         res._nodes,
         g._nodes,
-        expected_present_ids=['c', 'd'],
-        expected_missing_ids=['b'],
+        in_window_ids=['c', 'd'],
+        boundary_ids=['b'],
         alias_col=alias_name,
         expected_alias_true_ids=set(),
     )
@@ -163,8 +159,8 @@ def test_output_slice_invariant_to_hop_substring_end_node_alias(alias_name):
     _assert_nodes_match_input(
         renamed._nodes,
         g._nodes,
-        expected_present_ids=['c', 'd'],
-        expected_missing_ids=['b'],
+        in_window_ids=['c', 'd'],
+        boundary_ids=['b'],
         alias_col=alias_name,
         expected_alias_true_ids={'c', 'd'},
     )
@@ -230,8 +226,8 @@ def test_explicit_hop_label_and_hop_substring_alias_coexist(alias_name):
     _assert_nodes_match_input(
         renamed._nodes,
         g._nodes,
-        expected_present_ids=['c', 'd'],
-        expected_missing_ids=['b'],
+        in_window_ids=['c', 'd'],
+        boundary_ids=['b'],
         alias_col=alias_name,
         expected_alias_true_ids=set(),
     )
@@ -263,8 +259,8 @@ def test_ordinary_path_invariant_to_hop_substring_alias(alias_name):
     _assert_nodes_match_input(
         renamed._nodes,
         g._nodes,
-        expected_present_ids=['a', 'b', 'c'],
-        expected_missing_ids=[],
+        in_window_ids=['a', 'b', 'c'],
+        boundary_ids=[],
         alias_col=alias_name,
         expected_alias_true_ids={'a'},
     )
@@ -298,8 +294,8 @@ def test_where_output_slice_invariant_to_hop_substring_alias(alias_name):
     _assert_nodes_match_input(
         renamed._nodes,
         g._nodes,
-        expected_present_ids=['b', 'c', 'd'],
-        expected_missing_ids=[],
+        in_window_ids=['b', 'c', 'd'],
+        boundary_ids=[],
         alias_col=None,
         expected_alias_true_ids=set(),
     )

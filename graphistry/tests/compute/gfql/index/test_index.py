@@ -2280,3 +2280,268 @@ def test_nullable_index_degree_boundary(engine, null_nodes, null_edges):
     assert (degree_arrays is None) == (null_nodes or null_edges)
     fact = build_degree_fact(indexed._edges, "src", "dst", 0, 1, native_engine)
     assert (fact is None) == null_edges
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("with_node_index", [True, False])
+def test_index_two_hop_mixed_keeps_middle_node(engine, with_node_index):
+    from graphistry.compute.gfql.index import index_trace
+    from graphistry.compute.gfql.index.api import gfql_index_edges, with_index_policy
+
+    base = 2**53
+    nodes = pd.DataFrame({"id": pd.Series([base, base + 1, base + 2], dtype="int64")})
+    edges = pd.DataFrame(
+        {
+            "s": pd.Series([base, base + 1], dtype="uint64"),
+            "d": pd.Series([base + 1, base + 2], dtype="int64"),
+            "eid": [1, 2],
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    indexed = (
+        _force(graph, engine)
+        if with_node_index
+        else with_index_policy(gfql_index_edges(graph, "forward", engine=engine), "force")
+    )
+    seeds = pd.DataFrame({"id": pd.Series([base], dtype="int64")})
+    with index_trace() as steps:
+        out = indexed.hop(seeds, hops=2, direction="forward", engine=engine)
+
+    assert [step.get("path") for step in steps] == ["index"]
+    nodes_out = _nodeset(out)
+    assert nodes_out["id"].tolist() == [base, base + 1, base + 2]
+    edges_out = out._edges
+    edges_out = edges_out.to_pandas() if hasattr(edges_out, "to_pandas") else edges_out
+    rows = [
+        (int(eid), int(src), int(dst))
+        for eid, src, dst in edges_out[["eid", "s", "d"]].itertuples(index=False, name=None)
+    ]
+    assert rows == [(1, base, base + 1), (2, base + 1, base + 2)]
+    assert nodes_out["id"].dtype == nodes["id"].dtype
+    assert edges_out["s"].dtype == edges["s"].dtype
+    assert edges_out["d"].dtype == edges["d"].dtype
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_destination_filter_rejects_wrong_high_endpoint(engine):
+    from graphistry.compute.gfql.index import index_trace
+    from graphistry.compute.gfql.index.api import gfql_index_node_types, with_index_policy
+
+    base = 2**53
+    nodes = pd.DataFrame(
+        {
+            "id": pd.Series([base, base + 1], dtype="int64"),
+            "kind": ["tail", "other"],
+        }
+    )
+    edges = pd.DataFrame(
+        {
+            "s": pd.Series([base, base], dtype="int64"),
+            "d": pd.Series([base, base + 1], dtype="uint64"),
+            "eid": [0, 1],
+            "rel": ["keep", "keep"],
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    indexed = with_index_policy(
+        gfql_index_node_types(
+            _force(graph, engine),
+            engine=engine,
+            type_column="kind",
+            type_values=["tail"],
+        ),
+        "force",
+    )
+    seeds = pd.DataFrame({"id": pd.Series([base], dtype="int64")})
+    with index_trace() as steps:
+        out = indexed.hop(
+            seeds,
+            hops=1,
+            direction="forward",
+            destination_node_match={"kind": "tail"},
+            engine=engine,
+        )
+
+    assert [step.get("path") for step in steps] == ["index"]
+    nodes_out = _nodeset(out)
+    assert nodes_out["id"].tolist() == [base]
+    edges_out = out._edges
+    edges_out = edges_out.to_pandas() if hasattr(edges_out, "to_pandas") else edges_out
+    rows = [
+        (int(eid), int(src), int(dst), str(rel))
+        for eid, src, dst, rel in edges_out[["eid", "s", "d", "rel"]].itertuples(
+            index=False, name=None
+        )
+    ]
+    assert rows == [(0, base, base, "keep")]
+    assert nodes_out["id"].dtype == nodes["id"].dtype
+    assert all(edges_out[col].dtype == edges[col].dtype for col in ("s", "d", "eid", "rel"))
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize(
+    "node_dtype,edge_dtype",
+    [("uint64", "int64"), ("int64", "uint64"), ("int64", "int64")],
+)
+def test_index_one_hop_never_returns_adjacent_isolated_node(node_dtype, edge_dtype):
+    from graphistry.compute.gfql.index import index_trace
+
+    base = 2**53
+    nodes = pd.DataFrame(
+        {
+            "id": pd.Series(
+                [10, 20, 30, 40, 50, base, base + 1],
+                dtype=node_dtype,
+            )
+        }
+    )
+    edges = pd.DataFrame(
+        {
+            "s": pd.Series([10, 20, 40], dtype=edge_dtype),
+            "d": pd.Series([base + 1, 30, 50], dtype=edge_dtype),
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    indexed = _force(graph, "pandas")
+    with index_trace() as steps:
+        out = indexed.hop(
+            nodes=nodes.iloc[:1],
+            hops=1,
+            direction="forward",
+            engine="pandas",
+        )
+
+    assert [step.get("path") for step in steps] == ["index"]
+    nodes_out = _nodeset(out)
+    assert nodes_out["id"].tolist() == [10, base + 1]
+    edges_out = out._edges
+    edges_out = edges_out.to_pandas() if hasattr(edges_out, "to_pandas") else edges_out
+    rows = [
+        (int(src), int(dst))
+        for src, dst in edges_out[["s", "d"]].itertuples(index=False, name=None)
+    ]
+    assert rows == [(10, base + 1)]
+    assert nodes_out["id"].dtype == nodes["id"].dtype
+    assert edges_out["s"].dtype == edges["s"].dtype
+    assert edges_out["d"].dtype == edges["d"].dtype
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_index_undirected_mixed_high_ids_both_directions(engine):
+    from graphistry.compute.gfql.index import index_trace
+
+    base = 2**53
+    nodes = pd.DataFrame({"id": pd.Series([10, base, base + 1, base + 2], dtype="int64")})
+    edges = pd.DataFrame(
+        {
+            "s": pd.Series([10, base + 1], dtype="uint64"),
+            "d": pd.Series([base + 2, 10], dtype="int64"),
+            "eid": [7, 8],
+        }
+    )
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    indexed = _force(graph, engine)
+    with index_trace() as steps:
+        out = indexed.hop(
+            nodes.iloc[:1],
+            hops=1,
+            direction="undirected",
+            return_as_wave_front=True,
+            engine=engine,
+        )
+
+    assert [step.get("path") for step in steps] == ["index"]
+    nodes_out = _nodeset(out)
+    assert sorted(nodes_out["id"].tolist()) == [base + 1, base + 2]
+    edges_out = out._edges
+    edges_out = edges_out.to_pandas() if hasattr(edges_out, "to_pandas") else edges_out
+    rows = sorted(
+        (int(eid), int(src), int(dst))
+        for eid, src, dst in edges_out[["eid", "s", "d"]].itertuples(index=False, name=None)
+    )
+    assert rows == [(7, 10, base + 2), (8, base + 1, 10)]
+    assert nodes_out["id"].dtype == nodes["id"].dtype
+    assert edges_out["s"].dtype == edges["s"].dtype
+    assert edges_out["d"].dtype == edges["d"].dtype
+
+
+@pytest.mark.route_engaged("index-hop")
+def test_index_signed_seed_with_unsigned_node_table_keeps_index():
+    from graphistry.compute.gfql.index import index_trace
+
+    base = 2**53
+    nodes = pd.DataFrame({"id": pd.Series([base, base + 1], dtype="uint64")})
+    edges = pd.DataFrame({"s": [base], "d": [base + 1], "eid": [10]})
+    seed = pd.DataFrame({"id": [base]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d").bind(edge="eid")
+    indexed = _force(graph, "pandas")
+
+    with index_trace() as steps:
+        out = indexed.hop(seed, hops=1, direction="forward", engine="pandas")
+
+    assert out._nodes["id"].tolist() == [base, base + 1]
+    assert out._nodes["id"].dtype == nodes["id"].dtype
+    assert out._edges["eid"].tolist() == [10]
+    assert [step.get("path") for step in steps] == ["index"]
+
+
+@pytest.mark.route_engaged("index-hop")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type", [("int64", "uint64"), ("uint64", "int64")])
+def test_index_edge_only_membership_excludes_adjacent_isolate(engine, node_type, edge_type):
+    from graphistry.compute.gfql.index import index_trace
+
+    a = 2**53
+    # Unrelated duplicates prevent a temporary node ID index from hiding the membership scan.
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, a, a + 1, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([a + 1], dtype=edge_type),
+    })
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    with index_trace() as steps:
+        out = indexed.hop(seed, hops=1, direction="forward", engine=engine)
+    assert [step.get("path") for step in steps] == ["index"]
+    assert _nodeset(out)["id"].tolist() == [10, a + 1]
+    assert out._edges.shape[0] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type", [("int64", "uint64"), ("uint64", "int64")])
+def test_index_edge_only_membership_keeps_real_zero(engine, node_type, edge_type):
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([0], dtype=edge_type),
+    })
+    indexed = _force(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    out = indexed.hop(seed, hops=1, direction="forward", engine=engine)
+    assert sorted(_nodeset(out)["id"].tolist()) == [0, 10]
+    assert out._edges.shape[0] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("node_type,edge_type,invalid", [("int64", "uint64", 2**63), ("uint64", "int64", -1)])
+def test_index_edge_only_membership_declines_unrepresentable_id(engine, node_type, edge_type, invalid):
+    from graphistry.Engine import Engine
+    from graphistry.compute.gfql.index.traverse import index_seeded_hop
+
+    nodes = pd.DataFrame({"id": pd.Series([10, 0, 12, 12], dtype=node_type)})
+    edges = pd.DataFrame({
+        "s": pd.Series([10], dtype=edge_type),
+        "d": pd.Series([invalid], dtype=edge_type),
+    })
+    base = _to_engine_frames(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), engine)
+    indexed = base.gfql_index_all(engine=engine)
+    seed = pd.DataFrame({"id": pd.Series([10], dtype=edge_type)})
+    result = index_seeded_hop(
+        indexed, get_registry(indexed), nodes=seed, node_col="id", src="s", dst="d",
+        engine=Engine(engine), hops=1, to_fixed_point=False, direction="forward",
+        return_as_wave_front=False,
+    )
+    assert result is None
