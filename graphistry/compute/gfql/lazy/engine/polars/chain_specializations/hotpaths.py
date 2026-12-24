@@ -79,11 +79,19 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
+# Above this share of the nodes, the second pass over the matched edges costs more than the skipped id set saves.
+OPEN_ENDPOINT_MAX_BOUND_SHARE = 0.02
+
+
 def _open_endpoint_column(
     from_frame: DataFrameT, to_frame: DataFrameT, node_table: DataFrameT, from_col: str, to_col: str,
 ) -> Optional[str]:
-    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered."""
+    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered, or the
+    filtered side keeps too many nodes."""
     if (from_frame is node_table) == (to_frame is node_table):
+        return None
+    bound = to_frame if from_frame is node_table else from_frame
+    if len(bound) > OPEN_ENDPOINT_MAX_BOUND_SHARE * len(node_table):
         return None
     return from_col if from_frame is node_table else to_col
 
@@ -172,7 +180,7 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     record_fast_path_decision(
         path="hop_open_endpoint",
         served=open_col is not None,
-        reason="one unfiltered endpoint" if open_col is not None else "both endpoint sets needed",
+        reason="one unfiltered endpoint" if open_col is not None else "no selective single-endpoint filter",
         engine="polars",
     )
 
@@ -185,7 +193,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
         present = edges.filter(is_in_ids(pl.col(open_col), nodes.get_column(ncol)))
         if present.height != edges.height:  # dangling endpoints: drop their edges, then their other ends
             edges = present
-            endpoints, nodes = _endpoint_nodes(edges)
+            endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+            nodes = nodes.filter(is_in_ids(pl.col(ncol), endpoints))  # a subset of the rows already selected
     if needs_roles:
         for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
             if alias is None or alias == ncol:

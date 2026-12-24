@@ -267,7 +267,8 @@ def test_unconstrained_endpoint_never_builds_a_whole_node_table_id_set(side, mon
 
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
-def test_one_constrained_endpoint_with_null_node_ids_and_duplicate_edges(ctor, side):
+def test_one_constrained_endpoint_with_null_node_ids_and_duplicate_edges(ctor, side, monkeypatch):
+    monkeypatch.setattr(hot, "OPEN_ENDPOINT_MAX_BOUND_SHARE", 1.0)  # tiny graph: keep the route on
     nodes = pd.DataFrame({"id": [0.0, 1.0, 2.0, None, 5.0], "seed": [1, 0, 1, 1, 0]})
     edges = pd.DataFrame({"s": [0.0, 0.0, 5.0, 2.0, None, 9.0], "d": [5.0, 5.0, 0.0, None, 0.0, 2.0],
                           "payload": list(range(6))})
@@ -297,11 +298,35 @@ def test_open_endpoint_route_is_pinned_by_explain(query, served):
     assert dict(actual.schema) == {"n": pl.Int64}
 
 
+@pytest.mark.parametrize("seeds, served", [
+    pytest.param(4, True, id="at-the-cap", marks=pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")),
+    pytest.param(5, False, id="above-the-cap", marks=pytest.mark.route_engaged("polars-plain")),
+])
+@pytest.mark.parametrize("side", sorted(ONE_SIDE))
+def test_open_endpoint_route_needs_a_selective_endpoint(side, seeds, served):
+    """200 nodes, so the 2% cap is 4 nodes: a weaker filter keeps the two-set path."""
+    def graph(engine):
+        base = _wide_graph("pandas")
+        nodes = base._nodes.assign(seed=[1 if i < seeds else 0 for i in range(len(base._nodes))])
+        edges = base._edges
+        if engine == "polars":
+            nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    query = {"source": "MATCH (a {seed: 1})-[r1]->(b) RETURN count(DISTINCT b.id) AS n",
+             "destination": "MATCH (a)-[r1]->(b {seed: 1}) RETURN count(DISTINCT a.id) AS n"}[side]
+    assert_fast_path(graph("polars"), query, "hop_open_endpoint", served=served, engine="polars")
+    ops = ONE_SIDE[side](e_forward)
+    reference = graph("pandas").gfql(ops, engine="pandas", index_policy="off")
+    assert _signature(hot._plain_single_hop_polars(graph("polars"), ops)) == _signature(reference)
+
+
 # the pandas reference needs its fast path here: the general path raises KeyError when both ends share a column
 @pytest.mark.route_engaged("native-fast")
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
-def test_one_constrained_endpoint_with_source_and_destination_on_one_column(ctor, side):
+def test_one_constrained_endpoint_with_source_and_destination_on_one_column(ctor, side, monkeypatch):
+    monkeypatch.setattr(hot, "OPEN_ENDPOINT_MAX_BOUND_SHARE", 1.0)  # tiny graph: keep the route on
     nodes = pd.DataFrame({"id": [0, 1, 2], "seed": [1, 0, 0]})
     edges = pd.DataFrame({"x": [0, 1, 2, 9], "payload": [1, 2, 3, 4]})
     ops = ONE_SIDE[side](ctor)
