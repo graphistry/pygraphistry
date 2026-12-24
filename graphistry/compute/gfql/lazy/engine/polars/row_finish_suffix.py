@@ -8,7 +8,7 @@ descriptor.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, Union
 
 from graphistry.compute.ast import ASTCall
 from graphistry.compute.gfql.cypher.aggregate_bindings import AggregateRuntimeKind, aggregate_runtime_kind
@@ -85,6 +85,30 @@ def _decline(reason: str) -> RowFinishSuffixDecline:
     return RowFinishSuffixDecline(reason=reason)
 
 
+#: The params this parse reads, per op. Any other non-null param could change the rows, so it declines the suffix.
+_READ_PARAMS: Dict[str, FrozenSet[str]] = {
+    "where_rows": frozenset({"expr"}),
+    "with_": frozenset({"items", "extend"}),
+    "group_by": frozenset({"keys", "aggregations"}),
+    "select": frozenset({"items"}),
+    "return_": frozenset({"items"}),
+    "order_by": frozenset({"keys"}),
+}
+
+
+def _unread_param(call: "ASTObject") -> Optional[str]:
+    """Why ``call`` carries something this parse would ignore, or None."""
+    from graphistry.compute.ast import ASTCall
+
+    if not isinstance(call, ASTCall) or call.function not in _READ_PARAMS:
+        return None  # an op the parse does not recognise is declined where it is met
+    read = _READ_PARAMS[call.function]
+    for name, value in (call.params or {}).items():
+        if value is not None and name not in read:
+            return f"{call.function} carries {name!r}, which the suffix parse does not read"
+    return None
+
+
 def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFinishSuffix:
     """Parse ``calls[index + 1:]`` as a covering single-key count aggregation.
 
@@ -97,6 +121,10 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
     suffix = list(calls[index + 1:])
     if not suffix:
         return _decline("no ops after the binding rows")
+    for call in suffix:
+        unread = _unread_param(call)
+        if unread is not None:
+            return _decline(unread)
 
     i = 0
     filters: List[str] = []

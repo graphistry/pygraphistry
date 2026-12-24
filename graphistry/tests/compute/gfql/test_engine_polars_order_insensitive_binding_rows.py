@@ -418,3 +418,39 @@ def test_group_by_release_follows_the_suffix_descriptor():
             assert calls == expected, query
     finally:
         row_pipeline.group_by_polars = original
+
+
+def test_count_over_prefixed_columns_keeps_binding_order():
+    """``key_prefixes`` adds group columns that the final ORDER BY does not cover."""
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
+        RowFinishSuffixDecline, parse_row_finish_suffix)
+
+    calls = [
+        ASTCall("rows", {"binding_ops": [{}]}),
+        ASTCall("group_by", {"keys": ["month"], "aggregations": [["n", "count"]], "key_prefixes": ["r1."]}),
+        ASTCall("order_by", {"keys": [["month", "asc"]]}),
+    ]
+    parsed = parse_row_finish_suffix(calls, 0)
+    assert isinstance(parsed, RowFinishSuffixDecline)
+    assert "key_prefixes" in parsed.reason
+
+
+
+@pytest.mark.parametrize("function,params,extra", [
+    ("where_rows", {"expr": "r1.a = r2.a"}, {"filter_dict": {"r1.a": 1}}),
+    ("with_", {"items": [["m", "r1.month"]], "extend": True}, {"unread": 1}),
+    ("group_by", {"keys": ["month"], "aggregations": [["n", "count"]]}, {"key_prefixes": ["r1."]}),
+    ("select", {"items": [["month", "month"]]}, {"unread": 1}),
+    ("order_by", {"keys": [["month", "asc"]]}, {"unread": 1}),
+])
+def test_suffix_declines_an_op_carrying_a_param_the_parse_does_not_read(function, params, extra):
+    """A new or unhandled param must refuse the suffix rather than be dropped."""
+    from graphistry.compute.ast import ASTCall
+    from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
+        RowFinishSuffixDecline, parse_row_finish_suffix)
+
+    calls = [ASTCall("rows", {"binding_ops": [{}]}), ASTCall(function, {**params, **extra})]
+    parsed = parse_row_finish_suffix(calls, 0)
+    assert isinstance(parsed, RowFinishSuffixDecline)
+    assert f"{function} carries {next(iter(extra))!r}" in parsed.reason
