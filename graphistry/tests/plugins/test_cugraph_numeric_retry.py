@@ -275,3 +275,25 @@ def test_registry_lookup_finds_single_and_dask_functions_and_reports_absent_ones
     module.dask.pagerank = max  # type: ignore[attr-defined]
     assert CG._find_cugraph_entrypoint(module, "dask.pagerank") is max
     assert CG._find_cugraph_entrypoint(module, "dask.louvain") is None
+
+
+def _two_edges(dtype: Any = np.int64) -> Any:
+    return {"s": np.asarray([10, 20], dtype=dtype), "d": np.asarray([20, 30], dtype=dtype)}
+
+
+@pytest.mark.parametrize("call", [
+    lambda g: g.to_cugraph(),
+    lambda g: CG.to_cugraph_simple_graph(g),
+    lambda g: CG.to_cugraph_arc_graph(g),
+    lambda g: CG.compute_cugraph_core(g, "pagerank"),
+    lambda g: CG.layout_cugraph_core(g, "force_atlas2", bind_position=False, play=None),
+], ids=["to_cugraph", "simple_graph", "arc_graph", "compute_core", "layout_core"])
+def test_calls_that_never_retry_raise_the_librarys_own_error(monkeypatch: pytest.MonkeyPatch, call: Any) -> None:
+    raised = ValueError("first", "second")
+    harness = _Harness(fail_on_numeric=True, numeric_error=raised)
+    _install(monkeypatch, harness)
+
+    with pytest.raises(ValueError) as excinfo:
+        call(_graph(_two_edges()))
+
+    assert excinfo.value is raised and excinfo.value.args == ("first", "second")
