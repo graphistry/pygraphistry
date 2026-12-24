@@ -164,11 +164,35 @@ Three rules cover most decisions:
 CPU Polars collect engine
 -------------------------
 
-GFQL chooses the CPU collect engine from one site policy and the installed Polars version.
-The selected traversal and finished-row sites currently request the in-memory engine starting
-with Polars 2.0. Earlier versions, including versions whose string cannot be parsed, use
-Polars' default engine. The policy records its verified versions and should be remeasured when
-Polars adds a minor release. These site policies apply to resident graph queries.
+GFQL chooses the CPU collect engine from the collect site, the installed Polars version,
+and, at the finished-row site, the resident edge-row count and the shape of the following
+aggregation. Traversal sites and the finished-row site use the in-memory engine on Polars 2.0
+and later. On Polars 2.2 and later, a finished-row collect for a grouped count uses the
+streaming engine once the resident edge graph reaches 3,000,000 rows below 24 Polars
+threads, or 1,000,000 rows at 24 or more; projections, keyless and distinct aggregates stay
+in-memory. Earlier versions, including versions whose string cannot be parsed, use Polars'
+default engine. Call ``set_cpu_row_finish_streaming_min_edge_rows("group-count", 100_000)``
+to override the edge-row threshold; pass ``None`` to restore the table. The policy records its
+verified versions and should be
+remeasured when Polars adds a minor release. These site policies apply to resident graph
+queries. If an edge frame is still lazy when the finished-row rule is evaluated, that collect
+stays in-memory because no row count is known without collecting it; the chain path may
+materialize lazy graph frames at the traversal site before that decision.
+
+On the same engine, the first hop of a binding query is cut to the seed ids before the join when
+the filtered first node keeps at most a tenth of the nodes and the edge table has at least
+1,000,000 rows (10,000,000 when another filter already applies to that edge).
+
+These size thresholds are experimental: they were measured on an 8-vCPU host and a 24-thread
+host with Polars 2.2, and the tables and setters that hold them may change.
+
+When a process goes from a streaming finish back to an in-memory query, that first in-memory
+query can pay a few tens of milliseconds while Polars' allocator takes back pages it had
+released. This happens at each such switch, not once per process, so a client that alternates
+large grouped counts with small queries pays it repeatedly. An application that owns its process
+can keep the pages by setting ``_RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1`` before
+``polars`` is first imported; freed memory is then never returned to the operating system. GFQL
+does not set this.
 
 Bounded Parquet traversal via ``hop(limits=...)`` runs its collects on the streaming engine
 through a per-query out-of-core collect scope. This scope does not imply bounded support for
@@ -327,10 +351,12 @@ or from Python at runtime; a Python setting overrides the environment:
 .. code-block:: python
 
    from graphistry.compute.gfql.lazy import (
-       set_cpu_streaming, set_gpu_executor, GPU_EXECUTORS,
+       set_cpu_streaming, set_cpu_row_finish_streaming_min_edge_rows,
+       set_gpu_executor, GPU_EXECUTORS,
    )
 
    set_cpu_streaming(True)          # CPU streaming collect (pass None to reset to env/default)
+   set_cpu_row_finish_streaming_min_edge_rows("group-count", 100_000)  # grouped-count finished-row threshold
    set_gpu_executor('streaming')    # one of GPU_EXECUTORS == ('in-memory', 'streaming')
 
 Then call ``g.gfql(query, engine='polars')`` or ``engine='polars-gpu'`` as before.
