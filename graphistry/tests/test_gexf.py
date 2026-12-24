@@ -547,3 +547,41 @@ class TestGEXF(NoAuthTestCase):
             {"0": "8"},
             {"0": "9", "1": "2.5", "2": "3"},
         ]
+
+
+def test_to_gexf_removes_characters_xml_cannot_store():
+    nodes = pd.DataFrame({"id": ["a", "b"], "note": ["x\x00\x0by\x1b\ufffe", "kept\t\né 😀"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+    g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+    with pytest.warns(UserWarning, match="removed 4 character"):
+        xml = g.to_gexf()
+
+    notes = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))._nodes["note"].tolist()
+    assert notes == ["xy", "kept\t\né 😀"]
+
+
+def test_to_gexf_rejects_node_ids_that_collide_after_removal():
+    nodes = pd.DataFrame({"id": ["a", "a\x01"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["a\x01"]})
+
+    with pytest.raises(ValueError, match="no longer unique"):
+        graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
+
+
+@pytest.mark.parametrize("nodes,edges", [
+    ({"id": ["a", "b"]}, {"s": ["b"], "d": ["a\x01"]}),
+    ({"id": ["a", "b"], "x": ["1", "1"], "x\x01": ["2", "2"]}, {"s": ["b"], "d": ["a"]}),
+])
+def test_to_gexf_rejects_endpoints_and_columns_that_collide_after_removal(nodes, edges):
+    with pytest.raises(ValueError, match="no longer unique"):
+        graphistry.edges(pd.DataFrame(edges), "s", "d").nodes(pd.DataFrame(nodes), "id").to_gexf()
+
+
+def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
+    g = graphistry.edges(pd.DataFrame({"s": ["a\x01"], "d": ["b"]}), "s", "d").nodes(pd.DataFrame({"id": ["a\x01", "b"]}), "id")
+    with pytest.warns(UserWarning, match="GEXF export removed"):
+        xml = g.to_gexf()
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+    assert out._nodes[out._node].tolist() == ["a", "b"]
+    assert out._edges[out._source].tolist() == ["a"]
