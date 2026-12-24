@@ -236,6 +236,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_node_group_missing_values.py
     graphistry/tests/compute/gfql/test_polars_fast_routes_missing_values.py
     graphistry/tests/compute/gfql/test_polars_seeded_lazy_missing_values.py
+    graphistry/tests/compute/gfql/test_polars_point_lookup_nan_2989.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py

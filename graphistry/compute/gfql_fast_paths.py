@@ -3588,6 +3588,9 @@ def _execute_seeded_node_lookup_fast_path(
     from graphistry.compute.gfql.index.api import _record_indexed_traversal, _trace_active
     nid_ctx = _resident_node_id_index(base_graph, nodes_frame, node)
     rows, how = _seed_node_rows(base_graph, nodes_frame, n0f, node, nid_ctx, n0.filter_dict)
+    if is_polars:
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        rows = _pl_nan_to_null(rows)  # the general path reads NaN as null; only the matched rows are probed
     _record_indexed_traversal(
         seam="node_lookup",
         engine=requested_engine,
@@ -3897,6 +3900,10 @@ def _execute_seeded_typed_hop_fast_path(
         )
         return None
     p_rows, _edges, seed_rows, kernel_admits = dst_res
+    if is_polars:  # the general path reads NaN as null; only the hop's own rows are probed
+        from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        p_rows, _edges = _pl_nan_to_null(p_rows), _pl_nan_to_null(_edges)
+        seed_rows = _pl_nan_to_null(seed_rows)
     if _seed_rows_have_duplicate_id(seed_rows, node, is_polars=is_polars):
         # The property bag expansion keys on endpoint IDs, so duplicate seed IDs
         # would lose seed-row multiplicity. The full positional pipeline serves it.
