@@ -2918,10 +2918,17 @@ def gfql(self: Plottable,
     with strictness_scope(
         resolve_strict_level(self, strict=strict), declared=schema_declared_names(self)
     ) as _strictness:
-        return _gfql_with_strictness(
-            self, query, engine=engine, output=output, policy=policy, where=where,
+        graph, typed = self, None
+        if engine in (Engine.POLARS_GPU.value, EngineAbstract.POLARS_GPU, Engine.POLARS_GPU):
+            from graphistry.compute.gfql.lazy.engine.polars.null_columns import type_null_columns
+            typed = type_null_columns(self)
+            if typed is not None:
+                graph = typed.graph
+        result = _gfql_with_strictness(
+            graph, query, engine=engine, output=output, policy=policy, where=where,
             language=language, params=params, validate=validate,
             shortest_path_backend=shortest_path_backend, strict=_strictness.level)
+        return result if typed is None else typed.restore(result)
 
 
 def _gfql_with_strictness(

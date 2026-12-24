@@ -8,6 +8,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+- **GFQL `engine='polars-gpu'`: graphs with an untyped all-null column no longer decline** (#2866): cudf-polars cannot scan a Polars `Null`-dtype column, so a query such as `MATCH (n {id: 1}) RETURN n.id` on a graph with any untyped all-null column raised `NotImplementedError` even though it never read that column. `gfql()` now types those columns for the GPU run and returns them as `Null` again. A predicate over such a column (`n.empty = 'x'`) raises a type error where `engine='polars'` returns no rows.
+
 ### Performance
 
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
