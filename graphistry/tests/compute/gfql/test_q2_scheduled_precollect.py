@@ -589,3 +589,14 @@ def test_a_hint_no_following_where_rows_carries_never_filters(after):
     polars = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d").gfql(
         chain, engine="polars")._nodes
     assert sorted((r["r1.t"], r["r2.t"]) for r in polars.to_dicts()) == sorted(zip(pandas["r1.t"], pandas["r2.t"]))
+
+
+def test_a_hint_on_a_rows_call_without_binding_ops_is_ignored():
+    """``rows()`` alone has no aliases to check the hint against: it answers, it does not raise."""
+    from graphistry.compute.ast import call
+
+    hint = [{"kind": "expr", "text": "(r1.t + 0) <= r2.t", "left_column": "r1.t", "right_column": "r2.t"}]
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+    plain = g.gfql([call("rows", {"table": "edges"})], engine="polars")._nodes
+    hinted = g.gfql([call("rows", {"table": "edges", "pre_collect_predicates": hint})], engine="polars")._nodes
+    assert plain.height == 1 and hinted.rows() == plain.rows()

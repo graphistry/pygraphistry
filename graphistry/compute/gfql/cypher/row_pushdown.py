@@ -326,10 +326,10 @@ def carried_pre_collect_predicates(
     op = steps[rows_idx]
     if not isinstance(op, ASTCall):
         return None
-    specs = op.params.get("pre_collect_predicates")
-    if not specs:
+    specs, binding_ops = op.params.get("pre_collect_predicates"), op.params.get("binding_ops")
+    if not specs or binding_ops is None:
         return None
-    targets = _binding_alias_targets(op.params["binding_ops"])
+    targets = _binding_alias_targets(binding_ops)
     derived = None if targets is None else prepare_pre_collect_predicates(steps, rows_idx, *targets)
     return specs if derived is not None and all(spec in derived for spec in specs) else None
 
