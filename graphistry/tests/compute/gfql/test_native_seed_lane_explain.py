@@ -76,6 +76,12 @@ def test_seeded_typed_hop_served_by_the_resident_indexes_is_explained(engine, ch
     assert len(out._edges) == 1
 
 
+def _index_steps(report):
+    """Explain steps that report resident-index engagement."""
+    # a served fast path is labelled "index" too; this one only cuts an id set and reads no index
+    return [s for s in report["steps"] if s["path"] == "index" and s.get("seam") != "hop_restricted_resolvable"]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("ops", [NODE_ONLY, NAMED_HOP], ids=["node-only", "named-hop"])
 def test_policy_off_records_no_engagement_and_keeps_the_answer(engine, ops):
@@ -83,7 +89,7 @@ def test_policy_off_records_no_engagement_and_keeps_the_answer(engine, ops):
     report = g.gfql_explain(ops, index_policy="off", engine=engine)
     assert report["used_index"] is False
     assert report["decision_code"] == "policy_off"
-    assert [s for s in report["steps"] if s["path"] == "index"] == []
+    assert _index_steps(report) == []
     off = g.gfql(ops, engine=engine, index_policy="off")
     on = g.gfql(ops, engine=engine, index_policy="use")
     assert len(off._nodes) == len(on._nodes) and len(off._edges) == len(on._edges)
@@ -95,4 +101,4 @@ def test_no_resident_index_records_no_engagement(engine, ops):
     g = _graph(engine, indexed=False)
     report = g.gfql_explain(ops, index_policy="use", engine=engine)
     assert report["used_index"] is False, report
-    assert [s for s in report["steps"] if s["path"] == "index"] == []
+    assert _index_steps(report) == []
