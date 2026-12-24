@@ -111,6 +111,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_networkx_call_directed.py
     graphistry/tests/compute/gfql/cypher/test_null_equality_conjunction.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_2262.py
+    graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_two_hop_2829.py
     # #2318 empty-map patterns are engine-parametrized; polars params only run here
     graphistry/tests/compute/gfql/cypher/test_issue_2318_empty_map_relationship.py
     # #2374 non-literal string predicate operands are engine-parametrized; Polars declines run only in this lane
@@ -337,6 +338,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
+    # #2780 OPTIONAL MATCH post-aggregate guard: the polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_optional_match_post_aggregate_2780.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2797 exact mixed numeric IDs: the module needs polars, so it only runs here
