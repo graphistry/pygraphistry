@@ -61,8 +61,7 @@ def find_round_bin_width(
         ('D', pd.DateOffset(days=1), np.timedelta64(86400, 's')),
         ('W', pd.DateOffset(weeks=1), np.timedelta64(7 * 86400, 's')),
         ('M', pd.DateOffset(months=1), np.timedelta64(31, 'D')),  # Approximating a month
-        ('Y', pd.DateOffset(years=1), np.timedelta64(365, 'D')),  # Approximating a year
-        ('C', pd.DateOffset(years=100), np.timedelta64(100 * 365, 'D'))  # Approximating a century
+        ('Y', pd.DateOffset(years=1), np.timedelta64(365, 'D'))  # Approximating a year
     ]
 
     # The bin width comes from duration alone; time_unit only sets the ring count upstream (time_stats)
@@ -75,7 +74,10 @@ def find_round_bin_width(
             #print('HIT unit', unit, 'td_unit', td_unit)
             return unit, date_offset, td_unit
         #print('MISS unit', unit, 'td_unit', td_unit)
-    return 'C', pd.DateOffset(years=100), np.timedelta64(100 * 365, 'D')  # Default to centuries if too large
+
+    # 366 days per year, so that leap days do not add a year to the step
+    years = int(np.ceil(duration_seconds / np.timedelta64(366, 'D')))
+    return 'Y', pd.DateOffset(years=years), np.timedelta64(365 * years, 'D')
 
 
 def round_to_nearest(time: np.datetime64, unit: np.timedelta64) -> np.datetime64:
@@ -155,11 +157,10 @@ def time_stats(
     round_unit, rounded_set_offset, rounded_step_dur = find_round_bin_width(step_dur_s, time_unit=time_unit)
     #print('rounded', step_dur_s, time_unit, '->', rounded_step_dur, round_unit, rounded_set_offset)
 
-    time_start_rounded = round_to_nearest(time_start, rounded_step_dur)
+    # Multi-year steps align the start to one year: rounding to k years can move it by k/2 years
+    time_start_rounded = round_to_nearest(time_start, min(rounded_step_dur, unit_to_timedelta('Y')))
     #print('time_start_rounded', time_start, rounded_step_dur, '->', time_start_rounded)
-    time_end_rounded = round_to_nearest(
-        time_start_rounded + rounded_step_dur * num_rings,
-        rounded_step_dur)
+    time_end_rounded = time_start_rounded + rounded_step_dur * num_rings
 
     return (
         round_unit,
@@ -188,17 +189,13 @@ def gen_axis(
     assert isinstance(rounded_set_offset, pd.DateOffset)
     assert isinstance(time_start, np.datetime64)
 
-    def offset_time_to_r(
-        offset: pd.DateOffset,
-    ) -> float:
-        
-        assert isinstance(offset, pd.DateOffset)
+    time_start_timestamp = pd.Timestamp(time_start)
 
-        time_start_timestamp = pd.Timestamp(time_start)
-        time_end_timestamp = time_start_timestamp + offset
-        #print('adding', time_start, time_start_timestamp, offset)
-        
-        tf = time_end_timestamp.value - time_start_timestamp.value        
+    def time_to_r(
+        time: pd.Timestamp,
+    ) -> float:
+
+        tf = time.value - time_start_timestamp.value
         out = tf * scalar + r_start
 
         if reverse:
@@ -206,17 +203,20 @@ def gen_axis(
 
         return out
 
+    # Calendar offsets, so that the label and the radius of a ring use the same time
+    ring_times = [time_start_timestamp + rounded_set_offset * step for step in range(0, num_rings + 1)]
+
     axis = [
       {
           "label": str(
-              pretty_print_time(time_start + step_dur * step, round_unit)
+              pretty_print_time(time.to_datetime64(), round_unit)
           ) if label is None else label(
-              time_start + step_dur * step, step, step_dur
+              time.to_datetime64(), step, step_dur
           ),
-          "r": offset_time_to_r(rounded_set_offset * step),
+          "r": time_to_r(time),
           "internal": True
       }
-      for step in range(0, num_rings + 1)
+      for step, time in enumerate(ring_times)
     ]
     return axis
 
