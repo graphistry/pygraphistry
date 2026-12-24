@@ -20,6 +20,8 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+import graphistry
+
 from graphistry.compute.gfql.same_path import native_shortest_path
 from graphistry.compute.gfql.same_path.native_shortest_path import (
     cugraph_shortest_path_distances,
@@ -28,7 +30,7 @@ from graphistry.compute.gfql.same_path.native_shortest_path import (
 )
 from graphistry.Engine import Engine
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, requires_cudf
 from graphistry.tests.test_compute import CGFull
 
 # ---------------------------------------------------------------------------
@@ -862,3 +864,51 @@ def test_a_query_without_an_edge_id_reuses_the_native_graph_when_the_pairs_come_
 
     assert [g.gfql(query)._nodes["hops"].tolist() for _ in range(3)] == [[3], [3], [3]]
     assert calls and len(builds) == 1
+
+
+def test_an_edit_of_the_frame_the_graph_was_built_from_is_seen():
+    """The kept pairs are a copy: editing the very frame passed in, with its entry still current, must rebuild."""
+    build_log: list = []
+    fakes = TestCugraphGraphCache()._fake_modules(build_log)
+    cache: dict = {}
+    pairs = _step_pairs([0, 1], [1, 2])
+
+    with patch.dict(sys.modules, fakes):
+        cugraph_shortest_path_distances(pairs, [], [], max_hops=None, directed=True, cache=cache, cache_key="g1")
+        pairs.iloc[0, 1] = 9
+        cugraph_shortest_path_distances(pairs, [], [], max_hops=None, directed=True, cache=cache, cache_key="g1")
+
+    assert len(build_log) == 2
+
+
+def test_an_endpoint_rebind_is_not_answered_from_the_cached_native_graph():
+    pytest.importorskip("igraph")
+    edges = pd.DataFrame({"s": [0, 2], "d": [2, 1], "eid": [7, 8]})
+    g = graphistry.nodes(pd.DataFrame({"id": [0, 1, 2]}), "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 1}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+
+    assert g.gfql(query)._nodes["hops"].tolist() == [2]
+    reversed_edges = g.bind(source="d", destination="s")  # same frame, so the copy carries the cache
+    assert reversed_edges.gfql(query)._nodes["hops"].isna().tolist() == [True]
+
+
+@requires_cudf
+def test_a_cudf_query_reuses_the_native_graph(monkeypatch):
+    """A device engine reorders the pairs between calls; the same query must still build the graph once."""
+    cudf = pytest.importorskip("cudf")
+    cugraph = pytest.importorskip("cugraph")
+    builds: list = []
+    load = cugraph.Graph.from_cudf_edgelist
+
+    def counting_load(self, *args, **kwargs):
+        builds.append(1)
+        return load(self, *args, **kwargs)
+
+    monkeypatch.setattr(cugraph.Graph, "from_cudf_edgelist", counting_load)
+    edges = cudf.DataFrame({"s": [0, 1, 2, 3], "d": [1, 2, 3, 0], "eid": [7, 8, 9, 10]})
+    g = graphistry.nodes(cudf.DataFrame({"id": [0, 1, 2, 3]}), "id").edges(edges, "s", "d").bind(edge="eid")
+    query = "MATCH (a {id: 0}), (b {id: 3}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+
+    answers = [g.gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist() for _ in range(3)]
+
+    assert answers == [[3], [3], [3]] and len(builds) == 1

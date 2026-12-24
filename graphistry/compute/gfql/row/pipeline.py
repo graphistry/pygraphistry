@@ -744,16 +744,12 @@ class RowPipelineMixin:
 
     @staticmethod
     def _gfql_native_shortest_path_cache(base_graph: Any) -> Optional[Dict[Any, Any]]:
-        """Per-graph cache of built igraph/cugraph state, shared across the pairwise
-        shortestPath ops of ONE query execution (each op runs on a fresh row-pipeline
-        adapter, but they all resolve the same persistent ``base_graph``).
+        """Per-graph cache of built igraph/cugraph state, shared by shortestPath ops and later calls.
 
-        Attached to the persistent base graph, NOT the per-op adapter, and RESET whenever the
-        bound edge-frame identity changes. A functional rebind (``g.edges(...)`` / ``g.nodes(...)``)
-        yields a new base graph with no cache attribute, and an in-place ``base_graph._edges = ...``
-        reassignment flips the edges token below -- so neither returns stale state (the BLOCKER-1
-        rebind class). NOT detected: in-place CONTENT mutation of the same bound edge frame without
-        a rebind (``base_graph._edges.iloc[...] = ...``), a library-wide assumption for bound frames.
+        Attached to the persistent base graph, NOT the per-op adapter, and reset when the bound edge-frame
+        object changes. Copies of the graph that keep that frame (``g.nodes(...)``, ``g.bind(...)``) share the
+        dict, so identity alone does not prove an entry current: ``_get_or_build_cached_state`` reuses one only
+        while the current edge pairs equal the pairs it was built from.
         Returns None when there is no graph to attach to (caching disabled; correctness unaffected --
         ``_get_or_build_cached_state`` treats a None cache as always-rebuild).
         """
