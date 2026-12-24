@@ -12,6 +12,8 @@ from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_con
 from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids
 
 _EdgeMatch = Dict[str, Union[str, int, float, bool]]
+# Up to this many rows per eager input, starting the streaming engine costs more than the work it runs.
+_SMALL_FRAME_ROWS = 100_000
 
 if TYPE_CHECKING:
     import polars as pl
@@ -34,7 +36,7 @@ def _empty_output(
     return pl.DataFrame(schema=schema)
 
 
-def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
+def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame", stream: bool = True) -> "pl.DataFrame":
     import polars as pl
     from graphistry.compute.gfql.lazy import (
         CollectProfile, CpuCollectSite, collect, collect_profile_mode,
@@ -42,6 +44,8 @@ def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
 
     if not isinstance(plan, pl.LazyFrame):
         return plan
+    if not stream:
+        return collect(plan, site=CpuCollectSite.DEFAULT)
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
 
@@ -74,11 +78,12 @@ def _edge_frontier(
     edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[_EdgeMatch], column: str, ids: "pl.Series",
     source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
     valid_sources: Optional["pl.DataFrame | pl.LazyFrame"] = None, source_key: Optional[str] = None,
+    stream: bool = True,
 ) -> "pl.DataFrame":
     return _collect_frontier(_edge_plan(
         edges, edge_match, column, ids, source, destination, source_alias,
         middle_alias, identity, valid_sources, source_key,
-    ))
+    ), stream)
 
 
 def _suffix_allowed(ops: Sequence[ASTObject]) -> bool:
@@ -265,6 +270,9 @@ def try_execute_seeded_converging_two_hop(
         pl.DataFrame(schema=dict(edge_schema)), e1_op._name, True
     )
 
+    stream = not all(
+        isinstance(frame, pl.DataFrame) and frame.height <= _SMALL_FRAME_ROWS for frame in (nodes, edges))
+
     def empty_result() -> Plottable:
         empty_graph = base_graph.bind()
         if counts is None:
@@ -322,7 +330,7 @@ def try_execute_seeded_converging_two_hop(
             return empty_result()
         left_edges = _edge_frontier(
             edges, e1_op.edge_match, source, a_ids, source, destination,
-            a_key, mid_key, edge_key,
+            a_key, mid_key, edge_key, stream=stream,
         )
         if left_edges.height == 0:
             return empty_result()
@@ -331,13 +339,14 @@ def try_execute_seeded_converging_two_hop(
                 return None  # duplicate node ids multiply paths; the row pipeline counts that
             mids = left_edges.get_column(mid_key).unique()
             far_edges = _edge_frontier(
-                edges, e2_op.edge_match, destination, mids, source, destination, b_key, mid_key, edge_key)
+                edges, e2_op.edge_match, destination, mids, source, destination, b_key, mid_key, edge_key,
+                stream=stream)
             far_ids = far_edges.get_column(b_key).unique()
             far_nodes = _collect_frontier(
-                _filter_ids(nodes.lazy(), node, far_ids).select(pl.col(node).alias(b_key)))
+                _filter_ids(nodes.lazy(), node, far_ids).select(pl.col(node).alias(b_key)), stream)
             middle_nodes = _collect_frontier(_filter_ids(
                 filter_by_dict_polars(nodes, x_op.filter_dict).lazy(), node, mids,
-            ).select(pl.col(node).alias(mid_key)))
+            ).select(pl.col(node).alias(mid_key)), stream)
             if (far_nodes.height != far_nodes.get_column(b_key).n_unique()
                     or middle_nodes.height != middle_nodes.get_column(mid_key).n_unique()):
                 return None
