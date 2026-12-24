@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
+
 - With automatic indexing, a seeded GFQL hop that chooses a scan at the cost gate skips building a temporary node ID index. The planner can still build adjacency indexes to estimate the cost.
 
 - A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan when the graph and seed frame retain their identity. Converted or recollected inputs may require another decision.
@@ -41,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **GFQL check scripts on macOS** (#2851): `./bin/check-gfql.sh` without extra pytest arguments and `bin/test-routes-off.sh` no longer stop with `unbound variable` on bash 3.2, the version macOS ships.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
@@ -92,8 +95,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **GFQL edge-property CALL on Polars LazyFrame edges** (#2694 item 2): `g.edges(edges.lazy(), "src", "dst").gfql("CALL graphistry.nx.edge_betweenness_centrality.write({out_col: 'score'})", engine="polars")` raised `TypeError: expected other to be a 'LazyFrame'`. The lazy edge source is now read once per CALL: scoring and write-back use the same edge rows, the result is an eager Polars frame, and the caller's `LazyFrame` is left as it was.
 
 - GFQL typed adjacency (#2732) now respects swapped endpoints. For example, `g.bind(source="dst", destination="src").hop(nodes=seed, direction="forward", hops=1, edge_match={"type": "K"}, return_as_wave_front=True)` follows incoming K edges from the original graph.
+- Indexed GFQL hops preserve distinct IDs above `2**53` when nodes and edges use a mix of signed and unsigned integers (#2791). For example, `g.hop(seeds, hops=1, direction="forward")` from `10` to `9007199254740993` could previously return the isolated node `9007199254740992` alongside the correct edge.
 
 - **GFQL single-hop chains keep only edges and labels of complete walks** (#2757): a chain of consecutive edge steps no longer drops earlier matched edges and hop labels, and an undirected step no longer admits edges of walks that cannot complete. For example, with edges `10 A->B`, `11 A->C`, `12 X->D`, `13 D->A`, `14 X->E`, `15 E->C`, `g.gfql([n({"id": "X"}), e_forward(name="f0"), e_forward(name="f1"), e_undirected(source_node_match={"id": "A"}, name="u"), e_undirected(edge_match={"eid": 10}, name="v"), n()])` returns only edges 12, 13 and 10 instead of all six on pandas and cuDF. Pandas and cuDF passed both endpoints of an undirected step's edges back to the previous step and ignored which way an undirected `source_node_match` or `destination_node_match` was walked; Polars did the same for explicit middle nodes and tagged every matching endpoint with the first alias of a one-hop undirected chain such as `[n(name="a"), e_undirected(source_node_match={"id": "C"}), n()]`. A seeded check against a walk enumerator now covers random single-hop chains on every engine.
+- **Boundary nodes of a GFQL hop output window** (#2844): on pandas and cuDF, a node outside the window that a kept edge still uses, for example node 2 in `g.gfql([n({"id": 1}), e_forward(hops=3, output_min_hops=2), n()])` on `1->2->3->4`, came back with null attributes and widened the column dtypes. It now keeps its attributes from the input node table.
 - **User columns ending in `_x` and `_y`** (#2795): on pandas and cuDF, multi-hop, undirected and named GFQL traversals dropped a node or edge column pair such as `pos_x`/`pos_y` and wrote a mix of the two into `pos`. Only columns that a merge actually suffixed are now recombined, so user columns keep their names, values and dtypes.
 
 - **GFQL reads an edge property named like a relationship alias** (#2695, thanks @aksbhaskar): `MATCH ()-[r1]->()-[r2]->() WHERE r1.r1 = r2.r1 RETURN r1.r1` compared and returned the alias tag (`True`) instead of the edge table's `r1` column. `RETURN`, `WITH`, `WHERE`, `OPTIONAL MATCH`, `UNION`, `USE` and `GRAPH { }` filters now read the column, as does `where=` on a chain, and a filter such as `WHERE r1.r1 = 'no'` beside a variable-length relationship no longer fails on pandas. Cross-alias `WHERE` on a node property named like a node alias (`MATCH (k)-[]->(b) WHERE k.k = b.k`) is fixed the same way. The alias tag columns of a `chain()` result are unchanged.
