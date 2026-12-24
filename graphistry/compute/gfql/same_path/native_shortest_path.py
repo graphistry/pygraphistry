@@ -158,9 +158,12 @@ def _cugraph_on_signed_ids(
     """Search unsigned ids as int64 and hand them back as given.
 
     cuGraph 25.02 ``bfs`` raises ``TypeError`` on unsigned vertex ids (cugraph/traversal/bfs.py:256, ``fillna(-1)``).
-    Ids above the int64 range have no signed form: ``ValueError``, which the automatic backend turns into BFS.
+    Ids that int64 cannot hold exactly (too large, or not integers): ``ValueError``, which the automatic backend turns
+    into BFS.
     """
     columns = (step_pairs[WALK_FROM_COL], step_pairs[WALK_TO_COL], sources, targets)
+    if not all(pd.api.types.is_integer_dtype(column.dtype) for column in columns):
+        raise ValueError("the cugraph shortest-path backend needs integer node ids when the edges use unsigned ones")
     if any(len(column) and int(column.max()) > 2 ** 63 - 1 for column in columns):
         raise ValueError("the cugraph shortest-path backend cannot search unsigned node ids above the int64 range")
     signed_pairs = step_pairs.assign(**{

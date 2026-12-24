@@ -748,6 +748,25 @@ def test_unsigned_ids_too_large_for_int64_are_declined_by_name_or_to_bfs(monkeyp
     assert searches == []
 
 
+@pytest.mark.parametrize("backend", ["cugraph", "auto"])
+def test_unsigned_edges_with_ids_that_are_not_integers_are_declined(monkeypatch, backend):
+    """Casting 1.5 to int64 would search from node 1."""
+    searches: list = []
+    _install_int32_marker_cugraph(monkeypatch, searches)
+    step_pairs = _step_pairs(pd.Series([1, 2], dtype="uint32"), pd.Series([2, 1], dtype="uint32"))
+    ask = lambda: try_native_shortest_path(  # noqa: E731
+        step_pairs, pd.Series([1.5]), pd.Series([2.0]),
+        max_hops=None, directed=True, engine=Engine.CUDF, backend=backend,
+    )
+
+    if backend == "auto":
+        assert ask() is None
+    else:
+        with pytest.raises(ValueError, match="needs integer node ids"):
+            ask()
+    assert searches == []
+
+
 @requires_cudf
 def test_cudf_unsigned_ids_above_the_int64_range_are_declined_to_bfs():
     cudf = pytest.importorskip("cudf")
