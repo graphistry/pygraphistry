@@ -158,3 +158,4 @@ def test_directly_built_call_rejects_params_that_are_not_a_map(run, row_kind, va
             run(_graph("pandas"), _built_call(row_kind, params=value))
     convert.assert_not_called()
     assert exc_info.value.context["field"] == "call.args.params"
+    assert exc_info.value.code == ErrorCode.E108
