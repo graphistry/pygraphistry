@@ -1670,7 +1670,7 @@ class RowPipelineMixin:
             if node.op == "+":
                 return True, operand
             if node.op == "-":
-                if operand is None or (is_series_like(operand) and RowPipelineMixin._gfql_untyped_all_null(operand)):
+                if operand is None:
                     return True, None
                 # floats negate directly (keeps -0.0); `0 - x` keeps boolean operands arithmetic
                 is_float = (
@@ -1844,9 +1844,9 @@ class RowPipelineMixin:
                     return True, None
                 left_is_series = is_series_like(left)
                 right_is_series = is_series_like(right)
-                if left_is_series and RowPipelineMixin._gfql_untyped_all_null(left):
+                if left_is_series and left.dtype == object and bool(left.isna().all()):
                     left = self._gfql_broadcast_scalar(table_df, float("nan"))
-                if right_is_series and RowPipelineMixin._gfql_untyped_all_null(right):
+                if right_is_series and right.dtype == object and bool(right.isna().all()):
                     right = self._gfql_broadcast_scalar(table_df, float("nan"))
                 if (left_is_series and RowPipelineMixin._gfql_series_bool_like(left)) or (
                     right_is_series and RowPipelineMixin._gfql_series_bool_like(right)
@@ -2339,8 +2339,6 @@ class RowPipelineMixin:
                 inner = values[0]
                 if hasattr(inner, "abs"):
                     return True, inner.abs()
-                if is_null_scalar(inner):
-                    return True, None
                 return True, abs(inner)
 
             if fn == "sqrt" and len(values) == 1:
@@ -3394,11 +3392,6 @@ class RowPipelineMixin:
         except Exception:
             return False, None
         return False, None
-
-    @staticmethod
-    def _gfql_untyped_all_null(series: SeriesT) -> bool:
-        """An absent property: all null, held as object on pandas and as strings on cuDF."""
-        return (series.dtype == object or pd.api.types.is_string_dtype(series.dtype)) and bool(series.isna().all())
 
     @staticmethod
     def _gfql_series_bool_like(series: Any) -> bool:

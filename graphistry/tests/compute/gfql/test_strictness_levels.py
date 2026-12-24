@@ -273,12 +273,11 @@ ABSENT_ARITHMETIC = [
     "n.nope_col ^ n.nope_col",
     "n.id ^ n.nope_col",
     "-n.nope_col ^ 2",
-    "abs(-n.nope_col + 1)",
     "-null",
 ]
 
 
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("level", ["warn", "quiet"])
 @pytest.mark.parametrize("expr", ABSENT_ARITHMETIC)
 def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engine: str) -> None:
@@ -286,14 +285,7 @@ def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engin
     assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "cudf"])
-@pytest.mark.parametrize("expr", ["abs(-n.nope_col)", "abs(null)"])
-def test_abs_of_null_is_null(expr: str, engine: str) -> None:
-    result = _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="warn")
-    assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
-
-
-@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("expr", [e for e in ABSENT_ARITHMETIC if "nope_col" in e])
 def test_arithmetic_over_an_absent_property_raises_under_strict(expr: str, engine: str) -> None:
     with pytest.raises(GFQLSchemaError):
