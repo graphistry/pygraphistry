@@ -26,10 +26,11 @@ Backend selection (try_native_shortest_path):
 import logging
 from typing import Any, Dict, Hashable, Optional, Tuple
 
-from graphistry.Engine import ShortestPathBackend
+from graphistry.Engine import Engine, ShortestPathBackend, df_to_engine, series_to_pylist
 import pandas as pd
 from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.typing import DataFrameT
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +41,8 @@ NativeShortestPathCache = Dict[Hashable, Any]
 def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> IgraphShortestPathState:
     import igraph as ig
 
-    sp_frm = list(step_pairs[WALK_FROM_COL])
-    sp_to = list(step_pairs[WALK_TO_COL])
+    sp_frm = series_to_pylist(step_pairs[WALK_FROM_COL])
+    sp_to = series_to_pylist(step_pairs[WALK_TO_COL])
     all_nodes = list(dict.fromkeys(sp_frm + sp_to))
     node_index = {n: i for i, n in enumerate(all_nodes)}
     edges = [(node_index[f], node_index[t]) for f, t in zip(sp_frm, sp_to)]
@@ -80,8 +81,8 @@ def igraph_shortest_path_distances(
     Returns a pandas DataFrame with __sp_source__, __sp_target__, __sp_hops__.
     Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
     """
-    sources_list = list(sources)
-    targets_list = list(targets)
+    sources_list = series_to_pylist(sources)
+    targets_list = series_to_pylist(targets)
 
     graph_key = ("igraph", cache_key, directed) if cache_key is not None else None
     g, node_index, self_loop_nodes = _get_or_build_cached_state(
@@ -236,6 +237,13 @@ def cugraph_shortest_path_distances(
     return result
 
 
+def _in_caller_engine(result: DataFrameT, engine: Engine) -> DataFrameT:
+    """The caller merges the answer with its own frames, whichever library computed it."""
+    if engine == Engine.CUDF and isinstance(result, pd.DataFrame):
+        result = result.astype({"__sp_hops__": "Int64"})  # an unreachable pair must not make hop counts floats
+    return df_to_engine(result, engine)
+
+
 def try_native_shortest_path(
     step_pairs: Any,
     sources: Any,
@@ -261,8 +269,6 @@ def try_native_shortest_path(
 
     Always logs at DEBUG which backend ran (or why it was skipped).
     """
-    from graphistry.Engine import Engine as _Engine
-
     if backend not in ("auto", "bfs", "cugraph", "igraph"):
         raise ValueError(f"unsupported shortest-path backend: {backend!r}")
 
@@ -270,7 +276,7 @@ def try_native_shortest_path(
         logger.debug("shortestPath: backend=bfs, skipping native dispatch")
         return None
 
-    if backend == "cugraph" or (backend == "auto" and engine == _Engine.CUDF):
+    if backend == "cugraph" or (backend == "auto" and engine == Engine.CUDF):
         try:
             result = cugraph_shortest_path_distances(
                 step_pairs, sources, targets,
@@ -278,7 +284,7 @@ def try_native_shortest_path(
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=cugraph")
-            return result
+            return _in_caller_engine(result, engine)
         except ImportError:
             if backend == "cugraph":
                 raise
@@ -298,7 +304,7 @@ def try_native_shortest_path(
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=igraph")
-            return result
+            return _in_caller_engine(result, engine)
         except ImportError:
             if backend == "igraph":
                 raise
