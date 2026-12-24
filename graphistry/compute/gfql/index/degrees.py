@@ -14,6 +14,7 @@ from typing import Optional, Tuple
 from graphistry.Engine import Engine
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from .engine_arrays import array_namespace, col_to_array
+from .lookup import _align_query
 from .registry import AdjacencyIndex, EDGE_OUT_ADJ, EDGE_IN_ADJ, GfqlIndexRegistry
 from .types import AdjacencyIndexKind, HopDirection
 
@@ -38,15 +39,13 @@ def _degree_for_nodes(adj_index: AdjacencyIndex, node_ids: ArrayLike, xp: ArrayN
     if U == 0:
         return xp.zeros(n, dtype=xp.int64)
     key_deg = (offs[1:] - offs[:-1]).astype(xp.int64)         # degree per unique key
-    # dtype-safe searchsorted (promote, never narrow — mirrors lookup.py)
-    f = node_ids
-    if f.dtype != keys.dtype:
-        common = xp.promote_types(f.dtype, keys.dtype)
-        f = f.astype(common)
-        keys = keys.astype(common)
+    # int64 and uint64 promote to float64, which merges ids beyond 2**53
+    f, keys, in_range = _align_query(node_ids, keys, xp)
     pos = xp.searchsorted(keys, f)
     pos_c = xp.where(pos < U, pos, U - 1)
     hit = keys[pos_c] == f
+    if in_range is not None:
+        hit = hit & in_range
     return xp.where(hit, key_deg[pos_c], xp.zeros(n, dtype=xp.int64))
 
 
