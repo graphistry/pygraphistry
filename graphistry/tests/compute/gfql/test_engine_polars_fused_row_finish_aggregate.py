@@ -325,7 +325,7 @@ def test_suffix_descriptor_accepts_the_covering_count_shape():
     ({"order": (("month", "down"),)}, "order_by item is not a plain column with a direction"),
     ({"order": (("n", "asc"),)}, "ORDER BY does not cover the group key"),
     ({"drop_order": True}, "no final ORDER BY"),
-    ({"key_prefixes": ["r1."]}, "columns under key_prefixes"),
+    ({"key_prefixes": ["r1."]}, "group_by carries 'key_prefixes'"),
 ])
 def test_suffix_descriptor_declines_with_its_own_reason(kwargs, reason):
     parsed = _parsed(_fused_calls(**kwargs))
@@ -376,5 +376,26 @@ def test_group_by_over_prefixed_columns_declines_and_keeps_every_group():
     assert_fast_path(_graph(), query, SEAM, served=False, engine="polars")
     expected = _rows_for("pandas", query)
     assert len(expected) > 100  # one group per distinct edge, not one per year
+    assert _rows_for("polars", query) == expected
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_where_rows_filter_dict_beside_expr_is_not_dropped():
+    """The suffix parse reads ``expr`` only, so a ``filter_dict`` beside it must keep the fused route out."""
+    edges = _graph()._edges
+    kept = edges[edges.CRSArrTime < 300].DepTime
+    value = int(kept.mode()[0])
+    ops = [n(), e_forward(name="r1"), n()]
+    query = [
+        call("rows", {"binding_ops": serialize_binding_ops(ops)}),
+        call("where_rows", {"expr": "r1.CRSArrTime < 300", "filter_dict": {"r1.DepTime": value}}),
+        call("with_", {"items": [("year", "r1.Year")], "extend": True}),
+        call("group_by", {"keys": ["year"], "aggregations": [("n", "count")]}),
+        call("order_by", {"keys": [("year", "asc")]}),
+    ]
+    assert_fast_path(_graph(), query, SEAM, served=False, engine="polars")
+    expected = _rows_for("pandas", query)
+    both_filters = int((kept == value).sum())
+    assert 0 < both_filters < len(kept) and [dict(row)["n"] for row in expected] == [str(both_filters)]
     assert _rows_for("polars", query) == expected
 
