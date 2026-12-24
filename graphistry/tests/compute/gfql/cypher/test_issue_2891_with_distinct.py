@@ -202,6 +202,26 @@ def test_with_distinct_subset_over_cartesian_match_drops_unprojected_alias(engin
     assert rows == [{"v": 4}]
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("MATCH (a)-[r]->(b) WITH DISTINCT a AS x, b AS y, b.v AS a RETURN count(*) AS n", [(5,)]),
+        ("MATCH (a)-[r]->(b) WITH DISTINCT a AS x, b AS y, 1 AS a RETURN count(*) AS n", [(5,)]),
+        ("MATCH (a)-[r]->(b) WITH DISTINCT a, b WITH DISTINCT a RETURN a.id AS i", [(1,), (2,), (3,)]),
+        ("MATCH (a), (b) WITH DISTINCT a RETURN a.id AS i", [(1,), (2,), (3,), (4,)]),
+        ("MATCH (a)-[r]->(b)-[q]->(c) WITH DISTINCT a, c RETURN count(*) AS n", [(6,)]),
+        ("MATCH (a)-[r]-(b) WITH DISTINCT a, b RETURN count(*) AS n", [(7,)]),
+    ],
+    ids=["scalar-named-like-a-node", "constant-named-like-a-node", "chained", "one-of-two-nodes", "two-hop-ends", "undirected"],
+)
+def test_with_distinct_keys_on_the_projected_nodes(engine: str, query: str, expected: List[Tuple[int, ...]]) -> None:
+    edges_df = pd.DataFrame({"s": [1, 1, 2, 1, 3, 3, 2], "d": [2, 2, 1, 3, 3, 3, 4], "w": [5, 6, 5, 5, 7, 8, 5]})
+    nodes_df = pd.DataFrame({"id": [1, 2, 3, 4], "v": [5, 6, 5, 5]})
+    rows = _to_records(_build_graph(engine, edges_df, nodes_df).gfql(query, engine=engine))
+    assert sorted(tuple(row.values()) for row in rows) == expected
+
+
 def test_with_distinct_compiles_explicit_node_subset() -> None:
     compiled = compile_cypher_query(parse_cypher("MATCH (a)-[r]->(b) WITH DISTINCT a, b RETURN count(*) AS v"))
     distinct_ops = [op for op in compiled.chain.chain if getattr(op, "function", None) == "distinct"]
