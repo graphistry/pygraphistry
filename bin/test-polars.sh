@@ -340,6 +340,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
     # #2780 OPTIONAL MATCH post-aggregate guard: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_optional_match_post_aggregate_2780.py
+    graphistry/tests/compute/gfql/cypher/test_cypher_pattern_and_reentry_fixes.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
     # #2797 exact mixed numeric IDs: the module needs polars, so it only runs here

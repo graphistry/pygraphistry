@@ -358,8 +358,11 @@ def _query_with_terminal_stage_folded_into_return(
     returned = {item.expression.text.strip() for item in query.return_.items}
     # a carried alias is still read when RETURN takes one of its properties
     consumed = returned | ({text.split(".", 1)[0] for text in returned if "." in text} & bare_carries)
-    if stage_aggregates and not set(stage_items) <= consumed:
-        return None
+    if stage_aggregates:
+        # an unread grouping key changes the groups; an unread aggregate does not while another is read
+        keys = {name for name, item in stage_items.items() if not _AGGREGATE_CALL.search(item.expression.text)}
+        if not keys <= consumed or not (set(stage_items) - keys) & consumed:
+            return None
     new_items = []
     for ret_item in query.return_.items:
         text = ret_item.expression.text.strip()
