@@ -160,3 +160,19 @@ def test_a_cudf_module_without_its_types_holds_no_objects(monkeypatch):
     monkeypatch.setitem(sys.modules, "cudf", types.ModuleType("cudf"))
     assert is_cudf_object(pd.DataFrame({"a": [1]})) is False
     assert is_cudf_obj(pd.Series([1])) is False
+
+
+@pytest.mark.parametrize(
+    "error", [ImportError("missing library"), RuntimeError("no CUDA driver"), AttributeError("wrong RMM"), OSError("bad file")],
+    ids=lambda error: type(error).__name__)
+def test_a_broken_cudf_install_holds_no_cudf_objects_and_does_not_raise(monkeypatch, error):
+    from graphistry.Engine import is_cudf_object
+
+    def fail(name):
+        raise error
+
+    broken = types.ModuleType("cudf")
+    broken.__getattr__ = fail
+    monkeypatch.setitem(sys.modules, "cudf", broken)
+
+    assert is_cudf_object(pd.DataFrame({"a": [1]})) is False

@@ -284,8 +284,8 @@ def is_cudf_object(obj: object) -> "TypeGuard[Union[cudf.DataFrame, cudf.Series,
     try:
         # already imported: this binds the names, waiting out an import still running on another thread
         from cudf import DataFrame, Index, Series
-    except ImportError:
-        return False  # a partial or stray "cudf" package holds no cuDF objects
+    except Exception:  # a partial, stray or broken cuDF install holds no cuDF objects and must not break graphistry
+        return False
     return isinstance(obj, (DataFrame, Series, Index))
 
 
