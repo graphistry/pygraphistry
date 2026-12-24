@@ -140,6 +140,9 @@ class ArrayLike(Protocol):
     def astype(self, dtype: Any) -> "ArrayLike":
         ...
 
+    def view(self, dtype: Any) -> "ArrayLike":  # hygiene-ok: explicit-any -- numpy/cupy dtype, as in astype
+        ...
+
     def all(self) -> Any:  # hygiene-ok: explicit-any -- numpy returns np.bool_, cupy a 0-d device array
         ...
 
