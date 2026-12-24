@@ -66,7 +66,6 @@ def igraph_shortest_path_distances(
     sources: Any,
     targets: Any,
     *,
-    min_hops: int = 1,
     max_hops: Optional[int],
     directed: bool,
     cache: Optional[NativeShortestPathCache] = None,
@@ -77,7 +76,7 @@ def igraph_shortest_path_distances(
 
     Batches all targets per unique source to avoid redundant BFS.
     Returns a pandas DataFrame with __sp_source__, __sp_target__, __sp_hops__.
-    Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
+    A pair on one node, unreachable or over max-hops, gets __sp_hops__ = None.
     """
     sources_list = list(sources)
     targets_list = list(targets)
@@ -98,9 +97,7 @@ def igraph_shortest_path_distances(
     rows: list = []
     for src, tgts in source_to_targets.items():
         if src not in node_index:
-            for tgt in tgts:
-                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+            rows.extend((src, tgt, None) for tgt in tgts)
             continue
 
         src_idx = node_index[src]
@@ -116,14 +113,11 @@ def igraph_shortest_path_distances(
         valid_iter = iter(dist_row)
         for tgt, tgt_idx in zip(tgts, tgt_idxs):
             if tgt_idx < 0:
-                hops = 0 if src == tgt and min_hops == 0 and (max_hops is None or max_hops >= 0) else None
-                rows.append((src, tgt, hops))
+                rows.append((src, tgt, None))
             else:
                 d = next(valid_iter)
-                # igraph returns float('inf') for unreachable
-                if d == float("inf") or d >= 2**31:
-                    hops = None
-                elif d < min_hops:
+                # igraph returns float('inf') for unreachable and 0 for the source itself
+                if d == 0 or d == float("inf") or d >= 2**31:
                     hops = None
                 elif max_hops is not None and d > max_hops:
                     hops = None
@@ -139,7 +133,6 @@ def cugraph_shortest_path_distances(
     sources: Any,
     targets: Any,
     *,
-    min_hops: int = 1,
     max_hops: Optional[int],
     directed: bool,
     cache: Optional[NativeShortestPathCache] = None,
@@ -150,7 +143,7 @@ def cugraph_shortest_path_distances(
 
     One BFS per unique source node; target lookup is a vectorized cuDF join.
     Returns a cuDF DataFrame with __sp_source__, __sp_target__, __sp_hops__.
-    Unreachable, under-min-hops, or over-max-hops pairs get __sp_hops__ = None.
+    A pair on one node, unreachable or over max-hops, gets __sp_hops__ = None.
     """
     import cudf
     import cugraph
@@ -187,13 +180,10 @@ def cugraph_shortest_path_distances(
         if src not in present_sources:
             source_mask = pair_df["__sp_source__"] == src
             tgts = pair_df["__sp_target__"][source_mask]
-            hops = cudf.Series([None] * len(tgts), dtype="Int64")
-            if min_hops == 0:  # a node on no edge still reaches itself
-                hops = hops.where((tgts.reset_index(drop=True) != src).fillna(True), 0)
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
                 "__sp_target__": tgts.reset_index(drop=True),
-                "__sp_hops__": hops,
+                "__sp_hops__": cudf.Series([None] * len(tgts), dtype="Int64"),
             }))
             continue
 
@@ -217,12 +207,10 @@ def cugraph_shortest_path_distances(
 
     result = cudf.concat(slabs, ignore_index=True)
 
-    # Apply hop bounds: unreachable (sentinel 2**31-1 or NA), under min, over max → None
+    # unreachable (sentinel 2**31-1 or NA), the source itself (0 hops) or over max → None
     sentinel = 2 ** 31
     hops = result["__sp_hops__"]
-    out_of_range = hops.isna() | (hops >= sentinel)
-    if min_hops > 0:
-        out_of_range = out_of_range | (hops < min_hops)
+    out_of_range = hops.isna() | (hops >= sentinel) | (hops == 0)
     if max_hops is not None:
         out_of_range = out_of_range | (hops > max_hops)
     result["__sp_hops__"] = hops.where(~out_of_range, other=None)
@@ -235,7 +223,6 @@ def try_native_shortest_path(
     sources: Any,
     targets: Any,
     *,
-    min_hops: int = 1,
     max_hops: Optional[int],
     directed: bool,
     engine: Any,
@@ -268,7 +255,7 @@ def try_native_shortest_path(
         try:
             result = cugraph_shortest_path_distances(
                 step_pairs, sources, targets,
-                min_hops=min_hops, max_hops=max_hops, directed=directed,
+                max_hops=max_hops, directed=directed,
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=cugraph")
@@ -288,7 +275,7 @@ def try_native_shortest_path(
         try:
             result = igraph_shortest_path_distances(
                 step_pairs, sources, targets,
-                min_hops=min_hops, max_hops=max_hops, directed=directed,
+                max_hops=max_hops, directed=directed,
                 cache=cache, cache_key=cache_key,
             )
             logger.debug("shortestPath: backend=igraph")

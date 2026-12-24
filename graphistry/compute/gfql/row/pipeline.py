@@ -5062,9 +5062,9 @@ class RowPipelineMixin:
             current = current.assign(**{prev_col: None})
         key_cols = _state_key_cols(current)
         if shortest_path_mode:
-            # the start counts as reached whatever the lower bound: a walk back to it is not a shortest path
+            # a node has no shortest path to itself (Neo4j), so the start counts as reached and is never an answer
             seen_states = current[key_cols].drop_duplicates(subset=key_cols, keep="first")
-        if min_hops == 0:
+        elif min_hops == 0:
             # drop() already returns a walk-owned frame; assigning below never aliases the input.
             zero_hop = current.drop(columns=[prev_col], errors="ignore")
             if hop_column is not None:
@@ -6001,8 +6001,6 @@ class RowPipelineMixin:
         )
         edges_df = edge_result._edges
         if edges_df is None or len(edges_df) == 0:
-            if min_hops == 0:
-                return None  # a node still reaches itself in 0 hops: the row search answers that
             # No edges → all pairs are unreachable; return all-null result
             base = seed_table[[start_alias, end_alias]]
             null_val = self._gfql_broadcast_scalar(base, None)
@@ -6025,7 +6023,6 @@ class RowPipelineMixin:
 
         native_result = try_native_shortest_path(
             step_pairs, sources, targets,
-            min_hops=min_hops,
             max_hops=max_hops,
             directed=not sem.is_undirected,
             engine=engine,
