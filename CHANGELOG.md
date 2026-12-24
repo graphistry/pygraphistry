@@ -244,6 +244,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Docs
 
+- **GFQL engines page**: when a many-core host makes short Polars queries slower, and setting `POLARS_MAX_THREADS`.
 - Explain how to choose configuration or direct APIs for development tools and review changes that run external commands.
 
 - **GFQL benchmark metadata contract v5** (#2636): add workload metadata to six PageRank benchmark cells; no published number changes.
