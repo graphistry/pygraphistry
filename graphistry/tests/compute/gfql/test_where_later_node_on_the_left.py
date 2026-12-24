@@ -73,6 +73,36 @@ def test_two_properties_and_ties(where, expected, engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name, value", [
+    ("GRAPHISTRY_NON_ADJ_WHERE_DOMAIN_SEMIJOIN", "1"),
+    ("GRAPHISTRY_NON_ADJ_WHERE_MODE", "prefilter"),
+])
+@pytest.mark.parametrize("where, expected", [
+    ("c.x = a.y", [(1, 3)]),
+    ("c.x <> a.y", [(1, 4)]),
+    ("c.x > a.y", [(1, 4)]),
+    ("c.x < a.y", []),
+    ("c.x <= a.y", [(1, 3)]),
+])
+def test_each_pruning_route(where, expected, name, value, engine, monkeypatch):
+    monkeypatch.setenv(name, value)
+    query = "MATCH (a)-->(m)-->(c) WHERE %s RETURN a.id AS x, c.id AS y" % where
+    assert _rows(TWO_PROPERTIES, query, engine) == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("where, expected", [("c.x < a.y", [(1, 3)]), ("c.x > a.y", [])])
+def test_prefilter_with_one_start_and_one_end(where, expected, engine, monkeypatch):
+    monkeypatch.setenv("GRAPHISTRY_NON_ADJ_WHERE_MODE", "prefilter")
+    path = (
+        pd.DataFrame({"id": [1, 2, 3], "x": [0, 9, 1], "y": [5, 9, 1]}),
+        pd.DataFrame({"s": [1, 2], "d": [2, 3]}),
+    )
+    query = "MATCH (a)-->(m)-->(c) WHERE %s RETURN a.id AS x, c.id AS y" % where
+    assert _rows(path, query, engine) == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_property_map_reading_an_earlier_node(engine):
     query = "MATCH (a)-->(m)-->(c {x: a.y}) RETURN a.id AS x, c.id AS y"
     assert _rows(TWO_PROPERTIES, query, engine) == [(1, 3)]
