@@ -218,9 +218,9 @@ def in_ipython() -> bool:
         from IPython import get_ipython
 
         shell = get_ipython()
-    except ImportError:
+        return shell is not None and "IPKernelApp" in shell.config
+    except Exception:  # a broken or mismatched IPython install must not break graphistry
         return False
-    return shell is not None and "IPKernelApp" in shell.config
 
 
 def in_databricks():

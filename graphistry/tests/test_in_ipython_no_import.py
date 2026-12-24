@@ -4,6 +4,8 @@ import sys
 import types
 import warnings
 
+import pytest
+
 from graphistry.util import in_ipython, warn
 
 
@@ -75,6 +77,45 @@ def test_in_ipython_partial_or_unusual_ipython_is_false(monkeypatch):
         raise ImportError("broken ipython")
 
     fake.get_ipython = broken_import
+    assert in_ipython() is False
+
+
+class _ShellWithBrokenConfig:
+    def __init__(self, error):
+        self.error = error
+
+    @property
+    def config(self):
+        raise self.error
+
+
+_ERRORS = [ImportError("missing library"), RuntimeError("binary mismatch"), AttributeError("wrong traitlets"), OSError("bad file")]
+
+
+@pytest.mark.parametrize("where", ["import", "get_ipython", "config"])
+@pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
+def test_a_broken_ipython_install_is_not_a_notebook_and_does_not_raise(monkeypatch, where, error):
+    def fail(*_):
+        raise error
+
+    fake = types.ModuleType("IPython")
+    if where == "import":
+        fake.__getattr__ = fail
+    elif where == "get_ipython":
+        fake.get_ipython = fail
+    else:
+        fake.get_ipython = lambda: _ShellWithBrokenConfig(error)
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+
+    assert in_ipython() is False
+
+
+@pytest.mark.parametrize("shell", [object(), types.SimpleNamespace(config=None)], ids=["no-config", "config-is-none"])
+def test_a_shell_without_a_usable_config_is_not_a_notebook(monkeypatch, shell):
+    fake = types.ModuleType("IPython")
+    fake.get_ipython = lambda: shell
+    monkeypatch.setitem(sys.modules, "IPython", fake)
+
     assert in_ipython() is False
 
 
