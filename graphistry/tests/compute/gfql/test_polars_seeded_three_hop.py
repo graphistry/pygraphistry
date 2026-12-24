@@ -171,3 +171,44 @@ def test_three_hop_never_returns_temporal_constructor_text():
     query = "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.note AS note"
     with pytest.raises(NotImplementedError):
         graphistry.nodes(nodes, "id").edges(edges, "src", "dst").gfql(query, engine="polars")
+
+
+OTHER_SHAPES = {
+    "reverse_hop": "MATCH (a)-[e1]->(b)<-[e2]-(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT d.id AS id ORDER BY id",
+    "no_seed": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) RETURN DISTINCT d.id AS id ORDER BY id",
+    "middle_returned": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN DISTINCT c.id AS id ORDER BY id",
+    "two_aliases_compared": (
+        "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] AND b.id < d.id RETURN DISTINCT d.id AS id ORDER BY id"),
+    "alias_named_like_a_column": (
+        "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(kind) WHERE a.id IN [0] RETURN DISTINCT kind.id AS id ORDER BY id"),
+    "all_rows": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN d.id AS id ORDER BY id",
+    "counted": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN count(DISTINCT d.id) AS id",
+}
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("shape", sorted(OTHER_SHAPES))
+def test_other_three_hop_shapes_decline_and_keep_their_answer(monkeypatch, shape):
+    edges = [(0, 1, "R"), (1, 0, "R"), (1, 2, "R"), (2, 3, "S"), (3, 0, "R"), (0, 0, "R"), (2, 1, "R")]
+    got, served = _run(_graph(edges, False), OTHER_SHAPES[shape])
+    assert not served
+    assert got
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert _run(_graph(edges, False), OTHER_SHAPES[shape])[0] == got
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_three_hop_declines_ids_of_another_type():
+    nodes = pl.DataFrame({"id": [0, 1, 2, 3]})
+    edges = pl.DataFrame({"src": [0, 1, 2], "dst": [1, 2, 3]}, schema={"src": pl.Int32, "dst": pl.Int32})
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    got, served = _run(g, OTHER_SHAPES["no_seed"].replace(" RETURN", " WHERE a.id IN [0] RETURN"))
+    assert (got, served) == ([3], False)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_contradicting_relationship_filters_match_nothing():
+    got, _ = _run(_graph([(0, 1, "R"), (1, 2, "R"), (2, 3, "R")], False), (
+        "MATCH (a)-[e1 {t: 'R'}]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] AND e1.t = 'S' "
+        "RETURN DISTINCT d.id AS id ORDER BY id"))
+    assert got == []
