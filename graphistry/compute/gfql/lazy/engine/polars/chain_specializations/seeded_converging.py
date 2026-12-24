@@ -183,6 +183,7 @@ def try_execute_seeded_converging_two_hop(
         or e1_op._name is None or e2_op._name is None
         or len({a_op._name, x_op._name, b_op._name}) != 3
         or e1_op._name == e2_op._name
+        or e1_op.relationship_scope != e2_op.relationship_scope  # separate MATCH clauses may reuse a relationship
         or rows_op.params.get("table") != "nodes"
         or not {"table", "binding_ops"} <= set(rows_op.params)
         or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_columns"}
