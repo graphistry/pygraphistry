@@ -9,6 +9,8 @@ Import and call the helpers directly::
 
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
+import pandas as pd
+
 from graphistry.Engine import ensure_eager_df, is_polars_df, series_to_pylist
 
 if TYPE_CHECKING:
@@ -22,6 +24,34 @@ def _dot_escape(value: str) -> str:
 
 def _mermaid_escape(value: str) -> str:
     return value.replace("#", "#35;").replace("<", "#60;").replace(">", "#62;").replace('"', "#quot;").replace("\n", "<br/>")
+
+
+def _whole_floats_as_ints(df: "DataFrameT", columns: List[str]) -> "DataFrameT":
+    """Write whole-number float ids as integers.
+
+    One missing value turns an integer column into floats, so id 1 would be written
+    as ``1.0`` and no longer match the same id in the other table.
+    """
+    for name in dict.fromkeys(columns):
+        if name not in df.columns:
+            continue
+        if is_polars_df(df):
+            import polars as pl
+
+            if df.schema[name] not in (pl.Float32, pl.Float64):
+                continue
+            present = ensure_eager_df(df.select(pl.col(name).fill_nan(None).drop_nulls()))[name]
+            if ((present % 1 == 0) & (present.abs() < 2**63)).all():
+                df = df.with_columns(pl.col(name).fill_nan(None).cast(pl.Int64))
+        else:
+            column = df[name]
+            if column.dtype.kind != "f":
+                continue
+            present = column.dropna()
+            if ((present % 1 == 0) & (present.abs() < 2**63)).all():
+                # pandas needs the nullable type to hold missing values; cuDF holds them natively
+                df = df.assign(**{name: column.astype("Int64" if isinstance(column, pd.Series) else "int64")})
+    return df
 
 
 def _reduce_node_ids(nodes: "DataFrameT", column: Optional[str], max_nodes: int) -> List[str]:
@@ -96,10 +126,20 @@ def _nodes_and_links(g: "Plottable", max_nodes: int, max_edges: int) -> Tuple[Li
     if g._nodes is None and g._edges is None:
         return [], []
     graph = g
-    if graph._nodes is None and not is_polars_df(graph._edges):
+    if graph._edges is not None:
+        edge_columns = [column for column in (graph._source, graph._destination) if column is not None]
+        graph = graph.edges(_whole_floats_as_ints(graph._edges, edge_columns), graph._source, graph._destination)
+    if graph._nodes is not None:
+        node_id = graph._node if graph._node is not None else "id"
+        graph = graph.nodes(_whole_floats_as_ints(graph._nodes, [node_id]), graph._node)
+    if graph._nodes is None:
         edges = graph._edges
         columns = list(dict.fromkeys((graph._source, graph._destination)))
-        canonical_edges = edges[columns].dropna(subset=columns).astype(str).drop_duplicates().reset_index(drop=True)
+        if is_polars_df(edges):
+            # deriving nodes converts to pandas, where a remaining null would make ids floats again
+            canonical_edges = edges.drop_nulls(columns)
+        else:
+            canonical_edges = edges[columns].dropna(subset=columns).astype(str).drop_duplicates().reset_index(drop=True)
         graph = graph.edges(canonical_edges, graph._source, graph._destination)
     if graph._nodes is None:
         graph = graph.materialize_nodes()
