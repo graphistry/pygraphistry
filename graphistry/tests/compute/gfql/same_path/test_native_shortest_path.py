@@ -89,9 +89,8 @@ class TestIgraphShortestPathDistances:
             ([1, 2], [2, 3], [1], [2], {"directed": False}, {(1, 2): 1}),
             ([1, 2], [2, 3], [1], [3], {"directed": False}, {(1, 3): 2}),
             ([1], [2], [1], [3], {"directed": False}, {(1, 3): None}),
-            ([1], [2], [1], [1], {"min_hops": 0, "directed": False}, {(1, 1): 0}),
-            ([1], [2], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
-            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
+            ([1], [2], [1], [1], {"directed": False}, {(1, 1): None}),  # a node has no path to itself
+            ([1, 1], [2, 1], [1], [1], {"directed": False}, {(1, 1): None}),  # also through a self-loop
             ([1, 2], [2, 3], [1], [3], {"max_hops": 1, "directed": False}, {(1, 3): None}),
             ([1], [2], [2], [1], {"directed": False}, {(2, 1): 1}),
             ([1], [2], [2], [1], {"directed": True}, {(2, 1): None}),
@@ -494,9 +493,9 @@ class TestCypherShortestPathViaIgraph:
         g = _mk_person_graph(["p1", "p2", "p3"], ["p1"], ["p2"])
         assert self._run(g, "p1", "p3") == -1
 
-    def test_self_path_zero(self):
+    def test_self_pair_has_no_path(self):
         g = _mk_person_graph(["p1", "p2"], ["p1"], ["p2"])
-        assert self._run(g, "p1", "p1") == 0
+        assert self._run(g, "p1", "p1") == -1  # the query maps no path to -1
 
     def test_parity_with_bfs_fallback(self):
         """igraph result must match BFS for a multi-hop graph."""

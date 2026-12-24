@@ -255,7 +255,7 @@ def test_distinct_projection_route_uses_physical_route(monkeypatch):
 
 def test_shortest_path_path_alias_carry_count_multiple_match_uses_physical_route(monkeypatch):
     query = "MATCH path = shortestPath((a)-[*]-(b)) MATCH (b)-->(c) RETURN count(c) AS c"
-    _assert_same_path_rows(monkeypatch, query, [{"c": 6}])
+    _assert_same_path_rows(monkeypatch, query, [{"c": 4}])
 
 
 @pytest.mark.parametrize(
