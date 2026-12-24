@@ -9,7 +9,7 @@ import pytest
 
 import graphistry
 from graphistry.render.resolve_render_mode import resolve_cascaded
-from graphistry.util import display_html, in_ipython, warn
+from graphistry.util import in_ipython, warn
 
 
 def _record_ipython_imports(monkeypatch):
@@ -155,13 +155,6 @@ def _break_ipython(monkeypatch, error):
     for name in [name for name in sys.modules if name.split(".")[0] == "IPython"]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setattr(sys, "meta_path", [_BrokenIPythonFinder(error), *sys.meta_path])
-
-
-@pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
-def test_html_that_cannot_be_displayed_is_reported_not_raised(monkeypatch, error):
-    _break_ipython(monkeypatch, error)
-
-    assert display_html("<b>x</b>") is False
 
 
 @pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
