@@ -14,7 +14,8 @@ import pandas as pd
 import pytest
 
 import graphistry
-from graphistry.compute.ast import n, e_forward, rows, select, serialize_binding_ops
+from graphistry.compute.ast import distinct, e_forward, limit, n, rows, select, serialize_binding_ops, skip
+from graphistry.tests.compute.gfql.routes.switch import ROUTES, routes_off
 
 pl = pytest.importorskip("polars")
 
@@ -1391,3 +1392,193 @@ def test_user_alias_named_like_the_helper_column_is_returned(query: str) -> None
 
     assert result.columns == ["__gfql_rows_height__"]
     assert result.height == len(graph.gfql(query, engine="pandas")._nodes)
+
+
+# The four shapes of the released defect, on endpoint-only edge tables with and without rows.
+@pytest.mark.parametrize("edges,matches", [("endpoints", 4), ("none", 0)], ids=["four-edges", "no-edges"])
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("MATCH ()-[r]->() RETURN count(*) AS cnt", lambda n: [(n,)]),
+        ("MATCH ()-[r]->() WITH null AS xv, count(*) AS cnt RETURN xv, cnt", lambda n: [(None, n)] if n else []),
+        ("MATCH ()-[r]->() RETURN 1 AS one", lambda n: [(1,)] * n),
+        ("MATCH ()-[r]->() WITH 1 AS k, count(*) AS cnt RETURN k, cnt", lambda n: [(1, n)] if n else []),
+    ],
+    ids=["count", "null-key", "literal", "literal-key"],
+)
+def test_released_uncarried_shapes(query: str, expected: Any, edges: str, matches: int) -> None:
+    for engine in ("pandas", "polars"):
+        assert _result_rows(_uncarried_graph(engine, edges), query, engine) == expected(matches), engine
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a)-[r]->(b) RETURN count(*) AS c",
+        "MATCH ()-[r]->()-[s]->() RETURN count(*) AS c",
+        "MATCH ({id: 1})-[r]->() RETURN count(*) AS c",
+        "MATCH ()-[r]->() RETURN count(1) AS c",
+        "MATCH ()-[r]->() WITH count(*) AS c RETURN c",
+    ],
+    ids=["named", "two-hop", "seeded", "count-one", "with-count"],
+)
+def test_empty_edge_table_counts_zero(query: str) -> None:
+    for engine in ("pandas", "polars"):
+        assert _result_rows(_uncarried_graph(engine, "none"), query, engine) == [(0,)], engine
+
+
+_BINDINGS = serialize_binding_ops([n(), e_forward(), n()])
+# spellings a user could write that look like the per-process helper name
+_HELPER_LIKE = ["__gfql_rows_height_0__", "__gfql_rows_height__"]
+_P = "MATCH ()-[r]->() "
+
+
+def _fan_graph(engine: str = "polars") -> Any:
+    """Node 1 has two matches, node 2 three, node 5 none."""
+    ends = {"s": [1, 1, 2, 2, 2, 3] + list(range(10, 60)), "d": [2, 3, 3, 4, 5, 4] + list(range(11, 61))}
+    edges, nodes = pd.DataFrame(ends), pd.DataFrame({"id": list(range(1, 62))})
+    if engine == "polars":
+        edges, nodes = pl.from_pandas(edges), pl.from_pandas(nodes)
+    return graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+
+def _values(result: Any) -> List[Tuple[Any, ...]]:
+    table = _to_pandas(result._nodes)
+    return sorted(tuple(None if pd.isna(v) else int(v) for v in row) for row in table.itertuples(index=False, name=None))
+
+
+def _assert_no_helper(result: Any, user_columns: Tuple[str, ...] = ()) -> None:
+    for table in (result._nodes, result._edges):
+        if table is not None:
+            assert not [c for c in table.columns if c.startswith("__gfql_rows_height") and c not in user_columns]
+
+
+# route -> (query, whether that route builds a binding table with nothing to carry)
+_EXIT_ROUTES = {
+    "cypher-count": (_P + "RETURN count(*) AS c", True),
+    "cypher-with-stage": (_P + "WITH null AS xv, count(*) AS c RETURN xv, c", True),
+    "seeded": ("MATCH ({id: 2})-[r]->() RETURN count(*) AS c", True),
+    "two-hop": ("MATCH ()-[r]->()-[s]->() RETURN count(*) AS c", True),
+    "union": (_P + "RETURN count(*) AS c UNION ALL " + _P + "RETURN count(*) AS c", True),
+    "reentry": ("MATCH ()-[r]->()-[s]->() WITH count(*) AS c MATCH (a) RETURN c, a.id AS i", False),
+    "graph-constructor": ("GRAPH g1 = GRAPH { MATCH (a)-[r]->(b) } USE g1 " + _P + "RETURN count(*) AS c", False),
+}
+
+
+@pytest.mark.parametrize("generic", [False, True], ids=["lazy-scan", "routes-off"])
+@pytest.mark.parametrize("route", list(_EXIT_ROUTES))
+def test_no_route_returns_the_helper_column(route: str, generic: bool) -> None:
+    query, _ = _EXIT_ROUTES[route]
+    expected = _values(_fan_graph("pandas").gfql(query, engine="pandas"))
+
+    with routes_off(ROUTES if generic else []):
+        result = _fan_graph().gfql(query, engine="polars")
+
+    _assert_no_helper(result)
+    assert _values(result) == expected
+
+
+@pytest.mark.parametrize("route", list(_EXIT_ROUTES))
+def test_the_counted_routes_build_the_helper_column(route: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keeps the exit tests honest: a route that stops building the column no longer proves anything about it."""
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+    if "ROWS_HEIGHT_COL" not in vars(row_pipeline):
+        pytest.skip("this tree has no row-count helper column")
+    query, builds = _EXIT_ROUTES[route]
+    built: List[bool] = []
+    finish = row_pipeline._finish_binding_rows_polars
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        out = finish(*args, **kwargs)
+        built.append(out is not None and row_pipeline.ROWS_HEIGHT_COL in out._nodes.columns)
+        return out
+
+    monkeypatch.setattr(row_pipeline, "_finish_binding_rows_polars", spy)
+
+    _fan_graph().gfql(query, engine="polars")
+
+    assert any(built) is builds
+
+
+def test_index_served_rows_do_not_return_the_helper_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphistry.compute.gfql.index import bindings as indexed_bindings
+    served: List[bool] = []
+    kernel = indexed_bindings._try_indexed_connected_bindings_state
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        state = kernel(*args, **kwargs)
+        served.append(state is not None)
+        return state
+
+    monkeypatch.setattr(indexed_bindings, "_try_indexed_connected_bindings_state", spy)
+    graph = _fan_graph().gfql_index_all(engine="polars")
+
+    result = graph.gfql("MATCH ({id: 2})-[r]->() WITH null AS xv, count(*) AS c RETURN c",
+                        engine="polars", index_policy="force")
+
+    assert served == [True]
+    _assert_no_helper(result)
+    assert _values(result) == [(3,)]
+
+
+@pytest.mark.parametrize(
+    "tail", [[], [distinct()], [limit(2)], [skip(1)]], ids=["raw", "distinct", "limit", "skip"]
+)
+def test_raw_rows_and_a_chained_call_do_not_return_the_helper_column(tail: List[Any]) -> None:
+    result = _fan_graph().gfql([rows(binding_ops=_BINDINGS), *tail], engine="polars")
+    chained = result.gfql([select([("v", "1")])], engine="polars")
+
+    _assert_no_helper(result)
+    _assert_no_helper(chained)
+    assert result._nodes.columns == [] and chained._nodes.columns == ["v"]
+
+
+@pytest.mark.parametrize("name", _HELPER_LIKE)
+def test_a_user_node_column_spelled_like_the_helper_is_kept(name: str) -> None:
+    graph = _fan_graph()
+    graph = graph.nodes(graph._nodes.with_columns(pl.lit(8).alias(name)), "id")
+
+    assert _values(graph.gfql(_P + "RETURN count(*) AS c", engine="polars")) == [(56,)]
+    assert _values(graph.gfql(f"MATCH (a {{id: 5}}) RETURN a.{name} AS v", engine="polars")) == [(8,)]
+
+
+@pytest.mark.parametrize("name", _HELPER_LIKE)
+def test_a_user_edge_column_spelled_like_the_helper_is_returned(name: str) -> None:
+    graph = _fan_graph()
+    graph = graph.edges(graph._edges.with_columns(pl.lit(7).alias(name)), "s", "d")
+
+    assert _values(graph.gfql(_P + "RETURN count(*) AS c", engine="polars")) == [(56,)]
+    assert _values(graph.gfql(f"MATCH (a {{id: 5}})<-[r]-() RETURN r.{name} AS v", engine="polars")) == [(7,)]
+
+
+_N, _N1 = "__gfql_rows_height_0__", "__gfql_rows_height_1__"
+
+
+# Queries that write such a name themselves, on both sides of a step that replaces the table.
+@pytest.mark.parametrize(
+    "tail",
+    [
+        f"RETURN 1 AS {_N}",
+        f"WITH 1 AS k RETURN k AS {_N}",
+        f"WITH 1 AS k, 2 AS j RETURN k, j AS {_N}",
+        f"WITH count(*) AS c RETURN c AS {_N}",
+        f"RETURN count(*) AS {_N}",
+        f"WITH 1 AS k RETURN k AS {_N}, k AS {_N1}",
+        f"WITH 1 AS {_N} RETURN {_N} AS z",
+        f"WITH DISTINCT 1 AS k RETURN k AS {_N}",
+        f"WITH 1 AS k ORDER BY k LIMIT 3 RETURN k AS {_N}",
+        "WITH 1 AS k RETURN count(k) AS c",
+    ],
+    ids=["literal", "with-literal", "second-column", "after-count", "count-as", "two-names", "read-back", "distinct",
+         "ordered-limit", "count-key"],
+)
+def test_a_query_writing_a_helper_like_name_matches_pandas(tail: str) -> None:
+    edges, nodes = pd.DataFrame({"src": [1, 2, 3, 1], "dst": [2, 3, 1, 3]}), pd.DataFrame({"id": [1, 2, 3]})
+    pandas_graph = graphistry.edges(edges, "src", "dst").nodes(nodes, "id")
+    polars_graph = graphistry.edges(pl.from_pandas(edges), "src", "dst").nodes(pl.from_pandas(nodes), "id")
+
+    expected = pandas_graph.gfql(_P + tail, engine="pandas")._nodes
+    actual = polars_graph.gfql(_P + tail, engine="polars")._nodes
+
+    assert sorted(actual.columns) == sorted(expected.columns)
+    assert actual.to_dicts() == expected.to_dict("records")
