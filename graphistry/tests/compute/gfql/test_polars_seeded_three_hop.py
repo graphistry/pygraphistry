@@ -140,8 +140,13 @@ def test_only_small_eager_inputs_leave_the_streaming_engine(monkeypatch, lazy):
     edges = _edges(3, R3)
     got, served = _run(_graph(edges, lazy), _query([0, 1], R3))
     assert served and got == _trails(edges, [0, 1], R3)
-    assert set(streamed) == {lazy}
-    monkeypatch.setattr(route, "_SMALL_FRAME_ROWS", 0)
+    reads = 2 if lazy else 0  # small lazy inputs are read once, streaming, then handled like eager ones
+    assert streamed[:reads] == [True] * reads and set(streamed[reads:]) == {False}
+    monkeypatch.setattr(route, "_SMALL_FRAME_ROWS", 0)  # a hop looks up reached ids; the engine is unchanged
+    del streamed[:]
+    assert _run(_graph(edges, lazy), _query([0, 1], R3))[0] == got
+    assert set(streamed[reads:]) == {False}
+    monkeypatch.setattr(route, "_IN_MEMORY_ROWS", 0)
     del streamed[:]
     assert _run(_graph(edges, lazy), _query([0, 1], R3))[0] == got
     assert set(streamed) == {True}

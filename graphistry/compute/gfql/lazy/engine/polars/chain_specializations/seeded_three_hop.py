@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 _Scalar = Union[str, int, float, bool]
 _Match = Dict[str, _Scalar]
 _PATTERN = 7  # node, edge, node, edge, node, edge, node
-_SMALL_FRAME_ROWS = 100_000
+_SMALL_FRAME_ROWS = 100_000  # up to here a hop is one plan that joins all passing nodes
+_IN_MEMORY_ROWS = 4_000_000  # up to here eager frames skip streaming, whose start-up every collect pays
 
 
 def _rows_call(ops: Sequence[ASTObject]) -> Optional[int]:
@@ -180,10 +181,21 @@ def try_execute_seeded_three_hop(
     if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
-    small = all(isinstance(frame, pl.DataFrame) and frame.height <= _SMALL_FRAME_ROWS for frame in (nodes, edges))
+
+    # A small lazy input is read once here; otherwise every hop below would scan it again.
+    edges = _read_up_to(edges, [source, destination, *(key for match in matches for key in match)], _IN_MEMORY_ROWS)
+    if isinstance(edges, pl.DataFrame):
+        nodes = _read_up_to(
+            nodes, [node, *(key for op in node_ops for key in (op.filter_dict or {})),
+                    *(prop for _, prop in items)], _IN_MEMORY_ROWS)
+
+    def eager_up_to(rows: int) -> bool:
+        return all(isinstance(frame, pl.DataFrame) and frame.height <= rows for frame in (nodes, edges))
+
     output_frame = _three_hop_targets(
         nodes.lazy(), edges.lazy(), node_ops, matches, items, node, source, destination,
-        set(node_schema.names()) | set(edge_schema.names()), stream=not small)
+        set(node_schema.names()) | set(edge_schema.names()),
+        one_plan=eager_up_to(_SMALL_FRAME_ROWS), stream=not eager_up_to(_IN_MEMORY_ROWS))
     if output_frame is None:
         return None
     from graphistry.compute.chain import chain as chain_impl
@@ -195,9 +207,22 @@ def try_execute_seeded_three_hop(
     return chain_impl(result, list(suffix), engine=engine, policy=policy, context=context)
 
 
+def _read_up_to(
+    frame: "Union[pl.DataFrame, pl.LazyFrame]", columns: Sequence[str], limit: int,
+) -> "Union[pl.DataFrame, pl.LazyFrame]":
+    """``columns`` of a LazyFrame holding at most ``limit`` rows; a larger or eager frame comes back unchanged."""
+    import polars as pl
+
+    if not isinstance(frame, pl.LazyFrame):
+        return frame
+    rows = _collect(frame.select(list(dict.fromkeys(columns))).head(limit + 1), True)
+    return frame if rows.height > limit else rows
+
+
 def _three_hop_targets(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", node_ops: Sequence[ASTNode], matches: Sequence[_Match],
-    items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]", *, stream: bool,
+    items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]", *,
+    one_plan: bool, stream: bool,
 ) -> Optional["pl.DataFrame"]:
     """Target rows of every trail ``n0-e1->n1-e2->n2-e3->n3``; None when walk counts could pass int64.
 
@@ -225,7 +250,7 @@ def _three_hop_targets(
             [pl.col(source).alias(tail), pl.col(destination).alias(head), *[pl.col(c) for c in keep]])
 
     def hop(op: ASTNode, match: _Match, ids: "pl.Series", keep: Sequence[str]) -> "pl.DataFrame":
-        if not stream:  # one plan; large and lazy inputs look up only the reached node ids
+        if one_plan:  # large and lazy inputs look up only the reached node ids
             reachable = filter_by_dict_polars(nodes, op.filter_dict).select(pl.col(node).alias(head))
             return _collect(leaving(match, ids, keep).join(reachable, on=head, how="semi"), stream)
         frame = _collect(leaving(match, ids, keep), stream)
