@@ -49,8 +49,10 @@ def test_lazy_probes_read_only_what_they_need(monkeypatch) -> None:
     assert ensure_eager(frame)["a"].to_list() == [2, 3]
 
 
-def test_policy_stats_count_lazy_frames(lazy_graph) -> None:
+def test_policy_stats_count_lazy_frames(monkeypatch, lazy_graph) -> None:
+    shapes = _spy_collect_shapes(monkeypatch)
     stats = extract_graph_stats(lazy_graph)
+    assert shapes == [(1, 1), (1, 1)]
     assert (stats["nodes"], stats["edges"]) == (3, 2)
     assert stats["edge_bytes"] > 0
 
@@ -106,3 +108,12 @@ def test_layout_graphviz_accepts_lazy_frames(lazy_graph) -> None:
     pytest.importorskip("pygraphviz")
     out = lazy_graph.layout_graphviz("dot")._nodes
     assert {"id", "x", "y"} <= set(frame_columns(out)) and frame_row_count(out) == 3
+
+
+@pytest.mark.parametrize("method", ["plot_static", "render_graphviz"])
+def test_edge_limit_is_checked_before_nodes_are_derived(monkeypatch, lazy_graph, method) -> None:
+    g = graphistry.edges(lazy_graph._edges, "s", "d")
+    shapes = _spy_collect_shapes(monkeypatch)
+    with pytest.raises(ValueError, match="Graph has 2 edges; exceeds max_edges=1"):
+        getattr(g, method)(max_edges=1)
+    assert shapes == [(1, 1)]

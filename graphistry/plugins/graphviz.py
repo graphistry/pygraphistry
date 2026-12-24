@@ -400,15 +400,12 @@ def render_graphviz(
     g = self
     if g._edges is None:
         raise ValueError("render_graphviz requires edges to be set")
+    from graphistry.compute.lazy_frames import check_size_limits, with_eager_frames
     if g._nodes is None:
+        check_size_limits(g, None, max_edges)
         g = g.materialize_nodes()
         assert g._nodes is not None
-
-    from graphistry.compute.lazy_frames import frame_row_count, with_eager_frames
-    if max_nodes is not None and frame_row_count(g._nodes) > max_nodes:
-        raise ValueError(f"Graph has {frame_row_count(g._nodes)} nodes; exceeds max_nodes={max_nodes}")
-    if max_edges is not None and frame_row_count(g._edges) > max_edges:
-        raise ValueError(f"Graph has {frame_row_count(g._edges)} edges; exceeds max_edges={max_edges}")
+    check_size_limits(g, max_nodes, max_edges)
     g = with_eager_frames(g)
 
     if format not in FORMATS:

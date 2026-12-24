@@ -56,13 +56,13 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
                 pass
         return 0
 
-    def safe_memory(df) -> int:
+    def safe_memory(df, rows: int) -> int:
         """Get memory usage safely, with estimates for dask."""
         if df is None:
             return 0
 
         if is_lazy(df):
-            return safe_len(df) * 50 * len(frame_columns(df))
+            return rows * 50 * len(frame_columns(df))
 
         try:
             # pandas/cudf have memory_usage
@@ -84,18 +84,18 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
                     else 50  # String/object columns
                     for dtype in df.dtypes
                 )
-                return safe_len(df) * bytes_per_row
+                return rows * bytes_per_row
         except Exception:
             pass
 
         # Last resort: just return row count * 100 as rough estimate
-        return safe_len(df) * 100
+        return rows * 100
 
     # Extract node stats
     try:
         if hasattr(g, '_nodes'):
             stats['nodes'] = safe_len(g._nodes)
-            stats['node_bytes'] = safe_memory(g._nodes)
+            stats['node_bytes'] = safe_memory(g._nodes, stats['nodes'])
     except Exception:
         # Best effort - don't break on stats extraction
         pass
@@ -104,7 +104,7 @@ def extract_graph_stats(g: 'Plottable') -> GraphStats:
     try:
         if hasattr(g, '_edges'):
             stats['edges'] = safe_len(g._edges)
-            stats['edge_bytes'] = safe_memory(g._edges)
+            stats['edge_bytes'] = safe_memory(g._edges, stats['edges'])
     except Exception:
         # Best effort - don't break on stats extraction
         pass

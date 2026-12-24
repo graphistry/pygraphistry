@@ -1,5 +1,5 @@
 """Frame probes that are safe on a Polars ``LazyFrame``; eager frames keep their own calls."""
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 from graphistry.Engine import ensure_eager_df as ensure_eager, is_polars_df
 
@@ -10,7 +10,9 @@ if TYPE_CHECKING:
     from graphistry.Plottable import Plottable
     from graphistry.compute.typing import DataFrameT
 
-__all__ = ["ensure_eager", "frame_columns", "frame_row_count", "is_lazy", "with_eager_frames"]
+__all__ = [
+    "check_size_limits", "ensure_eager", "frame_columns", "frame_row_count", "is_lazy", "with_eager_frames",
+]
 
 
 def is_lazy(frame: object) -> "TypeIs[pl.LazyFrame]":
@@ -44,3 +46,13 @@ def with_eager_frames(g: "Plottable") -> "Plottable":
     out._nodes = ensure_eager(g._nodes)
     out._edges = ensure_eager(g._edges)
     return out
+
+
+def check_size_limits(g: "Plottable", max_nodes: Optional[int], max_edges: Optional[int]) -> None:
+    """Raise ``ValueError`` when a bound frame has more rows than its limit; unbound frames pass."""
+    for kind, frame, limit in (("nodes", g._nodes, max_nodes), ("edges", g._edges, max_edges)):
+        if limit is None or frame is None:
+            continue
+        count = frame_row_count(frame)
+        if count > limit:
+            raise ValueError(f"Graph has {count} {kind}; exceeds max_{kind}={limit}")
