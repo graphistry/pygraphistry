@@ -258,6 +258,16 @@ def test_gate_declines_shapes_it_does_not_own(text: str, agg_text: Any, agg_func
     assert _gate(text, agg_text, agg_func) is False
 
 
+@pytest.mark.parametrize("func, kind", [
+    ("count", "count"), ("count_distinct", "distinct"), ("collect_distinct", "distinct"),
+    ("collect", "other"), ("sum", "other"),
+])
+def test_aggregate_runtime_kind_classifies_lowered_functions(func: str, kind: str) -> None:
+    from graphistry.compute.gfql.cypher.aggregate_bindings import aggregate_runtime_kind
+
+    assert aggregate_runtime_kind(func) == kind
+
+
 def test_mixed_ref_check_treats_unparseable_items_as_mixed() -> None:
     from graphistry.compute.gfql.cypher.aggregate_bindings import _clause_mixes_group_and_aggregate_refs
 
