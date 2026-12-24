@@ -600,3 +600,29 @@ def test_multihop_reversed_operand_order(frame_engine):
         engine=_engine(frame_engine),
     )
     assert sorted(series_to_pylist(out._edges["eid"])) == ["first", "second"]
+
+
+def _cycle(frame_engine, **node_props):
+    return _graph(
+        frame_engine,
+        {"id": [1, 2, 3], "v": ["x", "y", "z"], "t": [1, 2, None], **node_props},
+        {"s": [1, 2, 3], "d": [2, 3, 1], "w": [1, 2, 3], "eid": ["e12", "e23", "e31"]},
+    )
+
+
+def _rows(g, frame_engine, query):
+    out = g.gfql(query, engine=_engine(frame_engine))._nodes
+    columns = [series_to_pylist(out[c]) for c in out.columns]
+    return [tuple(None if pd.isna(x) else x for x in row) for row in zip(*columns)]
+
+
+_PROPERTY_NAMES = ["v", "my prop", "a.b", "x-y", "1x", "it's", "order"]
+
+
+@pytest.mark.parametrize("name", _PROPERTY_NAMES)
+def test_match_where_between_aliases_accepts_any_property_name(frame_engine, name):
+    rows = _rows(
+        _cycle(frame_engine, **{name: [1, 2, 3]}), frame_engine,
+        f"MATCH (a)-[r]->(b) WHERE a.`{name}` < b.`{name}` RETURN a.id AS a, b.id AS b ORDER BY a",
+    )
+    assert rows == [(1, 2), (2, 3)]
