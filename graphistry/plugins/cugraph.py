@@ -1022,8 +1022,7 @@ def _node_ids_are_text_over_numeric_edges(self: Plottable) -> bool:
     """
     if not _is_retryable_cugraph_call(self) or self._nodes is None or self._node not in self._nodes.columns:
         return False
-    from cudf.api.types import is_string_dtype
-    return is_string_dtype(self._nodes[self._node].dtype)
+    return pd.api.types.is_string_dtype(self._nodes[self._node].dtype)  # object or a pandas string dtype
 
 
 def _coerce_and_retry_cugraph(self: Plottable, core_fn, *args, **kwargs):
