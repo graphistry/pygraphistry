@@ -634,6 +634,7 @@ def test_text_node_ids_match_the_edges_by_number(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.parametrize("bad, edge_dtype", [
     ("a", np.int64), ("", np.int64), ("10.5", np.int64), ("9223372036854775808", np.int64),
     ("2147483648", np.int32), ("-1", np.uint32), ("18446744073709551616", np.uint64), ("x", np.float64),
+    ("30\n", np.int64), ("9007199254740993.0", np.int64),
 ])
 def test_a_text_id_that_cannot_be_an_edge_id_raises_before_the_solve(
     monkeypatch: pytest.MonkeyPatch, bad: str, edge_dtype: Any
@@ -656,7 +657,7 @@ def test_large_ids_are_cast_exactly(edge_dtype: Any, top: int) -> None:
 
     out = CG._text_ids_as_numbers(ids, np.dtype(edge_dtype), "id")
 
-    assert [int(v) for v in out.dropna()] == [top, low] or out.dtype.kind == "f"  # pandas floats a column with nulls
+    assert out.isna().tolist() == [False, False, True]  # pandas floats this column, cuDF does not: values checked below
     whole = CG._text_ids_as_numbers(ids.dropna(), np.dtype(edge_dtype), "id")
     assert str(whole.dtype) == str(np.dtype(edge_dtype)) and [int(v) for v in whole] == [top, low]
 
@@ -791,3 +792,26 @@ def test_a_retry_that_fails_differently_keeps_the_first_error_as_its_cause(
 
     assert excinfo.value is second and str(excinfo.value.__cause__) == "first"
     assert "(first)" in caplog.text
+
+
+@pytest.mark.parametrize("call", [
+    lambda g: g.compute_cugraph("pagerank"),
+    lambda g: g.layout_cugraph("force_atlas2"),
+], ids=["compute", "layout"])
+def test_a_retry_without_a_node_table_returns_numeric_ids(monkeypatch: pytest.MonkeyPatch, call: Any) -> None:
+    harness = _Harness(fail_on_numeric=True)
+    _install(monkeypatch, harness)
+    module = sys.modules["cugraph"]
+    original = module.force_atlas2
+
+    def layout(built: Any, **kwargs: Any) -> Any:
+        vertices = built.vertex_list()
+        built.vertices = vertices
+        return original(built, **kwargs)
+
+    module.force_atlas2 = layout  # type: ignore[attr-defined]
+
+    result = call(graphistry.edges(_FakeCudfFrame(_two_edges()), "s", "d"))
+
+    assert harness.edge_kinds[-1] == "string" and str(result._edges["s"].dtype) == "int64"
+    assert str(result._nodes[result._node].dtype) == "int64" and sorted(result._nodes[result._node].tolist()) == [10, 20, 30]

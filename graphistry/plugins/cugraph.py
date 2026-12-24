@@ -1047,7 +1047,7 @@ def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
                 f"node id column {column!r} holds {text[~ok].iloc[0]!r}, which is not an id of the edge id type "
                 f"{dtype}; the edge endpoints are numbers, so give the nodes matching numeric ids")
 
-    require(text.str.match(_NUMBER_TEXT))
+    require(text.str.match(_NUMBER_TEXT) & ~text.str.contains('\n', regex=False))  # '$' also matches before one
     if pd.api.types.is_float_dtype(dtype):
         numbers = text.astype(dtype)
     else:
@@ -1055,7 +1055,7 @@ def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
         integral = written.str.match(_INTEGER_TEXT)
         if not integral.all():
             decimals = written.where(~integral, '0').astype('float64')
-            require((decimals % 1 == 0) & (decimals.abs() <= 2 ** 53))
+            require((decimals % 1 == 0) & (decimals.abs() < 2 ** 53))  # from 2**53 a float64 no longer tells ids apart
             written = written.where(integral, decimals.astype('int64').astype(str))
         negative = written.str.startswith('-')
         digits = written.str.lstrip('+-').str.lstrip('0')
