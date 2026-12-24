@@ -4,7 +4,7 @@ from typing import List
 import pytest
 
 import graphistry
-from graphistry.compute.ast import ASTCall
+from graphistry.compute.ast import ASTCall, call
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 
 pl = pytest.importorskip("polars")
@@ -158,3 +158,55 @@ def test_node_only_result_edges_are_eager_and_empty(parquet_graph, name, engine)
     edges = _lazy_graph(parquet_graph).gfql(NODE_ONLY_QUERIES[name], engine=engine)._edges
     assert isinstance(edges, pl.DataFrame)
     assert edges.height == 0
+
+
+ROW_TABLE_SHAPES = {
+    "count_star": "MATCH (n) RETURN count(*) AS c",
+    "search_any": [call("rows", {"table": "nodes"}),
+                   call("search_any", {"alias": "n", "term": "post", "out_col": "hit"})],
+}
+GRAPHS = ["parquet_graph", "endpoints_only_graph"]
+
+
+@pytest.fixture
+def endpoints_only_graph(parquet_graph):
+    nodes_path, edges_path = parquet_graph
+    pl.read_parquet(edges_path).select(["s", "d"]).write_parquet(edges_path)
+    return nodes_path, edges_path
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", sorted(ROW_TABLE_SHAPES))
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_row_table_shapes_skip_lazy_edges(request, monkeypatch, graph, name, engine) -> None:
+    paths = request.getfixturevalue(graph)
+    query = ROW_TABLE_SHAPES[name]
+    want = _records(_eager_graph(paths).gfql(query, engine="polars"))
+    assert want
+    edge_collects = _spy_edge_scan_collects(monkeypatch)
+    result = _lazy_graph(paths).gfql(query, engine=engine)
+    assert _records(result) == want
+    assert edge_collects == []
+    assert isinstance(result._edges, pl.DataFrame) and result._edges.height == 0
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_edge_dependent_call_still_collects_lazy_edges(request, monkeypatch, graph) -> None:
+    paths = request.getfixturevalue(graph)
+    edge_collects = _spy_edge_scan_collects(monkeypatch)
+    _lazy_graph(paths).gfql([call("get_degrees", {})], engine="polars")
+    assert edge_collects
+
+
+@pytest.mark.parametrize("function,params,needs_edges", [
+    ("count_table", {"table": "nodes"}, False),
+    ("count_table", {"table": "edges"}, True),
+    ("search_any", {}, False),
+    ("filter_nodes_by_dict", {}, True),
+    ("get_degrees", {}, True),
+    ("hop", {}, True),
+])
+def test_count_and_search_call_truth_table(function, params, needs_edges) -> None:
+    from graphistry.compute.gfql.lazy.engine.polars.chain import _call_needs_edges
+
+    assert _call_needs_edges(ASTCall(function, params)) is needs_edges
