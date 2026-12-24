@@ -342,54 +342,17 @@ def combine_steps(
             in_range &= df[label_col] <= out_max
         return df[(is_seed | in_range).fillna(True)]
 
-    def window_slice(edge_idx: int) -> Optional[Tuple[str, DataFrameT, DataFrameT]]:
-        """Label column, all rows and in-window rows of the edge step at ``edge_idx``; None if it has no labels."""
-        if not (0 <= edge_idx < len(label_steps) and isinstance(label_steps[edge_idx][0], ASTEdge)):
-            return None
-        op_label, g_label = label_steps[edge_idx]
-        labels = g_label._nodes if kind == 'nodes' else g_label._edges
-        label_col = resolved_hop_label_col(op_label, kind, base_cols)
-        if labels is None or label_col is None or not {id, label_col} <= set(labels.columns):
-            return None
-        return label_col, labels, apply_output_slice(steps[edge_idx][0], op_label, labels)
-
-    def drop_outside_window(edge_idx: int, step_df: DataFrameT) -> DataFrameT:
-        """Drop ids that the edge step at ``edge_idx`` labeled outside its own output window."""
-        window = window_slice(edge_idx)
-        if window is None or len(window[2]) == len(window[1]):
-            return step_df
-        _, labels, kept = window
-        outside = labels[id][~endpoint_isin(labels[id], kept[id], engine)]
-        return step_df[~endpoint_isin(step_df[id], outside, engine)]
-
-    def keep_reached_in_window(edge_idx: int, step_df: DataFrameT) -> DataFrameT:
-        """Keep nodes reached inside the window of this edge step or, for its start nodes, of an adjacent previous one."""
-        window = window_slice(edge_idx)
-        if window is None or window[2] is window[1]:
-            return step_df
-        mask = None
-        for reached in (window, window_slice(edge_idx - 1)):
-            if reached is not None:
-                label_col, _, kept = reached
-                in_window = endpoint_isin(step_df[id], kept[id][kept[label_col].notna()], engine)
-                mask = in_window if mask is None else mask | in_window
-        return step_df[mask]
-
     dfs_to_concat = []
     extra_step_dfs = []
     carry_cols: List[str] = []
     for idx, (op, g_step) in enumerate(steps):
-        step_df = g_step._nodes if kind == "nodes" else g_step._edges
+        op_label = label_steps[idx][0] if idx < len(label_steps) else op
+        step_df = apply_output_slice(op, op_label, (g_step._nodes if kind == "nodes" else g_step._edges))
         if id not in step_df.columns:
             step_id = (g_step._node if kind == "nodes" else g_step._edge)
             raise ValueError(f"Column '{id}' not found in {kind} step DataFrame. "
                            f"Step has id='{step_id}', available columns: {list(step_df.columns)}. "
                            f"Operation: {op}")
-        if isinstance(op, ASTEdge):
-            # The endpoint backfill restores the other start nodes of kept edges.
-            step_df = (keep_reached_in_window if kind == 'nodes' else drop_outside_window)(idx, step_df)
-        else:
-            step_df = drop_outside_window(idx + 1, drop_outside_window(idx - 1, step_df))
 
         if (
             kind == 'nodes'
@@ -484,6 +447,24 @@ def combine_steps(
             if col_x in out_df.columns and col_y in out_df.columns:
                 out_df[col] = out_df[col_x].fillna(out_df[col_y])
                 out_df = out_df.drop(columns=[col_x, col_y])
+
+    # Windows use each step's own distances: an id outside one stays only if another windowed step walks it inside its own.
+    inside, outside = [], []
+    for (op, g_step), (op_label, g_label) in zip(steps, label_steps):
+        labels = g_label._nodes if kind == 'nodes' else g_label._edges
+        label_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
+        if label_col is None or not {id, label_col} <= set(labels.columns):
+            continue
+        kept = apply_output_slice(op, op_label, labels)
+        if kept is not labels:
+            walked = g_step._nodes if kind == 'nodes' else g_step._edges
+            reached = kept[id][kept[label_col] > 0]
+            inside.append(reached[endpoint_isin(reached, walked[id], engine)])
+            outside.append(labels[id][~endpoint_isin(labels[id], kept[id], engine)])
+    if outside:
+        dropped = concat(outside)
+        dropped = dropped[~endpoint_isin(dropped, concat(inside), engine)]
+        out_df = out_df[~endpoint_isin(out_df[id], dropped, engine)]
 
     if kind == 'nodes' and label_cols:
         label_seeds_requested = any(isinstance(op, ASTEdge) and op.label_seeds for op, _ in label_steps)

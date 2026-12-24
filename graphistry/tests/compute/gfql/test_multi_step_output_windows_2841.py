@@ -76,3 +76,16 @@ def test_seed_reached_again_outside_the_window_is_not_added(engine):
         n({"id": 1}), e_forward(hops=2, output_min_hops=2, output_max_hops=2), n(),
     ], engine)
     assert out == ([1, 3], ["3-1"])
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+def test_label_from_a_dead_end_does_not_keep_a_node(engine):
+    # 0 -> 1 -> 2: step 1 labels 2 as hop 2, inside its window, but step 2 cannot continue from 2.
+    # Step 2 then only reaches 1 and 2 at hop 1, outside its own window.
+    out = _run([(0, 1), (1, 2)], [
+        n({"id": 0}),
+        e_forward(hops=2, output_min_hops=2),
+        e_forward(hops=2, output_min_hops=2, output_max_hops=2),
+        n(),
+    ], engine)
+    assert out == ([], [])
