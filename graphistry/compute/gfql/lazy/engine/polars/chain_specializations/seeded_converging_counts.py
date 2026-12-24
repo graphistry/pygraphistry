@@ -99,32 +99,34 @@ def count_side(suffix: CountSuffix, node: str, x_alias: str, b_alias: str) -> Op
 
 
 def count_paths(
-    side: str, seed_edges: "pl.DataFrame", far_edges: "pl.DataFrame", suffix: CountSuffix,
-    middle: str, far: str, edge: str, names: Set[str],
+    side: str, seed_edges: "pl.DataFrame", far_edges: "pl.DataFrame", both: "pl.DataFrame", suffix: CountSuffix,
+    seed: str, middle: str, far: str, names: Set[str],
 ) -> "pl.DataFrame":
-    """``seed_edges`` / ``far_edges`` hold one row per matching edge into a middle node that exists,
-    from an endpoint that exists. A path is a seed edge and a far edge into one middle, not the same edge."""
+    """``seed_edges`` / ``far_edges`` hold one row per matching edge into a middle node that exists, from an
+    endpoint that exists; ``both`` the seed rows the far relationship matches too. A path is a seed edge and a
+    far edge into one middle, less the pairs that are one edge taken twice. Counts only, never row numbers."""
     import polars as pl
     from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
 
     seeds = _fresh_temp_name(names, "__gfql_converging_seed_n__")
     other = _fresh_temp_name(names, "__gfql_converging_far_n__")
-    both = _fresh_temp_name(names, "__gfql_converging_both__")
-    first = _fresh_temp_name(names, "__gfql_converging_seed_first__")
-    seed_stats = seed_edges.group_by(middle).agg(pl.len().cast(pl.Int64).alias(seeds), pl.col(edge).first().alias(first))
+    shared = _fresh_temp_name(names, "__gfql_converging_both__")
+    seed_counts = seed_edges.group_by(middle).agg(pl.len().cast(pl.Int64).alias(seeds))
     if side == "per_middle":
-        far_stats = (
-            far_edges.join(seed_edges.select(edge, pl.lit(1, dtype=pl.Int64).alias(both)), on=edge, how="left")
-            .group_by(middle).agg(pl.len().cast(pl.Int64).alias(other), pl.col(both).sum().alias(both)))
-        counted = seed_stats.join(far_stats, on=middle).select(
-            pl.col(middle).alias(suffix.key_output),
-            (pl.col(seeds) * pl.col(other) - pl.col(both)).alias(suffix.count_output),
-        ).filter(pl.col(suffix.count_output) > 0)
-    else:
+        far_counts = far_edges.group_by(middle).agg(pl.len().cast(pl.Int64).alias(other))
+        shared_counts = both.group_by(middle).agg(pl.len().cast(pl.Int64).alias(shared))
         counted = (
-            far_edges.join(seed_stats, on=middle)
-            .filter((pl.col(seeds) >= 2) | (pl.col(edge) != pl.col(first)))
-            .select(far, middle).unique()
+            seed_counts.join(far_counts, on=middle).join(shared_counts, on=middle, how="left").select(
+                pl.col(middle).alias(suffix.key_output),
+                (pl.col(seeds) * pl.col(other) - pl.col(shared).fill_null(0)).alias(suffix.count_output),
+            ).filter(pl.col(suffix.count_output) > 0))
+    else:
+        far_counts = far_edges.group_by(far, middle).agg(pl.len().cast(pl.Int64).alias(other))
+        shared_counts = both.group_by(seed, middle).agg(pl.len().cast(pl.Int64).alias(shared))
+        counted = (
+            far_counts.join(seed_counts, on=middle)
+            .join(shared_counts, left_on=[far, middle], right_on=[seed, middle], how="left")
+            .filter(pl.col(seeds) * pl.col(other) > pl.col(shared).fill_null(0))
             .group_by(far).agg(pl.len().cast(pl.Int64).alias(suffix.count_output))
             .select(pl.col(far).alias(suffix.key_output), suffix.count_output))
     out = counted.select([pl.col(source).alias(output) for output, source in suffix.columns]).sort(

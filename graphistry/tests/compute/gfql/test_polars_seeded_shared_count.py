@@ -70,6 +70,7 @@ def _served(g, query):
 @pytest.mark.parametrize("page", sorted(PAGES))
 @pytest.mark.parametrize("first, second", TYPES)
 @pytest.mark.parametrize("kind", ["count", "star", "pair"])
+@pytest.mark.route_engaged("cypher-fast")
 def test_shared_count_counts_paths(monkeypatch, kind, first, second, page):
     query = _query(kind, first, second, page)
     out, served = _served(_graph(), query)
@@ -88,6 +89,7 @@ def test_shared_count_fixture_is_not_trivial():
 
 
 @pytest.mark.parametrize("kind", ["count", "star", "pair"])
+@pytest.mark.route_engaged("cypher-fast")
 def test_shared_count_of_no_seed_is_an_empty_typed_frame(kind):
     query = _query(kind, "T", "T", "all").replace("[1, 2]", "[123]")
     out, served = _served(_graph(), query)
@@ -106,6 +108,7 @@ def test_shared_count_declines_duplicate_node_ids(monkeypatch, kind):
 
 
 @pytest.mark.parametrize("kind", ["count", "star", "pair"])
+@pytest.mark.route_engaged("cypher-fast")
 def test_shared_count_over_several_parquet_files(tmp_path, kind):
     g = _graph()
     g._nodes.write_parquet(tmp_path / "nodes.parquet")

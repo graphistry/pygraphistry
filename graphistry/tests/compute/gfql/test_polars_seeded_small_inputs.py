@@ -34,6 +34,7 @@ def _run(monkeypatch, g):
     return out.rows(), engines
 
 
+@pytest.mark.route_engaged("cypher-fast")
 def test_small_eager_inputs_do_not_start_the_streaming_engine(monkeypatch):
     rows, engines = _run(monkeypatch, _graph())
     assert rows == [(5, 6)]
@@ -41,6 +42,7 @@ def test_small_eager_inputs_do_not_start_the_streaming_engine(monkeypatch):
 
 
 @pytest.mark.parametrize("lazy, limit", [(False, 0), (True, 100_000)], ids=["large_eager", "lazy"])
+@pytest.mark.route_engaged("cypher-fast")
 def test_other_inputs_stream_as_before_with_the_same_answer(monkeypatch, lazy, limit):
     monkeypatch.setattr(seeded_converging, "_SMALL_FRAME_ROWS", limit)
     rows, engines = _run(monkeypatch, _graph(lazy))
