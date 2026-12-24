@@ -9,7 +9,7 @@ import pytest
 
 import graphistry
 
-from .polars_test_utils import to_pandas_any
+from .polars_test_utils import skip_unless_collect_engine_names, to_pandas_any
 from .test_endpoint_closure_matrix import ALL_ENGINES, _bind, _require_engine
 
 pl = pytest.importorskip("polars")
@@ -1031,6 +1031,7 @@ class TestPolarsGpuAvailabilityProbe:
         string polars accepts wherever GPUEngine is accepted), and its REAL collect plus
         the value check must run and return True. Only the GPU-ness of the engine object
         is stubbed; the collect itself is genuine."""
+        skip_unless_collect_engine_names()
         import importlib.util as ilu
         from graphistry.compute.gfql import lazy as lazy_mod
         monkeypatch.setattr(ilu, "find_spec", lambda name, *a, **k: object())
