@@ -7,8 +7,13 @@ multiplicity (sum/avg/collect/plain count) must run on binding rows instead.
 multiplicity-sensitive family AND the cross-alias shape -- a sole
 multiplicity-INSENSITIVE aggregate (min/max/count DISTINCT) whose clause spans
 two MATCH aliases has no single source table to lower onto at all, and binding
-rows are sound for it because its value is multiplicity-invariant. The lowering's
-force-bindings block still vets each spec before actually engaging.
+rows are sound for it because its value is multiplicity-invariant. It also
+covers every aggregate over a pattern with two or more relationships:
+relationship variables in one pattern must bind different relationships, and
+only the binding rows enforce that, so even a multiplicity-insensitive
+aggregate reads a wrong match set from the per-alias node table there
+(#2943). The lowering's force-bindings block still vets each spec before
+actually engaging.
 """
 from __future__ import annotations
 
@@ -96,6 +101,13 @@ def requires_aggregate_bindings(
         aggregate_specs=aggregate_specs,
         relationship_count=relationship_count,
     ):
+        return True
+    if relationship_count >= 2 and aggregate_specs:
+        # Two relationship variables in one pattern must bind different
+        # relationships. The per-alias node table does not enforce that, so
+        # a multiplicity-insensitive aggregate (min/max/count DISTINCT) over
+        # it counts matches that reuse one relationship (#2943); binding
+        # rows hold one row per real match and do enforce it.
         return True
     if relationship_count <= 0 or not aggregate_specs or len(alias_targets) < 2:
         return False
