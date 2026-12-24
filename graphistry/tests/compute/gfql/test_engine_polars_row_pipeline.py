@@ -1392,3 +1392,49 @@ def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
         _to_pandas(actual).reset_index(drop=True),
         check_dtype=False,
     )
+
+
+def _schema_frames_built(monkeypatch):
+    """Count the empty frames polars builds from a schema mapping."""
+    import polars as pl
+
+    built = []
+    init = pl.LazyFrame.__init__
+
+    def counting(self, data=None, schema=None, **kwargs):
+        if data is None and schema is not None:
+            built.append(tuple(schema))
+        init(self, data, schema, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "__init__", counting)
+    return built
+
+
+def test_one_lowering_builds_its_dtype_probe_frame_once(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    table = pl.DataFrame({"x": [1, 2], "y": [2, 1], "z": [1.5, None], "s": ["a", "b"]})
+    expr = "x > y AND y > z AND x < z AND x <> y AND s = 'a'"
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema(table, lambda: row_pipeline.lower_expr_str(expr, table.columns))
+    assert lowered is not None and len(built) == 1
+
+
+def test_dtype_probe_follows_the_active_schema():
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    probe = lambda: row_pipeline._expr_output_dtype(pl.col("x"))  # noqa: E731
+    seen = []
+
+    def outer():
+        seen.append(probe())
+        seen.append(row_pipeline._lower_with_schema_map({"x": pl.String}, probe))
+        seen.append(probe())
+
+    row_pipeline._lower_with_schema_map({"x": pl.Int64}, outer)
+    seen.append(row_pipeline._lower_with_schema_map({"x": pl.Boolean}, probe))
+    assert seen == [pl.Int64, pl.String, pl.Int64, pl.Boolean]
+    assert probe() is None
+
