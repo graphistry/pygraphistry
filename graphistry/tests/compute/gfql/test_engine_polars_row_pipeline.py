@@ -522,6 +522,41 @@ def test_polars_unwind_declines_literals_no_dtype_holds(items):
         BASE.gfql(f"UNWIND [{items}] AS x RETURN x", engine="polars")
 
 
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("RETURN [1, 2] + [3, 4] AS v", [[1, 2, 3, 4]]),
+        ("RETURN [1, 2] + [3] AS v", [[1, 2, 3]]),
+        ("RETURN ['a'] + ['b'] AS v", [["a", "b"]]),
+        ("RETURN [true] + [false] AS v", [[True, False]]),
+        ("RETURN [1] + [2] + [3] AS v", [[1, 2, 3]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN [n.val] + [n.id] AS v", [[10, 0], [20, 1]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN size([n.val] + [3]) AS v", [2, 2]),
+        # collect() types as Int64 and an integer literal as Int32
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + xs AS v", [[1, 2, 1, 2]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + [3] AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + 3 AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN 3 + xs AS v", [[3, 1, 2]]),
+    ],
+)
+def test_list_plus_joins_and_never_adds_elementwise(engine, query, expected):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_arrow().to_pylist() if engine == "cudf" else values.to_list()
+    assert [list(v) if hasattr(v, "__len__") else v for v in values] == expected
+
+
+@pytest.mark.parametrize("expr", [
+    "[1] + [2.5]", "[1] + 2.5", "[true] + [1]", "[1] + null",
+    "[1, 2] - [1, 1]", "[1, 2] * [3, 4]", "2 * [1, 2]", "[1, 2] / 2", "[1, 2] % 2",
+])
+def test_polars_declines_other_list_arithmetic(expr):
+    """Each of these used to return an elementwise result, such as ``[3.5]`` for ``[1] + [2.5]``."""
+    with pytest.raises(NotImplementedError, match="select"):
+        BASE.gfql(f"RETURN {expr} AS v", engine="polars")
+
+
 def test_polars_unwind_declines_non_list_and_collisions():
     """Non-list column / name collision / unknown identifier UNWIND declines (None -> NIE),
     never a wrong-shape explode."""
@@ -967,7 +1002,7 @@ def test_try_native_row_op_handles_whole_row_group_prefixes():
     from graphistry.compute.gfql.lazy.engine.polars.chain import _try_native_row_op
 
     op = group_by(["k"], [("count", "count", "v")], key_prefixes=["node."])
-    out = _try_native_row_op(_polars_graph(), op)
+    out = _try_native_row_op(_polars_graph(), op).graph
     assert out is not None
     assert sorted(out._nodes.select(["k", "count"]).rows()) == [("a", 2), ("b", 2)]
 
@@ -1107,7 +1142,7 @@ def test_property_attachment_preserves_schema_error_policy(lazy_input, decline):
         state, lookup = state.lazy(), lookup.lazy()
     args = (graphistry.nodes(pl.DataFrame({"id": [1]}), "id"), [ast.n(name="a")], state, {"a": lookup}, "id", None)
     if decline:
-        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True) is None
+        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True).graph is None
     else:
         with pytest.raises(pl.exceptions.SchemaError):
             _finish_binding_rows_polars(*args, decline_on_schema_error=False)
@@ -1295,7 +1330,7 @@ def test_group_by_maintain_order_boundary(maintain_order):
 
 
 @pytest.mark.parametrize("order,expected_maintain_order", [
-    ("node_type", False), ("shared_count DESC", True),
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
 ])
 def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
     calls = []
