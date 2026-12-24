@@ -43,6 +43,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Infra
 
+- **GFQL check scripts on macOS** (#2851): `./bin/check-gfql.sh` without extra pytest arguments and `bin/test-routes-off.sh` no longer stop with `unbound variable` on bash 3.2, the version macOS ships.
 - Shared plans distinguish concurrent agent instances under the same account and track ownership across handoffs.
 - Workers can consult the full queue in the planner’s `plan.md` and continue authorized work across task boundaries.
 - Planner and worker guidance now explains how to continue independent tasks while a review or CI job is pending.
