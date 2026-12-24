@@ -159,6 +159,7 @@ from graphistry.compute.gfql.cypher.shortest_path_aliases import (
     _shortest_path_alias_specs,
 )
 from graphistry.compute.gfql.cypher.optional_aggregate_guards import aggregate_shape_needs_null_extension_this_lowering_lacks
+from graphistry.compute.gfql.cypher.optional_aggregate_guards import count_with_null_row
 from graphistry.compute.gfql.cypher.shortest_path_guards import (
     RequiredBindingsExistencePlan,
     reject_shortest_path_alias_references_after_follow_on_match,
@@ -2117,11 +2118,10 @@ def _post_aggregate_expr_plan(
 
 
 def _empty_aggregate_row(aggregate_specs: Sequence[_AggregateSpec], *, query: CypherQuery) -> Dict[str, object]:
-    has_null_row = _starts_from_one_empty_row(query)
     return {
-        agg_spec.output_name: 1 if has_null_row and agg_spec.func == "count" and agg_spec.expr_text is None
-        else aggregate_identity_value(agg_spec.func)
-        for agg_spec in aggregate_specs
+        spec.output_name: 1 if spec.func == "count" and spec.expr_text is None and _starts_from_one_empty_row(query)
+        else aggregate_identity_value(spec.func)
+        for spec in aggregate_specs
     }
 
 
@@ -2624,7 +2624,7 @@ def _is_pure_count_star_shortcircuit(
     agg = aggregate_specs[0]
     if agg.func != "count" or agg.expr_text is not None or agg.distinct:
         return False
-    if pre_items or binding_row_aliases or query.unwinds or _starts_from_one_empty_row(query):
+    if pre_items or binding_row_aliases or query.unwinds:
         return False
     # Exactly the initial rows() step: any row-level WHERE or UNWIND would have
     # appended further steps, so len == 1 proves the count is over the raw scan.
@@ -7549,6 +7549,8 @@ def _lower_general_row_projection(
                     alias=count_alias,
                 )
             ]
+            if _starts_from_one_empty_row(query):
+                row_steps.append(with_([(count_alias, count_with_null_row(count_alias))]))
             available_columns = {count_alias}
             empty_aggregate_row = _empty_aggregate_row(aggregate_specs, query=query)
             empty_result_row = empty_aggregate_row
@@ -9624,8 +9626,6 @@ def compile_cypher_query(
         item_aggregate_specs: Sequence[Optional[_AggregateSpec]],
         item_post_aggregate_plans: Sequence[Optional[Tuple[List[_AggregateSpec], _PostAggregateExprPlan]]],
     ) -> None:
-        if not any(m.optional for m in query.matches[1 if query.is_reentry_suffix else 0:]):
-            return
         if aggregate_shape_needs_null_extension_this_lowering_lacks(
             item_aggregate_specs,
             item_post_aggregate_plans,

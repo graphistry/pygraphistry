@@ -1795,7 +1795,9 @@ def _execute_compiled_query_via_physical_plan(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
         if fast_grouped is not None:
             return fast_grouped
-        fast_count = _try_fast(
+        # A non-zero empty row is the null row of an unmatched OPTIONAL MATCH, which this path does not see.
+        counts_null_row = any(compiled_query.empty_result_row.values()) if compiled_query.empty_result_row else False
+        fast_count = None if counts_null_row else _try_fast(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))

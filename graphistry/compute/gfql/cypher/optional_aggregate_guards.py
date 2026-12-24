@@ -19,6 +19,7 @@ from graphistry.compute.gfql.expr_parser import (
     UnaryOp,
     parse_expr,
 )
+from graphistry.compute.gfql.identifiers import render_cypher_identifier
 from graphistry.compute.gfql.language_defs import (
     GFQL_ARITHMETIC_BINARY_OPS,
     GFQL_COMPARISON_BINARY_OP_NAMES,
@@ -110,6 +111,23 @@ def _aggregate_input_survives_dropping_the_null_row(
         return False
 
 
+def count_with_null_row(count_alias: str) -> str:
+    """A lone OPTIONAL MATCH that matches nothing still yields one row."""
+    counted = render_cypher_identifier(count_alias)
+    return f"CASE WHEN {counted} = 0 THEN 1 ELSE {counted} END"
+
+
+def _unwind_drops_the_null_row(query: CypherQuery, substitute_params: Callable[[str], str]) -> bool:
+    """UNWIND of null yields no row, so the null-extended row never reaches the aggregate."""
+    if not query.matches[-1].optional:
+        return False
+    null_aliases = _aliases_null_on_the_null_row(query)
+    return any(
+        _aggregate_input_survives_dropping_the_null_row(unwind.expression.text, null_aliases, substitute_params)
+        for unwind in query.unwinds
+    )
+
+
 def aggregate_shape_needs_null_extension_this_lowering_lacks(
     item_aggregate_specs: Sequence[Optional["_AggregateSpec"]],
     item_post_aggregate_plans: Sequence[Optional[Tuple[List["_AggregateSpec"], "_PostAggregateExprPlan"]]],
@@ -119,11 +137,13 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
     starts_from_one_empty_row: bool = False,
 ) -> bool:
     """Grouped shapes, ``count(*)``, or an aggregate input that is not null on the null-extended row."""
+    if not any(clause.optional for clause in query.matches[1 if query.is_reentry_suffix else 0:]):
+        return False
     has_group_keys = any(
         spec is None and plan_entry is None
         for spec, plan_entry in zip(item_aggregate_specs, item_post_aggregate_plans)
     )
-    if has_group_keys and starts_from_one_empty_row:
+    if has_group_keys and len(query.matches) == 1:
         # Right whenever the lone OPTIONAL MATCH matches; unmatched, it still returns no row instead of a null-keyed one.
         return False
     all_aggregate_specs = [spec for spec in item_aggregate_specs if spec is not None] + [
@@ -137,6 +157,10 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         for spec in all_aggregate_specs
     )
     where_is_misapplied = _earlier_optional_clause_can_lose_a_seed(query) or _where_on_more_than_one_clause(query)
+    only_the_first_clause_is_optional = len(query.matches) > 1 and not any(clause.optional for clause in query.matches[1:])
+    if only_the_first_clause_is_optional or _unwind_drops_the_null_row(query, substitute_params):
+        # A later MATCH on the null row, like UNWIND of null, yields no row to lose.
+        return where_is_misapplied
     if has_group_keys or has_count_star or where_is_misapplied:
         # This route applies one WHERE to the whole pattern: an earlier optional WHERE or a second WHERE would be misapplied.
         return True
