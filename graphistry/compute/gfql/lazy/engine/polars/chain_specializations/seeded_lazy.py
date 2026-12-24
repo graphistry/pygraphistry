@@ -34,11 +34,13 @@ def _empty_output(
     return pl.DataFrame(schema=schema)
 
 
-def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
+def _collect(plan: "pl.LazyFrame", stream: bool = True) -> "pl.DataFrame":
     from graphistry.compute.gfql.lazy import (
         CollectProfile, CpuCollectSite, collect, collect_profile_mode,
     )
 
+    if not stream:  # streaming start-up outweighs the work on small in-memory inputs
+        return collect(plan, site=CpuCollectSite.DEFAULT)
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
 

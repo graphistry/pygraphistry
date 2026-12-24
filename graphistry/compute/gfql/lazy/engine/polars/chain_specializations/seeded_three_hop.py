@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 _Scalar = Union[str, int, float, bool]
 _Match = Dict[str, _Scalar]
 _PATTERN = 7  # node, edge, node, edge, node, edge, node
+_SMALL_FRAME_ROWS = 100_000
 
 
 def _rows_call(ops: Sequence[ASTObject]) -> Optional[int]:
@@ -172,9 +173,10 @@ def try_execute_seeded_three_hop(
     if not items:
         return None
 
+    small = all(isinstance(frame, pl.DataFrame) and frame.height <= _SMALL_FRAME_ROWS for frame in (nodes, edges))
     output_frame = _three_hop_targets(
         nodes.lazy(), edges.lazy(), node_ops, matches, items, node, source, destination,
-        set(node_schema.names()) | set(edge_schema.names()))
+        set(node_schema.names()) | set(edge_schema.names()), stream=not small)
     if output_frame is None:
         return None
     from graphistry.compute.chain import chain as chain_impl
@@ -188,7 +190,7 @@ def try_execute_seeded_three_hop(
 
 def _three_hop_targets(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", node_ops: Sequence[ASTNode], matches: Sequence[_Match],
-    items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]",
+    items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]", *, stream: bool,
 ) -> Optional["pl.DataFrame"]:
     """Target rows of every trail ``n0-e1->n1-e2->n2-e3->n3``; None when walk counts could pass int64.
 
@@ -206,7 +208,7 @@ def _three_hop_targets(
 
     def passing(op: ASTNode, ids: "pl.Series") -> "pl.DataFrame":
         return _collect(_filter_ids(filter_by_dict_polars(nodes, op.filter_dict), node, ids).select(
-            pl.col(node).alias(head)))
+            pl.col(node).alias(head)), stream)
 
     def leaving(match: _Match, ids: "pl.Series", keep: Sequence[str]) -> "pl.LazyFrame":
         present = filter_by_dict_polars(edges, match).filter(
@@ -215,7 +217,10 @@ def _three_hop_targets(
             [pl.col(source).alias(tail), pl.col(destination).alias(head), *[pl.col(c) for c in keep]])
 
     def hop(op: ASTNode, match: _Match, ids: "pl.Series", keep: Sequence[str]) -> "pl.DataFrame":
-        frame = _collect(leaving(match, ids, keep))
+        if not stream:  # one plan; large and lazy inputs look up only the reached node ids
+            reachable = filter_by_dict_polars(nodes, op.filter_dict).select(pl.col(node).alias(head))
+            return _collect(leaving(match, ids, keep).join(reachable, on=head, how="semi"), stream)
+        frame = _collect(leaving(match, ids, keep), stream)
         return frame.join(passing(op, frame.get_column(head).unique()), on=head, how="semi")
 
     def count(frame: "pl.DataFrame", name: str, *keys: str) -> "pl.DataFrame":
@@ -225,27 +230,39 @@ def _three_hop_targets(
         return frame.group_by(head).agg((pl.col(left) * pl.col(right)).sum().alias(name))
 
     seeds = _collect(filter_by_dict_polars(nodes, node_ops[0].filter_dict).select(
-        pl.col(node).alias(head))).get_column(head).drop_nulls().unique()
+        pl.col(node).alias(head)), stream).get_column(head).drop_nulls().unique()
     # The other roles' match columns travel with each hop, to tell which edges could fill two of them.
     first = hop(node_ops[1], matches[0], seeds, list(matches[2]))
     second = hop(node_ops[2], matches[1], first.get_column(head).unique(), list({**matches[0], **matches[2]}))
     third = leaving(matches[2], second.get_column(head).unique(), [])
-    targets = _collect(third.select(head).unique())
+    targets = _collect(third.select(head).unique(), stream)
+
+    def target_rows(kept: "pl.DataFrame") -> "pl.DataFrame":
+        columns = list(dict.fromkeys(prop for _, prop in items))
+        rows = _collect(_filter_ids(
+            filter_by_dict_polars(nodes, node_ops[3].filter_dict), node, kept.get_column(head),
+        ).select(columns), stream)
+        return rows.select([pl.col(prop).alias(output) for output, prop in items])
+
+    loop = pl.col(tail) == pl.col(head)
+    seed_ids = seeds.to_frame(tail)
+    loops = second.filter(loop)
+    back_to_seed = second.join(seed_ids, left_on=head, right_on=tail, how="semi")
+    if not loops.height and not back_to_seed.height:  # no walk can then repeat a relationship
+        return target_rows(targets)
 
     cnt1 = count(first, n1, head).rename({head: tail})  # walks of one edge, per n1
     cnt2 = (count(second, m2, tail, head).join(cnt1, on=tail)  # walks of two edges, per n2
             .group_by(head).agg((pl.col(n1) * pl.col(m2)).sum().alias(c2)).rename({head: tail}))
 
-    loop = pl.col(tail) == pl.col(head)
-    seed_ids = seeds.to_frame(tail)
-    seed_loops = filter_by_dict_polars(second.filter(loop).join(seed_ids, on=tail, how="semi"), matches[0])
+    seed_loops = filter_by_dict_polars(loops.join(seed_ids, on=tail, how="semi"), matches[0])
     looped = count(seed_loops, l12, tail)
-    after_loop = _collect(_filter_ids(third, tail, looped.get_column(tail))) if looped.height else None
+    after_loop = _collect(_filter_ids(third, tail, looped.get_column(tail)), stream) if looped.height else None
     term_a = (total(count(after_loop, m3, tail, head).join(looped, on=tail), l12, m3, amount)
               if after_loop is not None else None)
-    loops_23 = count(filter_by_dict_polars(second.filter(loop), matches[2]), l23, head)
+    loops_23 = count(filter_by_dict_polars(loops, matches[2]), l23, head)
     term_b = total(loops_23.join(cnt1.rename({tail: head}), on=head), n1, l23, amount)
-    returning = count(second.join(seed_ids, left_on=head, right_on=tail, how="semi"), back, tail, head)
+    returning = count(back_to_seed, back, tail, head)
     term_c = total(
         count(filter_by_dict_polars(first, matches[2]), m13, tail, head)
         .join(returning, left_on=[tail, head], right_on=[head, tail]), m13, back, amount)
@@ -256,15 +273,11 @@ def _three_hop_targets(
                .join(targets, on=head, how="semi"))
 
     if repeats.height:  # only a target with a repeating walk needs its walks counted
-        into = count(_collect(_filter_ids(third, head, repeats.get_column(head))), m3, tail, head)
+        into = count(_collect(_filter_ids(third, head, repeats.get_column(head)), stream), m3, tail, head)
         if float(cnt2.get_column(c2).sum()) * float(into.get_column(m3).max() or 0) > 2.0 ** 62:
             return None  # walk counts are bounded by this product
         walked = total(cnt2.join(into, on=tail), c2, m3, walks)
         only_repeats = repeats.join(walked, on=head).filter(pl.col(walks) <= pl.col(amount)).select(head)
         targets = targets.join(only_repeats, on=head, how="anti")
 
-    columns = list(dict.fromkeys(prop for _, prop in items))
-    rows = _collect(_filter_ids(
-        filter_by_dict_polars(nodes, node_ops[3].filter_dict), node, targets.get_column(head),
-    ).select(columns))
-    return rows.select([pl.col(prop).alias(output) for output, prop in items])
+    return target_rows(targets)

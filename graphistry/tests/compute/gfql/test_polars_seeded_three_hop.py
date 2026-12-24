@@ -102,6 +102,7 @@ LOOPS = {
     "two_seed_loops_and_edge": ([(0, 0), (0, 0), (0, 1)], [1]),
     "there_and_back_once": ([(0, 1), (1, 0)], []),
     "there_and_back_twice": ([(0, 1), (0, 1), (1, 0)], [1]),
+    "nothing_can_repeat": ([(0, 1), (1, 2), (2, 3), (1, 4)], [3]),
 }
 
 
@@ -122,3 +123,25 @@ def test_three_hop_route_off_gives_the_same_answer(monkeypatch):
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     off, served = _run(_graph(edges, False), query)
     assert not served and on == off
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_only_small_eager_inputs_leave_the_streaming_engine(monkeypatch, lazy):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import seeded_three_hop as route
+
+    streamed, real = [], route._collect
+
+    def record(plan, stream=True):
+        streamed.append(stream)
+        return real(plan, stream)
+
+    monkeypatch.setattr(route, "_collect", record)
+    edges = _edges(3, R3)
+    got, served = _run(_graph(edges, lazy), _query([0, 1], R3))
+    assert served and got == _trails(edges, [0, 1], R3)
+    assert set(streamed) == {lazy}
+    monkeypatch.setattr(route, "_SMALL_FRAME_ROWS", 0)
+    del streamed[:]
+    assert _run(_graph(edges, lazy), _query([0, 1], R3))[0] == got
+    assert set(streamed) == {True}
