@@ -156,3 +156,11 @@ from ._version import get_versions
 
 __version__ = get_versions()["version"]
 del get_versions
+
+from graphistry.kepler import (  # noqa: E402,F401
+    KeplerConfig,
+    KeplerDataset,
+    KeplerEncoding,
+    KeplerLayer,
+    KeplerOptions,
+)
