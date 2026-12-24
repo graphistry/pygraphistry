@@ -277,7 +277,7 @@ ABSENT_ARITHMETIC = [
 ]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("level", ["warn", "quiet"])
 @pytest.mark.parametrize("expr", ABSENT_ARITHMETIC)
 def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engine: str) -> None:
@@ -285,7 +285,7 @@ def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engin
     assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("expr", [e for e in ABSENT_ARITHMETIC if "nope_col" in e])
 def test_arithmetic_over_an_absent_property_raises_under_strict(expr: str, engine: str) -> None:
     with pytest.raises(GFQLSchemaError):
