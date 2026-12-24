@@ -1,4 +1,4 @@
-"""An ordered WHERE between two nodes reads the same whichever end of the pattern its left side is on."""
+"""A WHERE between two nodes reads the same whichever end of the pattern its left side is on."""
 
 import pandas as pd
 import pytest
@@ -47,6 +47,35 @@ def test_two_branches(pattern, op, expected, engine):
 def test_two_ends_of_a_path(where, expected, engine):
     query = "MATCH (a)-->(m)-->(c) WHERE %s RETURN a.id AS x, c.id AS y" % where
     assert _rows(LINE, query, engine) == expected
+
+
+# 1 -> 2 -> 3 and 1 -> 2 -> 4; x and y differ on every node, 1.y equals 3.x
+TWO_PROPERTIES = (
+    pd.DataFrame({"id": [1, 2, 3, 4], "x": [0, 9, 5, 7], "y": [5, 9, 1, 2]}),
+    pd.DataFrame({"s": [1, 2, 2], "d": [2, 3, 4]}),
+)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("where, expected", [
+    ("c.x = a.y", [(1, 3)]),
+    ("c.x <> a.y", [(1, 4)]),
+    ("c.x > a.y", [(1, 4)]),
+    ("c.x >= a.y", [(1, 3), (1, 4)]),
+    ("c.x < a.y", []),
+    ("c.x <= a.y", [(1, 3)]),
+    ("a.y < c.x", [(1, 4)]),
+    ("c.x >= a.y AND a.x < c.y", [(1, 3), (1, 4)]),
+])
+def test_two_properties_and_ties(where, expected, engine):
+    query = "MATCH (a)-->(m)-->(c) WHERE %s RETURN a.id AS x, c.id AS y" % where
+    assert _rows(TWO_PROPERTIES, query, engine) == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_property_map_reading_an_earlier_node(engine):
+    query = "MATCH (a)-->(m)-->(c {x: a.y}) RETURN a.id AS x, c.id AS y"
+    assert _rows(TWO_PROPERTIES, query, engine) == [(1, 3)]
 
 
 # the native chain reaches the same pruning with no Cypher lowering in between
