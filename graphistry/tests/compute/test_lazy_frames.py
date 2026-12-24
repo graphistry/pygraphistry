@@ -118,3 +118,16 @@ def test_edge_limit_is_checked_before_nodes_are_derived(monkeypatch, lazy_graph,
     with pytest.raises(ValueError, match="Graph has 2 edges; exceeds max_edges=1"):
         getattr(g, method)(max_edges=1)
     assert shapes == [(1, 1)]
+
+
+@pytest.mark.parametrize("limits, message", [
+    ({"max_nodes": 3, "max_edges": 2}, None),
+    ({"max_nodes": 2, "max_edges": 2}, "Graph has 3 nodes; exceeds max_nodes=2"),
+    ({"max_nodes": 3, "max_edges": 1}, "Graph has 2 edges; exceeds max_edges=1"),
+], ids=["at_both_limits", "one_node_over", "one_edge_over"])
+def test_a_lazy_graph_at_its_limits_is_plotted_and_one_over_is_refused(lazy_graph, limits, message) -> None:
+    if message is None:
+        assert lazy_graph.plot_static(engine="mermaid-code", **limits)
+        return
+    with pytest.raises(ValueError, match=message):
+        lazy_graph.plot_static(engine="mermaid-code", **limits)
