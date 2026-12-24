@@ -10,7 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
-- **GFQL first query in a process**: the Cypher and row-expression parsers load prebuilt grammar tables shipped in the package instead of building them, so a cold first query such as `g.gfql("CALL graphistry.degree.write()")` or `g.gfql("MATCH (a) WHERE a.v > 1 RETURN a.id")` no longer pays the grammar build. The tables are used with the `lark` version that built them (1.3.1); other versions build the grammar as before. Regenerate with `python -m graphistry.compute.gfql.grammar_tables`.
+- **GFQL first query in a process**: the Cypher and row-expression parsers load prebuilt grammar tables shipped in the package instead of building them, so a cold first query such as `g.gfql("CALL graphistry.degree.write()")` or `g.gfql("MATCH (a) WHERE a.v > 1 RETURN a.id")` no longer pays the grammar build. The tables are used with the `lark` version that built them (1.3.1); other versions build from the grammar. Regenerate with `python -m graphistry.compute.gfql.grammar_tables`.
 
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 
