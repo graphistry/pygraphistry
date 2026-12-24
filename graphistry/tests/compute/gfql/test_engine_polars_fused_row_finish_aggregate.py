@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-pytest.importorskip("polars")
+pl = pytest.importorskip("polars")
 
 import graphistry  # noqa: E402
 from graphistry.compute.ast import ASTCall, call, e_forward, n, serialize_binding_ops
@@ -24,6 +24,7 @@ from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
     parse_row_finish_suffix,
 )
 from graphistry.tests.compute.gfql.engagement import assert_fast_path
+from graphistry.tests.compute.gfql.routes.switch import routes_off
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 ROUTE = "polars-row-finish-aggregate"
@@ -399,3 +400,138 @@ def test_where_rows_filter_dict_beside_expr_is_not_dropped():
     assert 0 < both_filters < len(kept) and [dict(row)["n"] for row in expected] == [str(both_filters)]
     assert _rows_for("polars", query) == expected
 
+
+def _outcome(query, engine="polars", off=False):
+    """Ordered rows with column names and dtypes, or the exception type; ``off`` takes the per-op path."""
+    try:
+        with routes_off([ROUTE] if off else []):
+            out = _graph_for(engine).gfql(query, engine=engine)._nodes
+    except Exception as error:  # noqa: BLE001 - the type is what the two paths must share
+        return type(error).__name__
+    records = out.to_dicts() if engine == "polars" else out.to_dict("records")
+    rows = [tuple((k, _cell(v)) for k, v in record.items()) for record in records]
+    return (dict(out.schema) if engine == "polars" else None, rows)
+
+
+@pytest.mark.parametrize("query", FUSED_QUERIES)
+def test_fused_answers_keep_the_order_of_the_per_op_path_and_pandas(query):
+    fused = _outcome(query)
+    assert fused == _outcome(query, off=True)
+    assert [[v for _, v in row] for row in fused[1]] == [
+        [v.replace(".0", "") if k == "month" or k == "m" else v for k, v in row] for row in _outcome(query, "pandas")[1]]
+
+
+RESIDUAL = BASE.rstrip() + " AND %s WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month DESC"
+RESIDUAL_SHAPES = [
+    "r1.CRSArrTime < r2.CRSDepTime", "a <> c", "a = c", "NOT (a = c)", "id(a) < id(c)", "a IS NOT NULL",
+    "r1.ArrTime IS NULL", "r1.nosuch IS NULL", "a.nosuch = 1", "a.kind = c.kind", "labels(a) = labels(c)",
+    "size(labels(a)) >= 0", "b = c", "r1 = r2", "type(r1) IS NULL", "coalesce(a.kind, c.kind) = 'X'",
+    "r1.Month = 'x'", "a.airportId + 1 > 0", "r1.CRSArrTime / 0 > 1", "r1.Month IN [1, 2]",
+]
+
+
+@pytest.mark.parametrize("shape", RESIDUAL_SHAPES)
+def test_residual_where_answers_or_raises_as_the_per_op_path_does(shape):
+    query = RESIDUAL % shape
+    assert _outcome(query) == _outcome(query, off=True)
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_fused_where_rows_is_lowered_with_the_per_op_context(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    seen = []
+    lower = row_pipeline.lower_expr_str
+
+    def recording(expr, columns):
+        if "<>" in expr:  # the where_rows expression; later ops lower their own items
+            seen.append((row_pipeline._NODE_ID.get(), row_pipeline._NODE_ALIASES.get(), tuple(columns)))
+        return lower(expr, columns)
+
+    monkeypatch.setattr(row_pipeline, "lower_expr_str", recording)
+    query = RESIDUAL % "a <> c"
+    contexts = []
+    for off in (False, True):
+        del seen[:]
+        with routes_off([ROUTE] if off else []):
+            _graph().gfql(query, engine="polars")
+        contexts.append(seen[-1])
+    assert contexts[0] == contexts[1]
+    assert contexts[0][0] == "id" and contexts[0][1] == {"a", "b", "c"}
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_schema_error_from_the_fused_plan_keeps_the_per_op_answer(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    def mismatched(joined_state, fused, rows_graph):
+        probe = pl.LazyFrame({"other": ["x"]})
+        key = next(k for k, v in joined_state.collect_schema().items() if v == pl.Int64)
+        return row_pipeline.FusedRowFinishFrame(
+            joined_state.join(probe, left_on=key, right_on="other"), "a plan that fails at collect")
+
+    expected = _outcome(Q1, off=True)
+    monkeypatch.setattr(row_pipeline, "_fused_row_finish_frame", mismatched)
+    assert _outcome(Q1) == expected
+
+
+@pytest.mark.parametrize("query", [
+    RESIDUAL % "r1.Year = 1999",
+    RESIDUAL % "r1.Month IS NULL",
+    BASE + "WITH a.kind AS key, count(*) AS n RETURN key, n ORDER BY key",
+    BASE + "WITH c.kind AS a, count(c.kind) AS n RETURN a, n ORDER BY a",
+], ids=["no-rows", "all-null-key", "string-key", "alias-reuses-a-binding-name"])
+def test_edge_case_answers_and_dtypes_match_the_per_op_path(query):
+    assert _outcome(query) == _outcome(query, off=True)
+
+
+
+@pytest.mark.route_engaged(ROUTE, "indexed-kernel", "polars-bindings-select")
+def test_indexed_bindings_route_fuses_to_the_per_op_answer(monkeypatch):
+    from graphistry.compute.gfql.index import bindings
+    from graphistry.compute.gfql.index.api import index_trace
+    from graphistry.tests.compute.gfql.index.test_indexed_bindings import _graph as indexed_graph
+
+    served = []
+    build = bindings._try_indexed_connected_bindings_state
+
+    def recording(*args, **kwargs):
+        state = build(*args, **kwargs)
+        served.append(state is not None)
+        return state
+
+    monkeypatch.setattr(bindings, "_try_indexed_connected_bindings_state", recording)
+    query = ("MATCH (a {public:100})-[:A]->(b)-[:B]->(c) "
+             "WITH c.public AS key, count(*) AS n RETURN key, n ORDER BY key")
+    graph = indexed_graph("polars")
+    with index_trace() as steps:
+        fused = graph.gfql(query, engine="polars", index_policy="force")._nodes
+    assert served and all(served)
+    assert any(step.get("seam") == SEAM and step.get("served") for step in steps)
+    with routes_off([ROUTE]):
+        per_op = graph.gfql(query, engine="polars", index_policy="force")._nodes
+    assert fused.height > 0 and fused.schema == per_op.schema and fused.rows() == per_op.rows()
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_schema_error_the_per_op_path_also_hits_still_surfaces(monkeypatch):
+    """The fallback must hand a real error to the per-op path, not turn it into an answer."""
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.lazy import CpuCollectSite
+
+    collect = lazy.collect
+    failed = []
+
+    def failing(frame, *args, **kwargs):
+        if kwargs.get("site") is CpuCollectSite.ROW_FINISH:
+            failed.append(1)
+            raise pl.exceptions.SchemaError("the row table cannot be built")
+        return collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", failing)
+    per_op = _outcome(Q1, off=True)
+    per_op_attempts = len(failed)
+    del failed[:]
+    fused = _outcome(Q1)
+    assert len(failed) > per_op_attempts >= 1  # the fused plan is tried, then everything the per-op path tries
+    assert isinstance(fused, str) and fused == per_op
