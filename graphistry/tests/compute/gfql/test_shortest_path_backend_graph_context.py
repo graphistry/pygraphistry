@@ -10,7 +10,7 @@ import pytest
 
 import graphistry
 from graphistry.compute import e_forward, n, rows, select
-from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLTypeError
+from graphistry.compute.exceptions import ErrorCode, GFQLCallExecutionError, GFQLTypeError
 from graphistry.compute.gfql.exec_context import attach_row_exec_context
 from graphistry.compute.gfql.identifiers import shortest_path_hops_column
 from graphistry.compute import gfql_unified
@@ -238,11 +238,11 @@ def test_row_context_copy_preserves_typed_backend_for_polars_boundary(engine: st
     assert graph._gfql_shortest_path_backend == "bfs"
 
 
-def test_invalid_shortest_path_backend_is_rejected() -> None:
-    with pytest.raises(GFQLTypeError, match="unsupported shortest-path backend"):
-        _graph("pandas").gfql(
-            _row_suffix_query(), shortest_path_backend="unknown"
-        )
+@pytest.mark.parametrize("query", [_row_suffix_query(), [n()]], ids=["shortest-path", "no-shortest-path"])
+def test_invalid_shortest_path_backend_is_rejected(query) -> None:
+    with pytest.raises(GFQLTypeError, match="unsupported shortest-path backend") as caught:
+        _graph("pandas").gfql(query, shortest_path_backend="unknown")
+    assert caught.value.code == ErrorCode.E201  # refused at the entry, not from inside execution
 
 
 def test_unavailable_explicit_igraph_backend_is_not_silently_fallback(
