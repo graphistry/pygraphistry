@@ -33,6 +33,11 @@ NODE_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
     "gfql_polars_node_aliases", default=frozenset()
 )
 
+#: Declared edge bindings (parallel to NODE_ALIASES): known even when no ``alias.`` column is in the row table.
+EDGE_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
+    "gfql_polars_edge_aliases", default=frozenset()
+)
+
 #: How a dotted property read of a projected value column lowers: the pandas type error, null, or a decline.
 ValueColumnRead = Literal["type_error", "null", "decline"]
 
