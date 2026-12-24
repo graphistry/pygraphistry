@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- Neo4j results with a node or relationship property named `type` no longer fail or lose the `type` column: `g.cypher()` keeps the labels or relationship type in `type` and returns the property as `type_property`. Before, a relationship property raised `ValueError`, and a node property split the column into `type_x` and `type_y`.
+
 ### Documentation
 
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
