@@ -1806,7 +1806,7 @@ def _execute_compiled_query_via_physical_plan(
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
             lambda: _execute_single_hop_grouped_aggregate_fast_path(
-                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
+                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes, policy=policy))
         if fast_grouped is not None:
             return fast_grouped
         fast_count = _try_fast(

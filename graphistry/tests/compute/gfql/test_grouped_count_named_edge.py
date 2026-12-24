@@ -137,3 +137,22 @@ def test_a_forced_index_keeps_the_indexed_traversal(engine):
         answers[policy] = [tuple(row) for row in (out if engine == "pandas" else out.to_pandas()).values.tolist()]
     assert served == {"use": True, "force": False}
     assert answers["use"] == answers["force"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "cudf"])
+@pytest.mark.parametrize("hook", ["prechain", "precall"])
+def test_a_policy_still_applies_to_named_relationship_counts(engine, hook):
+    from graphistry.compute.gfql.policy import PolicyException
+
+    nodes, edges = pd.DataFrame({"id": [1, 2, 3]}), pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1]})
+    if engine != "pandas":
+        frames = pytest.importorskip(engine)
+        nodes, edges = frames.from_pandas(nodes), frames.from_pandas(edges)
+
+    def deny(context):
+        raise PolicyException(hook, "not allowed")
+
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[r]->(b) RETURN b.id AS id, count(a) AS n ORDER BY n DESC, id"
+    with pytest.raises(PolicyException):
+        g.gfql(query, engine=engine, policy={hook: deny})
