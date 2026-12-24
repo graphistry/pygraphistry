@@ -1023,7 +1023,7 @@ def _node_ids_are_text_over_numeric_edges(self: Plottable) -> bool:
         return False
     ids = self._nodes[self._node]
     if ids.dtype.name == 'category':
-        return pd.api.types.is_string_dtype(ids.cat.categories.dtype)
+        return pd.api.types.is_string_dtype(ids.dtype.categories.dtype)
     return pd.api.types.is_string_dtype(ids.dtype)  # object or a pandas string dtype
 
 
