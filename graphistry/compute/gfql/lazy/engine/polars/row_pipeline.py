@@ -3491,9 +3491,11 @@ def _binding_rows_polars_outcome(
                     or (isinstance(alias_prefilters, dict) and bool(alias_prefilters.get(edge_alias)))
                     or any(k[0] == edge_alias for k in equality_literals)
                 )
-                _restricted = _seed_first_restrict(
-                    edges_f, state, dst if sem.is_reverse else src, nodes.height,
-                    int(edges.height), _other_prefilter,
+                _restricted = (
+                    _seed_first_restrict(
+                        edges_f, state, dst if sem.is_reverse else src, nodes.height, known_edge_rows, _other_prefilter,
+                    )
+                    if known_edge_rows is not None and isinstance(nodes, pl.DataFrame) else None  # counts need eager frames
                 )
                 if _restricted is not None:
                     edges_f = _restricted

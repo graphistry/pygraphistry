@@ -1,4 +1,4 @@
-"""L1-231 R1: non-multihop binding rows must not re-check node membership after the inner join."""
+"""Non-multihop binding rows check endpoint membership once, before the join."""
 from __future__ import annotations
 
 import numpy as np
@@ -8,6 +8,7 @@ import pytest
 pl = pytest.importorskip("polars")
 
 import graphistry  # noqa: E402
+from graphistry.tests.compute.gfql.routes.switch import routes_off  # noqa: E402
 
 Q2 = (
     'MATCH (a)-[r1]->(b)-[r2]->(c) WHERE (r1.FlightDate = r2.FlightDate) '
@@ -116,3 +117,88 @@ def test_endpoint_edge_cases_match_pandas(kind):
              "AND (r1.FlightDate = r2.FlightDate) RETURN c.id AS cid, count(*) AS n ORDER BY cid")
     graph = _variant_graph(kind)
     assert _rows(graph, query, "polars") == _rows(graph, query, "pandas")
+
+
+ROUTES = ["polars-seed-first", "polars-row-finish-aggregate", "polars-order-insensitive"]
+
+
+def _branch_graph(variant, engine, collision=False):
+    """Nodes 0-6 (7 is a dangling id). ``dangling`` points edges both ways at an id with no node row.
+    ``collision`` adds a second, unlabeled row for id 6 so the ``HAS_Tag`` probe has something to narrow."""
+    nodes = pd.DataFrame({
+        "id": [0, 1, 2, 3, 4, 5, 6],
+        "kind": ["X", "X", "Y", "X", "Y", "X", "Y"],
+        "label__Tag": [False, False, False, False, False, True, True],
+    })
+    if collision:
+        nodes = pd.concat([nodes, pd.DataFrame({"id": [6], "kind": ["Y"], "label__Tag": [False]})], ignore_index=True)
+    edges = pd.DataFrame({"s": [0, 0, 1, 2, 3, 4, 1, 0, 2, 5], "d": [1, 2, 3, 3, 4, 5, 6, 6, 5, 1],
+                          "type": ["T", "T", "T", "T", "T", "T", "HAS_TAG", "HAS_TAG", "HAS_TAG", "T"]})
+    if variant == "dangling":
+        edges = pd.concat([edges, pd.DataFrame({"s": [0, 1, 7, 7], "d": [7, 7, 1, 3],
+                                                "type": ["T", "HAS_TAG", "T", "T"]})], ignore_index=True)
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+
+RET = " RETURN b.id AS bid, count(*) AS n ORDER BY bid"
+#: branch -> (query without a destination filter, the same with one that removes endpoints)
+BRANCHES = {
+    "forward": ("MATCH (a)-[r1]->(b)" + RET, "MATCH (a)-[r1]->(b {kind: 'X'})" + RET),
+    "two-hop": ("MATCH (a)-[r1]->(m)-[r2]->(b)" + RET, "MATCH (a)-[r1]->(m)-[r2]->(b {kind: 'X'})" + RET),
+    "reverse": ("MATCH (a)<-[r1]-(b)" + RET, "MATCH (a)<-[r1]-(b {kind: 'X'})" + RET),
+    "undirected": ("MATCH (a)-[r1]-(b)" + RET, "MATCH (a)-[r1]-(b {kind: 'X'})" + RET),
+    # two hops: a single HAS_Tag hop is answered by a fast path before the binding-row builder
+    "label-probe": ("MATCH (a)-[r1:T]->(m)-[:HAS_TAG]->(b)" + RET, "MATCH (a)-[r1:T]->(m)-[:HAS_TAG]->(b {kind: 'X'})" + RET),
+    "reentry": ("MATCH (a {kind: 'X'}) WITH a MATCH (a)-[r1]->(b)" + RET,
+                "MATCH (a {kind: 'X'}) WITH a MATCH (a)-[r1]->(b {kind: 'X'})" + RET),
+    "seed-first": ("MATCH (a {kind: 'X'})-[r1]->(b)" + RET, "MATCH (a {kind: 'X'})-[r1]->(b {kind: 'X'})" + RET),
+}
+
+
+def _answer(variant, query, engine, off=False, collision=False):
+    with routes_off(ROUTES if off else []):
+        out = _branch_graph(variant, engine, collision).gfql(query, engine=engine)._nodes
+    records = out.to_dicts() if engine == "polars" else out.to_dict("records")
+    return [(int(r["bid"]), int(r["n"])) for r in records]
+
+
+@pytest.fixture
+def seed_first_at_any_size():
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+    for key in ("no_prefilter", "with_prefilter"):
+        row_pipeline.set_cpu_seed_first_min_edge_rows(key, 1)
+    yield
+    for key in ("no_prefilter", "with_prefilter"):
+        row_pipeline.set_cpu_seed_first_min_edge_rows(key, None)
+
+
+@pytest.mark.parametrize("off", [False, True], ids=["routes-on", "routes-off"])
+@pytest.mark.parametrize("variant", ["plain", "dangling"])
+@pytest.mark.parametrize("filtered", [0, 1], ids=["all-destinations", "destination-filter"])
+@pytest.mark.parametrize("branch", list(BRANCHES))
+def test_every_single_hop_branch_drops_edges_to_excluded_endpoints(branch, filtered, variant, off, seed_first_at_any_size):
+    query = BRANCHES[branch][filtered]
+    got = _answer(variant, query, "polars", off)
+    assert got and got == _answer(variant, query, "pandas")
+    assert all(bid != 7 for bid, _ in got)
+    if filtered:
+        assert got != _answer(variant, BRANCHES[branch][0], "polars", off)
+
+
+@pytest.mark.parametrize("off", [False, True], ids=["routes-on", "routes-off"])
+@pytest.mark.parametrize("variant", ["plain", "dangling"])
+def test_label_probe_with_colliding_ids_narrows_as_pandas_does(variant, off):
+    query = BRANCHES["label-probe"][0]
+    got = _answer(variant, query, "polars", off, collision=True)
+    assert got and got == _answer(variant, query, "pandas", collision=True)
+
+
+@pytest.mark.route_engaged("polars-seed-first")
+def test_the_seed_first_branch_case_really_restricts(seed_first_at_any_size):
+    from graphistry.compute.gfql.index.api import index_trace
+    with index_trace() as steps:
+        _branch_graph("dangling", "polars").gfql(BRANCHES["seed-first"][0], engine="polars")
+    assert any(s.get("seam") == "seed_first_edge_restriction" and s.get("served") for s in steps)
+

@@ -330,3 +330,23 @@ def test_pandas_engine_is_unaffected_by_the_route():
     assert [[str(v) for v in row] for row in on] == [[str(v) for v in row] for row in off]
     with _thresholds(*ENGAGE):
         assert [[str(v) for v in row] for row in on] == [[str(v) for v in row] for row in _rows(_graph(), text)]
+
+
+@pytest.mark.parametrize("lazy_nodes,lazy_edges", [(False, True), (True, False), (True, True)],
+                         ids=["edges", "nodes", "both"])
+def test_lazy_frames_given_to_the_builder_decline_the_restriction(lazy_nodes: bool, lazy_edges: bool) -> None:
+    """The restriction reads row counts, which a lazy frame does not have: it must decline, not fail."""
+    from graphistry.compute.ast import e_forward, n, serialize_binding_ops
+    from graphistry.compute.gfql.index import index_trace
+
+    graph = _graph()
+    lazy = graph.nodes(graph._nodes.lazy() if lazy_nodes else graph._nodes, "id").edges(
+        graph._edges.lazy() if lazy_edges else graph._edges, "s", "d")
+    ops = serialize_binding_ops([n({"id": 1}, name="a"), e_forward(name="r1"), n(name="b"), e_forward(name="r2"), n(name="c")])
+    with _thresholds(*ENGAGE):
+        eager = row_pipeline.binding_rows_polars(graph, ops)
+        with index_trace() as steps:
+            out = row_pipeline.binding_rows_polars(lazy, ops)
+    assert eager is not None and out is not None and eager._nodes.height > 0
+    assert sorted(out._nodes.rows()) == sorted(eager._nodes.rows())
+    assert [s.get("served") for s in steps if s.get("seam") == SEAM] == [False]
