@@ -226,6 +226,18 @@ class TestPlotterConversions(NoAuthTestCase):
             with pytest.raises(ValueError, match=f"{message} attribute"):
                 graphistry.bind().from_networkx(ng)
 
+        same = nx.DiGraph()
+        same.add_node("a", n="a")
+        assert graphistry.bind().from_networkx(same)._nodes["n"].tolist() == ["a"]
+
+        unbound = nx.DiGraph()
+        unbound.add_node("a", _n_implicit="other")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind(source="s", destination="d").networkx2pandas(unbound)
+
+    def test_networkx_attributes_that_rename_the_whole_graph(self):
+        nx = pytest.importorskip("networkx")
+
         renamed = nx.DiGraph()
         renamed.add_node(0, n="a")
         renamed.add_node(1, n="b")
@@ -236,15 +248,8 @@ class TestPlotterConversions(NoAuthTestCase):
         assert g._edges[["s", "d", "src", "dst"]].values.tolist() == [[0, 1, "a", "b"]]
         with pytest.raises(ValueError, match="Edge attribute"):
             graphistry.bind(source="src", destination="dst").networkx_checkoverlap(renamed)
-
-        same = nx.DiGraph()
-        same.add_node("a", n="a")
-        assert graphistry.bind().from_networkx(same)._nodes["n"].tolist() == ["a"]
-
-        unbound = nx.DiGraph()
-        unbound.add_node("a", _n_implicit="other")
         with pytest.raises(ValueError, match="Vertex attribute"):
-            graphistry.bind(source="s", destination="d").networkx2pandas(unbound)
+            graphistry.bind(node="n").networkx_checkoverlap(renamed)
 
     def test_from_networkx_attributes_that_do_not_conflict(self):
         nx = pytest.importorskip("networkx")
