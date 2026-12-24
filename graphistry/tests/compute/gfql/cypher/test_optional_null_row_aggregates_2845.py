@@ -4,6 +4,7 @@ import pytest
 
 import graphistry
 from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.tests.compute.gfql.engagement import assert_fast_path
 from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 
 
@@ -86,7 +87,9 @@ def test_grouped_aggregates_over_a_matched_leading_optional_match_keep_working(r
 ])
 def test_two_hop_count_star_counts_matches_or_the_null_row(keyword, edges, count):
     g = graphistry.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id").edges(pd.DataFrame(edges, columns=["s", "d"]), "s", "d")
-    assert g.gfql(f"{keyword} (a)-->(b)-->(c) RETURN count(*) AS c", engine="pandas")._nodes.to_dict("records") == [{"c": count}]
+    query = f"{keyword} (a)-->(b)-->(c) RETURN count(*) AS c"
+    assert g.gfql(query, engine="pandas")._nodes.to_dict("records") == [{"c": count}]
+    assert_fast_path(g, query, "two_hop_count", served=True)
 
 
 def test_a_null_empty_row_does_not_affect_a_plain_match(run):
