@@ -26,7 +26,7 @@ from graphistry.compute.chain import Chain
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.row.prefilter import (
     AliasPrefilterSpec, MutableAliasPrefilters, is_alias_prefilters,
-    EdgeJoinPredicateSpec, MutableEdgeJoinPredicates,
+    EdgeJoinPredicateSpec, MutableEdgeJoinPredicates, PreCollectPredicateSpec,
 )
 from graphistry.utils.json import JSONVal
 from graphistry.compute.gfql.identifiers import is_shortest_path_hops_column
@@ -272,6 +272,113 @@ def prepare_edge_join_predicates(
     return hints or None
 
 
+_PRE_COLLECT_MAX_CONST = 10_000_000
+
+
+def _additive_property_reference(node: ExprNode) -> Optional[Tuple[str, str]]:
+    from graphistry.compute.gfql.expr_parser import Identifier, Literal, PropertyAccessExpr
+
+    if not isinstance(node, BinaryOp) or node.op != "+":
+        return None
+    if isinstance(node.right, Literal):
+        prop_node, lit = node.left, node.right
+    elif isinstance(node.left, Literal):
+        prop_node, lit = node.right, node.left
+    else:
+        return None
+    if not isinstance(prop_node, PropertyAccessExpr) or not isinstance(prop_node.value, Identifier):
+        return None
+    if type(lit.value) is not int or not (0 <= lit.value <= _PRE_COLLECT_MAX_CONST):
+        return None
+    return prop_node.value.name, prop_node.property
+
+
+def _pre_collect_columns(parsed: ExprNode) -> Optional[Tuple[str, str]]:
+    from graphistry.compute.gfql.identifiers import is_internal_column, is_shortest_path_hops_column
+
+    if not isinstance(parsed, BinaryOp) or parsed.op not in {"<=", ">=", "<", ">"}:
+        return None
+    left_add = isinstance(parsed.left, BinaryOp) and parsed.left.op == "+"
+    right_add = isinstance(parsed.right, BinaryOp) and parsed.right.op == "+"
+    if left_add == right_add:
+        return None
+    add = _additive_property_reference(parsed.left if left_add else parsed.right)
+    other = _property_reference(parsed.right if left_add else parsed.left)
+    if add is None or other is None:
+        return None
+    add_alias, add_col = add
+    other_alias, other_col = other
+    if add_alias == other_alias:
+        return None
+    if any(
+        is_internal_column(alias) or is_shortest_path_hops_column(alias)
+        for alias in (add_alias, other_alias)
+    ):
+        return None
+    return "%s.%s" % (add_alias, add_col), "%s.%s" % (other_alias, other_col)
+
+
+def carried_pre_collect_predicates(
+    steps: Sequence[ASTObject], rows_idx: int
+) -> Optional[List[PreCollectPredicateSpec]]:
+    """The hint on the ``rows`` step, only if the ``where_rows`` after it carries every predicate in it:
+    the hint filters early and must never add a filter of its own."""
+    op = steps[rows_idx]
+    if not isinstance(op, ASTCall):
+        return None
+    specs, binding_ops = op.params.get("pre_collect_predicates"), op.params.get("binding_ops")
+    if not specs or binding_ops is None:
+        return None
+    targets = _binding_alias_targets(binding_ops)
+    derived = None if targets is None else prepare_pre_collect_predicates(steps, rows_idx, *targets)
+    return specs if derived is not None and all(spec in derived for spec in specs) else None
+
+
+def prepare_pre_collect_predicates(
+    steps: Sequence[ASTObject],
+    rows_idx: int,
+    alias_targets: Dict[str, ASTObject],
+    eligible: Set[str],
+) -> Optional[List[PreCollectPredicateSpec]]:
+    from graphistry.compute.ast import ASTEdge
+    from graphistry.compute.gfql.expr_parser import GFQLExprParseError, parse_expr
+
+    first = rows_idx + 1
+    if first >= len(steps):
+        return None
+    op = steps[first]
+    if not isinstance(op, ASTCall) or op.function != "where_rows":
+        return None
+    expr = op.params.get("expr")
+    if not isinstance(expr, str):
+        return None
+
+    def _plain_edge(alias: str) -> bool:
+        target = alias_targets.get(alias)
+        return (
+            alias in eligible and isinstance(target, ASTEdge)
+            and target.is_simple_single_hop()
+        )
+
+    specs: List[PreCollectPredicateSpec] = []
+    for conjunct in _flatten_and_conjuncts(expr):
+        try:
+            parsed = parse_expr(conjunct)
+        except GFQLExprParseError:
+            continue
+        cols = _pre_collect_columns(parsed)
+        if cols is None:
+            continue
+        qleft, qright = cols
+        if not (_plain_edge(qleft.split(".", 1)[0]) and _plain_edge(qright.split(".", 1)[0])):
+            continue
+        specs.append({
+            "kind": "expr", "text": conjunct,
+            "left_column": qleft, "right_column": qright,
+        })
+    return specs or None
+
+
 def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
     """Attach single-alias predicates to the ``rows(binding_ops=...)`` op as an
     advisory ``alias_prefilters`` hint — WITHOUT removing the post-join filters.
@@ -315,6 +422,7 @@ def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
     prefilters: DefaultDict[str, List[AliasPrefilterSpec]] = defaultdict(list)
     positive_search_markers = _positive_search_any_markers(steps, rows_idx + 1)
     edge_join_predicates = prepare_edge_join_predicates(steps, rows_idx, alias_targets, eligible)
+    pre_collect_predicates = prepare_pre_collect_predicates(steps, rows_idx, alias_targets, eligible)
 
     # Scan the contiguous filter region immediately following the rows op and
     # COLLECT (never remove) pushable single-alias predicates.
@@ -346,13 +454,15 @@ def apply_row_prefilter_pushdown(chain: Chain) -> Chain:
                         prefilters[alias].append({"kind": "expr", "text": conjunct})
         idx += 1
 
-    if not prefilters and not edge_join_predicates:
+    if not prefilters and not edge_join_predicates and not pre_collect_predicates:
         return chain
 
     # Attach the hint to the rows op; every other op is left byte-for-byte intact.
     new_params = dict(rows_op.params)
     if edge_join_predicates:
         new_params["edge_join_predicates"] = edge_join_predicates
+    if pre_collect_predicates:
+        new_params["pre_collect_predicates"] = pre_collect_predicates
     merged: MutableAliasPrefilters = {}
     existing_prefilters = new_params.get("alias_prefilters")
     if is_alias_prefilters(existing_prefilters):

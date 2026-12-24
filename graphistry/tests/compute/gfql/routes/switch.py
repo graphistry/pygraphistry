@@ -9,6 +9,8 @@ ROUTES = (
     "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
     "polars-order-insensitive",
     "polars-row-finish-aggregate",
+    "q2-scheduled-precollect",
+    "polars-seed-first",
 )
 
 
@@ -72,6 +74,12 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
         out.append((pchain, "_rows_order_unobserved"))
     if "polars-row-finish-aggregate" in routes:
         out.append((pchain, "_fused_row_finish_aggregate"))
+    if "q2-scheduled-precollect" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_apply_pre_collect_predicates"))
+    if "polars-seed-first" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_seed_first_restrict"))
     return out
 
 

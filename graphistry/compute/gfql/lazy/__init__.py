@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from enum import Enum
 from types import TracebackType
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
 
 from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
@@ -111,12 +111,25 @@ import os as _os
 # a concurrent set_cpu_streaming() affects all in-flight GFQL queries in the process.
 _cpu_streaming_override: Optional[bool] = None
 _gpu_executor_override: "Optional[GpuExecutor]" = None
+_row_finish_streaming_min_edge_rows_override: Dict[RowFinishShape, int] = {}
+_register_exempt(
+    "_row_finish_streaming_min_edge_rows_override",
+    "A user setting, not a memo: clearing caches must not undo it.",
+)
 
 #: Valid cudf-polars GPU collect executors (public; see :func:`set_gpu_executor`).
 GPU_EXECUTORS = ("in-memory", "streaming")
 GpuExecutor = Literal["in-memory", "streaming"]
 CpuCollectEngine = Literal["in-memory", "streaming"]
 PolarsCollectEngine = Literal["auto", "in-memory", "streaming", "gpu"]
+RowFinishShape = Literal[
+    "projection",
+    "group-count",
+    "group-count-distinct",
+    "keyless",
+    "other",
+]
+RowFinishThreadBand = Literal["low", "high"]
 
 
 class CpuCollectSite(Enum):
@@ -156,6 +169,63 @@ CPU_COLLECT_SITE_POLICIES: Tuple[CpuCollectSitePolicy, ...] = (
         CollectProfile.RESIDENT, CpuCollectSite.ROW_FINISH, (2, 0), None, "in-memory", ("2.0.0",), "#2472",
     ),
 )
+
+_ROW_FINISH_SHAPE_PROJECTION: RowFinishShape = "projection"
+_ROW_FINISH_SHAPE_GROUP_COUNT: RowFinishShape = "group-count"
+_ROW_FINISH_SHAPE_GROUP_COUNT_DISTINCT: RowFinishShape = "group-count-distinct"
+_ROW_FINISH_SHAPE_KEYLESS: RowFinishShape = "keyless"
+_ROW_FINISH_SHAPE_OTHER: RowFinishShape = "other"
+_ROW_FINISH_STREAMING_SHAPES: FrozenSet[RowFinishShape] = frozenset({_ROW_FINISH_SHAPE_GROUP_COUNT})
+_ROW_FINISH_THREAD_BAND_HIGH_MIN: int = 24
+# Smallest resident edge table at which a streaming finish pays, per thread band and result shape.
+CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS: Dict[Tuple[RowFinishThreadBand, RowFinishShape], int] = {
+    ("low", _ROW_FINISH_SHAPE_GROUP_COUNT): 3_000_000,
+    ("high", _ROW_FINISH_SHAPE_GROUP_COUNT): 1_000_000,
+}
+
+
+def _polars_thread_pool_size() -> int:
+    """Polars' CPU thread-pool size for the ROW_FINISH thread band (read once per decision)."""
+    import polars as pl
+    return int(pl.thread_pool_size())
+
+
+def cpu_row_finish_thread_band(threads: int) -> RowFinishThreadBand:
+    """Thread band for the ROW_FINISH threshold table: 24 or more threads is the high band."""
+    return "high" if threads >= _ROW_FINISH_THREAD_BAND_HIGH_MIN else "low"
+
+
+def cpu_row_finish_streaming_min_edge_rows(
+    shape: RowFinishShape, threads: Optional[int] = None
+) -> int:
+    """Resident edge-row threshold for one ROW_FINISH streaming shape and thread band."""
+    if shape not in _ROW_FINISH_STREAMING_SHAPES:
+        raise ValueError(
+            "row-finish streaming edge-row threshold is defined only for streaming shapes "
+            f"{sorted(_ROW_FINISH_STREAMING_SHAPES)}, got {shape!r}"
+        )
+    override = _row_finish_streaming_min_edge_rows_override.get(shape)
+    if override is not None:
+        return override
+    band = cpu_row_finish_thread_band(_polars_thread_pool_size() if threads is None else threads)
+    return CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS[(band, shape)]
+
+
+def set_cpu_row_finish_streaming_min_edge_rows(
+    shape: RowFinishShape, value: Optional[int]
+) -> None:
+    """Override one streaming shape's ROW_FINISH edge-row threshold; ``None`` restores the table."""
+    if shape not in _ROW_FINISH_STREAMING_SHAPES:
+        raise ValueError(
+            "row-finish streaming edge-row threshold is defined only for streaming shapes "
+            f"{sorted(_ROW_FINISH_STREAMING_SHAPES)}, got {shape!r}"
+        )
+    if value is None:
+        _row_finish_streaming_min_edge_rows_override.pop(shape, None)
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("row-finish streaming edge-row threshold must be a non-negative int or None")
+    _row_finish_streaming_min_edge_rows_override[shape] = value
 
 
 def cpu_streaming() -> bool:
@@ -208,12 +278,42 @@ def _cpu_collect_engine(
     site: CpuCollectSite = CpuCollectSite.DEFAULT,
     engine: Optional[PolarsCollectEngine] = None,
 ) -> Optional[PolarsCollectEngine]:
+    return _cpu_collect_engine_impl(site, engine)
+
+
+def _row_finish_streams(
+    site: CpuCollectSite,
+    profile: CollectProfile,
+    known_rows: Optional[int],
+    shape_key: Optional[RowFinishShape],
+) -> bool:
+    """Whether ROW_FINISH selects streaming for the shape, thread band and resident row count."""
+    if site is not CpuCollectSite.ROW_FINISH or profile is not CollectProfile.RESIDENT:
+        return False
+    version = _polars_major_minor()
+    if version is None or version < (2, 2):
+        return False
+    if known_rows is None or shape_key not in _ROW_FINISH_STREAMING_SHAPES:
+        return False
+    return known_rows >= cpu_row_finish_streaming_min_edge_rows(shape_key)
+
+
+def _cpu_collect_engine_impl(
+    site: CpuCollectSite = CpuCollectSite.DEFAULT,
+    engine: Optional[PolarsCollectEngine] = None,
+    *,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
+) -> Optional[PolarsCollectEngine]:
+    """Resolve explicit engine, overrides, site policy, and the ROW_FINISH size/shape rule."""
     if engine is not None:
         return engine
     profile = collect_profile()
     if profile == CollectProfile.OUT_OF_CORE:
         return _policy_engine(site, profile) or "streaming"
     if cpu_streaming():
+        return "streaming"
+    if _row_finish_streams(site, profile, known_rows, shape_key):
         return "streaming"
     return _policy_engine(site, profile)
 
@@ -251,6 +351,9 @@ def _collect_engine(
     target: ExecutionTarget,
     site: CpuCollectSite,
     engine: Optional[PolarsCollectEngine],
+    *,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
 ) -> Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]:
     """Resolve explicit engine, GPU target, CPU streaming override, site policy, then default.
 
@@ -258,7 +361,12 @@ def _collect_engine(
     executor and fallback behavior.
     """
     if target == ExecutionTarget.CPU:
-        resolved = _cpu_collect_engine(site, engine)
+        if known_rows is None or shape_key is None:
+            resolved = _cpu_collect_engine(site, engine)
+        else:
+            resolved = _cpu_collect_engine_impl(
+                site, engine, known_rows=known_rows, shape_key=shape_key
+            )
     elif engine is not None:
         resolved = engine
     else:
@@ -359,7 +467,11 @@ __all__ = [
     "GpuExecutor", "GPU_EXECUTORS", "gpu_executor", "set_gpu_executor",
     "CallMode", "CALL_MODES", "call_mode", "set_call_mode",
     "cpu_streaming", "set_cpu_streaming",
+    "RowFinishShape", "RowFinishThreadBand",
     "CpuCollectSite", "CpuCollectSitePolicy", "CPU_COLLECT_SITE_POLICIES",
+    "CPU_ROW_FINISH_STREAMING_MIN_EDGE_ROWS",
+    "cpu_row_finish_thread_band",
+    "cpu_row_finish_streaming_min_edge_rows", "set_cpu_row_finish_streaming_min_edge_rows",
     "polars_gpu_available",
 ]
 
@@ -457,10 +569,12 @@ def collect(
     *,
     site: CpuCollectSite = CpuCollectSite.DEFAULT,
     engine: Optional[PolarsCollectEngine] = None,
+    known_rows: Optional[int] = None,
+    shape_key: Optional[RowFinishShape] = None,
 ) -> "pl.DataFrame":
     """Collect on the active target using the centralized policy."""
     target = active_target()
-    eng = _accepted_engine(target, _collect_engine(target, site, engine))
+    eng = _accepted_engine(target, _collect_engine(target, site, engine, known_rows=known_rows, shape_key=shape_key))
     if target == ExecutionTarget.CPU:
         return lf.collect(engine=eng) if eng is not None else lf.collect()
     if eng is not None:
