@@ -147,6 +147,7 @@ Detailed Parameter Reference
 - **org_name** *(Optional[str])*: Organization name for SSO authentication.
 - **idp_name** *(Optional[str])*: Identity Provider (IdP) for SSO.
 - **sso_opt_into_type** *(Optional[str])*: How to display the SSO URL (`"browser"`, `"display"`, or `None`).
+- **sso_timeout** *(Optional[int])*: How many seconds `register()` waits for the SSO sign-in, 50 by default. After that, or with `None` (do not wait), sign in and then run `graphistry.sso_get_token()`.
 
 Examples
 ----------------------

@@ -88,6 +88,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+- **SSO login waits for the sign-in** (#2973): `graphistry.register(...)` with SSO keeps checking until the user has signed in or `sso_timeout` seconds have passed. Since 0.45.10 it raised at the first check, about one second after showing the login address. While the sign-in is not finished, `graphistry.sso_get_token()` raises the new `SsoTokenPendingException`.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and the steps to finish the login, whatever the logging setup, in a terminal, a script and a notebook. They no longer need a working IPython.
 
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.

@@ -14,7 +14,7 @@ from .io.metadata import (
     serialize_edge_encodings
 )
 
-from .exceptions import TokenExpireException
+from .exceptions import SsoTokenPendingException, TokenExpireException
 from .validate.validate_encodings import validate_encodings
 from .utils.requests import explain_connection_error, log_requests_error
 from .util import setup_logger
@@ -440,6 +440,10 @@ class ArrowUploader:
     def sso_get_token(self, state):
         """
         Koa, 04 May 2022    Use state to get token
+
+        :param state: SSO state returned by the server when the login started
+        :returns: self, with the token and organization set
+        :raises SsoTokenPendingException: the server answered, but has no token yet
         """
 
         # from .pygraphistry import PyGraphistry
@@ -452,7 +456,6 @@ class ArrowUploader:
                 verify=self.certificate_validation,
                 headers=inject_trace_headers({})
             )
-        log_requests_error(out)
         json_response = None
         try:
             json_response = out.json()
@@ -461,12 +464,12 @@ class ArrowUploader:
                 raise Exception(out.text)
 
             if json_response['status'] != 'OK':
-                raise Exception(json_response.get('message', out.text))
+                raise SsoTokenPendingException(json_response.get('message', out.text))
 
-            data = json_response.get('data', {})
+            data = json_response.get('data') or {}
             token_value = data.get('token')
             if not token_value:
-                raise Exception("SSO response missing JWT token; cannot complete login")
+                raise SsoTokenPendingException("SSO response missing JWT token; cannot complete login")
             self.token = token_value
 
             active_org = data.get('active_organization')
@@ -521,7 +524,12 @@ class ArrowUploader:
                         "no org binding."
                     )
 
+        except SsoTokenPendingException as e:
+            # Expected on every check until the user signs in, so it must not fill the error log.
+            logger.debug('No SSO token yet: %s, %s', out, e)
+            raise
         except Exception as e:
+            log_requests_error(out)
             logger.error('Unexpected SSO authentication error: %s', out, exc_info=True)
             raise e
             
