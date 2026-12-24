@@ -71,6 +71,8 @@ def automaton(parser):
                 row[token] = ("reduce", argument.serialize())
         states.append(row)
     terminals = sorted((terminal.serialize() for terminal in parser.terminals), key=lambda item: item["name"])
+    for terminal in terminals:  # Python's own bound for an unbounded pattern, smaller on older versions
+        terminal["pattern"].pop("_width", None)
     return terminals, sorted(parser.lexer_conf.ignore), states, number[states_by_id.end_states[start]]
 
 
@@ -169,6 +171,10 @@ def test_the_generator_leaves_a_current_table_alone_and_rewrites_any_other(tmp_p
     written = {name: (tmp_path / f"{name}.py").read_bytes() for name in PARSERS}
 
     assert generate(tmp_path) == []
+    if sys.version_info >= (3, 12):  # older versions write another pattern width
+        for name in PARSERS:
+            shipped = Path(grammar_tables.__file__).with_name(f"{name}.py").read_bytes()
+            assert written[name] == shipped, f"{name}: {STALE}"
 
     for name, (grammar, options, _) in PARSERS.items():
         namespace: dict = {}
