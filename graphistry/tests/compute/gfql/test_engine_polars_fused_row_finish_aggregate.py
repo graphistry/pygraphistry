@@ -1,4 +1,4 @@
-"""L1-231 late aggregate: the ROW_FINISH collect may carry a count-by-key suffix.
+"""Fused aggregate: the ROW_FINISH collect may carry a count-by-key suffix.
 
 The fused route reads the shared suffix descriptor (``row_finish_suffix``), the same
 parse the plan-order predicate consumes. It fuses only when the final ORDER BY covers
