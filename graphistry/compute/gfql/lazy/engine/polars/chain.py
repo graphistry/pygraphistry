@@ -7,7 +7,8 @@ parity vs the pandas chain gates correctness; unsupported shapes raise NotImplem
 (no silent pandas fallback). Deferred: variable-length/multi-hop edge sub-cases, some
 undirected multi-edge combos, node query=.
 """
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence, Set, Tuple, Type, Union, cast
+from dataclasses import dataclass
+from typing import Any, Dict, List, Literal, Optional, Sequence, Set, TYPE_CHECKING, Tuple, Type, Union, cast
 
 from typing_extensions import TypedDict, TypeGuard
 
@@ -17,7 +18,8 @@ from graphistry.compute.gfql.call.support import AggSpec
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 
 from graphistry.Plottable import Plottable
-from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall
+from graphistry.compute.ast import ASTObject, ASTNode, ASTEdge, ASTCall, from_json as ast_from_json
+from .row_finish_suffix import RowFinishAggregate, RowFinishSuffix, RowFinishSuffixDecline, parse_row_finish_suffix
 from .chain_specializations.admission import polars_plain_single_hop_admits, polars_single_node_admits
 from .chain_specializations.bindings_select import try_bindings_select_polars
 from .chain_specializations.point_rows import _try_point_rows_polars
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
     from graphistry.Engine import Engine
     from graphistry.compute.gfql.index.bindings import IndexedBindingsState
+    from .row_pipeline import RowFinishFusion
     from .dtypes import PolarsFrame, PolarsT
 from .hop_eager import ensure_nodes_polars
 from .dtypes import is_lazy, colnames, endpoint_ids
@@ -820,8 +823,13 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
         ErrorCode, GFQLCallExecutionError, GFQLSchemaError, GFQLTypeError, GFQLUnsupportedError, GFQLValidationError,
     )
     from .row_pipeline import PropertyOfValueError
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     edge_alias_markers = _cypher_aggregate_edge_aliases(calls)
+    unobserved_until = -1
+    skip_until = -1
     for index, op in enumerate(calls):
+        if index <= skip_until:
+            continue
         if not isinstance(op, ASTCall):
             raise NotImplementedError(
                 f"polars engine does not yet natively support cypher row op "
@@ -840,10 +848,56 @@ def _run_calls_polars(g_cur, calls, start_nodes, base_graph, middle):
                 >= set((op.params or {}).get("keys") or [])
             ):
                 maintain_order = False
-            native = _try_native_row_op(
+            elif op.function == "group_by" and index < unobserved_until:
+                maintain_order = False
+            rows_order_unobserved = False
+            suffix: Optional[RowFinishAggregate] = None
+            suffix_decline: Optional[str] = None
+            gpu_target = False
+            fusion_suffix: Optional[RowFinishAggregate] = None
+            if op.function == "rows" and op.params.get("binding_ops") is not None:
+                from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+                gpu_target = active_target() == ExecutionTarget.GPU
+                parsed = parse_row_finish_suffix(calls, index)
+                if isinstance(parsed, RowFinishSuffixDecline):
+                    suffix_decline = parsed.reason
+                else:
+                    suffix = parsed
+                rows_order_unobserved = bool(_rows_order_unobserved(calls, index, parsed))
+                if rows_order_unobserved and suffix is not None:
+                    unobserved_until = suffix.end_index
+                if suffix is not None and not gpu_target:
+                    fusion_suffix = _fused_row_finish_aggregate(calls, index, parsed)
+            outcome = _try_native_row_op(
                 g_cur, op, edge_alias_markers=edge_alias_markers,
                 group_maintain_order=maintain_order,
+                rows_order_unobserved=rows_order_unobserved,
+                fused_aggregate=fusion_suffix,
             )
+            native = outcome.graph
+            if op.function == "rows" and op.params.get("binding_ops") is not None:
+                fusion = outcome.fusion
+                fused_applied = fusion is not None and fusion.applied
+                if fused_applied:
+                    fused_reason = fusion.reason
+                elif gpu_target:
+                    fused_reason = "GPU target keeps per-op lowering"
+                elif suffix is None:
+                    fused_reason = f"suffix declined: {suffix_decline}"
+                elif fusion_suffix is None:
+                    fused_reason = "polars-row-finish-aggregate route disabled"
+                elif fusion is not None:
+                    fused_reason = fusion.reason
+                else:
+                    fused_reason = "rows op deferred before the fused frame"
+                record_fast_path_decision(
+                    path="row_finish_aggregate_fused",
+                    served=fused_applied,
+                    reason=fused_reason,
+                    engine="polars",
+                )
+                if fused_applied and suffix is not None:
+                    skip_until = suffix.end_index - 1
         except (GFQLTypeError, GFQLUnsupportedError):
             raise
         except GFQLValidationError as validation_error:
@@ -915,16 +969,58 @@ class _GroupByParams(TypedDict, total=False):
     aggregations: List[AggSpec]
     key_prefixes: Optional[List[str]]
 
+def _rows_order_unobserved(
+    calls: "Sequence[ASTObject]", index: int,
+    parsed: "Optional[RowFinishSuffix]" = None,
+) -> bool:
+    """True when the ops after a ``rows(binding_ops=...)`` op consume its row order only
+    through an order-insensitive single-key count with a covering final ORDER BY.
+
+    Reads the shared count-by-key suffix descriptor -- the same parse the fused ROW_FINISH
+    aggregate route consumes -- so the two routes cannot disagree about one suffix.
+    """
+    suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
+    return isinstance(suffix, RowFinishAggregate)
+
+
+def _fused_row_finish_aggregate(
+    calls: "Sequence[ASTObject]", index: int,
+    parsed: "Optional[RowFinishSuffix]" = None,
+) -> "Optional[RowFinishAggregate]":
+    """Named seam for the fused ROW_FINISH aggregate route (polars-row-finish-aggregate).
+
+    Returns the shared suffix descriptor when it qualifies; the route switch replaces this
+    with a None-returning stub so the general per-op path replays the same query.
+    """
+    suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
+    return suffix if isinstance(suffix, RowFinishAggregate) else None
+
+
+@dataclass(frozen=True)
+class NativeRowOpOutcome:
+    """One native row-op attempt: the graph (None = defer to the generic path) and, for
+    binding-rows ops, the frozen ROW_FINISH fusion outcome returned alongside it."""
+    graph: Optional[Plottable]
+    fusion: Optional["RowFinishFusion"] = None
+
+
+def _native_out(graph: Optional[Plottable]) -> "NativeRowOpOutcome":
+    return NativeRowOpOutcome(graph=graph)
+
+
 def _try_native_row_op(
     g_cur: Plottable, op: ASTCall, edge_alias_markers: Optional[Set[str]] = None,
     group_maintain_order: bool = True,
-) -> Optional[Plottable]:
-    """Run a row-pipeline call natively on polars, or return None to defer (NIE)."""
+    rows_order_unobserved: bool = False,
+    fused_aggregate: Optional[RowFinishAggregate] = None,
+) -> "NativeRowOpOutcome":
+    """Run a row-pipeline call natively on polars, or return graph=None to defer (NIE)."""
     from graphistry.Engine import Engine
     from .row_pipeline import (
         select_polars, with_columns_polars, order_by_polars, group_by_polars,
-        unwind_polars, where_rows_polars, binding_rows_polars,
+        unwind_polars, where_rows_polars, _binding_rows_polars_outcome, binding_rows_order_kept_reason,
     )
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     from .pattern_apply import (
         rows_binding_ops_polars, semi_apply_mark_polars, anti_semi_apply_polars,
     )
@@ -932,8 +1028,11 @@ def _try_native_row_op(
 
     fn = op.function
     if fn not in _POLARS_NATIVE_ROW_OPS:
-        return None
+        return _native_out(None)
     if fn == "rows" and op.params.get("binding_ops") is not None:
+        def _record_order(served: bool, reason: str) -> None:
+            record_fast_path_decision(path="binding_order_insensitive", served=served, reason=reason, engine="polars")
+
         # #1731: single-entity boundary rows (MATCH (n) / EXISTS seeds) are handled by
         # the pattern-apply helper; try that narrow shape first. alias_prefilters
         # thread through — a helper that ignored them would silently drop the filter.
@@ -943,87 +1042,95 @@ def _try_native_row_op(
                 alias_prefilters=op.params.get("alias_prefilters"),
             )
             if out is not None:
-                return out
+                _record_order(False, "single-entity rows keep order")
+                return _native_out(out)
         # #1730 gate: only take the multi-alias bindings table when alias_endpoints is
         # absent (the alias-endpoints shape is handled elsewhere and must fall through).
         if op.params.get("alias_endpoints") is None:
-            # Multi-alias bindings table (#1709): native for fixed-length connected
-            # patterns. A decline must fall through to the pre-existing correlated
-            # pattern handler below (EXISTS/searchAny); returning None here would turn
-            # those already-native shapes into an NIE.
-            bindings_result = binding_rows_polars(
+            # Multi-alias table: a decline must fall through to the pattern handler below, not NIE.
+            bindings = _binding_rows_polars_outcome(
                 g_cur, op.params["binding_ops"], op.params.get("attach_prop_aliases"),
                 alias_prefilters=op.params.get("alias_prefilters"),
                 attach_prop_columns=op.params.get("attach_prop_columns"),
                 edge_alias_markers=edge_alias_markers,
                 edge_join_predicates=op.params.get("edge_join_predicates"),
+                preserve_order=not rows_order_unobserved,
+                fused_aggregate=fused_aggregate,
             )
-            if bindings_result is not None:
-                return bindings_result
+            if bindings.graph is not None:
+                if not rows_order_unobserved:
+                    _record_order(False, "order observed or shape declined")
+                else:
+                    kept = binding_rows_order_kept_reason(
+                        [ast_from_json(o, validate=False) for o in op.params["binding_ops"]],
+                        has_start_nodes=g_cur._gfql_start_nodes is not None,
+                    )
+                    _record_order(kept is None, kept or "order-insensitive count suffix with covering ORDER BY")
+                return NativeRowOpOutcome(graph=bindings.graph, fusion=bindings.fusion)
     if _call_native_on_polars(op):
         # frame ops (rows/limit/skip/distinct/drop_cols) — engine-polymorphic
-        return op.execute(g=g_cur, prev_node_wavefront=None, target_wave_front=None, engine=Engine.POLARS)
+        return _native_out(op.execute(g=g_cur, prev_node_wavefront=None, target_wave_front=None, engine=Engine.POLARS))
     if fn == "semi_apply_mark":
         # required params are safelist-validated — direct indexing (an or-default
         # here could only mask an unvalidated call); neq is the optional one.
-        return semi_apply_mark_polars(
+        return _native_out(semi_apply_mark_polars(
             g_cur, op.params["binding_ops"], op.params["join_aliases"],
             op.params["out_col"], neq=op.params.get("neq"),
-        )
+        ))
     if fn == "search_any":
-        return search_any_polars(
+        return _native_out(search_any_polars(
             g_cur, op.params["alias"], op.params["term"], op.params["out_col"],
             case_sensitive=op.params.get("case_sensitive", False),
             regex=op.params.get("regex", False),
             columns=op.params.get("columns"),
-        )
+        ))
     if fn == "anti_semi_apply":
-        return anti_semi_apply_polars(
+        return _native_out(anti_semi_apply_polars(
             g_cur, op.params["binding_ops"], op.params["join_aliases"],
             neq=op.params.get("neq"),
-        )
+        ))
     if fn in ("select", "return_"):
-        return select_polars(g_cur, op.params.get("items", []))
+        return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "with_":
         # extend=True (WITH keeping existing columns) -> with_columns; extend=False (full
         # re-projection) -> select. Both decline (NIE) on an unlowerable item.
         if op.params.get("extend", False):
-            return with_columns_polars(g_cur, op.params.get("items", []))
-        return select_polars(g_cur, op.params.get("items", []))
+            return _native_out(with_columns_polars(g_cur, op.params.get("items", [])))
+        return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "where_rows":
-        return where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr"))
+        return _native_out(where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr")))
     if fn == "fill_empty_row":
         from .row_pipeline import fill_empty_row_polars
-        return fill_empty_row_polars(g_cur, op.params["row"])
+        return _native_out(fill_empty_row_polars(g_cur, op.params["row"]))
     if fn == "order_by":
-        return order_by_polars(g_cur, op.params.get("keys", []))
+        return _native_out(order_by_polars(g_cur, op.params.get("keys", [])))
     if fn == "group_by":
         # ASTCall.params is a wire-format Dict[str, Any] whose schema is keyed by the
         # RUNTIME value of op.function, so precise typing lives in per-function
         # TypedDicts narrowed at dispatch (full tagged-union ASTCall is a larger AST
         # refactor). The cast is sound: validate() has already checked these shapes.
         gb = cast(_GroupByParams, op.params)
-        return group_by_polars(
+        return _native_out(group_by_polars(
             g_cur,
             gb.get("keys", []),
             gb.get("aggregations", []),
             key_prefixes=gb.get("key_prefixes"),
             maintain_order=group_maintain_order,
-        )
+        ))
     if fn == "unwind":
-        return unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value"))
+        return _native_out(unwind_polars(g_cur, op.params.get("expr", ""), op.params.get("as_", "value")))
     if fn == "get_degrees":
-        return get_degrees_polars(
+        return _native_out(get_degrees_polars(
             g_cur,
             col=op.params.get("col", "degree"),
             degree_in=op.params.get("degree_in", "degree_in"),
             degree_out=op.params.get("degree_out", "degree_out"),
-        )
+        ))
     if fn == "get_indegrees":
-        return get_indegrees_polars(g_cur, col=op.params.get("col", "degree_in"))
+        return _native_out(get_indegrees_polars(g_cur, col=op.params.get("col", "degree_in")))
     if fn == "get_outdegrees":
-        return get_outdegrees_polars(g_cur, col=op.params.get("col", "degree_out"))
-    return None
+        return _native_out(get_outdegrees_polars(g_cur, col=op.params.get("col", "degree_out")))
+    return _native_out(None)
 
 
 def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plottable:
