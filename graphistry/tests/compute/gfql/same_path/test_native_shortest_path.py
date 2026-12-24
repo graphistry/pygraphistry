@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import sys
 import types
+from decimal import Decimal
 from typing import cast
 from unittest.mock import patch
 
@@ -778,4 +779,20 @@ def test_cudf_unsigned_ids_above_the_int64_range_are_declined_to_bfs():
 
     assert try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF) is None
     with pytest.raises(ValueError, match="unsigned node ids above the int64 range"):
+        try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph")
+
+
+@requires_cudf
+def test_cudf_decimal_seed_next_to_unsigned_edges_is_declined():
+    """Casting the seed 1.5 to int64 would search from node 1."""
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    step_pairs = cudf.DataFrame({WALK_FROM_COL: cudf.Series([1, 2], dtype="uint32"),
+                                 WALK_TO_COL: cudf.Series([2, 1], dtype="uint32")})
+    seed = cudf.Series([Decimal("1.5")])
+    assert str(seed.dtype).lower().startswith("decimal")
+    args = (step_pairs, seed, cudf.Series([2], dtype="uint32"))
+
+    assert try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF) is None
+    with pytest.raises(ValueError, match="needs integer node ids"):
         try_native_shortest_path(*args, max_hops=None, directed=True, engine=Engine.CUDF, backend="cugraph")
