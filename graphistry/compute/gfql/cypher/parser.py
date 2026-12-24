@@ -530,12 +530,14 @@ def _build_where_with_pattern_lift(
     # ast_normalizer dispatches by the negated flag.
     pattern_preds: List[WherePatternPredicate] = []
     for leaf in pattern_leaves:
-        assert leaf.pattern is not None, "pattern_atom invariant: pattern payload always set"
+        if leaf.pattern is None:  # pragma: no cover - pattern_atom always sets the pattern payload
+            raise RuntimeError("Cypher WHERE pattern: pattern leaf has no pattern payload")
         pattern_preds.append(WherePatternPredicate(
             pattern=leaf.pattern, span=leaf.span, negated=False,
             pattern_origin=leaf.pattern_origin, pattern_neq=leaf.pattern_neq))
     for leaf in negated_pattern_leaves:
-        assert leaf.pattern is not None, "pattern_atom invariant: pattern payload always set"
+        if leaf.pattern is None:  # pragma: no cover - pattern_atom always sets the pattern payload
+            raise RuntimeError("Cypher WHERE pattern: negated pattern leaf has no pattern payload")
         pattern_preds.append(WherePatternPredicate(
             pattern=leaf.pattern, span=leaf.span, negated=True,
             pattern_origin=leaf.pattern_origin, pattern_neq=leaf.pattern_neq))
@@ -1247,7 +1249,8 @@ def _build_transformer(source: str) -> _TransformerLike:
                     pattern=pattern_pred.pattern,
                 ))
             tree = _rebuild_and_tree(atoms)
-            assert tree is not None  # gated above by `if not pattern_item_texts`
+            if tree is None:  # pragma: no cover - pattern_item_texts is non-empty (checked above)
+                raise RuntimeError("Cypher WHERE pattern: no pattern atoms to combine")
             return tree
 
         def exists_subquery_atom(self, meta: Any, items: Sequence[Any]) -> BooleanExpr:
