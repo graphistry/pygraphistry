@@ -3676,10 +3676,14 @@ def _binding_rows_polars_outcome(
                     # fully lazy — it collects one frontier per hop.
                     state, _fp_trail_cols = _directed_fixed_point_binding_rows_polars(
                         state,
-                        oriented.select([WALK_FROM_COL, WALK_TO_COL]),
+                        # A lone relationship cannot repeat: a reachable cycle raises.
+                        oriented.select([WALK_FROM_COL, WALK_TO_COL] + ([_ident_col] if len(ops) > 3 else [])),
                         state_cols,
                         min_hops=min_hops,
+                        trail_cols_in=trail_cols_pl,
+                        ident_col=_ident_col,
                     )
+                    trail_cols_pl = trail_cols_pl + _fp_trail_cols
                 elif sem.is_undirected:
                     # One row per orientation (a self-loop just one); a relationship binds once per
                     # path, so a same-edge backtrack dies while a PARALLEL-edge return trip is legal.
