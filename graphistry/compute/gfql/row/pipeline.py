@@ -5061,14 +5061,15 @@ class RowPipelineMixin:
         if avoid_immediate_backtrack and prev_col not in current.columns:
             current = current.assign(**{prev_col: None})
         key_cols = _state_key_cols(current)
+        if shortest_path_mode:
+            # the start counts as reached whatever the lower bound: a walk back to it is not a shortest path
+            seen_states = current[key_cols].drop_duplicates(subset=key_cols, keep="first")
         if min_hops == 0:
             # drop() already returns a walk-owned frame; assigning below never aliases the input.
             zero_hop = current.drop(columns=[prev_col], errors="ignore")
             if hop_column is not None:
                 zero_hop[hop_column] = 0
             reachable.append(zero_hop)
-            if shortest_path_mode:
-                seen_states = current[key_cols].drop_duplicates(subset=key_cols, keep="first")
         max_iters = max_hops if max_hops is not None else max(len(step_pairs), 1) + 1
         exhausted = False
         for hop in range(1, max_iters + 1):
@@ -5529,7 +5530,8 @@ class RowPipelineMixin:
                         subset=[WALK_FROM_COL, WALK_TO_COL, ident_col], keep="first"
                     )
 
-            if sem.is_multihop:
+            # a named one-hop shortestPath keeps the plain merge, which carries the relationship's columns
+            if sem.is_multihop or (shortest_path_mode and edge_alias is None):
                 step_cols = [WALK_FROM_COL, WALK_TO_COL] + (
                     [ident_col]
                     if not shortest_path_mode and ident_col in oriented.columns
@@ -5607,6 +5609,9 @@ class RowPipelineMixin:
                 )
                 trail_cols = trail_cols + segment_trail_cols
             else:
+                if shortest_path_mode:
+                    # the start counts as reached: over one hop that rules out exactly the self-loops
+                    oriented = oriented[oriented[WALK_FROM_COL] != oriented[WALK_TO_COL]]
                 path_order = None
                 if engine == Engine.CUDF:
                     path_order = generate_safe_column_name_from("__gfql_path_order__", list(state_df.columns) + list(oriented.columns))
@@ -5616,6 +5621,8 @@ class RowPipelineMixin:
                     tie_cols = [ident_col] if ident_col in state_df.columns else []
                     state_df = state_df.sort_values([path_order, *tie_cols]).drop(columns=[path_order])
                 state_df = state_df.drop(columns=[WALK_CURRENT_COL, WALK_FROM_COL]).rename(columns={WALK_TO_COL: WALK_CURRENT_COL})
+                if shortest_path_mode:
+                    state_df[hop_column] = 1  # node hop labels are blank on seeds under an undirected arrow
                 if not shortest_path_mode and ident_col in state_df.columns:
                     state_df = RowPipelineMixin._gfql_drop_reused_relationship_rows(
                         state_df, trail_cols, ident_col
@@ -5640,6 +5647,7 @@ class RowPipelineMixin:
                 base_nodes
                 if (
                     sem.is_multihop
+                    or shortest_path_mode
                     or (
                         edge_op.direction == "forward"
                         and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, base_nodes.columns) is not None
@@ -5993,6 +6001,8 @@ class RowPipelineMixin:
         )
         edges_df = edge_result._edges
         if edges_df is None or len(edges_df) == 0:
+            if min_hops == 0:
+                return None  # a node still reaches itself in 0 hops: the row search answers that
             # No edges → all pairs are unreachable; return all-null result
             base = seed_table[[start_alias, end_alias]]
             null_val = self._gfql_broadcast_scalar(base, None)

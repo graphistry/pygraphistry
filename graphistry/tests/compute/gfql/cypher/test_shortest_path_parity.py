@@ -452,7 +452,7 @@ def test_string_cypher_executes_shortest_path_zero_hop_length() -> None:
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 0}]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": None}]
 
 
 def test_string_cypher_executes_shortest_path_zero_hop_case_and_is_null() -> None:
@@ -487,9 +487,7 @@ def test_string_cypher_executes_shortest_path_zero_hop_case_and_is_null() -> Non
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [
-        {"shortestPathLength": 0, "noPath": False}
-    ]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": -1, "noPath": True}]
 
 
 def test_string_cypher_executes_shortest_path_zero_hop_with_length_stage() -> None:
@@ -520,7 +518,7 @@ def test_string_cypher_executes_shortest_path_zero_hop_with_length_stage() -> No
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 0}]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": None}]
 
 
 def test_string_cypher_executes_reverse_shortest_path_zero_hop_case_stage() -> None:
@@ -551,7 +549,7 @@ def test_string_cypher_executes_reverse_shortest_path_zero_hop_case_stage() -> N
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 0}]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": -1}]
 
 
 def test_string_cypher_executes_shortest_path_on_cyclic_graph_with_multiple_shortest_routes() -> None:
@@ -647,7 +645,7 @@ def test_string_cypher_executes_bounded_shortest_path_on_cyclic_graph_with_multi
     assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 2}]
 
 
-def test_string_cypher_executes_bounded_shortest_path_on_self_loop_without_duplicate_rows() -> None:
+def test_string_cypher_finds_no_bounded_shortest_path_through_a_self_loop() -> None:
     graph = _mk_graph(
         pd.DataFrame(
             {
@@ -674,7 +672,7 @@ def test_string_cypher_executes_bounded_shortest_path_on_self_loop_without_dupli
         """,
     )
 
-    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 1}]
+    assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": -1}]
 
 
 def test_string_cypher_executes_multirow_shortest_path_pairs_without_zero_hop_collapse() -> None:
@@ -1305,7 +1303,7 @@ _PARITY_EXEC_CASES: tuple[_ExecParityCase, ...] = (
             END AS shortestPathLength,
             path IS NULL AS noPath
         """,
-        expected_rows=[{"shortestPathLength": 0, "noPath": False}],
+        expected_rows=[{"shortestPathLength": -1, "noPath": True}],
     ),
     _ExecParityCase(
         name="cyclic-multi-route-shortest-length",
@@ -1320,7 +1318,7 @@ _PARITY_EXEC_CASES: tuple[_ExecParityCase, ...] = (
         expected_rows=[{"shortestPathLength": 2}],
     ),
     _ExecParityCase(
-        name="bounded-self-loop-no-duplicate-rows",
+        name="bounded-self-loop-is-no-path",
         graph_factory=_mk_person_self_loop_graph,
         query="""
         MATCH
@@ -1329,7 +1327,7 @@ _PARITY_EXEC_CASES: tuple[_ExecParityCase, ...] = (
         OPTIONAL MATCH path = shortestPath((person1)-[:KNOWS*1..3]-(person2))
         RETURN CASE path IS NULL WHEN true THEN -1 ELSE length(path) END AS shortestPathLength
         """,
-        expected_rows=[{"shortestPathLength": 1}],
+        expected_rows=[{"shortestPathLength": -1}],
     ),
     _ExecParityCase(
         name="multirow-unbounded-pairs",
@@ -1561,7 +1559,7 @@ def test_2764_optional_shortest_path_optional_only_aliases_null_extend() -> None
 
 
 def test_2764_optional_shortest_path_multiple_bindings_some_with_path() -> None:
-    # Four incoming bindings; only a=3 (3->4) and a=4 (self) reach b=4.
+    # Four incoming bindings; only a=3 (3->4) has a path to b=4: a node has none to itself (a=4).
     # Independent expected rows: every incoming binding is preserved
     # exactly once, pathless ones null-extended.
     rows = _run_2764(
@@ -1573,7 +1571,7 @@ def test_2764_optional_shortest_path_multiple_bindings_some_with_path() -> None:
         {"src": 1, "dst": 4, "dist": None, "missing": True},
         {"src": 2, "dst": 4, "dist": None, "missing": True},
         {"src": 3, "dst": 4, "dist": 1, "missing": False},
-        {"src": 4, "dst": 4, "dist": 0, "missing": False},
+        {"src": 4, "dst": 4, "dist": None, "missing": True},
     ]
 
 
@@ -1589,7 +1587,7 @@ def test_2764_optional_shortest_path_repeated_bindings_keep_multiplicity() -> No
     assert sorted(rows, key=lambda r: (r["dist"] is not None, r["dist"])) == [
         {"dst": 4, "dist": None, "missing": True},
         {"dst": 4, "dist": None, "missing": True},
-        {"dst": 4, "dist": 0, "missing": False},
+        {"dst": 4, "dist": None, "missing": True},
         {"dst": 4, "dist": 1, "missing": False},
     ]
 

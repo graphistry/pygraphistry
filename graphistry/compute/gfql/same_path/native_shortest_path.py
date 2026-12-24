@@ -33,7 +33,7 @@ from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 
 logger = logging.getLogger(__name__)
 
-IgraphShortestPathState = Tuple[Any, Dict[Any, int], set]
+IgraphShortestPathState = Tuple[Any, Dict[Any, int]]
 NativeShortestPathCache = Dict[Hashable, Any]
 
 
@@ -46,8 +46,7 @@ def _build_igraph_shortest_path_state(step_pairs: Any, *, directed: bool) -> Igr
     node_index = {n: i for i, n in enumerate(all_nodes)}
     edges = [(node_index[f], node_index[t]) for f, t in zip(sp_frm, sp_to)]
     graph = ig.Graph(n=len(all_nodes), edges=edges, directed=directed)
-    self_loop_nodes = {f for f, t in zip(sp_frm, sp_to) if f == t}
-    return graph, node_index, self_loop_nodes
+    return graph, node_index
 
 
 def _get_or_build_cached_state(
@@ -84,7 +83,7 @@ def igraph_shortest_path_distances(
     targets_list = list(targets)
 
     graph_key = ("igraph", cache_key, directed) if cache_key is not None else None
-    g, node_index, self_loop_nodes = _get_or_build_cached_state(
+    g, node_index = _get_or_build_cached_state(
         cache,
         graph_key,
         lambda: _build_igraph_shortest_path_state(step_pairs, directed=directed),
@@ -124,14 +123,6 @@ def igraph_shortest_path_distances(
                 # igraph returns float('inf') for unreachable
                 if d == float("inf") or d >= 2**31:
                     hops = None
-                elif d == 0 and min_hops >= 1 and src == tgt:
-                    # igraph trivially returns 0 for src==target; when min_hops>=1
-                    # the caller requires at least one edge traversal, so use the
-                    # self-loop distance (1) if a self-loop exists, else unreachable.
-                    if src in self_loop_nodes and (max_hops is None or max_hops >= 1):
-                        hops = 1
-                    else:
-                        hops = None
                 elif d < min_hops:
                     hops = None
                 elif max_hops is not None and d > max_hops:
@@ -196,10 +187,13 @@ def cugraph_shortest_path_distances(
         if src not in present_sources:
             source_mask = pair_df["__sp_source__"] == src
             tgts = pair_df["__sp_target__"][source_mask]
+            hops = cudf.Series([None] * len(tgts), dtype="Int64")
+            if min_hops == 0:  # a node on no edge still reaches itself
+                hops = hops.where((tgts.reset_index(drop=True) != src).fillna(True), 0)
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
                 "__sp_target__": tgts.reset_index(drop=True),
-                "__sp_hops__": cudf.Series([None] * len(tgts), dtype="Int64"),
+                "__sp_hops__": hops,
             }))
             continue
 

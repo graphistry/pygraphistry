@@ -91,7 +91,7 @@ class TestIgraphShortestPathDistances:
             ([1], [2], [1], [3], {"directed": False}, {(1, 3): None}),
             ([1], [2], [1], [1], {"min_hops": 0, "directed": False}, {(1, 1): 0}),
             ([1], [2], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
-            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): 1}),
+            ([1, 1], [2, 1], [1], [1], {"min_hops": 1, "directed": False}, {(1, 1): None}),
             ([1, 2], [2, 3], [1], [3], {"max_hops": 1, "directed": False}, {(1, 3): None}),
             ([1], [2], [2], [1], {"directed": False}, {(2, 1): 1}),
             ([1], [2], [2], [1], {"directed": True}, {(2, 1): None}),
@@ -494,9 +494,11 @@ class TestCypherShortestPathViaIgraph:
         g = _mk_person_graph(["p1", "p2", "p3"], ["p1"], ["p2"])
         assert self._run(g, "p1", "p3") == -1
 
-    def test_self_path_zero(self):
+    def test_self_path_needs_a_written_zero(self):
         g = _mk_person_graph(["p1", "p2"], ["p1"], ["p2"])
-        assert self._run(g, "p1", "p1") == 0
+        assert self._run(g, "p1", "p1") == -1  # a bare * has no path from a node to itself
+        written = g.gfql(_SP_QUERY.replace("[:KNOWS*]", "[:KNOWS*0..]"), params={"a": "p1", "b": "p1"})
+        assert written._nodes["dist"].iloc[0] == 0
 
     def test_parity_with_bfs_fallback(self):
         """igraph result must match BFS for a multi-hop graph."""
