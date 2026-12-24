@@ -55,7 +55,6 @@ def _fake_cudf() -> types.ModuleType:
         return bool(pd.api.types.is_numeric_dtype(series.dtype))
 
     api_types.is_numeric_dtype = is_numeric_dtype
-    api_types.is_string_dtype = pd.api.types.is_string_dtype  # type: ignore[attr-defined]
     return module
 
 
