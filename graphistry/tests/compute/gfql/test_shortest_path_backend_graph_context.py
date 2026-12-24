@@ -10,7 +10,7 @@ import pytest
 
 import graphistry
 from graphistry.compute import e_forward, n, rows, select
-from graphistry.compute.exceptions import GFQLCallExecutionError
+from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLTypeError
 from graphistry.compute.gfql.exec_context import attach_row_exec_context
 from graphistry.compute.gfql.identifiers import shortest_path_hops_column
 from graphistry.compute import gfql_unified
@@ -239,9 +239,7 @@ def test_row_context_copy_preserves_typed_backend_for_polars_boundary(engine: st
 
 
 def test_invalid_shortest_path_backend_is_rejected() -> None:
-    with pytest.raises(
-        GFQLCallExecutionError, match="unsupported shortest-path backend"
-    ):
+    with pytest.raises(GFQLTypeError, match="unsupported shortest-path backend"):
         _graph("pandas").gfql(
             _row_suffix_query(), shortest_path_backend="unknown"
         )
@@ -385,3 +383,15 @@ def test_a_named_cugraph_backend_reuses_the_native_graph_across_calls(monkeypatc
         assert _records(graph.gfql(_MATCH_QUERY, shortest_path_backend="cugraph")._nodes, "pandas") == [{"hops": 2}]
 
     assert len(builds) == 1
+
+
+@pytest.mark.parametrize("query", ["MATCH (x:Person) RETURN x.id AS id", _MATCH_QUERY], ids=["no-path", "shortest-path"])
+@pytest.mark.parametrize("value", ["unknown", "IGraph", None], ids=["unknown", "wrong-case", "none"])
+def test_a_bad_backend_is_refused_before_the_query_is_compiled(query: str, value, monkeypatch: pytest.MonkeyPatch) -> None:
+    def never(*args, **kwargs):
+        raise AssertionError("compiled a query that should have been refused")
+
+    monkeypatch.setattr(gfql_unified, "_compile_string_query", never)
+
+    with pytest.raises(GFQLTypeError, match="unsupported shortest-path backend"):
+        _graph("pandas").gfql(query, shortest_path_backend=value)
