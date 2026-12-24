@@ -1,0 +1,52 @@
+"""The seeded converging route must not depend on the row order of a lazy edge frame."""
+import itertools
+
+import pytest
+
+import graphistry
+from graphistry.compute.gfql.index import index_trace
+
+pl = pytest.importorskip("polars")
+
+NODES = [1, 2, 3, 4, 10, 11, 12]
+EDGES = [(1, 10, "R", 1), (2, 10, "R", 1), (3, 10, "R", 0), (4, 11, "R", 1), (1, 12, "R", 1), (2, 11, "S", 1)]
+SEEDS = {"a": "a.id IN [1]", "b": "b.id IN [1]", "both": "a.id IN [1, 4] AND b.id IN [1, 2]"}
+MATCHES = {"same": ("{t: 'R'}", "{t: 'R'}"), "other_type": ("{t: 'R'}", "{t: 'S'}"), "overlap": ("{t: 'R'}", "{w: 1}")}
+
+
+def _edges(reordering):
+    frame = pl.DataFrame(EDGES, schema=["s", "d", "t", "w"], orient="row")
+    if not reordering:
+        return frame.lazy()
+    calls = itertools.count()
+    return frame.lazy().map_batches(
+        lambda df: df.reverse() if next(calls) % 2 else df,
+        predicate_pushdown=False, projection_pushdown=False, slice_pushdown=False)
+
+
+def _expected(seeds, matches):
+    first, second = (
+        {"{t: 'R'}": lambda e: e[2] == "R", "{t: 'S'}": lambda e: e[2] == "S", "{w: 1}": lambda e: e[3] == 1}[text]
+        for text in MATCHES[matches])
+    a_ids, b_ids = {"a": ([1], NODES), "b": (NODES, [1]), "both": ([1, 4], [1, 2])}[seeds]
+    return sorted({
+        e[1] for i, e in enumerate(EDGES) for j, f in enumerate(EDGES)
+        if i != j and e[1] == f[1] and first(e) and second(f) and e[0] in a_ids and f[0] in b_ids})
+
+
+@pytest.mark.parametrize("reordering", [False, True], ids=["stable", "reordering"])
+@pytest.mark.parametrize("matches", sorted(MATCHES))
+@pytest.mark.parametrize("seeds", sorted(SEEDS))
+def test_distinct_middles_do_not_depend_on_row_order(seeds, matches, reordering):
+    first, second = MATCHES[matches]
+    g = graphistry.nodes(pl.LazyFrame({"id": NODES}), "id").edges(_edges(reordering), "s", "d")
+    query = f"MATCH (a)-[e1 {first}]->(x)<-[e2 {second}]-(b) WHERE {SEEDS[seeds]} RETURN DISTINCT x.id AS id ORDER BY id"
+    with index_trace() as trace:
+        out = g.gfql(query, engine="polars")._nodes
+    assert any(step.get("seam") == "seeded_lazy_converging" and step.get("served") for step in map(dict, trace))
+    assert out["id"].to_list() == _expected(seeds, matches)
+
+
+def test_expected_answers_are_not_trivial():
+    assert _expected("a", "same") == [10]
+    assert _expected("both", "other_type") == [11]
