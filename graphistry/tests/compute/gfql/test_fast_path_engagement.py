@@ -3,8 +3,9 @@ the query still returns the right result via the fallback and every value test
 passes. These assert ENGAGEMENT -- that the path actually fired -- which is the
 assertion a value test structurally cannot make.
 """
-from graphistry.tests.gpu_lanes import CUDF_LANE
+from graphistry.tests.gpu_lanes import CUDF_LANE, POLARS_GPU_LANE
 import os
+import random
 
 import pandas as pd
 import pytest
@@ -280,3 +281,205 @@ def test_fast_paths_serve_identically_under_cpu_target_context(engine: str) -> N
                      served=True, engine=engine)
     assert_fast_path(_graph(engine), Q_GROUPED, "single_hop_grouped_aggregate",
                      served=True, engine=engine)
+
+
+Q_TWO_HOP_UNFILTERED = "MATCH (a)-[]->(b)-[]->(c) RETURN count(*) AS n"
+
+_TWO_HOP_FIXTURES = {
+    "triangle": ([0, 1, 2], [(0, 1), (1, 2), (2, 0)]),
+    "self_loops_and_parallel_edges": ([0, 1, 2, 3], [(0, 1), (0, 1), (1, 1), (1, 2), (2, 3), (3, 3)]),
+    "no_two_hop": ([0, 1], [(0, 1)]),
+    "dense": (list(range(12)), [((i * 5) % 12, (i * 7 + 3) % 12) for i in range(60)]),
+}
+
+
+def _two_hop_trail_count(edge_pairs):
+    """Independent oracle: ordered pairs of DISTINCT relationships r1, r2 with dst(r1) == src(r2)."""
+    return sum(
+        1
+        for i, (_, d1) in enumerate(edge_pairs)
+        for j, (s2, _) in enumerate(edge_pairs)
+        if i != j and s2 == d1
+    )
+
+
+def _two_hop_polars_graph(name: str):
+    pl = pytest.importorskip("polars")
+    node_ids, edge_pairs = _TWO_HOP_FIXTURES[name]
+    nodes = pl.DataFrame({"id": node_ids}, schema={"id": pl.Int64})
+    edges = pl.DataFrame({"s": [s for s, _ in edge_pairs], "d": [d for _, d in edge_pairs]},
+                         schema={"s": pl.Int64, "d": pl.Int64})
+    return graphistry.nodes(nodes, "id").edges(edges, "s", "d"), _two_hop_trail_count(edge_pairs)
+
+
+@pytest.mark.parametrize("name", sorted(_TWO_HOP_FIXTURES))
+def test_two_hop_count_fused_lane_matches_oracle_on_equal_domains(name: str) -> None:
+    """#2828: the GPU target sends the equal-domain shape through the fused lazy lane, so
+    that lane must agree with an independent count and with the served CPU answer."""
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql_fast_paths import _two_hop_count_fused_polars
+
+    g, want = _two_hop_polars_graph(name)
+    fused = _two_hop_count_fused_polars(
+        g._nodes, g._nodes, g._nodes, g._edges, g._edges,
+        node_col="id", src_col="s", dst_col="d", alias="n", illegal_pairs=None)
+    assert isinstance(fused, pl.DataFrame)
+    assert fused.schema == {"n": pl.Int64}
+    assert fused["n"].to_list() == [want]
+    served = g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars")._nodes
+    assert served["n"].to_list() == [want]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_two_hop_count_eager_arms_never_serve_polars_gpu(monkeypatch) -> None:
+    """#2828: with the lazy lane unavailable, a polars-gpu request must not be answered by the
+    eager two-hop count arms. Honest outcomes are a decline or the missing-GPU error."""
+    pytest.importorskip("polars")
+    import graphistry.compute.gfql_fast_paths as fp
+
+    monkeypatch.setattr(fp, "_two_hop_count_fused_polars", lambda *args, **kwargs: None)
+    g, _ = _two_hop_polars_graph("triangle")
+    try:
+        decisions = fast_path_decisions(g, Q_TWO_HOP_UNFILTERED, engine="polars-gpu")
+    except (NotImplementedError, ImportError):
+        return
+    assert decisions.get("two_hop_count") is False
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_two_hop_count_eager_arms_still_serve_polars_cpu(monkeypatch) -> None:
+    """#2828 guard is GPU-target only: the CPU engine keeps its eager arms."""
+    pytest.importorskip("polars")
+    import graphistry.compute.gfql_fast_paths as fp
+
+    monkeypatch.setattr(fp, "_two_hop_count_fused_polars", lambda *args, **kwargs: None)
+    g, want = _two_hop_polars_graph("triangle")
+    assert_fast_path(g, Q_TWO_HOP_UNFILTERED, "two_hop_count", served=True, engine="polars")
+    assert g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars")._nodes["n"].to_list() == [want]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("name", sorted(_TWO_HOP_FIXTURES))
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
+def test_two_hop_count_serves_polars_gpu_with_strict_gpu_collect(monkeypatch, name: str) -> None:
+    """#2828: a served two-hop count under polars-gpu runs a raise-on-fail GPU collect."""
+    import polars as pl
+
+    gpu_collects = []
+    original_collect = pl.LazyFrame.collect
+    original_collect_all = pl.collect_all
+
+    def record_gpu(engine) -> None:
+        if isinstance(engine, pl.GPUEngine):
+            assert engine.config.get("raise_on_fail") is True
+            gpu_collects.append(engine)
+
+    def collect(frame, *args, **kwargs):
+        result = original_collect(frame, *args, **kwargs)
+        record_gpu(kwargs.get("engine"))
+        return result
+
+    def collect_all(frames, *args, **kwargs):
+        result = original_collect_all(frames, *args, **kwargs)
+        record_gpu(kwargs.get("engine"))
+        return result
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    monkeypatch.setattr(pl, "collect_all", collect_all)
+    g, want = _two_hop_polars_graph(name)
+    assert_fast_path(g, Q_TWO_HOP_UNFILTERED, "two_hop_count", served=True, engine="polars-gpu")
+    assert gpu_collects
+    gpu_collects.clear()
+    assert g.gfql(Q_TWO_HOP_UNFILTERED, engine="polars-gpu")._nodes["n"].to_list() == [want]
+    assert gpu_collects
+
+def _diversity_datasets():
+    hub_rng, multi_rng, loop_rng = random.Random(11), random.Random(23), random.Random(37)
+    hub = [(0, leaf % 301, "F") for leaf in range(1, 401)] + [(leaf, 0, "F") for leaf in range(1, 41)]
+    for _ in range(600):
+        src, dst = hub_rng.randrange(1, 301), hub_rng.randrange(1, 301)
+        hub.append((src, dst, hub_rng.choice(["F", "G"])))
+    multi = [(multi_rng.randrange(120), multi_rng.randrange(120), "FGH"[multi_rng.randrange(3)]) for _ in range(700)]
+    multi += [(0, 1, "F"), (0, 1, "G"), (1, 2, "F"), (2, 3, "H"), (3, 4, "F"), (4, 5, "G")]
+    small = [(s, d, "F") for s, d in [(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (0, 2), (1, 3), (6, 7), (7, 8),
+                                      (8, 0), (4, 6), (5, 7), (2, 6), (7, 0), (8, 3), (6, 1), (3, 0)]]
+    small += [(s, d, "G") for s, d in [(3, 4), (2, 4), (3, 5), (0, 8), (1, 4), (4, 2)]]
+    loops = [(i, i, "F") for i in range(0, 40, 4)]
+    for src, dst in [(0, 1), (1, 2), (2, 3), (3, 4), (0, 2), (1, 1), (2, 2), (5, 5), (6, 7), (7, 8)]:
+        loops += [(src, dst, "F"), (src, dst, "F"), (src, dst, "G")]
+    for _ in range(300):
+        src, dst = loop_rng.randrange(40), loop_rng.randrange(40)
+        loops.append((src, dst, loop_rng.choice(["F", "G", "H"])))
+    return {
+        "hub_skew": (["P" if i % 3 else "Q" for i in range(301)], hub),
+        "multi_type": (["PQR"[i % 3] for i in range(120)], multi),
+        "small_graph": (["P" if i % 2 == 0 else "Q" for i in range(9)], small),
+        "self_loops_multi_edges": (["P" if i % 2 == 0 else "Q" for i in range(40)], loops),
+    }
+
+
+_DIVERSITY = _diversity_datasets()
+_DIVERSITY_QUERIES = {
+    "equal_p_f_f": Q_TWO_HOP,
+    "node_distinct_p_q_p": ("MATCH (a {kind:'P'})-[{rel:'F'}]->(b {kind:'Q'})"
+                            "-[{rel:'F'}]->(c {kind:'P'}) RETURN count(*) AS n"),
+    "edge_distinct_f_g": ("MATCH (a {kind:'P'})-[{rel:'F'}]->(b {kind:'P'})"
+                          "-[{rel:'G'}]->(c {kind:'P'}) RETURN count(*) AS n"),
+    "unfiltered": Q_TWO_HOP_UNFILTERED,
+}
+_DIVERSITY_COUNTS = {
+    "hub_skew": {"equal_p_f_f": 74, "node_distinct_p_q_p": 7241, "edge_distinct_f_g": 74, "unfiltered": 18606},
+    "multi_type": {"equal_p_f_f": 15, "node_distinct_p_q_p": 19, "edge_distinct_f_g": 11, "unfiltered": 4116},
+    "small_graph": {"equal_p_f_f": 2, "node_distinct_p_q_p": 7, "edge_distinct_f_g": 2, "unfiltered": 60},
+    "self_loops_multi_edges": {"equal_p_f_f": 59, "node_distinct_p_q_p": 52, "edge_distinct_f_g": 54,
+                               "unfiltered": 2857},
+}
+_DIVERSITY_ENGINES = [
+    "polars",
+    pytest.param("polars-gpu", marks=pytest.mark.skipif(
+        not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")),
+]
+
+
+def _diversity_graph(pl, name):
+    kinds, edges = _DIVERSITY[name]
+    nodes = pl.DataFrame({"id": list(range(len(kinds))), "kind": kinds})
+    frame = pl.DataFrame({"s": [e[0] for e in edges], "d": [e[1] for e in edges], "rel": [e[2] for e in edges]})
+    return graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+
+
+@pytest.mark.parametrize("engine", _DIVERSITY_ENGINES)
+@pytest.mark.parametrize("query", sorted(_DIVERSITY_QUERIES))
+@pytest.mark.parametrize("name", sorted(_DIVERSITY_COUNTS))
+def test_two_hop_count_across_dataset_shapes(name, query, engine) -> None:
+    pl = pytest.importorskip("polars")
+    out = _diversity_graph(pl, name).gfql(_DIVERSITY_QUERIES[query], engine=engine)
+    assert out._nodes["n"].to_list() == [_DIVERSITY_COUNTS[name][query]]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", _DIVERSITY_ENGINES)
+@pytest.mark.parametrize("query", sorted(_DIVERSITY_QUERIES))
+@pytest.mark.parametrize("name", sorted(_DIVERSITY_COUNTS))
+def test_two_hop_count_engages_across_dataset_shapes(name, query, engine, monkeypatch) -> None:
+    pl = pytest.importorskip("polars")
+    gpu_collects = []
+    original_collect, original_collect_all = pl.LazyFrame.collect, pl.collect_all
+
+    def note(kwargs):
+        if engine == "polars-gpu" and isinstance(kwargs.get("engine"), pl.GPUEngine):
+            gpu_collects.append(True)
+
+    def collect(frame, *args, **kwargs):
+        note(kwargs)
+        return original_collect(frame, *args, **kwargs)
+
+    def collect_all(frames, *args, **kwargs):
+        note(kwargs)
+        return original_collect_all(frames, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "collect", collect)
+    monkeypatch.setattr(pl, "collect_all", collect_all)
+    assert_fast_path(_diversity_graph(pl, name), _DIVERSITY_QUERIES[query], "two_hop_count",
+                     served=True, engine=engine)
+    assert bool(gpu_collects) is (engine == "polars-gpu")
