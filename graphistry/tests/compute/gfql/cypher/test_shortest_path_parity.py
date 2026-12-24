@@ -647,7 +647,7 @@ def test_string_cypher_executes_bounded_shortest_path_on_cyclic_graph_with_multi
     assert result._nodes.to_dict(orient="records") == [{"shortestPathLength": 2}]
 
 
-def test_string_cypher_executes_bounded_shortest_path_on_self_loop_without_duplicate_rows() -> None:
+def test_string_cypher_finds_no_bounded_shortest_path_through_a_self_loop() -> None:
     graph = _mk_graph(
         pd.DataFrame(
             {
@@ -1320,7 +1320,7 @@ _PARITY_EXEC_CASES: tuple[_ExecParityCase, ...] = (
         expected_rows=[{"shortestPathLength": 2}],
     ),
     _ExecParityCase(
-        name="bounded-self-loop-no-duplicate-rows",
+        name="bounded-self-loop-is-no-path",
         graph_factory=_mk_person_self_loop_graph,
         query="""
         MATCH

@@ -5530,7 +5530,8 @@ class RowPipelineMixin:
                         subset=[WALK_FROM_COL, WALK_TO_COL, ident_col], keep="first"
                     )
 
-            if sem.is_multihop:
+            # shortestPath always takes the bounded search, one hop included: the rule for its start lives there
+            if sem.is_multihop or shortest_path_mode:
                 step_cols = [WALK_FROM_COL, WALK_TO_COL] + (
                     [ident_col]
                     if not shortest_path_mode and ident_col in oriented.columns
@@ -5641,6 +5642,7 @@ class RowPipelineMixin:
                 base_nodes
                 if (
                     sem.is_multihop
+                    or shortest_path_mode
                     or (
                         edge_op.direction == "forward"
                         and RowPipelineMixin._gfql_has_edge_destination_label_col(edge_op, base_nodes.columns) is not None

@@ -189,7 +189,7 @@ def cugraph_shortest_path_distances(
             tgts = pair_df["__sp_target__"][source_mask]
             hops = cudf.Series([None] * len(tgts), dtype="Int64")
             if min_hops == 0:  # a node on no edge still reaches itself
-                hops = hops.where(tgts.reset_index(drop=True) != src, 0)
+                hops = hops.where((tgts.reset_index(drop=True) != src).fillna(True), 0)
             slabs.append(cudf.DataFrame({
                 "__sp_source__": cudf.Series([src] * len(tgts), dtype=pair_df["__sp_source__"].dtype),
                 "__sp_target__": tgts.reset_index(drop=True),

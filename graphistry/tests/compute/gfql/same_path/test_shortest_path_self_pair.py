@@ -9,7 +9,9 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
 from graphistry.compute.gfql.same_path import native_shortest_path as native
+from graphistry.tests.gpu_lanes import requires_cudf
 
 GRAPHS = {
     "directed-cycle": ([0, 1, 2], [1, 2, 0]),
@@ -19,7 +21,7 @@ GRAPHS = {
     "node-on-no-edge": ([1], [2]),
 }
 # the pattern inside the brackets, and its lower bound as Cypher lowering gives it
-PATTERNS = [("*", 0), ("*0..", 0), ("*1..", 1), ("*..3", 1), ("*1..2", 1)]
+PATTERNS = [("*", 0), ("*0..", 0), ("*1..", 1), ("*..3", 1), ("*1..2", 1), ("*..1", 1), ("*1..1", 1), ("*1", 1)]
 BACKENDS = ["bfs", "igraph", "cugraph"]
 
 
@@ -120,12 +122,72 @@ def test_one_self_pair_does_not_change_the_other_pairs_or_leave_the_native_routi
         assert answered == [True]
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("pattern, expected", [("*0..", 0), ("*1..", None)], ids=["from-0", "from-1"])
-def test_a_node_to_itself_when_no_edge_matches_the_pattern(monkeypatch, pattern, expected, backend):
-    _use(monkeypatch, backend)
+def test_a_node_to_itself_when_no_edge_matches_the_pattern(monkeypatch, pattern, expected):
+    """No native routine is reached with no edge to search, so there is one path to check, not one per backend."""
+    answered = _use(monkeypatch, "bfs")
     g = _graph("no-cycle")
     g = g.edges(g._edges.assign(type="KNOWS"), "s", "d")
     query = f"MATCH (a {{id: 0}}), (b {{id: 0}}) OPTIONAL MATCH p = shortestPath((a)-[:NOPE{pattern}]->(b)) RETURN length(p) AS hops"
 
     assert _hops(g.gfql(query)._nodes) == [expected]
+    assert answered == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("arrow", ["->", "-"], ids=["directed", "undirected"])
+@pytest.mark.parametrize("pattern", ["*..1", "*1..1", "*1"])
+@pytest.mark.parametrize("name", ["self-loop", "single-edge", "no-cycle"])
+def test_an_upper_bound_of_one_over_all_pairs(monkeypatch, name, pattern, arrow, backend):
+    """One hop goes through the same search: no self pair, and every adjacent pair, also when both ends are seeds."""
+    _use(monkeypatch, backend)
+    query = (f"MATCH (a:N), (b:N) OPTIONAL MATCH p = shortestPath((a)-[{pattern}]{arrow}(b)) "
+             "RETURN a.id AS src, b.id AS dst, length(p) AS hops")
+
+    out = _graph(name).gfql(query)._nodes.sort_values(["src", "dst"])
+
+    edges = set(zip(*GRAPHS[name]))
+    if arrow == "-":
+        edges |= {(b, a) for a, b in edges}
+    assert _hops(out) == [1 if a != b and (a, b) in edges else None for a in range(3) for b in range(3)]
+
+
+@requires_cudf
+@pytest.mark.parametrize("min_hops, expected", [(0, [0, None]), (1, [None, None])], ids=["from-0", "from-1"])
+def test_cugraph_answers_a_start_on_no_edge(min_hops, expected):
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    steps = cudf.DataFrame({WALK_FROM_COL: [1], WALK_TO_COL: [2]})
+
+    result = native.cugraph_shortest_path_distances(
+        steps, cudf.Series([0, 0]), cudf.Series([0, 1]), max_hops=None, directed=True, min_hops=min_hops,
+    )
+
+    hops = dict(zip(result["__sp_target__"].to_arrow().to_pylist(), result["__sp_hops__"].to_arrow().to_pylist()))
+    assert [hops[0], hops[1]] == expected
+
+
+@requires_cudf
+def test_a_null_target_is_not_the_start():
+    cudf = pytest.importorskip("cudf")
+    pytest.importorskip("cugraph")
+    steps = cudf.DataFrame({WALK_FROM_COL: [1], WALK_TO_COL: [2]})
+
+    result = native.cugraph_shortest_path_distances(
+        steps, cudf.Series([0]), cudf.Series([None], dtype="int64"), max_hops=None, directed=True, min_hops=0,
+    )
+
+    assert result["__sp_hops__"].to_arrow().to_pylist() == [None]
+
+
+@requires_cudf
+@pytest.mark.parametrize("pattern, expected", [("*", 0), ("*1..", None), ("*..1", None)])
+def test_a_node_to_itself_on_cudf_frames(pattern, expected):
+    cudf = pytest.importorskip("cudf")
+    g = _graph("self-loop")
+    g = g.nodes(cudf.from_pandas(g._nodes), "id").edges(cudf.from_pandas(g._edges), "s", "d")
+    query = f"MATCH (a {{id: 0}}), (b {{id: 0}}) OPTIONAL MATCH p = shortestPath((a)-[{pattern}]->(b)) RETURN length(p) AS hops"
+
+    hops = g.gfql(query, engine="cudf")._nodes["hops"].to_arrow().to_pylist()
+
+    assert hops == [expected]
