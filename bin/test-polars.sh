@@ -323,6 +323,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_has_label_dup_id_fast_path.py
     graphistry/tests/compute/test_engine_coercion.py
     graphistry/tests/compute/test_lazy_frames.py
+    graphistry/tests/compute/test_lazy_frames_behaviour.py
     graphistry/tests/compute/test_let_binding_contracts.py
     # index tests exercise the seeded-index hook in the polars hop entry (hop.py) — without
     # them the hook dominates the now-thin file and trips its per-file coverage floor
