@@ -250,3 +250,11 @@ def engine_skip_reason(engine: str, smoke: Callable[[], object]) -> Optional[str
             return reason
         raise
     return None
+
+
+def skip_unless_collect_engine_names() -> None:
+    """Skip a test that asserts which engine name reaches ``collect`` where Polars takes none."""
+    from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
+
+    if not named_collect_engines_supported_here():
+        pytest.skip("collect() takes no engine names on Polars < 1.25")

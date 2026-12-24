@@ -54,6 +54,7 @@ from graphistry.compute.gfql.agg_types import (
 from graphistry.compute.gfql.call.support import AggSpec, OrderKey, SelectItem
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
 from graphistry.compute.gfql.identifiers import ROW_EDGE_IDENTITY_BASE
+from graphistry.compute.gfql.polars_compat import literal_replace_many_broadcasts_here, round_mode_supported_here
 from graphistry.compute.util import generate_safe_column_name_from
 from .dtypes import (
     is_float as _dtype_is_float,
@@ -294,7 +295,9 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         if ndigits == 0:
             fl = x.floor()
             return fl + ((x - fl) >= 0.5).cast(pl.Float64)  # ties toward +inf
-        return x.round(ndigits, mode="half_away_from_zero") + 0.0
+        if round_mode_supported_here():
+            return x.round(ndigits, mode="half_away_from_zero") + 0.0
+        return x.round(ndigits) + 0.0
     if name in {"tolower", "toupper", "lower", "upper"} and len(args) == 1:
         # toLower/toUpper + GQL-conformance aliases lower/upper (as neo4j accepts both).
         # String-only like neo4j (type error there); a non-string column must decline —
@@ -370,6 +373,8 @@ def _lower_function(node: FunctionCall, columns: Sequence[str]) -> Optional[pl.E
         ).then(pl.lit(None, dtype=pl.Int64)).otherwise(parsed.cast(pl.Int64, strict=False))
         text = args[0].cast(pl.String, strict=False).str.strip_chars()
         normalized_text = text.str.replace_many(_UNICODE_DECIMAL_DIGIT_REPLACEMENTS)
+        if not literal_replace_many_broadcasts_here() and not text.meta.root_names():
+            normalized_text = normalized_text.first()
         return pl.when(
             normalized_text.str.contains(ASCII_EXACT_INT64_PATTERN)
         ).then(
@@ -2573,11 +2578,28 @@ def group_by_polars(
     return result
 
 
+def _unwind_literal_column(name: str, values: Sequence[Union[None, bool, int, float, str]]) -> Optional[pl.Series]:
+    """Literal UNWIND values as one column, or None when no single dtype keeps each as written.
+
+    Polars takes the dtype from the first value, so ``[1, 2.5]`` raised while ``[2.5, true]``
+    became ``[2.5, 1.0]``. Integers widen to Float64 only where that is exact."""
+    import polars as pl
+
+    cats = {_value_category(v) for v in values if v is not None}
+    if cats == {"int", "float"}:
+        if any(isinstance(v, int) and int(float(v)) != v for v in values):
+            return None
+        return pl.Series(name, [None if v is None else float(v) for v in values], dtype=pl.Float64)
+    if len(cats) > 1:
+        return None
+    return pl.Series(name, values)
+
+
 def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plottable]:
     """Native UNWIND for two shapes; None → caller NIEs.
 
     1. Literal scalar list (``UNWIND [1, 2] AS x``): cross-join each row with the values
-       (cypher per-row expansion; empty list → 0 rows).
+       (cypher per-row expansion; empty list → 0 rows). Values no one dtype holds exactly decline.
     2. Carried list column (``WITH collect(x) AS xs UNWIND xs AS y``, i.e. a ``collect()``
        output or any List-dtype binding): explode the list column. Mirrors the pandas oracle
        (``RowPipelineMixin.unwind`` list-column branch) exactly — an empty-list or null cell
@@ -2604,7 +2626,10 @@ def unwind_polars(g: Plottable, expr: str, as_: str = "value") -> Optional[Plott
         return None
     if isinstance(node, ListLiteral) and all(isinstance(it, Literal) for it in node.items):
         values = [it.value for it in node.items if isinstance(it, Literal)]
-        rhs = pl.DataFrame({as_: values})
+        column = _unwind_literal_column(as_, values)
+        if column is None:
+            return None
+        rhs = column.to_frame()
         result = _rewrap(g, table.join(rhs, how="cross", maintain_order="left_right"))
         if g._gfql_rows_node_aliases is None and g._gfql_rows_edge_aliases is None:
             result._gfql_rows_node_aliases = set()
