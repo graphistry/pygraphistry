@@ -112,6 +112,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_null_equality_conjunction.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_2262.py
     graphistry/tests/compute/gfql/cypher/test_missing_relationship_property_two_hop_2829.py
+    graphistry/tests/compute/gfql/cypher/test_distinct_node_pairs.py
     # #2318 empty-map patterns are engine-parametrized; polars params only run here
     graphistry/tests/compute/gfql/cypher/test_issue_2318_empty_map_relationship.py
     # #2374 non-literal string predicate operands are engine-parametrized; Polars declines run only in this lane
