@@ -297,6 +297,8 @@ def test_open_endpoint_route_is_pinned_by_explain(query, served):
     assert dict(actual.schema) == {"n": pl.Int64}
 
 
+# the pandas reference needs its fast path here: the general path raises KeyError when both ends share a column
+@pytest.mark.route_engaged("native-fast")
 @pytest.mark.parametrize("side", sorted(ONE_SIDE))
 @pytest.mark.parametrize("ctor", [e_forward, e_reverse], ids=["forward", "reverse"])
 def test_one_constrained_endpoint_with_source_and_destination_on_one_column(ctor, side):
