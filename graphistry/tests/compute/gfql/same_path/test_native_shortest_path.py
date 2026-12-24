@@ -611,3 +611,26 @@ def test_cugraph_cached_graph_is_rebuilt_when_the_edge_pairs_change(directed):
         first.iloc[0, 1] = 9
         cugraph_shortest_path_distances(first, [], [], max_hops=None, directed=directed, cache=cache, cache_key="g1")
     assert len(build_log) == 3
+
+
+@pytest.mark.parametrize("start_small", [False, True], ids=["node-removed", "node-restored"])
+def test_node_table_rebind_is_not_answered_from_the_cached_native_graph(start_small):
+    """``g.nodes(...)`` keeps the edge frame, but the edges the native graph is built from depend on the nodes."""
+    pytest.importorskip("igraph")
+    import graphistry
+
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3, 4]})
+    without = nodes[nodes.id != 1]
+    edges = pd.DataFrame({"s": [0, 1, 0, 3, 4], "d": [1, 2, 3, 4, 2], "eid": [1, 2, 3, 4, 5]})
+    query = "MATCH (a {id: 0}), (b {id: 2}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN length(p) AS hops"
+    first, second = (without, nodes) if start_small else (nodes, without)
+    expected = [3, 2] if start_small else [2, 3]
+
+    def hops(graph):
+        return int(graph.gfql(query)._nodes["hops"].iloc[0])
+
+    g = graphistry.nodes(first, "id").edges(edges, "s", "d").bind(edge="eid")
+    assert hops(g) == expected[0]
+    rebound = g.nodes(second, "id")  # after a query, so the copy carries the cache
+
+    assert [hops(rebound), hops(g)] == [expected[1], expected[0]]
