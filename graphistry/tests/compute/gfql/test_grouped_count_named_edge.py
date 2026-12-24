@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.compute.gfql.index import index_trace
 from graphistry.tests.compute.gfql.engagement import fast_path_decisions
 from graphistry.tests.compute.gfql.routes.switch import routes_off
 
@@ -121,3 +122,18 @@ def test_lazy_nan_group_key_matches_eager():
     eager = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine="polars")._nodes
     lazy = graphistry.nodes(nodes.lazy(), "id").edges(edges.lazy(), "s", "d").gfql(query, engine="polars")._nodes
     assert lazy.equals(eager)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_forced_index_keeps_the_indexed_traversal(engine):
+    graph = _graph(engine).gfql_index_all(engine=engine)
+    served, answers = {}, {}
+    for policy in ("use", "force"):
+        with index_trace() as steps:
+            out = graph.gfql(SERVED["source_key"], engine=engine, index_policy=policy)._nodes
+        served[policy] = any(
+            step.get("seam") == "single_hop_grouped_aggregate" and step.get("served") for step in map(dict, steps))
+        answers[policy] = [tuple(row) for row in (out if engine == "pandas" else out.to_pandas()).values.tolist()]
+    assert served == {"use": True, "force": False}
+    assert answers["use"] == answers["force"]
