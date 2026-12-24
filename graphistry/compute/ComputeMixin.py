@@ -461,10 +461,9 @@ class ComputeMixin(Plottable):
         }
 
         hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[g._node]
-        for c in hits.columns:
-            if c != g._node:
-                hits_s = hits_s & hits[c]
+        hits_s = hits[hits.columns[0]]
+        for c in hits.columns[1:]:
+            hits_s = hits_s & hits[c]
         new_nodes = g._nodes[hits_s]
         new_node_ids = new_nodes[g._node].to_numpy()
         new_edges_hits_df = (
