@@ -857,7 +857,7 @@ def hypergraph(
 
     event_id_omitted = 'EVENTID' not in opts
     defs = HyperBindings(**opts)
-    if any(not isinstance(c, str) for c in raw_events.columns):
+    if not isinstance(raw_events, pa.Table) and any(not isinstance(c, str) for c in raw_events.columns):
         raw_events, entity_types = stringify_column_names(raw_events, entity_types, defs, engine_resolved)
     if event_id_omitted and defs.event_id in raw_events.columns:
         warnings.warn(
