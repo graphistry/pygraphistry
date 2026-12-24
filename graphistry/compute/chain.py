@@ -9,7 +9,7 @@ from graphistry.compute.ASTSerializable import ASTSerializable
 from graphistry.Engine import safe_merge
 from graphistry.util import setup_logger
 from graphistry.utils.json import JSONVal
-from .ast import ASTObject, ASTNode, ASTEdge, ASTCall, Direction, from_json as ASTObject_from_json, resolved_hop_label_col, serialize_binding_ops
+from .ast import ASTObject, ASTNode, ASTEdge, ASTCall, Direction, from_json as ASTObject_from_json, resolved_hop_label_col, drop_internal_hop_labels, serialize_binding_ops
 from .typing import DataFrameT, SeriesT
 from .util import generate_safe_column_name
 from .chain_specializations.hotpaths import _try_chain_fast_path
@@ -1656,6 +1656,7 @@ def _chain_impl(
                     nodes_out = nodes_out.drop_duplicates(subset=[g_out._node])
                 g_out = g_out.nodes(nodes_out)
 
+            g_out = drop_internal_hop_labels(g_out, g, ops)
             success = True
 
     except Exception as e:
