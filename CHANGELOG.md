@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Documentation
+
+- Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
+
 ### Performance
 
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
