@@ -138,6 +138,8 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
     key = plain_column(keys[0])
     if key is None:
         return _decline("group_by key is not a plain column")
+    if params.get("key_prefixes"):  # a whole node or relationship: every prefixed column is part of the key
+        return _decline("group_by also groups by the columns under key_prefixes")
     if not raw_aggs:
         return _decline("group_by has no aggregations")
     aggs: List[CountAggregate] = []

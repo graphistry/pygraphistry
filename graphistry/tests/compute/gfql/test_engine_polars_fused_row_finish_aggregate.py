@@ -14,7 +14,7 @@ import pytest
 pytest.importorskip("polars")
 
 import graphistry  # noqa: E402
-from graphistry.compute.ast import ASTCall
+from graphistry.compute.ast import ASTCall, call, e_forward, n, serialize_binding_ops
 from graphistry.compute.gfql.lazy.engine.polars import row_finish_suffix as suffix_mod
 from graphistry.compute.gfql.lazy.engine.polars.row_finish_suffix import (
     ColumnRef,
@@ -276,12 +276,13 @@ def test_gpu_target_declines_the_route_and_matches_pandas():
 
 def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
                  order=(("month", "asc"),), with_items=(("month", "r1.Month"),),
-                 second_agg=False, drop_order=False):
+                 second_agg=False, drop_order=False, key_prefixes=None):
     calls = [
         ASTCall("rows", {"binding_ops": [{}]}),
         ASTCall("where_rows", {"expr": "r1.FlightDate = r2.FlightDate"}),
         ASTCall("with_", {"items": [list(i) for i in with_items], "extend": True}),
-        ASTCall("group_by", {"keys": ["month"], "aggregations": [list(agg)]}),
+        ASTCall("group_by", {"keys": ["month"], "aggregations": [list(agg)],
+                             **({"key_prefixes": key_prefixes} if key_prefixes else {})}),
     ]
     if second_agg:
         calls.append(ASTCall("group_by", {"keys": ["month"], "aggregations": [["total", "sum", "n"]]}))
@@ -324,6 +325,7 @@ def test_suffix_descriptor_accepts_the_covering_count_shape():
     ({"order": (("month", "down"),)}, "order_by item is not a plain column with a direction"),
     ({"order": (("n", "asc"),)}, "ORDER BY does not cover the group key"),
     ({"drop_order": True}, "no final ORDER BY"),
+    ({"key_prefixes": ["r1."]}, "columns under key_prefixes"),
 ])
 def test_suffix_descriptor_declines_with_its_own_reason(kwargs, reason):
     parsed = _parsed(_fused_calls(**kwargs))
@@ -344,3 +346,35 @@ def test_suffix_descriptor_and_plan_order_predicate_agree():
         assert pchain._rows_order_unobserved(calls, 0) is isinstance(parsed, RowFinishAggregate)
         assert (pchain._fused_row_finish_aggregate(calls, 0) is not None) is isinstance(parsed, RowFinishAggregate)
     assert suffix_mod.RowFinishAggregate is RowFinishAggregate
+
+
+WHOLE_VARIABLE_KEYS = [
+    BASE + "WITH r1, count(*) AS n RETURN n ORDER BY n",
+    BASE + "WITH b, count(*) AS n RETURN n ORDER BY n",
+    BASE + "WITH a, count(*) AS n RETURN a.kind AS kind, n ORDER BY kind, n",
+]
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query", WHOLE_VARIABLE_KEYS)
+def test_whole_variable_group_key_declines(query):
+    assert_fast_path(_graph(), query, SEAM, served=False, engine="polars")
+    assert _rows_for("polars", query) == _rows_for("pandas", query)
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_group_by_over_prefixed_columns_declines_and_keeps_every_group():
+    """``key_prefixes`` adds group columns, so two edges with one key are still two groups."""
+    ops = [n(), e_forward(name="r1"), n()]
+    query = [
+        call("rows", {"binding_ops": serialize_binding_ops(ops)}),
+        call("with_", {"items": [("year", "r1.Year")], "extend": True}),
+        call("group_by", {"keys": ["year"], "aggregations": [("n", "count")], "key_prefixes": ["r1."]}),
+        call("select", {"items": [("year", "year"), ("n", "n")]}),
+        call("order_by", {"keys": [("year", "asc"), ("n", "asc")]}),
+    ]
+    assert_fast_path(_graph(), query, SEAM, served=False, engine="polars")
+    expected = _rows_for("pandas", query)
+    assert len(expected) > 100  # one group per distinct edge, not one per year
+    assert _rows_for("polars", query) == expected
+
