@@ -547,3 +547,23 @@ class TestGEXF(NoAuthTestCase):
             {"0": "8"},
             {"0": "9", "1": "2.5", "2": "3"},
         ]
+
+
+def test_to_gexf_removes_characters_xml_cannot_store():
+    nodes = pd.DataFrame({"id": ["a", "b"], "note": ["x\x00\x0by\x1b\ufffe", "kept\t\né 😀"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+    g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+    with pytest.warns(UserWarning, match="removed 4 character"):
+        xml = g.to_gexf()
+
+    notes = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))._nodes["note"].tolist()
+    assert notes == ["xy", "kept\t\né 😀"]
+
+
+def test_to_gexf_rejects_node_ids_that_collide_after_removal():
+    nodes = pd.DataFrame({"id": ["a", "a\x01"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["a\x01"]})
+
+    with pytest.raises(ValueError, match="unique node ids"):
+        graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
