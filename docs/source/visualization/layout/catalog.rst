@@ -54,7 +54,7 @@ cuGraph provides one GPU-optimized graph layout for scaling large datasets, maki
 
 .. code-block:: python
 
-    g.cugraph_layout('force_atlas2').plot()
+    g.layout_cugraph('force_atlas2').plot()
 
 .. _graphviz-plugin:
 

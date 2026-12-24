@@ -448,10 +448,25 @@ def combine_steps(
                 out_df[col] = out_df[col_x].fillna(out_df[col_y])
                 out_df = out_df.drop(columns=[col_x, col_y])
 
-    for idx, (op, _) in enumerate(steps):
-        op_label = label_steps[idx][0] if idx < len(label_steps) else op
-        if isinstance(op, ASTEdge):
-            out_df = apply_output_slice(op, op_label, out_df)
+    # Windows use each step's own distances: an id outside one stays only if another windowed step walks it inside its own.
+    inside, outside = [], []
+    for idx, ((op, g_step), (op_label, g_label)) in enumerate(zip(steps, label_steps)):
+        labels = g_label._nodes if kind == 'nodes' else g_label._edges
+        hop_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
+        if hop_col is None or not {id, hop_col} <= set(labels.columns):
+            continue
+        kept = apply_output_slice(op, op_label, labels)
+        if kept is not labels:
+            walked = g_step._nodes[id] if kind == 'nodes' else g_step._edges[id]
+            if kind == 'nodes' and idx + 1 < len(steps):  # an edge step holds its start nodes, the next step its ends
+                walked = concat([walked, steps[idx + 1][1]._nodes[id]])
+            reached = kept[id][kept[hop_col] > 0]
+            inside.append(reached[endpoint_isin(reached, walked, engine)])
+            outside.append(labels[id][~endpoint_isin(labels[id], kept[id], engine)])
+    if outside:
+        dropped = concat(outside)
+        dropped = dropped[~endpoint_isin(dropped, concat(inside), engine)]
+        out_df = out_df[~endpoint_isin(out_df[id], dropped, engine)]
 
     if kind == 'nodes' and label_cols:
         label_seeds_requested = any(isinstance(op, ASTEdge) and op.label_seeds for op, _ in label_steps)
@@ -1632,7 +1647,19 @@ def _chain_impl(
                 missing = endpoints[~endpoint_isin(
                     endpoints[g_out._node], g_out._nodes[g_out._node], engine)]
                 nodes_out = g_out._nodes
-                if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
+                if len(missing) > 0:  # a present id would widen the attribute dtypes
+                    # An output window can drop an input node that a kept edge still needs. Alias markers stay unset.
+                    marker_names = {op._name for op in ops if isinstance(op, ASTNode)}
+                    attr_cols = [
+                        c for c in g._nodes.columns
+                        if c != g_out._node and c in nodes_out.columns and c not in marker_names
+                        and not c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX)
+                    ]
+                    if attr_cols:
+                        found = endpoint_isin(g._nodes[g_out._node], missing[g_out._node], engine_concrete)
+                        attrs = g._nodes[found][[g_out._node] + attr_cols].drop_duplicates(subset=[g_out._node])
+                        if len(attrs) > 0:
+                            missing = safe_merge(missing, attrs, on=g_out._node, how='left', engine=engine_concrete)
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)
                 node_dedup_cols = [g_out._node] + [
                     column for column in nodes_out.columns
