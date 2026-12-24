@@ -822,27 +822,23 @@ def build_endpoint_rows_fact(
             return None
         if str(values.dtype.kind) not in ("i", "u"):  # numpy/cupy arrays always carry dtype.kind
             return None
+        if int(values.shape[0]) == 0:
+            resolved.append(node_index.row_positions[:0] if dense is None else dense[3][:0])
+            continue
+        if int(values.min()) < int(keys[:1].min()) or int(values.max()) > int(keys[-1:].max()):
+            return None
         if dense is not None:
-            first, last, has_gaps, table = dense
-            if int(values.shape[0]) == 0:
-                resolved.append(table[:0])
-                continue
-            if int(values.min()) < first or int(values.max()) > last:
-                return None
+            first, _, has_gaps, table = dense
             rows = table[_key_offsets(values, first, xp)]
             if has_gaps and bool((rows < 0).any()):
                 return None
             resolved.append(rows)
             continue
-        probe = values
-        probe_keys = keys
-        if probe.dtype != probe_keys.dtype:
-            common = xp.promote_types(probe.dtype, probe_keys.dtype)  # promote, never narrow
-            probe = probe.astype(common)
-            probe_keys = probe_keys.astype(common)
-        position = xp.searchsorted(probe_keys, probe)
+        # In key range, so the cast is exact; int64 against uint64 would promote to float.
+        probe = values if values.dtype == keys.dtype else values.astype(keys.dtype)
+        position = xp.searchsorted(keys, probe)
         clipped = xp.minimum(position, total_keys - 1)
-        if int(xp.count_nonzero(probe_keys[clipped] == probe)) != int(probe.shape[0]):
+        if int(xp.count_nonzero(keys[clipped] == probe)) != int(probe.shape[0]):
             return None  # an endpoint with no node row: decline rather than point at one
         resolved.append(node_index.row_positions[clipped])
     return EndpointRowsFact(

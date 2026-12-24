@@ -18,6 +18,10 @@ CASES = {
     "uint64_above_2_63": ([HIGH + 7, HIGH + 5, HIGH + 6], [HIGH + 5, HIGH + 7], [HIGH + 6, HIGH + 6],
                           "UInt64", "UInt64", True),
     "uint_nodes_int_edges": ([0, 1, 2], [2, 0], [1, 1], "UInt64", "Int64", True),
+    "large_int_nodes_uint_edges": ([2 ** 60, 2 ** 60 + 1, 2 ** 60 + 2, 2 ** 60 + 900], [2 ** 60 + 2, 2 ** 60 + 1],
+                                   [2 ** 60 + 1, 2 ** 60 + 900], "Int64", "UInt64", False),
+    "large_uint_nodes_int_edges": ([2 ** 60, 2 ** 60 + 1, 2 ** 60 + 2, 2 ** 60 + 900], [2 ** 60 + 2, 2 ** 60 + 1],
+                                   [2 ** 60 + 1, 2 ** 60 + 900], "UInt64", "Int64", False),
     "one_node": ([7], [7, 7], [7, 7], "Int32", "Int64", True),
     "no_edges": ([1, 2], [], [], "Int64", "Int64", True),
 }
@@ -25,6 +29,7 @@ MISSING = {
     "below": ([10, 11, 12], [9], "Int64", "Int64"),
     "above": ([10, 11, 12], [13], "Int64", "Int64"),
     "inside_a_gap": ([0, 1, 3], [2], "Int64", "Int64"),
+    "beside_a_large_id": ([2 ** 60, 2 ** 60 + 2, 2 ** 60 + 900], [2 ** 60 + 1], "Int64", "UInt64"),
     "negative_against_unsigned": ([0, 1], [-1], "UInt64", "Int64"),
     "below_high_unsigned": ([HIGH + 5], [5], "UInt64", "Int64"),
 }
