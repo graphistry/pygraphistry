@@ -3795,6 +3795,8 @@ class PlotterBase(Plottable):
         The query results are transformed into DataFrames for nodes and edges, which are then bound to the current 
         graph visualization context. You can also pass parameters to the Cypher query via the `params` argument.
 
+        The column `type` holds the node labels or the relationship type. A property named `type` is returned as `type_property`.
+
         :param query: The Cypher query string to execute.
         :type query: str
 

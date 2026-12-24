@@ -461,3 +461,23 @@ def test_clashing_property_does_not_overwrite_an_existing_property():
     assert edges[start_node_id_key].tolist() == ['1']
     assert edges[f'{start_node_id_key}_property'].tolist() == ['y']
     assert edges['type_property'].tolist() == ['work']
+
+
+@pytest.mark.skipif(not has_neo4j, reason="No neo4j")
+def test_neptune_results_without_element_id_keep_properties_named_type():
+    a = _Node('1', ['Person'], {'type': 'admin'})
+    b = _Node('2', ['Person'], {})
+    r = _Relationship('r1', a, b, {'type': 'work'})
+    for item in [a, b, r]:
+        item.id = item.element_id
+        del item.element_id
+    graph = _Graph([a, b], [r])
+
+    nodes = bolt_graph_to_nodes_dataframe(graph)
+    edges = bolt_graph_to_edges_dataframe(graph)
+
+    assert nodes[node_id_key].tolist() == ['1', '2']
+    assert nodes[node_type_key].tolist() == ['Person', 'Person']
+    assert nodes['type_property'].fillna('').tolist() == ['admin', '']
+    assert edges[[start_node_id_key, end_node_id_key]].values.tolist() == [['1', '2']]
+    assert edges[[relationship_type_key, 'type_property']].values.tolist() == [['KNOWS', 'work']]

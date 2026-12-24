@@ -8,10 +8,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
-### Fixed
-
-- Neo4j results with a node or relationship property named `type` no longer fail or lose the `type` column: `g.cypher()` keeps the labels or relationship type in `type` and returns the property as `type_property`. Before, a relationship property raised `ValueError`, and a node property split the column into `type_x` and `type_y`.
-
 ### Documentation
 
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
@@ -79,6 +75,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
+- Neo4j results with a node or relationship property named `type` no longer fail or lose the `type` column: `g.cypher()` keeps the labels or relationship type in `type` and returns the property as `type_property`. Before, a relationship property raised `ValueError`, and a node property split the column into `type_x` and `type_y`.
 
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.
 - **GFQL Cypher `WHERE` on more than one `MATCH`** (#2846): when several required `MATCH` clauses each had a `WHERE`, only the last one was applied, so `MATCH (a) WHERE a.id = 3 MATCH (a)-->(b) WHERE b.id > 0 RETURN b.id` returned rows for other `a` nodes. In a query without `OPTIONAL MATCH`, every clause's `WHERE` now filters. A `WHERE` on an `OPTIONAL MATCH` after a carrying `WITH`, as in `MATCH (a {id: 1}) WITH a OPTIONAL MATCH (a)-->(b) WHERE b.id > 5 RETURN count(b) > 0`, is no longer dropped either.
