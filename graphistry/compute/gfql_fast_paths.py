@@ -2273,6 +2273,15 @@ def _has_edge_destination_disambiguated_nodes(
     return nodes[nodes[label_col].fillna(False).astype(bool)]
 
 
+def _rows_without_null(frame: DataFrameT, columns: Sequence[str]) -> DataFrameT:
+    """pandas / cuDF rows with no null in ``columns``: ``isin`` and ``merge`` match a null id to a null endpoint."""
+    for column in columns:
+        present = frame[column].notna()
+        if not bool(present.all()):
+            frame = frame[present]
+    return frame
+
+
 def _execute_single_hop_grouped_aggregate_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -2427,6 +2436,10 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     start_nodes = _connected_join_cached_node_filter(base_graph, nodes, cast(Optional[dict], start_op.filter_dict), engine=requested_engine, project=start_proj)
     end_nodes = _connected_join_cached_node_filter(base_graph, nodes, cast(Optional[dict], end_op.filter_dict), engine=requested_engine, project=end_proj)
     edges = _connected_join_cached_edge_filter(base_graph, cast(DataFrameT, edges_obj), cast(Optional[dict], edge_op.edge_match), engine=requested_engine, project=edge_proj)
+    if requested_engine not in POLARS_ENGINES:
+        start_nodes = _rows_without_null(start_nodes, [node_col])
+        end_nodes = _rows_without_null(end_nodes, [node_col])
+        edges = _rows_without_null(edges, [src_col, dst_col])
 
     # Unlabeled HAS_<Label> destinations on a duplicate-id table must narrow BEFORE the
     # property joins (they join by node id, so a colliding id attaches every same-id row);

@@ -5864,7 +5864,10 @@ class RowPipelineMixin:
         for alias in node_aliases:
             alias = str(alias)
             if alias not in bindings.columns:
-                bindings[alias] = self._gfql_broadcast_scalar(bindings, None)
+                # pandas will not merge an empty object column with a float id column, so keep the id dtype.
+                bindings[alias] = (
+                    empty_lookup_source[node_id] if len(bindings) == 0
+                    else self._gfql_broadcast_scalar(bindings, None))
             if attach_set is not None and alias not in attach_set:
                 continue  # properties unreferenced — keep only the bare id column
             lookup_source = alias_frames.get(alias)
