@@ -1060,14 +1060,17 @@ def compute_cugraph(
         try:
             return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
         except CuGraphNumericRetryError as e:
-            original = _original_cugraph_error(e)
-            if _is_retryable_cugraph_call(self):
-                try:
-                    return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
-                except ValueError as e2:
-                    logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
-                    raise original
-            raise original
+            failed = _original_cugraph_error(e)
+        if _is_retryable_cugraph_call(self):
+            try:
+                return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
+            except ValueError as e2:
+                logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 compute_cugraph.__doc__ = compute_cugraph_core.__doc__
@@ -1192,14 +1195,17 @@ def layout_cugraph(
         try:
             return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
         except CuGraphNumericRetryError as e:
-            original = _original_cugraph_error(e)
-            if _is_retryable_cugraph_call(self):
-                try:
-                    return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
-                except ValueError as e2:
-                    logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
-                    raise original
-            raise original
+            failed = _original_cugraph_error(e)
+        if _is_retryable_cugraph_call(self):
+            try:
+                return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
+            except ValueError as e2:
+                logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 layout_cugraph.__doc__ = layout_cugraph_core.__doc__

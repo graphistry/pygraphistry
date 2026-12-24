@@ -1,9 +1,11 @@
 """Tests for the scoped cuGraph numeric-id string-coercion retry (native cuGraph errors only)."""
 from __future__ import annotations
 
+import gc
 import logging
 import sys
 import types
+import weakref
 from typing import Any, List
 
 import numpy as np
@@ -297,3 +299,38 @@ def test_calls_that_never_retry_raise_the_librarys_own_error(monkeypatch: pytest
         call(_graph(_two_edges()))
 
     assert excinfo.value is raised and excinfo.value.args == ("first", "second")
+
+
+@pytest.mark.parametrize("fail_on_string, numeric_edges", [(True, True), (False, False)], ids=["retry-fails-too", "not-retryable"])
+def test_a_handled_error_frees_the_graphs_without_a_gc_pass(monkeypatch: pytest.MonkeyPatch, fail_on_string: bool, numeric_edges: bool) -> None:
+    """A caller that falls back to something smaller must not wait for the cycle collector to get device memory back."""
+    harness = _Harness(fail_on_numeric=True, fail_on_string=fail_on_string)
+    _install(monkeypatch, harness)
+    built: List[Any] = []
+    graph_class = sys.modules["cugraph"].Graph
+    original_init = graph_class.__init__
+
+    def tracked_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        built.append(weakref.ref(self))
+
+    monkeypatch.setattr(graph_class, "__init__", tracked_init)
+    if numeric_edges:
+        graph = _graph(_two_edges())
+    else:
+        edges = pd.DataFrame(_two_edges())
+        graph = graphistry.nodes(pd.DataFrame({"id": [10, 20, 30]}), "id").edges(edges, "s", "d")
+        harness.fail_on_numeric = True
+    logging.disable(logging.CRITICAL)  # a captured log record would keep the traceback alive
+    gc.disable()
+    try:
+        try:
+            graph.compute_cugraph("pagerank")
+        except ValueError as exc:
+            assert exc.__context__ is None or type(exc.__context__) is ValueError  # no internal wrapper in the chain
+        else:
+            raise AssertionError("expected the cuGraph error")
+        assert built and [ref() for ref in built] == [None] * len(built)
+    finally:
+        gc.enable()
+        logging.disable(logging.NOTSET)
