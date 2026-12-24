@@ -956,6 +956,18 @@ def walk_expr_nodes(
     _walk(node)
 
 
+def mentions_identifier(node: ExprNode) -> bool:
+    """Whether any name occurs in ``node``, local variables included."""
+    found = False
+
+    def _enter(current: ExprNode) -> None:
+        nonlocal found
+        found = found or isinstance(current, Identifier)
+
+    walk_expr_nodes(node, enter=_enter)
+    return found
+
+
 def collect_identifiers(node: ExprNode) -> Set[str]:
     out: Set[str] = set()
 

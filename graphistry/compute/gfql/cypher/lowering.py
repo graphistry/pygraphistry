@@ -99,6 +99,7 @@ from graphistry.compute.gfql.expr_parser import (
     Wildcard,
     _rebuild_expr_node,
     collect_identifiers,
+    mentions_identifier,
     parse_expr,
     iter_expr_children,
     walk_expr_nodes,
@@ -5496,7 +5497,7 @@ def _lower_row_column_stage(
             )
         )
         available_columns.add(output_name)
-        if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit:
+        if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit and not mentions_identifier(parse_expr(runtime_expr)):
             # alias-prefixed short-circuit expressions are literal DataFrame column names
             # that should not be re-resolved via projected_columns in subsequent stages.
             next_projected_columns[output_name] = _StageColumnBinding(kind="expr", source_name=runtime_expr)
