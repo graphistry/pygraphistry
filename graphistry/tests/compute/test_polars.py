@@ -304,6 +304,26 @@ class TestPolarsNativeDegrees(NoAuthTestCase):
         )
         self.assertEqual(list(out._nodes.columns), ["id", "in_deg", "out_deg", "total"])
 
+    def test_degree_output_column_names_must_be_distinct(self):
+        from graphistry.compute.ast import call
+
+        nodes = pl.DataFrame({"id": ["a", "b"], "degree_in": [10, 20]})
+        edges = pl.DataFrame({"src": ["a"], "dst": ["b"]})
+        g = self._graph(edges, nodes)
+        for kwargs in (
+            {"col": "degree_in"},
+            {"col": "degree_out"},
+            {"degree_in": "degree_out"},
+        ):
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                g.get_degrees(**kwargs)
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            g.gfql([call("get_degrees", {"col": "degree_in"})], engine="polars")
+        pd_g = self._graph(edges.to_pandas(), nodes.to_pandas())
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            pd_g.get_degrees(col="degree_in")
+        self.assertEqual(list(g._nodes.columns), ["id", "degree_in"])
+
     def test_mixed_numeric_dtypes_do_not_truncate_onto_node_ids(self):
         cases = [
             (

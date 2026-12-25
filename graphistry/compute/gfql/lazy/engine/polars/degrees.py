@@ -59,6 +59,11 @@ def get_degrees_polars(
     """
     import polars as pl
 
+    if len({col, degree_in, degree_out}) != 3:
+        raise ValueError(
+            "get_degrees output column names must be distinct: "
+            f"col={col!r}, degree_in={degree_in!r}, degree_out={degree_out!r}"
+        )
     g = ensure_nodes_polars(g)
     node_col, src, dst = g._node, g._source, g._destination
     nodes, edges = g._nodes, g._edges

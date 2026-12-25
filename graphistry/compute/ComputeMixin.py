@@ -347,6 +347,11 @@ class ComputeMixin(Plottable):
                 g2 = g.get_degrees()
                 print(g2._nodes)  # pd.DataFrame with 'id', 'degree', 'degree_in', 'degree_out'
         """
+        if len({col, degree_in, degree_out}) != 3:
+            raise ValueError(
+                "get_degrees output column names must be distinct: "
+                f"col={col!r}, degree_in={degree_in!r}, degree_out={degree_out!r}"
+            )
         engine_concrete = resolve_engine(EngineAbstract.AUTO, self)
         if engine_concrete == Engine.POLARS:
             g = _coerce_input_formats(self, engine_concrete)
