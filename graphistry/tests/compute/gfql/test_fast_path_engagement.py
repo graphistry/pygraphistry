@@ -159,7 +159,9 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     silently ignores a new path stops being a control."""
     g = _graph(engine)
     seen = fast_path_decisions(g, Q_PLAIN, engine=engine)
-    assert seen == {"single_hop_grouped_aggregate": False, "two_hop_count": False,
+    assert seen == {"single_hop_grouped_aggregate": False,
+                    "seeded_multihop_grouped_aggregate": False,
+                    "two_hop_count": False,
                     "seeded_typed_hop": False, "seeded_node_lookup": False}
     # openCypher bag semantics (#1899): one row per pattern match. Edges are
     # (0->1),(1->2),(2->0),(0->3),(0->4), so a.id is [0,0,0,1,2] -- 5 rows.
@@ -228,7 +230,9 @@ def test_seeded_node_lookup_fast_path_engages(engine: str) -> None:
     g = _graph(engine)
     q = "MATCH (a {id: 1}) RETURN a.city AS c"
     seen = fast_path_decisions(g, q, engine=engine)
-    assert seen == {"single_hop_grouped_aggregate": False, "two_hop_count": False,
+    assert seen == {"single_hop_grouped_aggregate": False,
+                    "seeded_multihop_grouped_aggregate": False,
+                    "two_hop_count": False,
                     "seeded_typed_hop": False, "seeded_node_lookup": True}
     out = g.gfql(q, engine=engine)._nodes
     if hasattr(out, "to_pandas"):

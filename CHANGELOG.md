@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- **GFQL Polars seeded multihop grouped counts** (#3007): seeded three-hop Cypher grouped-count queries such as the LDBC IC3 pattern now run as a single fused lazy Polars plan that pushes node and edge filters into the joins, preserves path and parallel-edge multiplicity, and applies openCypher null ordering plus the limit before collecting. Non-CPU-Polars engines, non-total ordering, unsupported aggregates, and shared edge types fall back to the full pipeline.
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs
