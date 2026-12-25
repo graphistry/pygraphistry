@@ -2286,7 +2286,7 @@ def _rows_without_null(
     *,
     base_graph: Optional[Plottable] = None,
     base_frame: Optional[DataFrameT] = None,
-    role: Optional[str] = None,
+    role: Optional[Literal["nodes", "edges"]] = None,
     engine: Optional[Engine] = None,
 ) -> DataFrameT:
     """Drop pandas / cuDF rows with a null in ``columns``; skips work when dtype, ColStatsFact, or hasnans proves none."""
