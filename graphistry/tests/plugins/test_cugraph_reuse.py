@@ -452,3 +452,34 @@ def test_a_table_the_library_reordered_while_adding_a_result_still_reuses(builds
         state.carry(g, reordered, ["x"])
         reordered.compute_cugraph("betweenness_centrality")
     assert len(builds) == 1
+
+
+def test_a_miss_compares_values_with_two_remembered_sets_at_most(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compared: List[int] = []
+    real = reuse_module.Column.same_values
+
+    def counted(known: Any, wanted: Any) -> bool:
+        compared.append(1)
+        return real(known, wanted)
+
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        _chain(g, *["betweenness_centrality"] * 12)
+        monkeypatch.setattr(reuse_module.Column, "same_values", counted)
+        g.edges(_other_column(g._edges, "d")).compute_cugraph("betweenness_centrality")
+    assert len(builds) == 2
+    assert 0 < len(compared) <= 2 * 3  # source, destination and node id, against two sets
+
+
+def test_a_copy_of_a_table_the_library_reordered_still_reuses(builds: List[int]) -> None:
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        g.compute_cugraph("betweenness_centrality")
+        reordered = g.nodes(g._nodes.iloc[::-1].assign(x=1))
+        state = active_reuse()
+        assert state is not None
+        state.carry(g, reordered, ["x"])
+        reordered.nodes(reordered._nodes.copy()).compute_cugraph("betweenness_centrality")
+    assert len(builds) == 1

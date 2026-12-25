@@ -107,10 +107,14 @@ class _Entry:
         self.seen: List[Topology] = [topology]
 
     def stands_for(self, wanted: Topology) -> bool:
-        """The same memory, else, where the columns were copied or have no address, the same values."""
-        return any(known.matches(wanted, Column.same_memory) for known in self.seen) or any(
-            known.matches(wanted, Column.same_values) for known in self.seen
-        )
+        """The same memory as any set seen; else, for copied columns or ones with no address, the same values.
+
+        Values are compared with two sets at most, the one built from and the latest, so a miss reads a column twice at most.
+        """
+        if any(known.matches(wanted, Column.same_memory) for known in self.seen):
+            return True
+        ends = self.seen[:1] + self.seen[1:][-1:]
+        return any(known.matches(wanted, Column.same_values) for known in ends)
 
 
 class CuGraphReuse:
