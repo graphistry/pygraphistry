@@ -494,3 +494,106 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any(), "group_in_a_box_layout produced NaN y coordinates"
         # Should have 6 unique nodes
         assert len(g._nodes) == 6
+
+
+@pytest.mark.parametrize('bulk_mode', [True, False])
+@pytest.mark.parametrize('engine', [
+    Engine.PANDAS,
+    pytest.param(Engine.CUDF, marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
+])
+def test_partitioned_layout_preserves_user_columns(bulk_mode, engine):
+    from graphistry.layout.gib.partitioned_layout import partitioned_layout
+    from graphistry.layout.gib.treemap import treemap
+
+    columns = [
+        'degree', 'degree_in', 'degree_out', 'degree_max', 'id_count',
+        'x_min', 'x_max', 'y_min', 'y_max', 'dx', 'dy',
+        'ox', 'oy', 'odx', 'ody', 'index', 'level_0', '_gib_degree', 'degree_custom',
+    ]
+    nodes = pd.DataFrame({'id': list(range(9)), 'partition': [0, 0, 0, 1, 1, 2, 3, 3, 3]})
+    for col in columns:
+        nodes[col] = [f'{col}-{i}' for i in range(len(nodes))]
+    edges = pd.DataFrame({'s': [0, 1, 2, 3], 'd': [1, 2, 0, 4]})
+    input_nodes, input_edges = nodes.copy(), edges
+    if engine == Engine.CUDF:
+        import cudf
+        input_nodes, input_edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+
+    g = LGFull().nodes(input_nodes, 'id').edges(input_edges, 's', 'd')
+    offsets = treemap(g, partition_key='partition', engine=engine)
+    result = partitioned_layout(
+        g, partition_offsets=offsets, layout_alg=grid_layout,
+        partition_key='partition', bulk_mode=bulk_mode, engine=engine,
+    )._nodes
+    if engine == Engine.CUDF:
+        result = result.to_pandas()
+    pd.testing.assert_frame_equal(
+        result.set_index('id')[columns].sort_index(),
+        nodes.set_index('id')[columns].sort_index(),
+        check_dtype=False,
+    )
+    assert len(result) == len(nodes)
+    assert not result[['x', 'y']].isna().any().any()
+
+@pytest.mark.parametrize('bulk_mode', [True, False])
+@pytest.mark.parametrize(('node_key', 'partition_key'), [
+    ('index', 'partition'), ('degree', 'partition'),
+    ('id', 'degree'), ('id', 'dx'), ('id', 'ox'), ('id', 'index'),
+])
+def test_partitioned_layout_preserves_bound_column_names(bulk_mode, node_key, partition_key):
+    from graphistry.layout.gib.partitioned_layout import partitioned_layout
+    from graphistry.layout.gib.treemap import treemap
+
+    nodes = pd.DataFrame({node_key: list(range(6)), partition_key: [0, 0, 0, 1, 1, 2]})
+    edges = pd.DataFrame({'s': [0, 1, 2, 3], 'd': [1, 2, 0, 4]})
+    g = LGFull().nodes(nodes, node_key).edges(edges, 's', 'd')
+    offsets = treemap(g, partition_key=partition_key, engine=Engine.PANDAS)
+    result = partitioned_layout(
+        g, partition_offsets=offsets, layout_alg=grid_layout,
+        partition_key=partition_key, bulk_mode=bulk_mode, engine=Engine.PANDAS,
+    )
+    assert result._node == node_key
+    pd.testing.assert_frame_equal(
+        result._nodes[[node_key, partition_key]].sort_values(node_key).reset_index(drop=True),
+        nodes.sort_values(node_key).reset_index(drop=True),
+        check_dtype=False,
+    )
+
+
+@pytest.mark.parametrize('bulk_mode', [True, False])
+@pytest.mark.parametrize('engine', [
+    Engine.PANDAS,
+    pytest.param(Engine.CUDF, marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1")),
+])
+def test_partitioned_layout_aligns_offsets_with_node_rows(bulk_mode, engine):
+    from graphistry.layout.gib.partitioned_layout import partitioned_layout
+
+    nodes = pd.DataFrame({
+        'id': [5, 2, 3, 0, 4, 1],
+        'partition': [8, 3, 8, 3, 3, 8],
+        'level_0': ['e', 'b', 'c', 'a', 'd', 'f'],
+    })
+    edges = pd.DataFrame({'s': [0, 2, 4, 1, 3, 5], 'd': [2, 4, 0, 3, 5, 1]})
+    input_nodes, input_edges = nodes.copy(), edges
+    if engine == Engine.CUDF:
+        import cudf
+        input_nodes, input_edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+
+    offsets = {
+        'x': {8: 80.0, 3: 30.0}, 'y': {8: 800.0, 3: 300.0},
+        'dx': {8: 4.0, 3: 3.0}, 'dy': {8: 9.0, 3: 7.0},
+    }
+    g = LGFull().nodes(input_nodes, 'id').edges(input_edges, 's', 'd')
+    result = partitioned_layout(
+        g, partition_offsets=offsets, layout_alg=grid_layout,
+        partition_key='partition', bulk_mode=bulk_mode, engine=engine,
+    )._nodes
+    if engine == Engine.CUDF:
+        result = result.to_pandas()
+    actual = result.set_index('id')[['x', 'y', 'level_0']].sort_index()
+    expected = pd.DataFrame({
+        'x': [30.0, 82.0, 33.0, 80.0, 31.5, 84.0],
+        'y': [-300.0, -800.0, -300.0, -809.0, -307.0, -809.0],
+        'level_0': ['a', 'f', 'b', 'c', 'd', 'e'],
+    }, index=pd.Index(range(6), name='id'))
+    pd.testing.assert_frame_equal(actual, expected, check_dtype=False)

@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- `group_in_a_box_layout()` preserves node columns that share names with degree, position, or offset calculations, including `index` in non-bulk layouts.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
 - `plot()` and `upload()` convert a categorical column whose categories mix types, such as `[1, 'x']`, to text like other mixed-type columns, instead of failing with `ArrowInvalid`. With `validate='strict'` they raise `ArrowConversionError` naming the column.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
