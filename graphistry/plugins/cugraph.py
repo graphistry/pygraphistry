@@ -35,17 +35,27 @@ DST_CUGRAPH = 'target'
 NODE_CUGRAPH = NODE
 
 
-def _allocate_singleton_component_labels(
-    component_labels: Iterable[Optional[Union[int, np.integer]]],
+def _component_label_max(component_values: SeriesT) -> Optional[int]:
+    """Largest existing component label via a reduction on the column, without a host copy."""
+    max_value = component_values.max()
+    return None if pd.isna(max_value) else int(max_value)
+
+
+def _allocate_singleton_component_labels_after(
+    max_label: Optional[int],
     count: int,
     dtype: Union[np.dtype, Type[np.generic]],
+    used_labels: Optional[Iterable[Optional[Union[int, np.integer]]]] = None,
 ) -> Tuple[np.dtype, Union[range, List[int]], bool]:
-    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    """Choose integer labels for missing component nodes after the largest existing label.
+
+    `max_label` is None when there are no existing labels. `used_labels` is only consulted when the
+    int64 label space overflows; pass it when the caller has the labels on the host.
+    """
     label_dtype = np.dtype(dtype)
     if count < 0:
         raise ValueError('count must be non-negative')
-    existing_labels = [int(label) for label in component_labels if label is not None]
-    first_label = max(existing_labels) + 1 if existing_labels else 0
+    first_label = 0 if max_label is None else int(max_label) + 1
     labels = range(first_label, first_label + count)
     if count == 0:
         return label_dtype, labels, False
@@ -60,11 +70,14 @@ def _allocate_singleton_component_labels(
     if last_label <= np.iinfo(np.int64).max:
         return np.dtype('int64'), labels, True
 
-    used_labels = set(existing_labels)
+    if used_labels is None:
+        raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+
+    used = {int(label) for label in used_labels if label is not None}
     singleton_labels: List[int] = []
     next_label = 0
     while len(singleton_labels) < count:
-        if next_label not in used_labels:
+        if next_label not in used:
             singleton_labels.append(next_label)
         next_label += 1
         if next_label > label_info.max:
@@ -72,16 +85,38 @@ def _allocate_singleton_component_labels(
     return label_dtype, singleton_labels, True
 
 
+def _allocate_singleton_component_labels(
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    count: int,
+    dtype: Union[np.dtype, Type[np.generic]],
+) -> Tuple[np.dtype, Union[range, List[int]], bool]:
+    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    existing_labels = [int(label) for label in component_labels if label is not None]
+    return _allocate_singleton_component_labels_after(
+        max(existing_labels) if existing_labels else None,
+        count,
+        dtype,
+        used_labels=existing_labels,
+    )
+
+
 def _append_missing_component_nodes(
     out: DataFrameT,
     nodes: DataFrameT,
     node_col: Optional[str],
     component_col: str,
-    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    component_labels: Optional[Iterable[Optional[Union[int, np.integer]]]],
     series_factory: Callable[..., SeriesT],
     concat_factory: Callable[..., DataFrameT],
+    component_label_max: Optional[int] = None,
 ) -> DataFrameT:
-    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API.
+
+    Pass `component_labels` (host sequence of existing labels) or, to keep the column on the device,
+    `component_labels=None` with `component_label_max` from `_component_label_max`. Raises OverflowError
+    when `component_labels` is None and the next singleton labels would exceed the int64 range; pass
+    `component_labels` in that case.
+    """
     if node_col is None:
         raise ValueError('node column must be provided')
     missing_nodes = nodes.loc[
@@ -90,9 +125,14 @@ def _append_missing_component_nodes(
     if not len(missing_nodes):
         return out
 
-    label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
-        component_labels, len(missing_nodes), out[component_col].dtype
-    )
+    if component_labels is None:
+        label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels_after(
+            component_label_max, len(missing_nodes), out[component_col].dtype
+        )
+    else:
+        label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+            component_labels, len(missing_nodes), out[component_col].dtype
+        )
     if cast_existing:
         out[component_col] = out[component_col].astype(label_dtype)
     missing_nodes = missing_nodes.reset_index(drop=True)
@@ -888,11 +928,18 @@ def compute_cugraph_core(
         if alg in ('connected_components', 'strongly_connected_components'):
             import cudf
             component_col = out_col
-            component_labels = out[component_col].to_pandas().dropna().tolist()
-            out = _append_missing_component_nodes(
-                out, g._nodes, g._node, component_col, component_labels,
-                cudf.Series, cudf.concat,
-            )
+            component_label_max = _component_label_max(out[component_col])
+            try:
+                out = _append_missing_component_nodes(
+                    out, g._nodes, g._node, component_col, None,
+                    cudf.Series, cudf.concat, component_label_max=component_label_max,
+                )
+            except OverflowError:
+                component_labels = out[component_col].to_pandas().dropna().tolist()
+                out = _append_missing_component_nodes(
+                    out, g._nodes, g._node, component_col, component_labels,
+                    cudf.Series, cudf.concat,
+                )
         node_col = g._node
         nodes_base = g._nodes[[x for x in g._nodes.columns if x not in out.columns or x == node_col]]
         nodes_gdf = None
