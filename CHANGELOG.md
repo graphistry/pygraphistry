@@ -19,6 +19,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
 - `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
 - **GFQL `call()` before a filter on a graph with only edges**: `g.gfql([call('get_degrees'), n({'degree': 2})])` returned no nodes when `g` had no node table, because the nodes made from the edges lost their id binding and the next step rebuilt them without the new column.
+- **GFQL `call()` keeps the layout, encodings and name it sets**: on a graph without an edge id binding, `g.gfql([call('encode_point_color', {...})])` and `g.gfql([call('ring_continuous_layout', {...})])` returned the graph without the color, or without the x and y bindings and the axis.
 
 ### Documentation
 
