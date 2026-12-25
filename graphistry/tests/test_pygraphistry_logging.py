@@ -364,3 +364,63 @@ def test_refresh_expired_token_warning_is_logged(
 
     assert result == "fresh-token"
     assert _messages(caplog, logging.WARNING) == ["Token is expired, you need to relogin"]
+
+
+@pytest.fixture
+def real_shell(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """A real in-process IPython shell; ``kernel=True`` gives it the config a notebook kernel has."""
+    pytest.importorskip("IPython")
+    from IPython.core.interactiveshell import InteractiveShell
+    from traitlets.config import Config
+
+    monkeypatch.setenv("IPYTHONDIR", str(tmp_path))
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION", raising=False)
+    InteractiveShell.clear_instance()
+
+    def make(kernel: bool):
+        config = Config()
+        config.HistoryManager.enabled = False
+        if kernel:
+            config.IPKernelApp.parent_appname = "ipython-notebook"
+        return InteractiveShell.instance(config=config)
+
+    yield make
+    InteractiveShell.clear_instance()
+
+
+def _login_in_cell(shell, client: GraphistryClient):
+    """(printed lines, displayed HTML) of one login run as a cell."""
+    from IPython.utils.capture import capture_output
+
+    shell.user_ns.update(client=client, url=_URL)
+    with capture_output() as captured:
+        shell.run_cell("token = client._handle_auth_url(url, 5, None)").raise_error()
+    assert shell.user_ns["token"] == "token"
+    return captured.stdout.splitlines(), [out.data["text/html"] for out in captured.outputs]
+
+
+def test_sso_in_a_real_notebook_shell_displays_the_link_and_prints_the_address(
+    real_shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = real_shell(kernel=True)
+    client = _client()
+    _waiting_client(monkeypatch, client, [None, "token"])
+
+    printed, displayed = _login_in_cell(shell, client)
+
+    assert printed == [*_NOTEBOOK, "Waiting for token : 5 seconds ...", "Successfully logged in"]
+    assert displayed == [
+        f'<a href="{_URL}" target="_blank">Login SSO</a>', "<strong>Waiting for token : 5 seconds ...</strong>"]
+
+
+def test_sso_in_a_real_terminal_shell_prints_the_address_and_displays_nothing(
+    real_shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shell = real_shell(kernel=False)
+    client = _client()
+    _waiting_client(monkeypatch, client, [None, "token"])
+
+    printed, displayed = _login_in_cell(shell, client)
+
+    assert printed == [*_TERMINAL, "Waiting for token : 5 seconds ...", "Successfully logged in"]
+    assert displayed == []
