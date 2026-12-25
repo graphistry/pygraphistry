@@ -5,7 +5,7 @@
       "graphistry/ArrowFileUploader.py": 1,
       "graphistry/Engine.py": 32,
       "graphistry/Plottable.py": 7,
-      "graphistry/PlotterBase.py": 71,
+      "graphistry/PlotterBase.py": 67,
       "graphistry/ai_utils.py": 73,
       "graphistry/arrow_uploader.py": 67,
       "graphistry/bolt_util.py": 13,
