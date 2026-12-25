@@ -79,6 +79,7 @@ from graphistry.compute.gfql.cypher.aggregate_identity import (
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
+from graphistry.compute.gfql.cypher.return_order import return_columns_as_written, written_return_order
 from graphistry.compute.gfql.expr_parser import (
     BinaryOp,
     CaseWhen,
@@ -5340,6 +5341,7 @@ def _lower_match_alias_aggregate_stage(
         limit_clause=stage.limit,
         params=params,
     )
+    return_columns_as_written(row_steps, stage.clause)
 
     # On the bindings-row path, propagate allowed_match_aliases so the next stage's
     # _validate_row_expr_scope accepts "tag.name"-style references.
@@ -5949,6 +5951,7 @@ def _lower_row_column_aggregate_stage(
         limit_clause=stage.limit,
         params=params,
     )
+    return_columns_as_written(row_steps, stage.clause)
 
     return row_steps, _StageScope(
         mode="row_columns",
@@ -7610,24 +7613,15 @@ def _lower_general_row_projection(
                         semantic_entity_kinds=semantic_entity_kinds,
                     ),
                 ),
-                columns=tuple(
-                    ResultProjectionColumn(
-                        output_name=item.alias or item.expression.text,
-                        kind="whole_row",
-                        source_name=item.expression.text,
-                    )
+                columns=tuple(written_return_order(query.return_, [
+                    ResultProjectionColumn(output_name=item.alias or item.expression.text, kind="whole_row", source_name=item.expression.text)
                     for item in non_aggregate_items
                     if item.expression.text in alias_targets
-                )
-                + tuple(
-                    ResultProjectionColumn(
-                        output_name=agg.output_name,
-                        kind="expr",
-                        source_name=agg.output_name,
-                    )
+                ] + [
+                    ResultProjectionColumn(output_name=agg.output_name, kind="expr", source_name=agg.output_name)
                     for agg in aggregate_specs
                     if not agg.output_name.startswith("__cypher_postagg__")
-                ),
+                ], name=lambda column: column.output_name)),
             )
 
         if post_aggregate_items or hidden_group_key_names:
@@ -7787,6 +7781,10 @@ def _lower_general_row_projection(
             )
         )
     _append_page_ops(row_steps, query=query, params=params)
+    if aggregate_specs:
+        return_columns_as_written(row_steps, query.return_)
+        if empty_result_row is not None:
+            empty_result_row = dict(written_return_order(query.return_, list(empty_result_row.items()), lambda output: output[0]))
     empty_result_row = identity_row_after_paging(
         empty_result_row,
         skip_value=_query_page_value(query.skip, params=params, field="skip"),

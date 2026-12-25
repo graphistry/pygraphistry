@@ -10,9 +10,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- `plot()` and `upload()` convert a categorical column whose categories mix types, such as `[1, 'x']`, to text like other mixed-type columns, instead of failing with `ArrowInvalid`. With `validate='strict'` they raise `ArrowConversionError` naming the column.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
 - GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
+- `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
 
 ### Documentation
 
@@ -92,6 +94,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
@@ -100,6 +103,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **A broken IPython no longer breaks graphistry**: with a missing, broken or mismatched IPython install, the notebook check answers "not a notebook" and `plot_static()` returns the raw bytes, whatever error the install raises. The notebook check also no longer imports IPython when nothing else has, so the first graph built outside a notebook skips that import.
 - Neo4j results with a node or relationship property named `type` no longer fail or lose the `type` column: `g.cypher()` keeps the labels or relationship type in `type` and returns the property as `type_property`. Before, a relationship property raised `ValueError`, and a node property split the column into `type_x` and `type_y`.
 
+- **GFQL Cypher column order of an aggregating `RETURN`** (#2968): `MATCH (n) RETURN count(n) AS n_people, n.city AS city` returned `['city', 'n_people']`, group keys before aggregates. Columns now follow the order written in `RETURN`, on every engine. Values and rows are unchanged; code that reads these result columns by position will see the new order.
 - **GFQL Polars aggregate named like a node property** (#2984): with a whole node in `RETURN`, an aggregate whose name is also a property of that node returned the property. `MATCH (a)-[r]->(b) RETURN a, count(b) AS city` gave the city name in `city` on `engine="polars"`; it now gives the count, as pandas does.
 - **GFQL Polars `UNWIND` of a list mixing integers and floats** (#2858): `UNWIND [1, 2.5] AS x RETURN x` raised a Polars `TypeError` on `engine="polars"` when an integer came first; it now returns the same values as pandas. A list no single column type holds exactly, such as `[2.5, true]` (returned `1.0` for `true`) or `[0.5, 9007199254740993]` (rounded the integer), now raises `NotImplementedError` naming the pandas engine.
 - **GFQL Cypher `WHERE` on more than one `MATCH`** (#2846): when several required `MATCH` clauses each had a `WHERE`, only the last one was applied, so `MATCH (a) WHERE a.id = 3 MATCH (a)-->(b) WHERE b.id > 0 RETURN b.id` returned rows for other `a` nodes. In a query without `OPTIONAL MATCH`, every clause's `WHERE` now filters. A `WHERE` on an `OPTIONAL MATCH` after a carrying `WITH`, as in `MATCH (a {id: 1}) WITH a OPTIONAL MATCH (a)-->(b) WHERE b.id > 5 RETURN count(b) > 0`, is no longer dropped either.
