@@ -1,4 +1,5 @@
 from inspect import getmodule
+import sys
 import warnings
 import numpy as np
 import pandas as pd
@@ -269,6 +270,23 @@ def is_cudf_series(series: object) -> "TypeGuard[cudf.Series]":
         return False
 
     return isinstance(series, cudf.Series)
+
+
+def is_cudf_object(obj: object) -> "TypeGuard[Union[cudf.DataFrame, cudf.Series, cudf.Index]]":
+    """True if ``obj`` is a cuDF DataFrame, Series or Index, without importing cuDF.
+
+    A cuDF object can exist only after the cuDF module is imported, so this reads
+    ``sys.modules`` instead of importing the optional dependency; the ``isinstance``
+    check stays exact for look-alike classes.
+    """
+    if sys.modules.get("cudf") is None:
+        return False
+    try:
+        # already imported: this binds the names, waiting out an import still running on another thread
+        from cudf import DataFrame, Index, Series
+    except Exception:  # a partial, stray or broken cuDF install holds no cuDF objects and must not break graphistry
+        return False
+    return isinstance(obj, (DataFrame, Series, Index))
 
 
 def ensure_eager_df(frame: "DataFrameT") -> "DataFrameT":
@@ -870,11 +888,9 @@ def safe_map_series(series: DataframeLike, mapping: Union[dict, pd.Series, Dataf
     only the mapping (small) without the numba path.
     For pandas, use native .map().
     """
-    try:
+    if is_cudf_series(series):
         import cudf
-    except Exception:
-        cudf = None
-    if cudf is not None and isinstance(series, cudf.Series):
+
         if isinstance(mapping, dict):
             lookup = cudf.DataFrame({"__key__": list(mapping.keys()), "__val__": list(mapping.values())})
         elif isinstance(mapping, pd.Series):

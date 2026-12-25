@@ -8,11 +8,6 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import pandas as pd
 
-try:  # Optional GPU dependency
-    import cudf
-except Exception:  # pragma: no cover
-    cudf = None
-
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain import Chain
@@ -363,8 +358,6 @@ def _coerce_ops(ops: Sequence[ASTObject]) -> List[ASTObject]:
 def _to_pandas(df_like: Any) -> pd.DataFrame:
     if isinstance(df_like, pd.DataFrame):
         return df_like.copy()
-    if cudf is not None and isinstance(df_like, cudf.DataFrame):
-        return df_like.to_pandas().copy()
     if hasattr(df_like, "to_pandas"):
         converted = df_like.to_pandas()
         return converted.copy() if isinstance(converted, pd.DataFrame) else pd.DataFrame(converted)

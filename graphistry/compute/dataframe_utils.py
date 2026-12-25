@@ -2,11 +2,7 @@ from typing import Any, Optional, Sequence, cast
 
 import pandas as pd
 
-try:  # Optional GPU dependency
-    import cudf
-except Exception:  # pragma: no cover
-    cudf = None
-
+from graphistry.Engine import is_cudf_object
 from graphistry.compute.typing import DataFrameT, DomainT, SeriesT
 
 
@@ -25,11 +21,13 @@ def dbg_df(df: Optional[Any]) -> str:
 
 
 def is_cudf_obj(obj: object) -> bool:
-    return cudf is not None and obj.__class__.__module__.startswith("cudf")
+    return is_cudf_object(obj)
 
 
 def df_cons(template_df: DataFrameT, data: dict) -> DataFrameT:
     if is_cudf_obj(template_df):
+        import cudf
+
         return cudf.DataFrame(data)
     return pd.DataFrame(data)
 
@@ -58,6 +56,8 @@ def concat_frames(frames: Sequence[DataFrameT]) -> Optional[DataFrameT]:
 
 def series_values(series: SeriesT) -> DomainT:
     if is_cudf_obj(series):
+        import cudf
+
         if isinstance(series, cudf.Index):
             return series.dropna().unique()
         return cudf.Index(series.dropna().unique())
@@ -74,6 +74,8 @@ def series_values(series: SeriesT) -> DomainT:
 
 def domain_empty(template: Optional[Any] = None) -> DomainT:
     if is_cudf_obj(template):
+        import cudf
+
         return cudf.Index([])
     return pd.Index([])
 
@@ -86,12 +88,16 @@ def domain_from_values(values: Any, template: Optional[Any] = None) -> DomainT:
     if domain_is_empty(values):
         return domain_empty(template)
     if is_cudf_obj(values):
+        import cudf
+
         if isinstance(values, cudf.Index):
             return values
         return cudf.Index(values)
     if isinstance(values, pd.Index):
         return values
     if is_cudf_obj(template):
+        import cudf
+
         return cudf.Index(values)
     return pd.Index(values)
 

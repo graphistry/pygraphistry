@@ -171,25 +171,46 @@ def test_safe_map_series_cudf_pd_series_mapping() -> None:
     assert vals.tolist() == [0, 2, 1, 0]
 
 
+class _FakeCudfSeries(pd.Series):
+    """Stands in for a cuDF series: the guard looks at the class's module and at cudf.Series."""
+
+    @property
+    def _constructor(self):
+        return pd.Series
+
+
+_FakeCudfSeries.__module__ = "cudf.core.series"
+
+
+def _install_fake_cudf(monkeypatch):
+    """A cudf module without a device; returns the frames built through it, which only the merge branch builds."""
+    frames: list = []
+
+    def data_frame(*args, **kwargs):
+        frames.append(pd.DataFrame(*args, **kwargs))
+        return frames[-1]
+
+    monkeypatch.setitem(sys.modules, "cudf", types.SimpleNamespace(Series=_FakeCudfSeries, DataFrame=data_frame))
+    return frames
+
+
 def test_safe_map_series_cudf_branch_dict_cpu_fake(monkeypatch) -> None:
     """Exercise the cudf merge branch without requiring a CUDA device."""
-    fake_cudf = types.SimpleNamespace(Series=pd.Series, DataFrame=pd.DataFrame)
-    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    frames = _install_fake_cudf(monkeypatch)
 
-    s = pd.Series(["a", "b", "a"], index=[10, 20, 30])
-    result = safe_map_series(s, {"a": 1, "b": 2})
+    result = safe_map_series(_FakeCudfSeries(["a", "b", "a"], index=[10, 20, 30]), {"a": 1, "b": 2})
 
+    assert len(frames) == 2  # the lookup and the left side of the merge
     assert result.index.tolist() == [10, 20, 30]
     assert result.tolist() == [1, 2, 1]
 
 
 def test_safe_map_series_cudf_branch_pandas_series_mapping_cpu_fake(monkeypatch) -> None:
     """Exercise cudf-source/pandas-mapping branch without a CUDA device."""
-    fake_cudf = types.SimpleNamespace(Series=pd.Series, DataFrame=pd.DataFrame)
-    monkeypatch.setitem(sys.modules, "cudf", fake_cudf)
+    frames = _install_fake_cudf(monkeypatch)
 
-    s = pd.Series(["x", "z", "y", "x"])
     mapping = pd.Series([0, 1, 2], index=["x", "y", "z"])
-    result = safe_map_series(s, mapping)
+    result = safe_map_series(_FakeCudfSeries(["x", "z", "y", "x"]), mapping)
 
+    assert len(frames) == 2
     assert result.tolist() == [0, 2, 1, 0]
