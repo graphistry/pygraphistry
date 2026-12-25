@@ -88,9 +88,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
-- **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and the steps to finish the login, whatever the logging setup, in a terminal, a script and a notebook. They no longer need a working IPython.
-- **A broken IPython no longer breaks graphistry**: with a missing, broken or mismatched IPython install, the notebook check answers "not a notebook" and `plot_static()` returns the raw bytes, whatever error the install raises. The notebook check also no longer imports IPython when nothing else has, so the first graph built outside a notebook skips that import.
 
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
