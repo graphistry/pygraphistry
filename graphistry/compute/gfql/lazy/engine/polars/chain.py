@@ -1121,6 +1121,7 @@ def _try_native_row_op(
     from .pattern_apply import (
         rows_binding_ops_polars, semi_apply_mark_polars, anti_semi_apply_polars,
     )
+    from .grouped_nodes import attach_grouped_node_properties, drop_attached
     from .search import search_any_polars
 
     fn = op.function
@@ -1188,21 +1189,32 @@ def _try_native_row_op(
             g_cur, op.params["binding_ops"], op.params["join_aliases"],
             neq=op.params.get("neq"),
         ))
+    before = g_cur
+    if fn in ("select", "return_", "with_", "where_rows", "order_by"):
+        attached = attach_grouped_node_properties(g_cur, op)
+        if attached is None:
+            return _native_out(None)
+        g_cur = attached
     if fn in ("select", "return_"):
         return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "with_":
         # extend=True (WITH keeping existing columns) -> with_columns; extend=False (full
         # re-projection) -> select. Both decline (NIE) on an unlowerable item.
         if op.params.get("extend", False):
-            return _native_out(with_columns_polars(g_cur, op.params.get("items", [])))
+            items = op.params.get("items", [])
+            extended = with_columns_polars(g_cur, items)
+            outputs = [item if isinstance(item, str) else item[0] for item in items]
+            return _native_out(extended if g_cur is before else drop_attached(extended, before, outputs))
         return _native_out(select_polars(g_cur, op.params.get("items", [])))
     if fn == "where_rows":
-        return _native_out(where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr")))
+        filtered = where_rows_polars(g_cur, op.params.get("filter_dict"), op.params.get("expr"))
+        return _native_out(filtered if g_cur is before else drop_attached(filtered, before))
     if fn == "fill_empty_row":
         from .row_pipeline import fill_empty_row_polars
         return _native_out(fill_empty_row_polars(g_cur, op.params["row"]))
     if fn == "order_by":
-        return _native_out(order_by_polars(g_cur, op.params.get("keys", [])))
+        ordered = order_by_polars(g_cur, op.params.get("keys", []))
+        return _native_out(ordered if g_cur is before else drop_attached(ordered, before))
     if fn == "group_by":
         # ASTCall.params is a wire-format Dict[str, Any] whose schema is keyed by the
         # RUNTIME value of op.function, so precise typing lives in per-function
