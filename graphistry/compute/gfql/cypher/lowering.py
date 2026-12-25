@@ -159,6 +159,7 @@ from graphistry.compute.gfql.cypher.shortest_path_aliases import (
     _shortest_path_alias_specs,
 )
 from graphistry.compute.gfql.cypher.optional_aggregate_guards import aggregate_shape_needs_null_extension_this_lowering_lacks
+from graphistry.compute.gfql.cypher.optional_aggregate_guards import count_with_null_row
 from graphistry.compute.gfql.cypher.shortest_path_guards import (
     RequiredBindingsExistencePlan,
     reject_shortest_path_alias_references_after_follow_on_match,
@@ -176,6 +177,7 @@ from graphistry.compute.gfql.temporal.folding import (
 from graphistry.compute.gfql.same_path_types import (
     EDGE_IDENTITY_COLUMN,
     NODE_IDENTITY_COLUMN,
+    entity_id_column,
     WhereComparison,
     col,
     compare,
@@ -508,6 +510,7 @@ class _StageScope:
     seed_rows: bool
     relationship_count: int
     allowed_match_aliases: Set[str] = field(default_factory=set)
+    node_entity_columns: Set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -2116,10 +2119,11 @@ def _post_aggregate_expr_plan(
     )
 
 
-def _empty_aggregate_row(aggregate_specs: Sequence[_AggregateSpec]) -> Dict[str, Any]:
+def _empty_aggregate_row(aggregate_specs: Sequence[_AggregateSpec], *, query: CypherQuery) -> Dict[str, object]:
     return {
-        agg_spec.output_name: aggregate_identity_value(agg_spec.func)
-        for agg_spec in aggregate_specs
+        spec.output_name: 1 if spec.func == "count" and spec.expr_text is None and _starts_from_one_empty_row(query)
+        else aggregate_identity_value(spec.func)
+        for spec in aggregate_specs
     }
 
 
@@ -2528,6 +2532,11 @@ def _sole_leading_optional_match(query: CypherQuery) -> bool:
         and not query.unwinds
         and query.call is None
     )
+
+
+def _starts_from_one_empty_row(query: CypherQuery) -> bool:
+    """A sole leading OPTIONAL MATCH; after WITH, the reentry route null-extends each prefix row instead."""
+    return _sole_leading_optional_match(query) and not query.is_reentry_suffix
 
 
 def _forces_relationship_multiplicity_projection_bindings(
@@ -4016,14 +4025,11 @@ def _lower_order_by_clause(
                 line=item.span.line,
                 column=item.span.column,
             )
-            simple_ref = True
         except GFQLValidationError:
-            simple_ref = False
             alias_name = None
             prop = None
 
-        if simple_ref:
-            assert alias_name is not None
+        if alias_name is not None:
             if prop is None:
                 if alias_name in plan.output_to_source_property:
                     order_key = (
@@ -5068,6 +5074,7 @@ def _lower_match_alias_aggregate_stage(
     output_to_source_property: Dict[str, str] = {}
     hidden_group_key_names: Set[str] = set()
     whole_row_group_aliases: List[str] = []
+    node_entity_columns: Set[str] = set()
 
     for item in non_aggregate_items:
         output_name = item.alias or item.expression.text
@@ -5115,6 +5122,10 @@ def _lower_match_alias_aggregate_stage(
                     whole_row_group_aliases.append(alias_name)
             else:
                 key_expr = raw_key_expr
+                carries_node_id = not final_stage and isinstance(scope.alias_targets.get(alias_name), ASTNode)
+                if carries_node_id:
+                    hidden_key_name = entity_id_column(output_name)
+                    node_entity_columns.add(output_name)
                 pre_items.append((hidden_key_name, key_expr))
                 pre_items.append(
                     (
@@ -5129,7 +5140,8 @@ def _lower_match_alias_aggregate_stage(
                     )
                 )
                 key_names.extend([hidden_key_name, output_name])
-                hidden_group_key_names.add(hidden_key_name)
+                if not carries_node_id:
+                    hidden_group_key_names.add(hidden_key_name)
                 available_columns.add(output_name)
             _add_output_mapping(
                 expr_to_output,
@@ -5342,6 +5354,7 @@ def _lower_match_alias_aggregate_stage(
         projected_columns={},
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
+        node_entity_columns=node_entity_columns,
     ), None if final_stage else None
 
 
@@ -5441,6 +5454,7 @@ def _lower_row_column_stage(
     next_projected_columns: Dict[str, _StageColumnBinding] = {}
     hidden_order_columns: List[str] = []
     temp_names: Set[str] = set()
+    node_entity_columns: Set[str] = set()
 
     for item in clause_items:
         output_name = item.alias or item.expression.text
@@ -5492,6 +5506,9 @@ def _lower_row_column_stage(
             )
         )
         available_columns.add(output_name)
+        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
+            node_entity_columns.add(output_name)
+            projection_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
         if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit:
             # alias-prefixed short-circuit expressions are literal DataFrame column names
             # that should not be re-resolved via projected_columns in subsequent stages.
@@ -5604,6 +5621,7 @@ def _lower_row_column_stage(
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
         allowed_match_aliases=set(),
+        node_entity_columns=node_entity_columns,
     )
 
 
@@ -5716,6 +5734,7 @@ def _lower_row_column_aggregate_stage(
     temp_names: Set[str] = set()
     available_columns: Set[str] = set()
     expr_to_output: Dict[str, str] = {}
+    node_entity_columns: Set[str] = set()
 
     for item in non_aggregate_items:
         output_name = item.alias or item.expression.text
@@ -5750,6 +5769,10 @@ def _lower_row_column_aggregate_stage(
         )
         key_names.append(output_name)
         available_columns.add(output_name)
+        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
+            node_entity_columns.add(output_name)
+            pre_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
+            key_names.append(entity_id_column(output_name))
         _add_output_mapping(
             expr_to_output,
             source_expr=item.expression.text,
@@ -5832,6 +5855,7 @@ def _lower_row_column_aggregate_stage(
             output_name = item.alias or item.expression.text
             post_projection_items.append((output_name, output_name))
             projected_columns.add(output_name)
+        post_projection_items.extend((entity_id_column(name), entity_id_column(name)) for name in sorted(node_entity_columns))
         for agg_spec in aggregate_specs:
             if agg_spec.output_name.startswith("__cypher_postagg__"):
                 continue
@@ -5919,6 +5943,7 @@ def _lower_row_column_aggregate_stage(
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
         allowed_match_aliases=set(),
+        node_entity_columns=node_entity_columns,
     )
 
 
@@ -7542,15 +7567,17 @@ def _lower_general_row_projection(
                     alias=count_alias,
                 )
             ]
+            if _starts_from_one_empty_row(query):
+                row_steps.append(with_([(count_alias, count_with_null_row(count_alias))]))
             available_columns = {count_alias}
-            empty_aggregate_row = _empty_aggregate_row(aggregate_specs)
+            empty_aggregate_row = _empty_aggregate_row(aggregate_specs, query=query)
             empty_result_row = empty_aggregate_row
         else:
             global_key = _fresh_temp_name(temp_names, "__cypher_group__")
             row_steps.append(with_([(global_key, 1)] + pre_items))
             row_steps.append(group_by([global_key], aggregations))
             available_columns = {agg.output_name for agg in aggregate_specs}
-            empty_aggregate_row = _empty_aggregate_row(aggregate_specs)
+            empty_aggregate_row = _empty_aggregate_row(aggregate_specs, query=query)
             empty_result_row = empty_aggregate_row
 
         if bindings_row_path and whole_row_group_aliases:
@@ -8976,7 +9003,6 @@ def _apply_where_to_ops(
             _apply_label_where(alias_targets, left=predicate.left)
             continue
         if isinstance(predicate.right, PropertyRef):
-            assert isinstance(predicate.left, PropertyRef)
             # Reject cross-clause alias references: both sides must be in
             # this clause's alias_targets to avoid runtime ValueError.
             for ref in (predicate.left, predicate.right):
@@ -9613,6 +9639,32 @@ def compile_cypher_query(
             semantic_entity_kinds=bound_context.entity_kinds,
         )
 
+    def _reject_aggregates_missing_the_null_row(
+        item_aggregate_specs: Sequence[Optional[_AggregateSpec]],
+        item_post_aggregate_plans: Sequence[Optional[Tuple[List[_AggregateSpec], _PostAggregateExprPlan]]],
+    ) -> None:
+        if aggregate_shape_needs_null_extension_this_lowering_lacks(
+            item_aggregate_specs,
+            item_post_aggregate_plans,
+            query=query,
+            starts_from_one_empty_row=_starts_from_one_empty_row(query),
+            substitute_params=lambda text: _rewrite_param_expr(
+                text,
+                params=params,
+                field=query.return_.kind,
+                line=query.return_.span.line,
+                column=query.return_.span.column,
+                allow_missing=False,
+            ),
+        ):
+            raise _unsupported(
+                "Cypher aggregates over MATCH ... OPTIONAL MATCH are not yet supported for this optional-arm shape in the local compiler (this lowering has no null-extension and would drop unmatched rows)",
+                field=query.return_.kind,
+                value=[item.expression.text for item in query.return_.items],
+                line=query.return_.span.line,
+                column=query.return_.span.column,
+            )
+
     if query.with_stages:
         binding_row_aliases = _binding_row_aliases_for_match(query.match, alias_targets=alias_targets)
         binding_row_aliases.update(
@@ -9758,27 +9810,8 @@ def compile_cypher_query(
         has_aggregates = any(spec is not None for spec in item_aggregate_specs) or any(
             plan_entry is not None for plan_entry in item_post_aggregate_plans
         )
-        if has_aggregates and any(m.optional for m in query.matches[1:]):
-            if aggregate_shape_needs_null_extension_this_lowering_lacks(
-                item_aggregate_specs,
-                item_post_aggregate_plans,
-                query=query,
-                substitute_params=lambda text: _rewrite_param_expr(
-                    text,
-                    params=params,
-                    field=query.return_.kind,
-                    line=query.return_.span.line,
-                    column=query.return_.span.column,
-                    allow_missing=False,
-                ),
-            ):
-                raise _unsupported(
-                    "Cypher aggregates over MATCH ... OPTIONAL MATCH are not yet supported for this optional-arm shape in the local compiler (this lowering has no null-extension and would drop unmatched rows)",
-                    field=query.return_.kind,
-                    value=[item.expression.text for item in query.return_.items],
-                    line=query.return_.span.line,
-                    column=query.return_.span.column,
-                )
+        if has_aggregates:
+            _reject_aggregates_missing_the_null_row(item_aggregate_specs, item_post_aggregate_plans)
         if not has_aggregates:
             try:
                 active = _active_match_alias(
@@ -9921,4 +9954,9 @@ def compile_cypher_query(
         alias_targets=alias_targets,
         params=params,
     )
+    if query.unwinds and query.matches:
+        specs = [_aggregate_spec(item, params=params, alias_targets=alias_targets) for item in query.return_.items]
+        plans = [_post_aggregate_expr_plan(item, params=params, alias_targets=alias_targets) for item in query.return_.items]
+        if any(entry is not None for entry in (*specs, *plans)):
+            _reject_aggregates_missing_the_null_row(specs, plans)
     return _attach_graph_context(_lower_general())

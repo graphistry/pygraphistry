@@ -345,7 +345,7 @@ It is easy to turn arbitrary data into insightful graphs. PyGraphistry comes wit
     ```
 
     ```python
-    g.endpoint('my_fn', {'arg': 'val'}, {'edges': '@@eList'}).plot()
+    g.gsql_endpoint('my_fn', {'arg': 'val'}, {'edges': '@@eList'}).plot()
     ```
 
 * [igraph](http://igraph.org)
@@ -1575,9 +1575,9 @@ g.layout_graphviz('dot', render_to_disk=True, path='./graph.png', format='render
 assert 'color' in g._edges.columns and 'shape' in g._nodes.columns
 g.layout_graphviz(
   'dot',
-  graph_attrs={},
-  node_attrs={'color': 'green'},
-  edge_attrs={}).plot()
+  graph_attr={},
+  node_attr={'color': 'green'},
+  edge_attr={}).plot()
 
 help(g.layout_graphviz)
 ```

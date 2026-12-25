@@ -17,6 +17,7 @@ from graphistry.compute.gfql.cypher.procedures.common import (
     raise_missing_backend_dependency,
 )
 from graphistry.compute.typing import DataFrameT
+from graphistry.plugins.networkx.compute import missing_endpoint_count
 from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 if TYPE_CHECKING:
@@ -314,12 +315,19 @@ def _networkx_graph(
     *,
     directed: bool,
 ) -> Tuple[Plottable, Any]:
-    nx = _networkx_module(compiled_call)
     graph_with_nodes = materialized_graph(base_graph)
-    assert graph_with_nodes._nodes is not None
-    assert graph_with_nodes._node is not None
-    assert graph_with_nodes._source is not None
-    assert graph_with_nodes._destination is not None
+    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
+        raise RuntimeError("graphistry.nx.* CALL: node table or node id binding missing after materialized_graph")
+    if graph_with_nodes._source is None or graph_with_nodes._destination is None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            f"{compiled_call.procedure} requires edge source and destination bindings",
+            field="call",
+            value=compiled_call.procedure,
+            suggestion="Bind edges with .edges(df, source, destination) before using graphistry.nx.* CALL procedures.",
+            language="cypher",
+        )
+    nx = _networkx_module(compiled_call)
 
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
     edges_df = graph_with_nodes._edges
@@ -331,6 +339,24 @@ def _networkx_graph(
     if not edges_pdf.empty:
         graph_nx.add_edges_from(edges_pdf[list(edge_columns)].itertuples(index=False, name=None))
     return graph_with_nodes, graph_nx
+
+
+def _reject_missing_endpoint_ids(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> None:
+    edges, source, destination = base_graph._edges, base_graph._source, base_graph._destination
+    if edges is not None and source is not None and destination is not None:
+        missing = missing_endpoint_count(edges, (source, destination))
+        if missing:
+            # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
+            raise GFQLValidationError(
+                ErrorCode.E304,
+                f"{compiled_call.procedure} cannot score {missing} edge(s) with a missing source or destination ID",
+                field="edges",
+                value=[source, destination],
+                suggestion="Drop or fill edges with a missing source or destination ID before this CALL.",
+                line=compiled_call.line,
+                column=compiled_call.column,
+                language="cypher",
+            )
 
 
 def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple[bool, Dict[str, Any]]:
@@ -365,7 +391,8 @@ def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
-    assert graph_with_nodes._node is not None
+    if graph_with_nodes._node is None:  # pragma: no cover - _networkx_graph checks the node binding
+        raise RuntimeError("graphistry.nx.* CALL: node id binding missing")
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
 
     scores = _networkx_algorithm_result(compiled_call, graph_nx, params)
@@ -382,8 +409,8 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
-    assert graph_with_nodes._source is not None
-    assert graph_with_nodes._destination is not None
+    if graph_with_nodes._source is None or graph_with_nodes._destination is None:  # pragma: no cover
+        raise RuntimeError("graphistry.nx.* CALL: edge source or destination binding missing")
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_df = graph_with_nodes._edges
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else as_pandas_frame(edges_df, edge_columns)
@@ -478,6 +505,7 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
         _reject_structural_output(base_graph, compiled_call, "edge", (out_col,))
         if base_graph._edges is not None:
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
+        _reject_missing_endpoint_ids(base_graph, compiled_call)
         rows_df = networkx_edge_rows(base_graph, compiled_call)
         return merge_edge_property_rows(
             base_graph,
