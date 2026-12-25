@@ -84,6 +84,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **One helper names GFQL row-order scratch columns** (#2595, #2605, thanks @Leeyuno0419): the `ORDER BY`-free ordering for `OPTIONAL MATCH`, `EXISTS` and `NOT EXISTS` picks its temporary ordinal column names with `RowPipelineMixin._gfql_fresh_col_name` instead of two copies of the same loop, and `_gfql_cudf_positions` is annotated as returning a CuPy array. No behavior change.
 
 ### Fixed
+
+- **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
 - **GFQL Cypher node id after grouping by a whole node** (#2946, thanks @AbdAlrahmanAlQaroot): on pandas and cuDF, `MATCH (a) WITH a, count(*) AS c RETURN a.id` returned `null` for the node id, and the same happened through `WITH a AS x`. It now returns each node's id, whatever the node id column is named. `RETURN *` after such a `WITH` now includes the node, and `ORDER BY a.id` in it works. `engine="polars"` still raises `NotImplementedError` for this query.
