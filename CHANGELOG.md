@@ -91,6 +91,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
