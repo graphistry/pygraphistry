@@ -19,6 +19,7 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
+from uuid import uuid4
 
 from typing_extensions import Literal, Protocol, assert_never
 
@@ -1589,6 +1590,20 @@ def _fused_row_finish_frame(
     return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
 
 
+#: Holds the row count of a binding table with nothing to carry. Dropped by name, so no user column or alias may match it.
+ROWS_HEIGHT_COL = f"__gfql_rows_height_{uuid4().hex}__"
+
+
+def drop_rows_height_column(g: Plottable) -> Plottable:
+    """Return ``g`` without the row-count column of an empty-schema binding table."""
+    table = g._nodes
+    if table is None or ROWS_HEIGHT_COL not in table.columns:
+        return g
+    out = g.bind()
+    out._nodes = table.drop(ROWS_HEIGHT_COL)
+    return out
+
+
 def _apply_pre_collect_predicates(
     joined_state: "pl.LazyFrame",
     specs: "Optional[PreCollectPredicates]",
@@ -1689,7 +1704,8 @@ def _finish_binding_rows_polars(
     try:
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
-        binding_order = generate_safe_column_name_from("__gfql_binding_order__", names(state) + property_names)
+        state_names = names(state)
+        binding_order = generate_safe_column_name_from("__gfql_binding_order__", state_names + property_names)
         joined_state = state.lazy()
         if preserve_order:
             joined_state = joined_state.with_row_index(binding_order)
@@ -1816,11 +1832,15 @@ def _finish_binding_rows_polars(
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
         if out_df is None:
             if preserve_order:
-                joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+                finished = joined_state.sort(binding_order)
+                dropped = [WALK_CURRENT_COL, binding_order]
             else:
-                joined_state = joined_state.drop([WALK_CURRENT_COL])
+                finished = joined_state
+                dropped = [WALK_CURRENT_COL]
+            if all(col == WALK_CURRENT_COL for col in state_names):  # Polars 1.x: a frame without columns has no rows
+                finished = finished.with_columns(pl.lit(True).alias(ROWS_HEIGHT_COL))
             out_df = _lazy_collect(
-                joined_state, site=CpuCollectSite.ROW_FINISH,
+                finished.drop(dropped), site=CpuCollectSite.ROW_FINISH,
                 known_rows=known_edge_rows, shape_key=row_finish_shape,
             )
     except pl.exceptions.SchemaError:
