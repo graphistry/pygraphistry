@@ -314,6 +314,28 @@ class TestASTCallChainHazards:
             out = g.gfql([ASTCall(function), n({column: value})], engine=engine)._nodes
             assert sorted(out["id"].to_numpy().tolist()) == [i for i, v in zip(ids, values) if v == value]
 
+    @pytest.mark.parametrize("edge_id", [None, "eid"])
+    @pytest.mark.parametrize("around", ["alone", "before", "after"])
+    @pytest.mark.parametrize("function,params,settings", [
+        ("encode_point_color", {"column": "score", "palette": ["blue", "red"], "as_continuous": True},
+         lambda g: g._complex_encodings["node_encodings"]["default"]["pointColorEncoding"]["attribute"]),
+        ("encode_point_size", {"column": "score"}, lambda g: g._point_size),
+        ("ring_continuous_layout", {"ring_col": "score"},
+         lambda g: (g._point_x, g._point_y, g._url_params["lockedR"],
+                    g._complex_encodings["node_encodings"]["default"]["pointAxisEncoding"])),
+        ("name", {"name": "my graph"}, lambda g: g._name),
+    ], ids=["color", "size", "layout", "name"])
+    def test_settings_of_a_call_stay_on_the_result(self, sample_graph, edge_id, around, function, params, settings):
+        """A call through gfql() sets the same bindings and encodings as the method does."""
+        edges = sample_graph._edges.assign(eid=range(len(sample_graph._edges)))
+        g = sample_graph.edges(edges, "src", "dst", edge_id)
+        step = ASTCall(function, params)
+        out = g.gfql({"alone": [step], "before": [step, n()], "after": [n(), step]}[around])
+
+        assert settings(out) == settings(getattr(g, function)(**params))
+        assert out._edge == edge_id
+        assert list(out._edges.columns) == list(edges.columns)
+
     def test_enrichment_on_edges_only_graph_then_hop(self):
         g = CGFull().edges(pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d")
         out = g.gfql([ASTCall("get_degrees"), n({"degree_in": 0}), e_forward(), n()])
