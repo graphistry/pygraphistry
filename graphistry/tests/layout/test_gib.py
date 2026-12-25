@@ -355,7 +355,7 @@ class Test_gib(NoAuthTestCase):
             bulk = g.group_in_a_box_layout(partition_key=key, layout_alg=grid_layout, engine="pandas")
             offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key=key, engine=Engine.PANDAS)
             non_bulk = partitioned_layout(
-                g, partition_offsets=offsets, partition_key=key, bulk_mode=False, engine=Engine.PANDAS,
+                g, partition_offsets=offsets, layout_alg=grid_layout, partition_key=key, bulk_mode=False, engine=Engine.PANDAS,
             )
             for out in [bulk, non_bulk]:
                 result = out._nodes.sort_values("id")
