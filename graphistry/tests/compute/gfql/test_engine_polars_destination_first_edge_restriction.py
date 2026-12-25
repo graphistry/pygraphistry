@@ -8,9 +8,11 @@ import pytest
 
 pl = pytest.importorskip("polars")
 import graphistry  # noqa: E402
+from graphistry.compute.gfql.index.api import index_trace  # noqa: E402
 from graphistry.compute.gfql.lazy.engine.polars import row_pipeline  # noqa: E402
 from graphistry.tests.compute.gfql.engagement import assert_fast_path  # noqa: E402
 from graphistry.tests.compute.gfql.routes.switch import routes_off  # noqa: E402
+from graphistry.tests.gpu_lanes import POLARS_GPU_LANE  # noqa: E402
 
 SEAM = "destination_first_edge_restriction"
 
@@ -106,3 +108,40 @@ def test_the_cut_takes_one_id_per_hundred_edges_up_to_fifty_thousand(edge_rows: 
     assert (cut is not None) == served
     if cut is not None:
         assert cut.collect().to_series().to_list() == [0]
+
+
+@pytest.mark.route_engaged("polars-destination-first", "polars-bindings-select")
+def test_edge_ends_of_another_dtype_than_the_node_ids_keep_the_semi_join() -> None:
+    graph = _graph()
+    narrow = graph.edges(graph._edges.with_columns(pl.col("s").cast(pl.Int32), pl.col("d").cast(pl.Int32)), "s", "d")
+    with _small_tables_admitted():
+        assert_fast_path(narrow, QUERY.format(a=1, k=0), SEAM, served=False, engine="polars")
+        assert _rows(narrow, QUERY.format(a=1, k=0)) == _pandas_rows(_graph(), QUERY.format(a=1, k=0))
+
+
+@pytest.mark.parametrize("extra", ["null id", "repeated id"])
+def test_null_and_repeated_destination_ids_give_the_rows_of_the_semi_join(extra: str) -> None:
+    graph = _graph()
+    repeated = graph._nodes.filter(pl.col("id") == 3)
+    added = repeated if extra == "repeated id" else repeated.with_columns(pl.lit(None, dtype=pl.Int64).alias("id"))
+    other = graph.nodes(pl.concat([graph._nodes, added]), "id")
+    with _small_tables_admitted():
+        for k in (0, 1, 2):
+            text = QUERY.format(a=1, k=k)
+            assert _rows(other, text) == _rows(other, text, off=True)
+
+
+def test_lazy_frames_are_collected_before_the_builder_and_give_the_same_rows() -> None:
+    graph = _graph()
+    lazy = graph.nodes(graph._nodes.lazy(), "id").edges(graph._edges.lazy(), "s", "d")
+    with _small_tables_admitted():
+        assert _rows(lazy, QUERY.format(a=1, k=0)) == _rows(graph, QUERY.format(a=1, k=0))
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires actual polars-gpu")
+def test_a_gpu_target_never_tries_the_cut_and_records_no_decision() -> None:
+    with _small_tables_admitted(), patch.object(row_pipeline, "_destination_first_restrict") as cut, index_trace() as steps:
+        _graph().gfql(QUERY.format(a=1, k=0), engine="polars-gpu")
+    cut.assert_not_called()
+    assert [s for s in steps if s.get("seam") == SEAM] == []
+

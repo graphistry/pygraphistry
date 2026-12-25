@@ -2023,7 +2023,7 @@ def _destination_first_restrict(
         return None
     if oriented.collect_schema().get(WALK_TO_COL) != next_nodes.collect_schema().get(node_id):
         return None
-    # Bounded read: a broad filter stops here instead of materialising its ids.
+    # One id past the cap shows the filter is too broad; the filter itself still runs over every node.
     cap = _destination_first_id_cap(edge_rows)
     ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
     if ids.height > cap:
@@ -3647,7 +3647,7 @@ def _binding_rows_polars_outcome(
                     and isinstance(nodes, pl.DataFrame) and active_target() is not ExecutionTarget.GPU
                     else None
                 )
-                if _destination_filtered:
+                if _destination_filtered and active_target() is not ExecutionTarget.GPU:
                     from graphistry.compute.gfql.index.api import record_fast_path_decision
                     record_fast_path_decision(
                         path="destination_first_edge_restriction",
