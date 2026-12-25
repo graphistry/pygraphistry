@@ -1,6 +1,7 @@
 """Tests for the numeric BFS seed under cuGraph's non-renumbered _ensure_args rule."""
 from __future__ import annotations
 
+import builtins
 import gc
 import logging
 import sys
@@ -473,3 +474,19 @@ def test_a_handled_bfs_error_frees_the_graphs_without_a_gc_pass(monkeypatch: pyt
     finally:
         gc.enable()
         logging.disable(logging.NOTSET)
+
+
+@pytest.mark.parametrize("error", [ImportError, RuntimeError, AttributeError])
+def test_a_cudf_that_cannot_be_imported_holds_no_frames(monkeypatch, error):
+    plain_import = builtins.__import__
+
+    def broken(name, *args, **kwargs):
+        if name == "cudf":
+            raise error("broken cuDF install")
+        return plain_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    monkeypatch.delitem(sys.modules, "cudf", raising=False)
+
+    assert CG._is_cudf_or_pandas_frame(object()) is False
+    assert CG._is_cudf_or_pandas_frame(pd.DataFrame()) is True

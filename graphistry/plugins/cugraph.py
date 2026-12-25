@@ -475,7 +475,7 @@ def _is_cudf_or_pandas_frame(frame: DataFrameT) -> bool:
         return True
     try:
         import cudf
-    except ImportError:
+    except Exception:  # a broken or mismatched cuDF install holds no cuDF frames and must not raise here
         return False
     return isinstance(frame, cudf.DataFrame)
 
