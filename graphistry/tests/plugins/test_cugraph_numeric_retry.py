@@ -1,6 +1,7 @@
 """Tests for the scoped cuGraph numeric-id string-coercion retry (native cuGraph errors only)."""
 from __future__ import annotations
 
+import builtins
 import gc
 import logging
 import sys
@@ -815,3 +816,74 @@ def test_a_retry_without_a_node_table_returns_numeric_ids(monkeypatch: pytest.Mo
 
     assert harness.edge_kinds[-1] == "string" and str(result._edges["s"].dtype) == "int64"
     assert str(result._nodes[result._node].dtype) == "int64" and sorted(result._nodes[result._node].tolist()) == [10, 20, 30]
+
+
+@pytest.mark.parametrize("error", [ImportError, RuntimeError, AttributeError, OSError])
+@pytest.mark.parametrize("fault", ["import", "attribute"])
+def test_a_broken_cudf_does_not_raise_from_the_checks_at_entry(monkeypatch: pytest.MonkeyPatch, error: Any, fault: str) -> None:
+    class Broken(types.ModuleType):
+        def __getattr__(self, name: str) -> Any:
+            raise error("broken cuDF")
+
+    plain_import = builtins.__import__
+
+    def broken_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name.split(".")[0] == "cudf":
+            raise error("broken cuDF")
+        return plain_import(name, *args, **kwargs)
+
+    if fault == "import":
+        monkeypatch.setattr(builtins, "__import__", broken_import)
+    else:
+        monkeypatch.setitem(sys.modules, "cudf", Broken("cudf"))
+    edges = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
+    no_nodes = graphistry.edges(edges, "s", "d")
+    text_nodes = no_nodes.nodes(pd.DataFrame({"id": ["0", "1", "2"]}), "id")
+    numeric_nodes = no_nodes.nodes(pd.DataFrame({"id": [0, 1, 2]}), "id")
+
+    for g in (no_nodes, numeric_nodes, text_nodes):
+        assert CG._node_ids_are_text_over_numeric_edges(g) is False
+        assert CG._is_retryable_cugraph_call(g) is False
+
+
+def _cast(edge_dict: Any, nodes: Any) -> Any:
+    g = graphistry.edges(_FakeCudfFrame(edge_dict), "s", "d").nodes(nodes, "id")
+    assert CG._node_ids_are_text_over_numeric_edges(g) is True
+    return CG._with_node_ids_as_edge_ids(g)._nodes["id"]
+
+
+@pytest.mark.parametrize("edge_dtype", [np.int64, np.uint64])
+def test_pandas_text_ids_with_a_null_keep_large_values_exact(edge_dtype: Any) -> None:
+    large = int(np.iinfo(edge_dtype).max)
+    ids = _cast({"s": np.asarray([large], dtype=edge_dtype), "d": np.asarray([large - 1], dtype=edge_dtype)},
+                pd.DataFrame({"id": [str(large), str(large - 1), None]}))
+
+    assert ids.dtype.kind in "iu" and ids.iloc[:2].tolist() == [large, large - 1] and ids.isna().tolist() == [False, False, True]
+
+
+def test_bool_edges_are_not_a_type_to_cast_text_ids_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _graph({"s": np.asarray([True, False]), "d": np.asarray([False, True])}, np.asarray(["0", "1"], dtype=object))
+
+    assert CG._node_ids_are_text_over_numeric_edges(g) is False
+
+
+def test_mixed_integer_edge_types_cast_to_the_type_that_holds_both() -> None:
+    ids = _cast({"s": np.asarray([1], dtype=np.int32), "d": np.asarray([5_000_000_000], dtype=np.int64)},
+                _FakeCudfFrame({"id": np.asarray(["1", "5000000000"], dtype=object)}))
+
+    assert ids.dtype == np.int64 and ids.tolist() == [1, 5_000_000_000]
+
+
+def test_signed_with_unsigned_64_bit_edges_is_not_cast() -> None:
+    g = _graph({"s": np.asarray([1], dtype=np.uint64), "d": np.asarray([2], dtype=np.int64)}, np.asarray(["1", "2"], dtype=object))
+
+    assert CG._node_ids_are_text_over_numeric_edges(g) is False
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in cast:RuntimeWarning")  # pandas warns as it casts 1e40
+@pytest.mark.parametrize("text, dtype", [("\u0662", np.int64), ("\u0662.0", np.float64), ("1e40", np.float32), ("-1e400", np.float64)])
+def test_text_that_is_no_id_of_the_edge_type_is_refused_with_our_message(text: str, dtype: Any) -> None:
+    edges = {"s": np.asarray([1], dtype=dtype), "d": np.asarray([2], dtype=dtype)}
+
+    with pytest.raises(ValueError, match="which is not an id of the edge id type"):
+        _cast(edges, _FakeCudfFrame({"id": np.asarray(["1", text], dtype=object)}))
