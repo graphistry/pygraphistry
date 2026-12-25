@@ -343,6 +343,40 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.x.isna().any()
         assert not g._nodes.y.isna().any()
 
+    def test_gib_keeps_the_users_type_column(self):
+        from graphistry.layout.gib.partitioned_layout import partitioned_layout
+        from graphistry.layout.gib.treemap import treemap
+
+        types = ["a", "a", "a", "b", "b", "c", "d", "d", "d"]
+        nodes = pd.DataFrame(MIXED_SIZES_NODES).assign(type=types)
+        g = LGFull().nodes(nodes, "id").edges(pd.DataFrame(MIXED_SIZES_EDGES), "s", "d")
+
+        for key in ["type", "partition"]:
+            bulk = g.group_in_a_box_layout(partition_key=key, layout_alg=grid_layout, engine="pandas")
+            offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key=key, engine=Engine.PANDAS)
+            non_bulk = partitioned_layout(
+                g, partition_offsets=offsets, layout_alg=grid_layout, partition_key=key, bulk_mode=False, engine=Engine.PANDAS,
+            )
+            for out in [bulk, non_bulk]:
+                result = out._nodes.sort_values("id")
+                assert result["type"].tolist() == types
+                assert not result[["x", "y"]].isna().any().any()
+
+    def test_partitioned_layout_non_bulk_records_the_layout_as_type(self):
+        from graphistry.layout.gib.partitioned_layout import partitioned_layout
+        from graphistry.layout.gib.treemap import treemap
+
+        nodes = pd.DataFrame(MIXED_SIZES_NODES)
+        g = LGFull().nodes(nodes, "id").edges(pd.DataFrame(MIXED_SIZES_EDGES), "s", "d")
+        offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key="partition", engine=Engine.PANDAS)
+        out = partitioned_layout(
+            g, partition_offsets=offsets, layout_alg=grid_layout, partition_key="partition", bulk_mode=False,
+            engine=Engine.PANDAS,
+        )
+        types = out._nodes.set_index("id")["type"]
+        assert types[0] == "custom"
+        assert types[5] == "singleton"
+
     def test_partitioned_layout_non_bulk_positions_edgeless_partitions_on_both_axes(self):
         from graphistry.layout.gib.partitioned_layout import partitioned_layout
         from graphistry.layout.gib.treemap import treemap
