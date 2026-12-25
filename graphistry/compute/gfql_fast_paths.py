@@ -3430,11 +3430,12 @@ def _execute_two_hop_count_fast_path(
         # same seed-blindness as the grouped-aggregate path above
         return None
     requested_engine = resolve_engine(cast(Any, engine), base_graph)
-    seeded_distinct = _seeded_two_hop_distinct_count_polars(
-        base_graph, chain, requested_engine=requested_engine,
-    )
-    if seeded_distinct is not None:
-        return seeded_distinct
+    if unique_seeds is None:
+        seeded_distinct = _seeded_two_hop_distinct_count_polars(
+            base_graph, chain, requested_engine=requested_engine,
+        )
+        if seeded_distinct is not None:
+            return seeded_distinct
     alias = _two_hop_count_alias(chain)
     if alias is None:
         return None
