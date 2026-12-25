@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
+    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache
     from graphistry.compute.gfql.hop_limits import HopLimits
     from graphistry.schema import GraphSchema
     import polars as pl
@@ -83,6 +84,7 @@ class Plottable(Protocol):
     _gfql_rows_node_aliases: Optional[Iterable[str]]
     _gfql_search_any_categorical_columns: Dict[str, FrozenSet[str]]
     _gfql_schema: Optional["GraphSchema"]
+    _gfql_gpu_cache: Optional["DeviceColumnCache"]
     _gfql_shortest_path_backend: ShortestPathBackend
     _cypher_entity_projection_kinds: Optional[Dict[str, GraphEntityKind]]
     _cypher_entity_projection_presence: Dict[str, "DataFrameT"]
@@ -475,6 +477,15 @@ class Plottable(Protocol):
         engine: EngineAbstractType = 'auto',
         limits: Optional["HopLimits"] = None,
     ) -> 'Plottable':
+        ...
+
+    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: object = None) -> 'Plottable':
+        ...
+
+    def gfql_gpu_memory(self) -> Dict[str, int]:
+        ...
+
+    def gfql_release_gpu(self) -> None:
         ...
 
     def filter_nodes_by_dict(self, filter_dict: Optional[dict] = None) -> 'Plottable':

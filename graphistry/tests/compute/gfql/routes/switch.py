@@ -12,6 +12,7 @@ ROUTES = (
     "q2-scheduled-precollect",
     "polars-seed-first",
     "polars-open-endpoint",
+    "device-cache",
 )
 
 
@@ -84,6 +85,9 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-open-endpoint" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
         out.append((hotpaths, "_open_endpoint_column"))
+    if "device-cache" in routes:
+        import graphistry.compute.gfql.lazy.device_cache as device_cache
+        out.append((device_cache, "_serve_from_caches"))
     return out
 
 

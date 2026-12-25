@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.explain import GfqlExplainReport
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.query_types import GFQLQuery
+    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache
 
 
 logger = setup_logger(__name__)
@@ -783,6 +784,45 @@ class ComputeMixin(Plottable):
         from graphistry.compute.gfql.index import gfql_index_node_props as _ginp
         return _ginp(self, columns, engine=engine)
 
+    #: set by gfql_keep_on_gpu; copies of a graph share it, so it lives as long as any of them
+    _gfql_gpu_cache: Optional['DeviceColumnCache'] = None
+
+    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: object = None) -> 'Plottable':
+        """Experimental: keep this graph's polars node and edge columns on the GPU between ``polars-gpu`` queries.
+
+        Each column is uploaded when a query first reads it and reused after that; derived tables upload as before,
+        and answers do not change. Returns a new Plottable. ``max_bytes`` bounds the device bytes held.
+
+        - Only cudf-polars 26.10.02 and 26.12.00: it wraps a private cudf-polars method. Others raise ValueError.
+        - The returned graph holds its own host copy of both tables.
+        - Uploading a held column switches RMM's current device resource, which is process-wide, while it runs.
+        - ``gfql(..., gpu_keep="off")`` runs one query without the kept tables. ``gpu_keep=GpuKeep(max_bytes=...)``
+          keeps a graph's tables for one query only, with no host copy (``GpuKeep`` is in ``...lazy.device_cache``).
+
+        **Example**
+            ::
+
+                kept = g.gfql_keep_on_gpu(max_bytes=40 * 2**30)
+                kept.gfql("MATCH (a {id: 1})-->(b) RETURN b", engine="polars-gpu")
+        """
+        from graphistry.compute.gfql.lazy.device_cache import keep_on_gpu
+        return keep_on_gpu(self, max_bytes, memory_resource)
+
+    def gfql_gpu_memory(self) -> Dict[str, int]:
+        """Experimental, cudf-polars 26.10.02 and 26.12.00 only.
+
+        What :meth:`gfql_keep_on_gpu` holds on the GPU and how often it was used; empty if none.
+        """
+        return {} if self._gfql_gpu_cache is None else dict(self._gfql_gpu_cache.stats)
+
+    def gfql_release_gpu(self) -> None:
+        """Experimental, cudf-polars 26.10.02 and 26.12.00 only.
+
+        Free the GPU copies made by :meth:`gfql_keep_on_gpu`, for every graph that shares them.
+        """
+        if self._gfql_gpu_cache is not None:
+            self._gfql_gpu_cache.release()
+
     def filter_nodes_by_dict(self, *args, **kwargs):
         return filter_nodes_by_dict_base(self, *args, **kwargs)
     filter_nodes_by_dict.__doc__ = filter_nodes_by_dict_base.__doc__
@@ -806,6 +846,15 @@ class ComputeMixin(Plottable):
     chain.__doc__ = (chain.__doc__ or "") + "\n\n" + (chain_base.__doc__ or "")
     
     def gfql(self, *args, **kwargs):
+        gpu_keep = kwargs.pop('gpu_keep', None)
+        if gpu_keep is None and self._gfql_gpu_cache is None:
+            return self._gfql_run(*args, **kwargs)
+        from graphistry.compute.gfql.lazy.device_cache import kept_for_query
+        engine = args[1] if len(args) > 1 else kwargs.get('engine', 'auto')
+        with kept_for_query(self, gpu_keep, engine):
+            return self._gfql_run(*args, **kwargs)
+
+    def _gfql_run(self, *args, **kwargs):
         policy = kwargs.pop('index_policy', None)
         # Route GFQL index DDL (Python wire op, JSON dict, or Cypher string) to the
         # registry without touching the traversal executor.
