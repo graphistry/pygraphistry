@@ -245,13 +245,24 @@ UNSEEDED = {
 @pytest.mark.parametrize("shape", sorted(UNSEEDED))
 @pytest.mark.parametrize("index_policy,served", [("use", True), ("auto", True), ("force", False)])
 def test_a_resident_index_that_cannot_seed_the_traversal_does_not_block_the_skip(engine, shape, index_policy, served):
-    """The first hop starts at every node, so only ``force`` would use the index."""
+    """No step has a condition, so only ``force`` would still use the index."""
     query, expected_rows = UNSEEDED[shape]
     g = graph(engine).gfql_index_all(engine=engine)
     assert _consulted(g, query, engine, index_policy) == {served}
     expected = _run(g, query, engine)
     assert len(expected._nodes) == expected_rows
     assert_same_frame(g.gfql(query, engine=engine, index_policy=index_policy)._nodes, expected._nodes, engine)
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query", [
+    "MATCH (p)-[r {type: 'KNOWS'}]->(q) WITH r.since AS s, count(*) AS c RETURN s, c ORDER BY s",
+    "MATCH (p)-[r]->(q:Person) WITH r.since AS s, count(*) AS c RETURN s, c ORDER BY s",
+], ids=["edge_condition", "destination_condition"])
+def test_a_condition_on_any_step_keeps_the_traversal(engine, query):
+    """An index on that step's property could narrow it, so its decisions stay visible."""
+    assert _consulted(graph(engine).gfql_index_all(engine=engine), query, engine, "use") == {False}
+    assert _consulted(graph(engine), query, engine, "use") == {True}
 
 
 @pytest.mark.route_engaged(ROUTE)
