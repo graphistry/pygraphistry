@@ -59,6 +59,7 @@ from graphistry.compute.gfql.ir.query_graph import ConnectedComponent, OptionalA
 from graphistry.compute.gfql.ir.types import ScalarType
 from graphistry.compute.gfql.ir.verifier import verify as verify_logical_plan
 from graphistry.compute.gfql.logical_planner import LogicalPlanner
+from graphistry.compute.gfql.strictness import placeholder_row_scope
 from graphistry.compute.predicates.ASTPredicate import ASTPredicate
 from graphistry.compute.predicates.comparison import eq, ge, gt, isna, le, lt, ne, notna
 from graphistry.compute.predicates.is_in import is_in
@@ -7762,7 +7763,8 @@ def _lower_general_row_projection(
             required_aliases=required_match_aliases(query, _match_clause_aliases) | set(bound_visible_aliases),
         )
         adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(seed_df)))
-        empty_projection = adapter.select(items=projection_items)
+        with placeholder_row_scope():
+            empty_projection = adapter.select(items=projection_items)
         empty_result_row = (
             empty_projection._nodes.iloc[0].to_dict()
             if empty_projection._nodes is not None and len(empty_projection._nodes) > 0
