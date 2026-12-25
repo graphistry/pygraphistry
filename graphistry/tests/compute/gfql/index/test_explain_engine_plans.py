@@ -253,3 +253,43 @@ def test_polars_gpu_include_engine_plans_optional() -> None:
         assert entry["elapsed_ms"] >= 0.0
         assert isinstance(entry["plan"], str) and len(entry["plan"]) > 0
     assert report["total_ms"] >= report["collect_ms"] >= 0.0
+
+
+def test_restore_keeps_originals_for_in_flight_thread() -> None:
+    pl = pytest.importorskip("polars")
+    orig_collect = pl.LazyFrame.collect
+    orig_collect_all = pl.collect_all
+
+    captured = threading.Event()
+    restored = threading.Event()
+    worker_errors: List[BaseException] = []
+    worker_shapes: List[tuple[int, int]] = []
+
+    def _worker() -> None:
+        try:
+            traced_collect = pl.LazyFrame.collect
+            traced_collect_all = pl.collect_all
+            captured.set()
+            assert restored.wait(timeout=5.0)
+
+            lf1 = pl.LazyFrame({"x": [1, 2, 3]})
+            lf2 = pl.LazyFrame({"y": [4, 5]})
+            df = traced_collect(lf1)
+            dfs = traced_collect_all([lf1, lf2])
+            worker_shapes.append(df.shape)
+            worker_shapes.extend(item.shape for item in dfs)
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    t = threading.Thread(target=_worker)
+    with _polars_plan_trace():
+        t.start()
+        assert captured.wait(timeout=5.0)
+    restored.set()
+    t.join(timeout=5.0)
+
+    assert not t.is_alive()
+    assert worker_errors == []
+    assert worker_shapes == [(3, 1), (3, 1), (2, 1)]
+    assert pl.LazyFrame.collect is orig_collect
+    assert pl.collect_all is orig_collect_all

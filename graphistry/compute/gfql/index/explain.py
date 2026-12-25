@@ -271,7 +271,6 @@ def _polars_plan_trace(prefer_gpu: bool = False) -> Iterator[List[EnginePlanEntr
         return
 
     stack = _POLARS_TRACE_LOCAL.stack
-    stack.append((entries, prefer_gpu))
     with _POLARS_TRACE_LOCK:
         if _POLARS_TRACE_REFCOUNT == 0:
             _ORIG_LF_COLLECT = pl.LazyFrame.collect
@@ -279,6 +278,7 @@ def _polars_plan_trace(prefer_gpu: bool = False) -> Iterator[List[EnginePlanEntr
             pl.LazyFrame.collect = _traced_lf_collect
             pl.collect_all = _traced_collect_all
         _POLARS_TRACE_REFCOUNT += 1
+    stack.append((entries, prefer_gpu))
     try:
         yield entries
     finally:
@@ -290,8 +290,6 @@ def _polars_plan_trace(prefer_gpu: bool = False) -> Iterator[List[EnginePlanEntr
                     pl.LazyFrame.collect = _ORIG_LF_COLLECT
                 if _ORIG_COLLECT_ALL is not None:
                     pl.collect_all = _ORIG_COLLECT_ALL
-                _ORIG_LF_COLLECT = None
-                _ORIG_COLLECT_ALL = None
 
 
 def gfql_explain(
