@@ -5457,6 +5457,7 @@ def _lower_row_column_stage(
     hidden_order_columns: List[str] = []
     temp_names: Set[str] = set()
     node_entity_columns: Set[str] = set()
+    distinct_identity_columns: List[str] = []
 
     for item in clause_items:
         output_name = item.alias or item.expression.text
@@ -5508,9 +5509,12 @@ def _lower_row_column_stage(
             )
         )
         available_columns.add(output_name)
-        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
-            node_entity_columns.add(output_name)
+        if item.expression.text in scope.node_entity_columns and (stage.clause.kind == "with" or stage.clause.distinct):
             projection_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
+            if stage.clause.kind == "with":
+                node_entity_columns.add(output_name)
+            else:
+                distinct_identity_columns.append(entity_id_column(output_name))
         if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit:
             # alias-prefixed short-circuit expressions are literal DataFrame column names
             # that should not be re-resolved via projected_columns in subsequent stages.
@@ -5561,6 +5565,8 @@ def _lower_row_column_stage(
     row_steps: List[ASTObject] = [projection_fn(projection_items)]
     if stage.clause.distinct:
         row_steps.append(distinct())
+    if distinct_identity_columns:
+        row_steps.append(drop_cols(distinct_identity_columns))
     if stage.where is not None:
         _validate_row_expr_scope(
             stage.where.text,
@@ -5737,6 +5743,7 @@ def _lower_row_column_aggregate_stage(
     available_columns: Set[str] = set()
     expr_to_output: Dict[str, str] = {}
     node_entity_columns: Set[str] = set()
+    return_identity_columns: List[str] = []
 
     for item in non_aggregate_items:
         output_name = item.alias or item.expression.text
@@ -5771,10 +5778,13 @@ def _lower_row_column_aggregate_stage(
         )
         key_names.append(output_name)
         available_columns.add(output_name)
-        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
-            node_entity_columns.add(output_name)
+        if item.expression.text in scope.node_entity_columns:
             pre_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
             key_names.append(entity_id_column(output_name))
+            if stage.clause.kind == "with":
+                node_entity_columns.add(output_name)
+            else:
+                return_identity_columns.append(entity_id_column(output_name))
         _add_output_mapping(
             expr_to_output,
             source_expr=item.expression.text,
@@ -5793,7 +5803,11 @@ def _lower_row_column_aggregate_stage(
                 column=agg_spec.span_column,
             )
         runtime_func, runtime_expr = _aggregate_runtime_spec(agg_spec, alias_targets={})
-        if runtime_expr is None:
+        if runtime_func == "count_distinct" and runtime_expr in scope.node_entity_columns:
+            temp_name = _fresh_temp_name(temp_names, "__cypher_agg__")
+            pre_items.append((temp_name, entity_id_column(runtime_expr)))
+            aggregations.append((agg_spec.output_name, runtime_func, temp_name))
+        elif runtime_expr is None:
             aggregations.append((agg_spec.output_name, runtime_func))
         else:
             expr_text_obj = ExpressionText(
@@ -5850,6 +5864,8 @@ def _lower_row_column_aggregate_stage(
         available_columns = {agg.output_name for agg in aggregate_specs}
         expr_to_output = {agg.source_text: agg.output_name for agg in aggregate_specs}
 
+    if return_identity_columns:
+        row_steps.append(drop_cols(return_identity_columns))
     if post_aggregate_items:
         post_projection_items: List[Tuple[str, Any]] = []
         projected_columns: Set[str] = set()
