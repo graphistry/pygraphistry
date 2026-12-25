@@ -1382,7 +1382,8 @@ class _ChainHookSegment:
 
     def close(self, g_out: Optional[Plottable], error: Optional[Exception]) -> None:
         self.is_open = False
-        assert self.graph is not None
+        if self.graph is None:
+            raise RuntimeError("a chain hook segment was closed before it was opened")
         hook_errors = _fire_chain_exit_hooks(
             self.graph, self.ops, g_out, error is None, error, self.policy, self.context)
         _raise_chain_errors(error, *hook_errors)

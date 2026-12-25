@@ -720,7 +720,8 @@ def _name_middle_rows(middle: List[ASTObject], calls: List[ASTObject], base_grap
         # than building a fresh one, so the params the rewrite has no opinion about
         # (`attach_prop_aliases`, `alias_prefilters`) reach the binding_ops builder.
         rows_call = calls[0]
-        assert isinstance(rows_call, ASTCall)  # the gate requires rows()
+        if not isinstance(rows_call, ASTCall):
+            raise TypeError("the named-middle rewrite expects a rows() call first")
         prev_params = rows_call.params
         attach_prop_columns = prev_params.get("attach_prop_columns")
         node_attach_prop_columns = (
