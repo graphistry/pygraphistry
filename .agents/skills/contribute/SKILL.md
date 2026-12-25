@@ -54,6 +54,7 @@ side effects and failure handling. Provide a failing example and a successful co
 Especially when a pull request is written or assisted by a coding agent, make the description self-contained so a reviewer can see what was tested without digging through logs:
 
 - the issue (`Closes #...`), the base (`develop`), the AI-assistance line;
+- a sentence on why the person is contributing (using GFQL in a project, trying out agentic coding, ...): ask them, never make one up, and leave it out if they would rather not say;
 - for a GFQL query change, a short concrete query example showing the impacted shape (for example `g.gfql("MATCH (n) OPTIONAL MATCH (n)-[e]->(m) RETURN properties(e)")` or `g.gfql([n(...), e_forward(), n(...)])`) in both the pull request description and `CHANGELOG.md`;
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
