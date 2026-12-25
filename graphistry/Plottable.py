@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
-    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache
+    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache, MemoryResource
     from graphistry.compute.gfql.hop_limits import HopLimits
     from graphistry.schema import GraphSchema
     import polars as pl
@@ -479,7 +479,7 @@ class Plottable(Protocol):
     ) -> 'Plottable':
         ...
 
-    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: object = None) -> 'Plottable':
+    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: Optional["MemoryResource"] = None) -> 'Plottable':
         ...
 
     def gfql_gpu_memory(self) -> Dict[str, int]:

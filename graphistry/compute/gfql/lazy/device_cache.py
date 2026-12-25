@@ -20,7 +20,7 @@ import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Type, Union
 
 from typing_extensions import Literal, Protocol
 
@@ -39,14 +39,36 @@ _BODY_MARKERS = ("df.select(projection)", "DataFrame.from_polars(", "len(schema)
 #: dtypes whose Arrow export is a view of the column's own buffers; others are never held
 _VIEWABLE = ("Int", "UInt", "Float", "Boolean", "Date", "Datetime", "Duration", "Time", "String", "Binary", "Decimal")
 
+class CudaStream(Protocol):
+    """Opaque CUDA stream passed through cudf-polars."""
+
+    def synchronize(self) -> None: ...
+
+
+class DeviceFrame(Protocol):
+    """Opaque device-resident frame returned by cudf-polars."""
+
+    stream: CudaStream
+
+
+class MemoryResource(Protocol):
+    """Opaque RMM DeviceMemoryResource."""
+
+
+class ScanClass(Protocol):
+    """cudf-polars DataFrameScan class carrying ``do_evaluate``."""
+
+    do_evaluate: Callable[..., DeviceFrame]
+
+
 ColumnKey = Tuple[str, Tuple[Tuple[int, int, Tuple[Tuple[int, int], ...]], ...]]
 #: a one-column device frame or an assembled one: cudf-polars objects, opaque here; the bool says it will be held
-Upload = Callable[["pl.Series", object, bool], object]
-Assemble = Callable[[List[Tuple[str, object]], object], object]
+Upload = Callable[["pl.Series", CudaStream, bool], DeviceFrame]
+Assemble = Callable[[List[Tuple[str, DeviceFrame]], CudaStream], DeviceFrame]
 
 
 class _Context(Protocol):
-    def get_cuda_stream(self) -> object: ...
+    def get_cuda_stream(self) -> CudaStream: ...
 
 
 def column_key(series: "pl.Series") -> Tuple[Optional[ColumnKey], List["pa.Array"]]:
@@ -79,7 +101,7 @@ class DeviceColumnCache:
         self._assemble = assemble
         self._lock = threading.RLock()  # two queries must not upload one column twice or pass the budget together
         self._kept: Dict[ColumnKey, Tuple["pl.Series", List["pa.Array"]]] = {}
-        self._held: Dict[ColumnKey, object] = {}
+        self._held: Dict[ColumnKey, DeviceFrame] = {}
         self.stats: Dict[str, int] = {
             "kept_columns": 0, "unkeepable_columns": 0, "held_columns": 0, "held_bytes": 0,
             "hits": 0, "uploads_held": 0, "uploads_not_kept": 0, "over_budget": 0, "out_of_memory": 0}
@@ -101,7 +123,7 @@ class DeviceColumnCache:
             self._kept.clear()
             self.stats.update(kept_columns=0, held_columns=0, held_bytes=0)
 
-    def serve(self, frame: "pl.DataFrame", names: List[str], stream: object) -> Optional[object]:
+    def serve(self, frame: "pl.DataFrame", names: List[str], stream: CudaStream) -> Optional[DeviceFrame]:
         """The device frame for ``names`` of ``frame``, or None when none of them is a kept column."""
         columns = [frame.get_column(name) for name in names]
         keys = [column_key(series)[0] for series in columns]
@@ -111,9 +133,9 @@ class DeviceColumnCache:
             return self._serve_kept(names, columns, keys, stream)
 
     def _serve_kept(
-        self, names: List[str], columns: List["pl.Series"], keys: List[Optional[ColumnKey]], stream: object,
-    ) -> Optional[object]:
-        parts: List[Tuple[str, object]] = []
+        self, names: List[str], columns: List["pl.Series"], keys: List[Optional[ColumnKey]], stream: CudaStream,
+    ) -> Optional[DeviceFrame]:
+        parts: List[Tuple[str, DeviceFrame]] = []
         for name, series, key in zip(names, columns, keys):
             device = self._held.get(key) if key is not None else None
             if device is not None:
@@ -140,7 +162,7 @@ class DeviceColumnCache:
             return "over_budget"
         return None
 
-    def _hold(self, key: ColumnKey, series: "pl.Series", device: object) -> None:
+    def _hold(self, key: ColumnKey, series: "pl.Series", device: DeviceFrame) -> None:
         self._held[key] = device
         self.stats["uploads_held"] += 1
         self.stats["held_columns"] += 1
@@ -150,13 +172,13 @@ class DeviceColumnCache:
 class Backend(NamedTuple):
     """What a real GPU supplies; tests pass their own."""
 
-    scan_class: type
+    scan_class: Type[ScanClass]
     version: str
     upload: Upload
     assemble: Assemble
 
 
-def cudf_backend(memory_resource: object = None) -> Backend:
+def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
     """The cudf-polars calls. Held columns are allocated from ``memory_resource``, else from the RMM resource that
     is current now (so a cap set on it applies); any other upload uses the query's own resource."""
     import cudf_polars
@@ -167,7 +189,7 @@ def cudf_backend(memory_resource: object = None) -> Backend:
 
     resource = memory_resource if memory_resource is not None else rmm.mr.get_current_device_resource()
 
-    def upload(series: "pl.Series", stream: object, hold: bool) -> object:
+    def upload(series: "pl.Series", stream: CudaStream, hold: bool) -> DeviceFrame:
         if not hold:
             return DataFrame.from_polars(pl.DataFrame([series]), stream=stream)
         previous = rmm.mr.get_current_device_resource()
@@ -179,7 +201,7 @@ def cudf_backend(memory_resource: object = None) -> Backend:
         finally:
             rmm.mr.set_current_device_resource(previous)
 
-    def assemble(parts: List[Tuple[str, "CudfFrame"]], stream: object) -> object:
+    def assemble(parts: List[Tuple[str, "CudfFrame"]], stream: CudaStream) -> DeviceFrame:
         return DataFrame([one.columns[0].copy().rename(name) for name, one in parts], stream=stream)
 
     return Backend(DataFrameScan, str(cudf_polars.__version__), upload, assemble)
@@ -192,11 +214,15 @@ class GpuKeep:
 
     max_bytes: int
     scope: Literal["query", "session"] = "query"
-    memory_resource: object = None
+    memory_resource: Optional[MemoryResource] = None
+
+
+GpuKeepSetting = Optional[Union[GpuKeep, Literal["off"]]]
+EngineSetting = Union[str, Enum]
 
 
 _CACHES: "weakref.WeakSet[DeviceColumnCache]" = weakref.WeakSet()
-_WRAPPED: "weakref.WeakSet[type]" = weakref.WeakSet()
+_WRAPPED: "weakref.WeakSet[Type[ScanClass]]" = weakref.WeakSet()
 register_exempt("_CACHES", "Live kept-table caches, held weakly; clearing it would free tables a caller is using.")
 register_exempt("_WRAPPED", "Which classes carry the wrapper; forgetting one would wrap it twice.")
 #: the caches the running gfql call of this thread may serve from; None outside one: every live session cache
@@ -204,11 +230,11 @@ _ACTIVE: "ContextVar[Optional[Tuple[DeviceColumnCache, ...]]]" = ContextVar("gfq
 _INSTALL_LOCK = threading.Lock()
 
 
-def unsupported_reason(scan_class: type, version: str) -> Optional[str]:
+def unsupported_reason(scan_class: Type[ScanClass], version: str) -> Optional[str]:
     """Why the wrapper must not be installed, or None."""
     if version not in CHECKED_CUDF_POLARS:
         return f"cudf-polars {version} has not been checked (checked: {', '.join(CHECKED_CUDF_POLARS)})"
-    method = scan_class.__dict__.get("do_evaluate")
+    method = inspect.getattr_static(scan_class, "do_evaluate", None)
     if method is None:
         return "DataFrameScan has no do_evaluate"
     function = inspect.unwrap(method.__func__ if isinstance(method, classmethod) else method)
@@ -220,7 +246,7 @@ def unsupported_reason(scan_class: type, version: str) -> Optional[str]:
     return f"DataFrameScan.do_evaluate has changed: no {missing[0]!r}" if missing else None
 
 
-def _serve_from_caches(frame: "pl.DataFrame", names: List[str], stream: object) -> Optional[object]:
+def _serve_from_caches(frame: "pl.DataFrame", names: List[str], stream: CudaStream) -> Optional[DeviceFrame]:
     """A live cache's device frame for this scan, or None. ``gfql_explain`` sees one step per scan."""
     from graphistry.compute.gfql.index.api import record_fast_path_decision
 
@@ -236,17 +262,17 @@ def _serve_from_caches(frame: "pl.DataFrame", names: List[str], stream: object) 
     return None
 
 
-def install(scan_class: type) -> None:
+def install(scan_class: Type[ScanClass]) -> None:
     """Wrap ``scan_class.do_evaluate`` once. With nothing to serve from it only calls the original."""
     with _INSTALL_LOCK:
         if scan_class in _WRAPPED:
             return
-        original = scan_class.__dict__["do_evaluate"].__get__(None, scan_class)
+        original = inspect.getattr_static(scan_class, "do_evaluate").__get__(None, scan_class)
 
         def do_evaluate(
-            cls: type, schema: Dict[str, object], df: "pl.DataFrame", projection: Optional[Tuple[str, ...]], *,
-            context: _Context,
-        ) -> object:
+            cls: Type[ScanClass], schema: Dict[str, "pl.DataType"], df: "pl.DataFrame",
+            projection: Optional[Tuple[str, ...]], *, context: _Context,
+        ) -> DeviceFrame:
             active = _ACTIVE.get()
             if (_CACHES if active is None else active) and len(schema):
                 import polars as pl
@@ -278,7 +304,7 @@ def _eager_tables(g: "Plottable") -> List["pl.DataFrame"]:
     return frames
 
 
-def _checked_backend(memory_resource: object) -> Backend:
+def _checked_backend(memory_resource: Optional[MemoryResource]) -> Backend:
     backend = cudf_backend(memory_resource)
     # a class already wrapped was checked then; checking again would read the wrapper
     reason = None if backend.scan_class in _WRAPPED else unsupported_reason(backend.scan_class, backend.version)
@@ -297,7 +323,9 @@ def _activate(caches: Tuple[DeviceColumnCache, ...]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def kept_for_query(g: "Plottable", gpu_keep: object, engine: object) -> Iterator[Optional[DeviceColumnCache]]:
+def kept_for_query(
+    g: "Plottable", gpu_keep: GpuKeepSetting, engine: EngineSetting,
+) -> Iterator[Optional[DeviceColumnCache]]:
     """Choose what this query's scans may be served from; yields the cache chosen here, if one is.
 
     None: the graph's session cache, unless an outer query has already chosen. ``"off"``: nothing. A query-scope
@@ -336,7 +364,9 @@ def kept_for_query(g: "Plottable", gpu_keep: object, engine: object) -> Iterator
         cache.release()
 
 
-def keep_on_gpu(g: "Plottable", max_bytes: int, memory_resource: object = None) -> "Plottable":
+def keep_on_gpu(
+    g: "Plottable", max_bytes: int, memory_resource: Optional[MemoryResource] = None,
+) -> "Plottable":
     """A copy of ``g`` whose polars node and edge columns stay on the GPU once a query has read them."""
     _eager_tables(g)
     backend = _checked_backend(memory_resource)

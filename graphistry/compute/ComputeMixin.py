@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.explain import GfqlExplainReport
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.query_types import GFQLQuery
-    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache
+    from graphistry.compute.gfql.lazy.device_cache import DeviceColumnCache, MemoryResource
 
 
 logger = setup_logger(__name__)
@@ -787,7 +787,7 @@ class ComputeMixin(Plottable):
     #: set by gfql_keep_on_gpu; copies of a graph share it, so it lives as long as any of them
     _gfql_gpu_cache: Optional['DeviceColumnCache'] = None
 
-    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: object = None) -> 'Plottable':
+    def gfql_keep_on_gpu(self, max_bytes: int, memory_resource: Optional['MemoryResource'] = None) -> 'Plottable':
         """Experimental: keep this graph's polars node and edge columns on the GPU between ``polars-gpu`` queries.
 
         Each column is uploaded when a query first reads it and reused after that; derived tables upload as before,
@@ -846,56 +846,56 @@ class ComputeMixin(Plottable):
     chain.__doc__ = (chain.__doc__ or "") + "\n\n" + (chain_base.__doc__ or "")
     
     def gfql(self, *args, **kwargs):
+        import contextlib
         gpu_keep = kwargs.pop('gpu_keep', None)
         if gpu_keep is None and self._gfql_gpu_cache is None:
-            return self._gfql_run(*args, **kwargs)
-        from graphistry.compute.gfql.lazy.device_cache import kept_for_query
-        engine = args[1] if len(args) > 1 else kwargs.get('engine', 'auto')
-        with kept_for_query(self, gpu_keep, engine):
-            return self._gfql_run(*args, **kwargs)
-
-    def _gfql_run(self, *args, **kwargs):
-        policy = kwargs.pop('index_policy', None)
-        # Route GFQL index DDL (Python wire op, JSON dict, or Cypher string) to the
-        # registry without touching the traversal executor.
-        query = args[0] if args else kwargs.get('query')
-        from graphistry.compute.gfql.index.wire import (
-            is_index_op, is_index_op_json, index_op_from_json, apply_index_op,
-        )
-        from graphistry.compute.gfql.index.cypher_ddl import looks_like_index_ddl, parse_index_ddl, split_leading_index_ddl
-        op = None
-        if is_index_op(query):
-            op = query
-        elif is_index_op_json(query):
-            op = index_op_from_json(query)
-        g = self
-        if isinstance(query, str) and looks_like_index_ddl(query):
-            # leading DDL statements build first and the rest runs on the result; one statement keeps the one-op path
-            from graphistry.compute.gfql.index.wire import ShowIndexes
-            ops, rest = split_leading_index_ddl(query)
-            if ops and (rest or len(ops) > 1):
-                for ddl in ops:
-                    if isinstance(ddl, ShowIndexes):
-                        raise ValueError("SHOW GFQL INDEXES answers a table and cannot be combined with other statements")
-                    g = apply_index_op(g, ddl, engine=kwargs.get('engine', 'auto'))
-                if not rest:
-                    return g
-                query = rest
-                if args:
-                    args = (rest, *args[1:])
+            keep_ctx = contextlib.nullcontext()
+        else:
+            from graphistry.compute.gfql.lazy.device_cache import kept_for_query
+            engine = args[1] if len(args) > 1 else kwargs.get('engine', 'auto')
+            keep_ctx = kept_for_query(self, gpu_keep, engine)
+        with keep_ctx:
+            policy = kwargs.pop('index_policy', None)
+            # Route GFQL index DDL (Python wire op, JSON dict, or Cypher string) to the
+            # registry without touching the traversal executor.
+            query = args[0] if args else kwargs.get('query')
+            from graphistry.compute.gfql.index.wire import (
+                is_index_op, is_index_op_json, index_op_from_json, apply_index_op,
+            )
+            from graphistry.compute.gfql.index.cypher_ddl import looks_like_index_ddl, parse_index_ddl, split_leading_index_ddl
+            op = None
+            if is_index_op(query):
+                op = query
+            elif is_index_op_json(query):
+                op = index_op_from_json(query)
+            g = self
+            if isinstance(query, str) and looks_like_index_ddl(query):
+                # leading DDL statements build first and the rest runs on the result; one statement keeps the one-op path
+                from graphistry.compute.gfql.index.wire import ShowIndexes
+                ops, rest = split_leading_index_ddl(query)
+                if ops and (rest or len(ops) > 1):
+                    for ddl in ops:
+                        if isinstance(ddl, ShowIndexes):
+                            raise ValueError("SHOW GFQL INDEXES answers a table and cannot be combined with other statements")
+                        g = apply_index_op(g, ddl, engine=kwargs.get('engine', 'auto'))
+                    if not rest:
+                        return g
+                    query = rest
+                    if args:
+                        args = (rest, *args[1:])
+                    else:
+                        kwargs = {**kwargs, 'query': rest}
                 else:
-                    kwargs = {**kwargs, 'query': rest}
-            else:
-                op = parse_index_ddl(query)
-        if op is not None:
-            return apply_index_op(self, op, engine=kwargs.get('engine', 'auto'))
+                    op = parse_index_ddl(query)
+            if op is not None:
+                return apply_index_op(self, op, engine=kwargs.get('engine', 'auto'))
 
-        if policy is not None:
-            from graphistry.compute.gfql.index.policy import validate_index_policy
-            import copy as _copy
-            g = _copy.copy(g)  # keep the registry a leading DDL statement just attached
-            g._gfql_index_policy = validate_index_policy(policy)
-        return gfql_base(g, *args, **kwargs)
+            if policy is not None:
+                from graphistry.compute.gfql.index.policy import validate_index_policy
+                import copy as _copy
+                g = _copy.copy(g)  # keep the registry a leading DDL statement just attached
+                g._gfql_index_policy = validate_index_policy(policy)
+            return gfql_base(g, *args, **kwargs)
     gfql.__doc__ = (gfql_base.__doc__ or "") + """
 
         **GFQL physical indexes**
