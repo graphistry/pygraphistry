@@ -199,8 +199,6 @@ def partitioned_layout(
     normalized_nodes['y'] = (combined_nodes['y'] - y_min) / dy
     g_locally_positioned = self.nodes(normalized_nodes)
 
-    # Vectorized global transform: merge treemap offsets once
-    # Join only the partition key so user columns cannot collide with offsets.
     offset_columns = {partition_key}
     offset_names = {
         col: _reserve_column(offset_columns, f'o{col}')
