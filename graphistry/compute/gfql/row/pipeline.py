@@ -6392,7 +6392,7 @@ class RowPipelineMixin:
                         empty_lists = self._gfql_broadcast_scalar(out_df, [])
                         out_df[alias] = out_df[alias].where(~null_mask, empty_lists)
                     except Exception:
-                        filled_values = [
+                        filled_values: List[object] = [
                             [] if is_null_scalar(value) else value
                             for value in self._gfql_series_to_pylist(out_df[alias])
                         ]
