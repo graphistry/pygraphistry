@@ -236,6 +236,27 @@ def _warn_unused_nodes_edges_args(
     warnings.warn(msg, FutureWarning, stacklevel=3)
 
 
+def _same_id(value: Hashable, node_id: Hashable) -> bool:
+    """True when an attribute repeats a node id; values with no plain True/False comparison, such as pd.NA, do not"""
+    if value is node_id:
+        return True
+    equal = value == node_id
+    return isinstance(equal, (bool, np.bool_)) and bool(equal)
+
+
+def _property_names(columns: List[str], attributes: Iterable[str], reserved: List[str]) -> Dict[str, str]:
+    """Pick an unused ``<column>_property`` name for each clashing column"""
+    taken = set(attributes) | set(reserved)
+    names: Dict[str, str] = {}
+    for column in columns:
+        name = f'{column}_property'
+        while name in taken:
+            name = f'{name}_'
+        taken.add(name)
+        names[column] = name
+    return names
+
+
 class PlotterBase(Plottable):
     """Graph plotting class.
 
@@ -2713,55 +2734,82 @@ class PlotterBase(Plottable):
 
     def networkx_checkoverlap(self, g: Any) -> None:
         """
-        Raise an error if a node or edge attribute would overwrite a node id or an edge endpoint
+        Raise an error if a node or edge attribute differs from the node id or edge endpoint of the same name
 
-        Attributes under a bound column name are allowed when they repeat the value they replace
+        Attributes under a bound column name are allowed when they repeat the value they replace.
+        Converting with :meth:`from_networkx` does not call this: it keeps such attributes under another name.
         """
 
         for node, data in g.nodes(data=True):
-            self._check_networkx_node(node, data)
+            if self._networkx_node_clashes(node, data):
+                error(
+                    'Vertex attribute "%s" differs from the id of node %r. '
+                    'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
+                )
         directed = g.is_directed()
         for u, v, data in g.edges(data=True):
-            self._check_networkx_edge(u, v, data, directed)
+            if self._networkx_edge_clashes(u, v, data, directed):
+                error(
+                    'Edge attribute "%s" or "%s" differs from the endpoints of edge %r. '
+                    'Bind other names first, such as g.bind(source="from_id", destination="to_id").'
+                    % (self._source, self._destination, (u, v))
+                )
 
-    def _check_networkx_node(self, node: Hashable, data: Mapping[str, Hashable]) -> None:
-        if self._node is not None and self._node in data and (data[self._node],) != (node,):
-            error(
-                'Vertex attribute "%s" differs from the id of node %r. '
-                'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
-            )
+    def _networkx_node_clashes(self, node: Hashable, data: Mapping[str, Hashable]) -> bool:
+        return self._node is not None and self._node in data and not _same_id(data[self._node], node)
 
-    def _check_networkx_edge(self, u: Hashable, v: Hashable, data: Mapping[str, Hashable], directed: bool) -> None:
+    def _networkx_edge_clashes(self, u: Hashable, v: Hashable, data: Mapping[str, Hashable], directed: bool) -> bool:
         src, dst = self._source, self._destination
         if src is None or dst is None:
-            return
-        ends = (data.get(src, u), data.get(dst, v))
-        if ends != (u, v) and (directed or ends != (v, u)):
-            error(
-                'Edge attribute "%s" or "%s" differs from the endpoints of edge %r. '
-                'Bind other names first, such as g.bind(source="from_id", destination="to_id").' % (src, dst, (u, v))
-            )
+            return False
+        a, b = data.get(src, u), data.get(dst, v)
+        if _same_id(a, u) and _same_id(b, v):
+            return False
+        return directed or not (_same_id(a, v) and _same_id(b, u))
 
     def networkx2pandas(self, G: Any) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Convert a NetworkX graph to edge and node DataFrames
 
-        def get_nodelist(g):
-            for n in g.nodes(data=True):
-                if self._node in n[1]:
-                    self._check_networkx_node(n[0], n[1])
-                yield dict({self._node: n[0]}, **n[1])
+        A node attribute named like the node column, or an edge attribute named like the source or
+        destination column, is returned as ``<name>_property`` when it differs from the id it is named after.
+        """
 
-        def get_edgelist(g):
-            directed = g.is_directed()
-            for e in g.edges(data=True):
-                if self._source in e[2] or self._destination in e[2]:
-                    self._check_networkx_edge(e[0], e[1], e[2], directed)
-                yield dict({self._source: e[0], self._destination: e[1]}, **e[2])
+        node_clash = edge_clash = False
+
+        def get_nodelist(renames: Dict[str, str]) -> Iterable[Dict[Hashable, Hashable]]:
+            nonlocal node_clash
+            for n, data in G.nodes(data=True):
+                if renames:
+                    data = {renames.get(k, k): v for k, v in data.items()}
+                elif not node_clash and self._node in data and self._networkx_node_clashes(n, data):
+                    node_clash = True
+                yield dict({self._node: n}, **data)
+
+        def get_edgelist(renames: Dict[str, str]) -> Iterable[Dict[Hashable, Hashable]]:
+            nonlocal edge_clash
+            directed = G.is_directed()
+            for u, v, data in G.edges(data=True):
+                if renames:
+                    data = {renames.get(k, k): val for k, val in data.items()}
+                elif not edge_clash and (self._source in data or self._destination in data) and self._networkx_edge_clashes(u, v, data, directed):
+                    edge_clash = True
+                yield dict({self._source: u, self._destination: v}, **data)
 
         self._check_mandatory_bindings(False)
         
         self._node = self._node or PlotterBase._defaultNodeId
-        nodes = pd.DataFrame(get_nodelist(G))
-        edges = pd.DataFrame(get_edgelist(G))
+        nodes = pd.DataFrame(get_nodelist({}))
+        edges = pd.DataFrame(get_edgelist({}))
+
+        # A clash renames the attribute on every row, so these rare graphs have their tables built again
+        if node_clash:
+            attributes = (k for _, data in G.nodes(data=True) for k in data)
+            nodes = pd.DataFrame(get_nodelist(_property_names([self._node], attributes, [])))
+        src, dst = self._source, self._destination
+        if edge_clash and src is not None and dst is not None:
+            attributes = (k for _, _, data in G.edges(data=True) for k in data)
+            edges = pd.DataFrame(get_edgelist(_property_names([src, dst], attributes, [src, dst])))
         return (edges, nodes)
 
     def from_networkx(self, G) -> Plottable:
@@ -2769,6 +2817,9 @@ class PlotterBase(Plottable):
         Convert a NetworkX graph to a PyGraphistry graph.
 
         This method takes a NetworkX graph and converts it into a format that PyGraphistry can use for visualization. It extracts the node and edge data from the NetworkX graph and binds them to the graph object for further manipulation or visualization using PyGraphistry's API.
+
+        The node, source and destination columns (by default ``n``, ``src``, ``dst``) hold the node ids. An attribute with one of these names
+        and a different value is kept as ``<name>_property``, with ``_`` appended if that name is taken.
 
         :param G: The NetworkX graph to convert.
         :type G: networkx.Graph or networkx.DiGraph
