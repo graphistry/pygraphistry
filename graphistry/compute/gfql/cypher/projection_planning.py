@@ -3,12 +3,21 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import AbstractSet, List, Mapping, Tuple
+from typing import AbstractSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTNode, ASTObject
 from graphistry.compute.gfql.cypher import lowering as _lowering
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import CypherQuery, ProjectionStage, SourceSpan
 from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    FunctionCall,
+    Identifier,
+    ListComprehension,
+    PropertyAccessExpr,
+    QuantifierExpr,
+    iter_expr_children,
+)
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
 globals().update(vars(_lowering))
