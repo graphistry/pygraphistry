@@ -1508,7 +1508,7 @@ def _rewrap(g: Plottable, table_df: Any) -> Plottable:
 
 @dataclass(frozen=True)
 class RowFinishFusion:
-    """Outcome of fusing the count-by-key suffix into the ROW_FINISH collect."""
+    """Outcome of fusing the count suffix into the ROW_FINISH collect."""
     applied: bool
     reason: str
 
@@ -1535,18 +1535,20 @@ def _fused_row_finish_frame(
     fused: RowFinishAggregate,
     rows_graph: Plottable,
 ) -> FusedRowFinishFrame:
-    """Apply a fused count-by-key suffix on the lazy binding rows.
+    """Apply a fused count suffix, with or without a group key, on the lazy binding rows.
 
     The counts conform through ``polars_conform_agg_dtype`` (Int64 like pandas and
     cuDF, not Polars' UInt32 kernel dtype) and the final sort is the suffix's own
     ORDER BY, which the shared suffix parse has already checked covers the group key.
+    A keyless suffix gives no row for an empty match, like the constant ``group_by``
+    it replaces; the caller then adds the ``0`` row.
     """
     import polars as pl
     from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
 
     aliases: Dict[str, str] = {alias: ref.text for alias, ref in fused.aliases}
-    source_col = aliases.get(fused.key.text, fused.key.text)
-    if source_col not in set(joined_state.collect_schema().names()):
+    source_col = aliases.get(fused.key.text, fused.key.text) if fused.key is not None else None
+    if source_col is not None and source_col not in set(joined_state.collect_schema().names()):
         return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
     state = joined_state
     for text in fused.filters:
@@ -1564,9 +1566,22 @@ def _fused_row_finish_frame(
         src = aliases.get(agg.input_column.text, agg.input_column.text)
         if src not in state_names:
             return FusedRowFinishFrame(None, f"count input column {src!r} is not a binding-rows column")
+        if agg.kind == "distinct":
+            distinct = _agg_expr("count_distinct", src, state_schema.names(), agg.output, state_schema)
+            if distinct is None:  # pragma: no cover - defensive: the column was checked above
+                return FusedRowFinishFrame(None, f"count_distinct over {src!r} is not lowerable")
+            aggs.append(distinct)
+            continue
         aggs.append(polars_conform_agg_dtype(
             pl.col(src).count().fill_null(0), agg.kind, state_schema.get(src), agg.output))
-    grouped = state.group_by(pl.col(source_col).alias(fused.key.text)).agg(aggs)
+    if fused.key is None or source_col is None:
+        row_count = generate_safe_column_name_from("__gfql_row_count__", [agg.output for agg in fused.aggregates])
+        grouped = state.select([*aggs, pl.len().alias(row_count)]).filter(pl.col(row_count) > 0).drop(row_count)
+    else:
+        key = pl.col(source_col)
+        if state_schema[source_col] == pl.Null:
+            key = key.cast(pl.Int64)  # hygiene-ok: explicit-cast -- an untyped key gets the dtype group_by_polars gives it
+        grouped = state.group_by(key.alias(fused.key.text)).agg(aggs)
     grouped_names = set(grouped.collect_schema().names())
     if fused.projection is not None:
         exprs: List[pl.Expr] = []
@@ -1585,8 +1600,12 @@ def _fused_row_finish_frame(
         by.append(col_name)
         desc.append(not asc)
         nulls_last.append(asc)
-    grouped = grouped.sort(by, descending=desc, nulls_last=nulls_last)
-    return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
+    if by:
+        grouped = grouped.sort(by, descending=desc, nulls_last=nulls_last)
+    if fused.limit is not None:
+        grouped = grouped.head(fused.limit)
+    suffix_name = "count-by-key" if fused.key is not None else "keyless count(DISTINCT ...)"
+    return FusedRowFinishFrame(grouped, f"{suffix_name} suffix fused into the ROW_FINISH lazy plan")
 
 
 def _apply_pre_collect_predicates(

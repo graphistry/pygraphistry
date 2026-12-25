@@ -46,13 +46,23 @@ Q_EXPR_WITH = BASE + 'WITH r1.Month + 1 AS month, count(*) AS n RETURN month, n 
 Q_COLLECT = BASE + 'WITH r1.Month AS month, collect(r1.ArrTime) AS vals RETURN month, vals ORDER BY month'
 Q_ORDER_EXPR = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month + 1'
 Q_LIMIT = Q1 + " LIMIT 3"
+Q_LIMIT_REORDER = BASE + 'RETURN count(*) AS n, r1.Month AS month ORDER BY n DESC, month LIMIT 2'
+Q_SKIP = Q1 + " SKIP 1"
+Q_DISTINCT = BASE + 'WITH r1.Month AS month, count(DISTINCT r1.ArrTime) AS n RETURN month, n ORDER BY n DESC, month ASC'
+Q_DISTINCT_LIMIT = Q_DISTINCT + " LIMIT 3"
+Q_DISTINCT_MIXED = BASE + (
+    'WITH r1.Month AS month, count(DISTINCT r1.ArrTime) AS n, count(DISTINCT c.kind) AS k, count(*) AS m '
+    'RETURN month, n, k, m ORDER BY month')
 Q_NO_ORDER = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n'
 Q_ORDER_COUNT_ONLY = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY n DESC'
 Q_ORDER_NON_KEY = BASE + 'WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY n'
 
-FUSED_QUERIES = [Q1, Q_DESC, Q_TWO_KEY_ASC, Q_TWO_KEY_DESC, Q_COUNTCOL, Q_REORDER, Q_RENAME]
+FUSED_QUERIES = [
+    Q1, Q_DESC, Q_TWO_KEY_ASC, Q_TWO_KEY_DESC, Q_COUNTCOL, Q_REORDER, Q_RENAME,
+    Q_LIMIT, Q_LIMIT_REORDER, Q_DISTINCT, Q_DISTINCT_LIMIT, Q_DISTINCT_MIXED,
+]
 DECLINED_QUERIES = [
-    Q_SUM, Q_EXPR_WITH, Q_COLLECT, Q_ORDER_EXPR, Q_LIMIT,
+    Q_SUM, Q_EXPR_WITH, Q_COLLECT, Q_ORDER_EXPR, Q_SKIP,
     Q_NO_ORDER, Q_ORDER_COUNT_ONLY, Q_ORDER_NON_KEY,
 ]
 PARITY_CASES = FUSED_QUERIES + DECLINED_QUERIES
@@ -222,7 +232,7 @@ DECLINE_REASONS = [
     (Q_COLLECT, "is not count"),
     (Q_EXPR_WITH, "with_ aliases a non-column expression"),
     (Q_ORDER_EXPR, "projection item is not a plain column"),
-    (Q_LIMIT, "ops after the final ORDER BY"),
+    (Q_SKIP, "ops after the final ORDER BY"),
 ]
 
 
@@ -316,7 +326,7 @@ def test_suffix_descriptor_accepts_the_covering_count_shape():
 
 
 @pytest.mark.parametrize("kwargs,reason", [
-    ({"agg": ("n", "count_distinct", "r1.ArrTime")}, "is not count"),
+    ({"agg": ("n", "collect_distinct", "r1.ArrTime")}, "is not count"),
     ({"agg": ("n", "collect", "r1.ArrTime")}, "is not count"),
     ({"agg": ("total", "sum", "r1.ArrTime")}, "is not count"),
     ({"second_agg": True}, "ops after the group_by are not a plain projection or final ORDER BY"),
@@ -561,3 +571,144 @@ def test_reentry_carried_value_column_in_the_residual_where_matches_the_per_op_p
              "WHERE %s WITH r1.Month AS month, count(*) AS n RETURN month, n ORDER BY month" % shape)
     assert _outcome(query) == _outcome(query, off=True)
 
+
+FLIGHT_FILTER = (
+    'WHERE (r1.FlightDate = date("2023-07-04")) AND (r1.FlightDate = r2.FlightDate) AND (r1.Tail_Number = r2.Tail_Number) '
+    'AND (r1.Tail_Number IS NOT NULL) AND (r1.Tail_Number <> "") AND (r1.CRSArrTime < r2.CRSDepTime) '
+)
+AIRLINES_Q3 = (
+    "MATCH ()-[r1]->(n)-[r2]->() " + FLIGHT_FILTER
+    + "WITH n.airportId AS airport, count(DISTINCT r1.Tail_Number) AS cnt "
+    "RETURN airport, cnt ORDER BY cnt DESC, airport ASC LIMIT %d"
+)
+AIRLINES_Q4 = (
+    "MATCH ()-[r1]->()-[r2]->()-[r3]->() " + FLIGHT_FILTER
+    + "AND (r1.FlightDate = r3.FlightDate) AND (r1.Tail_Number = r3.Tail_Number) AND (r2.CRSArrTime < r3.CRSDepTime) "
+    "WITH count(DISTINCT r1.Tail_Number) AS cnt RETURN cnt"
+)
+FLIGHTS = [
+    ("A", "B", 4, "N1", 100, 200), ("B", "C", 4, "N1", 300, 400), ("C", "D", 4, "N1", 500, 600),
+    ("A", "B", 4, "N1", 100, 200),  # a duplicate of the first flight
+    ("A", "B", 4, "N2", 110, 210), ("B", "C", 4, "N2", 310, 410),
+    ("D", "C", 4, "N3", 100, 200), ("C", "A", 4, "N3", 300, 400),
+    ("A", "D", 4, "N4", 100, 200), ("D", "A", 4, "N4", 300, 400),
+    ("B", "B", 4, "N5", 900, 800),  # a loop that lands before it departs, so it only connects to itself
+    ("A", "B", 4, None, 100, 200), ("B", "C", 4, None, 300, 400),
+    ("A", "B", 4, "", 100, 200), ("B", "C", 4, "", 300, 400),
+    ("A", "B", 5, "N6", 100, 200), ("B", "C", 5, "N6", 300, 400), ("C", "D", 5, "N6", 500, 600),
+]
+
+
+def _flights(engine, rows=None):
+    """The small flights graph as pandas or Polars frames."""
+    import datetime as dt
+
+    rows = FLIGHTS if rows is None else rows
+    edges = pl.DataFrame({
+        "src": [r[0] for r in rows], "dst": [r[1] for r in rows],
+        "FlightDate": [dt.date(2023, 7, r[2]) for r in rows], "Tail_Number": [r[3] for r in rows],
+        "CRSDepTime": [r[4] for r in rows], "CRSArrTime": [r[5] for r in rows],
+    }, schema_overrides={"Tail_Number": pl.String})
+    nodes = pl.DataFrame({"airportId": ["A", "B", "C", "D"]})
+    if engine == "pandas":
+        nodes, edges = nodes.to_pandas(), edges.to_pandas()
+    return graphistry.nodes(nodes, "airportId").edges(edges, "src", "dst")
+
+
+AIRLINES_CASES = [
+    pytest.param(AIRLINES_Q3 % 10, [("B", 2), ("C", 2), ("D", 1)], id="q3"),
+    pytest.param(AIRLINES_Q3 % 1, [("B", 2)], id="q3-tie-at-the-limit"),
+    pytest.param(AIRLINES_Q3 % 0, [], id="q3-limit-zero"),
+    pytest.param(AIRLINES_Q4, [(1,)], id="q4"),
+    pytest.param((AIRLINES_Q3 % 10).replace("07-04", "01-01"), [], id="q3-no-match"),
+    pytest.param(AIRLINES_Q4.replace("07-04", "01-01"), [(0,)], id="q4-no-match"),
+]
+
+
+@pytest.mark.route_engaged(ROUTE, "polars-order-insensitive")
+@pytest.mark.parametrize("query,_expected", AIRLINES_CASES)
+def test_airlines_distinct_counts_take_the_fused_route(query, _expected):
+    assert_fast_path(_flights("polars"), query, SEAM, served=True, engine="polars")
+    assert_fast_path(_flights("polars"), query, "binding_order_insensitive", served=True, engine="polars")
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("query,expected", AIRLINES_CASES)
+def test_airlines_distinct_counts_answer_by_hand(query, expected, engine):
+    out = _flights(engine).gfql(query, engine=engine)._nodes
+    assert (out.rows() if engine == "polars" else list(out.itertuples(index=False, name=None))) == expected
+    if engine == "polars":
+        with routes_off([ROUTE]):
+            plain = _flights(engine).gfql(query, engine=engine)._nodes
+        assert out.schema == plain.schema and out.schema["cnt"] == pl.Int64
+
+
+SAME_DAY = "MATCH ()-[r1]->(n)-[r2]->() WHERE r1.FlightDate = r2.FlightDate "
+DISTINCT_TAILS = SAME_DAY + "RETURN count(DISTINCT r1.Tail_Number) AS cnt"
+
+
+@pytest.mark.parametrize("query,rows,expected", [
+    (DISTINCT_TAILS, [r for r in FLIGHTS if r[3] is None], [(0,)]),  # matches, but only nulls to count
+    (DISTINCT_TAILS, [r for r in FLIGHTS if r[0] == r[1]], [(0,)]),  # one flight cannot be both legs
+    (SAME_DAY + "RETURN n.airportId AS k, count(DISTINCT r1.Tail_Number) AS cnt ORDER BY k",
+     [r for r in FLIGHTS if r[3] is None], [("B", 0)]),
+], ids=["keyless-all-null", "keyless-self-loop", "keyed-all-null"])
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_distinct_counts_skip_nulls_and_never_reuse_a_flight(query, rows, expected, engine):
+    out = _flights(engine, rows).gfql(query, engine=engine)._nodes
+    assert (out.rows() if engine == "polars" else list(out.itertuples(index=False, name=None))) == expected
+
+
+@pytest.mark.parametrize("values", [
+    pl.Series([1.5, float("nan"), None, float("nan"), 1.5, 2.5]),
+    pl.Series(["x", "y", None, "x", "y", "x"], dtype=pl.Categorical),
+    pl.Series([None] * 6, dtype=pl.Null),
+    pl.Series([True, False, None, True, True, True]),
+], ids=["float-nan", "categorical", "null-dtype", "boolean"])
+@pytest.mark.parametrize("tail", [
+    "RETURN count(DISTINCT r1.v) AS cnt, count(*) AS m",
+    "RETURN r1.v AS k, count(DISTINCT r1.v) AS cnt ORDER BY cnt DESC, k LIMIT 2",
+    "RETURN b.id AS k, count(DISTINCT r1.v) AS cnt ORDER BY k DESC LIMIT 2",
+    "RETURN r1.v AS k, count(*) AS cnt ORDER BY k",
+], ids=["keyless", "keyed-by-value", "keyed-by-node", "plain-count-by-value"])
+def test_count_dtypes_match_the_per_op_path(values, tail):
+    edges = pl.DataFrame({"s": [1, 2, 3, 1, 2, 3], "d": [2, 3, 1, 3, 1, 2]}).with_columns(values.alias("v"))
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2, 3]}), "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.s <> r2.d " + tail
+    fused = g.gfql(query, engine="polars")._nodes
+    with routes_off([ROUTE]):
+        plain = g.gfql(query, engine="polars")._nodes
+    assert fused.height > 0 and fused.schema == plain.schema
+    assert fused.equals(plain)
+
+
+@pytest.mark.parametrize("tail,shape", [
+    ("RETURN b.kind AS k, count(DISTINCT r1.Month) AS cnt ORDER BY k LIMIT 2", "group-count-distinct"),
+    ("RETURN count(DISTINCT r1.Month) AS cnt, count(*) AS n", "group-count-distinct"),
+    ("RETURN b.kind AS k, count(*) AS cnt ORDER BY k LIMIT 2", "group-count"),
+])
+def test_distinct_counts_keep_their_collect_shape(monkeypatch, tail, shape):
+    """Only plain counts may take the streaming collect, whichever suffix is fused."""
+    from graphistry.compute.gfql import lazy
+
+    seen = []
+    collect = lazy.collect
+
+    def spy(frame, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            seen.append(kwargs.get("shape_key"))
+        return collect(frame, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", spy)
+    _graph().gfql(BASE + tail, engine="polars")
+    assert seen == [shape]
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("query,rows", [
+    (DISTINCT_TAILS, [r for r in FLIGHTS if r[3] is None]),
+    (DISTINCT_TAILS, [r for r in FLIGHTS if r[0] == r[1]]),
+    (SAME_DAY + "RETURN r1.Tail_Number AS k, count(DISTINCT r1.Tail_Number) AS cnt ORDER BY cnt DESC, k LIMIT 2", FLIGHTS),
+], ids=["keyless-all-null", "keyless-self-loop", "keyed-by-the-counted-column"])
+def test_distinct_edge_cases_take_the_fused_route(query, rows):
+    assert_fast_path(_flights("polars", rows), query, SEAM, served=True, engine="polars")

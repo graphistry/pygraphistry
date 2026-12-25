@@ -142,7 +142,7 @@ def test_route_engagement_is_pinned_by_gfql_explain():
     assert_fast_path(_graph(), Q1_COLLECT, SEAM, served=False, engine="polars")
     assert_fast_path(_graph(), Q1_RENAME, SEAM, served=True, engine="polars")
     assert_fast_path(_graph(), Q1_ORDER_EXPR, SEAM, served=False, engine="polars")
-    assert_fast_path(_graph(), Q1_LIMIT, SEAM, served=False, engine="polars")
+    assert_fast_path(_graph(), Q1_LIMIT, SEAM, served=True, engine="polars")
     assert_fast_path(_graph(), Q1_DISTINCT_PREFIX, SEAM, served=False, engine="polars")
 
 
@@ -278,10 +278,11 @@ def _calls(agg=("path_count", "count"), select_items=(("month", "month"), ("path
 def test_rows_order_unobserved_units_accept_the_count_shape():
     assert pchain._rows_order_unobserved(_calls(), 0) is True
     assert pchain._rows_order_unobserved(_calls(agg=("path_count", "count", "__cypher_agg__")), 0) is True
+    assert pchain._rows_order_unobserved(_calls(agg=("path_count", "count_distinct", "__cypher_agg__")), 0) is True
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"agg": ("path_count", "count_distinct", "__cypher_agg__")},
+    {"agg": ("path_count", "collect_distinct", "__cypher_agg__")},
     {"agg": ("path_count", "collect", "r1.Tail_Number")},
     {"agg": ("path_count", "sum", "r1.Year")},
     {"expand": True},                                # a second aggregation stage
@@ -328,6 +329,10 @@ def _order(*keys):
     return ("order_by", {"keys": list(keys)})
 
 
+_KEYLESS = _with(["g", 1], ["v", "r1.Year"], extend=False)
+_KEYLESS_GROUP = _group(keys=("g",), aggs=(("c", "count_distinct", "v"),))
+
+
 @pytest.mark.parametrize("ops, reason", [
     ((), "no ops after the binding rows"),
     ((("where_rows", {"expr": " "}),), "where_rows without an expression"),
@@ -356,7 +361,21 @@ def _order(*keys):
     ((_GROUP, _order(["month + 1", "asc"])), "order_by key is not a plain column"),
     ((_GROUP, _order(["other", "asc"])), "order_by names a column the projection does not output"),
     ((_GROUP, _order(["c", "asc"])), "ORDER BY does not cover the group key"),
-    ((_GROUP, _ORDER, ("limit", {"value": 1})), "ops after the final ORDER BY"),
+    ((_GROUP, _ORDER, ("skip", {"value": 1})), "ops after the final ORDER BY"),
+    ((_GROUP, _ORDER, ("limit", {"value": 1}), ("limit", {"value": 1})), "ops after the final ORDER BY"),
+    ((_GROUP, _ORDER, ("limit", {"value": -1})), "limit is not a non-negative integer"),
+    ((_GROUP, _ORDER, ("limit", {"value": True})), "limit is not a non-negative integer"),
+    ((_GROUP, _ORDER, ("limit", {"value": "1"})), "limit is not a non-negative integer"),
+    ((_group(aggs=(("c", "count_distinct"),)),), "count_distinct has no argument"),
+    ((_group(aggs=(("c", "collect_distinct", "r1.Year"),)),), "group_by aggregation 'c' is not count"),
+    ((_with(["g", 1], ["v", "r1.Year"], extend=False), _group(keys=("v",))), "with_ is not an extending alias list"),
+    ((_KEYLESS, _group(keys=("g",))), "keyless group_by has no count(DISTINCT ...)"),
+    ((_KEYLESS, _group(keys=("g",), aggs=(("c", "count_distinct", "r1.Year"),))),
+     "count argument is not carried by with_"),
+    ((_KEYLESS, _KEYLESS_GROUP, _order(["c", "asc"])), "ops after the keyless group_by are not plain projections"),
+    ((_KEYLESS, _KEYLESS_GROUP, _with(["c", "c"])), "ops after the keyless group_by are not plain projections"),
+    ((_KEYLESS, _KEYLESS_GROUP, _select(["z", "c + 1"])), "projection item is not a plain column"),
+    ((_KEYLESS, _KEYLESS_GROUP, _select(["g", "g"])), "projection references a column the group_by does not produce"),
 ])
 def test_row_finish_suffix_declines_with_its_reason(ops, reason):
     assert parse_row_finish_suffix(_suffix(*ops), 0) == RowFinishSuffixDecline(reason)
@@ -372,6 +391,21 @@ def test_row_finish_suffix_accepts_a_reorder_after_the_final_order_by():
     parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER, reorder), 0)
     assert isinstance(parsed, RowFinishAggregate)
     assert parsed == parse_row_finish_suffix(_suffix(_GROUP, reorder, _ORDER), 0)
+
+
+def test_row_finish_suffix_accepts_a_limit_before_or_without_a_reorder():
+    reorder, limit = _select(["c", "c"], ["month", "month"]), ("limit", {"value": 2})
+    parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER, limit, reorder), 0)
+    assert isinstance(parsed, RowFinishAggregate) and (parsed.limit, parsed.end_index) == (2, 5)
+    assert parsed == parse_row_finish_suffix(_suffix(_GROUP, reorder, _ORDER, limit), 0)
+
+
+def test_row_finish_suffix_composes_the_renames_after_a_keyless_group():
+    parsed = parse_row_finish_suffix(
+        _suffix(_KEYLESS, _KEYLESS_GROUP, _with(["d", "c"], extend=False), _select(["e", "d"])), 0)
+    assert isinstance(parsed, RowFinishAggregate)
+    assert (parsed.key, parsed.key_output, parsed.order, parsed.end_index) == (None, None, (), 5)
+    assert [(alias, ref.text) for alias, ref in parsed.projection or ()] == [("e", "c")]
 
 
 @pytest.mark.parametrize("ops", [
