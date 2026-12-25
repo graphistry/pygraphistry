@@ -57,6 +57,31 @@ def _scanned_graph(directory):
     return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
 
 
+def _spy_reads(monkeypatch, record):
+    """Record every collect except the row counts behind the graph statistics that hooks receive; return those counts."""
+    from graphistry.compute.gfql.policy import stats
+
+    counting, counted = [], []
+    count, collect = stats.frame_row_count, pl.LazyFrame.collect
+
+    def count_rows(frame):
+        counting.append(True)
+        counted.append("count")
+        try:
+            return count(frame)
+        finally:
+            counting.pop()
+
+    def spied(self, *args, **kwargs):
+        if not counting:
+            record.append("collect")
+        return collect(self, *args, **kwargs)
+
+    monkeypatch.setattr(stats, "frame_row_count", count_rows)
+    monkeypatch.setattr(pl.LazyFrame, "collect", spied)
+    return counted
+
+
 def _run(engine, query, extra, inputs="eager", deny=(), graph=None):
     """(outcome, events). Each hook in ``deny`` raises the first time it runs."""
     events = []
@@ -159,8 +184,8 @@ def test_prechain_denial_stops_before_any_work(monkeypatch, name, query, extra, 
 
     g = _graph("polars", inputs)
     work = []
-    collect, run_chain = pl.LazyFrame.collect, polars_chain.chain_polars
-    monkeypatch.setattr(pl.LazyFrame, "collect", lambda self, *a, **k: (work.append("collect"), collect(self, *a, **k))[1])
+    run_chain = polars_chain.chain_polars
+    counted = _spy_reads(monkeypatch, work)
     monkeypatch.setattr(polars_chain, "chain_polars", lambda *a, **k: (work.append("chain"), run_chain(*a, **k))[1])
 
     def deny(context):
@@ -169,6 +194,7 @@ def test_prechain_denial_stops_before_any_work(monkeypatch, name, query, extra, 
     with pytest.raises((PolicyException, RuntimeError), match="no"):  # let() wraps in RuntimeError, as on pandas
         g.gfql(query, engine="polars", policy={"prechain": deny}, **extra)
     assert work == []
+    assert len(counted) == (2 if inputs == "lazy" else 0)  # one row count per lazy frame, for the hook's graph_stats
 
 
 @pytest.mark.parametrize("query", [[call("get_degrees")], ASTLet({"deg": call("get_degrees")})], ids=["chain", "let"])
@@ -193,14 +219,14 @@ def test_precall_denial_stops_before_the_call_runs(monkeypatch, query):
 
 
 @pytest.mark.parametrize("name,query,extra", CHAINED, ids=[shape[0] for shape in CHAINED])
-def test_scan_input_fires_the_pandas_hooks_and_a_denial_reads_nothing(monkeypatch, tmp_path, name, query, extra):
+def test_scan_input_fires_the_pandas_hooks_and_a_denial_reads_only_row_counts(monkeypatch, tmp_path, name, query, extra):
     g = _scanned_graph(tmp_path)
     assert _run("polars", query, extra, graph=g) == _run("pandas", query, extra), name
     reads = []
-    collect = pl.LazyFrame.collect
-    monkeypatch.setattr(pl.LazyFrame, "collect", lambda self, *a, **k: (reads.append(1), collect(self, *a, **k))[1])
+    counted = _spy_reads(monkeypatch, reads)
     assert _run("polars", query, extra, graph=g, deny=("prechain",))[0][0] != "answered"
     assert reads == []
+    assert counted and len(counted) % 2 == 0  # node and edge row counts, for each hook that is handed graph_stats
 
 
 @pytest.mark.parametrize("query", [[n(name="a"), e_forward(), n(name="a")], [n(), call("rows"), e_forward(), n()]],

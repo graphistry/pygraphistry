@@ -67,11 +67,8 @@ def _serialized(value: Any) -> Any:
     return value.to_json(validate=False) if isinstance(value, ASTSerializable) else value
 
 
-def _run(engine: str, name: str, lazy: bool = False, deny: str = "", uncounted: bool = False) -> Any:
-    """(outcome, what each hook was handed). ``deny`` raises the first time it runs.
-
-    ``uncounted`` leaves out graph sizes: a hook handed a LazyFrame reads 0, because it has no len().
-    """
+def _run(engine: str, name: str, lazy: bool = False, deny: str = "") -> Any:
+    """(outcome, what each hook was handed). ``deny`` raises the first time it runs."""
     query, extra = SHAPES[name]
     # Polars runs OPTIONAL MATCH by seeding the optional arm with node ids, which its hooks see in query and call_params
     show_query = name != "cypher-optional"
@@ -80,8 +77,6 @@ def _run(engine: str, name: str, lazy: bool = False, deny: str = "", uncounted: 
     def handler(hook: str) -> Any:
         def run(context: Dict[str, Any]) -> None:
             stats = context.get("graph_stats") or {}
-            if uncounted:
-                stats = {}
             seen.append((hook, context.get("query_type"), context.get("operation_path"), context.get("execution_depth"),
                          context.get("success"), context.get("call_op"),
                          repr(context.get("call_params")) if show_query else None,
@@ -116,6 +111,31 @@ def _answer(engine: str, name: str, policy: Any) -> List[Any]:
     return frames
 
 
+def _spy_collects_besides_hook_statistics(monkeypatch: pytest.MonkeyPatch, work: List[str]) -> None:
+    """Every collect except the per-frame row counts behind the graph statistics that hooks receive on lazy input."""
+    import polars as pl
+
+    from graphistry.compute.gfql.policy import stats
+
+    counting: List[bool] = []
+    count, collect = stats.frame_row_count, pl.LazyFrame.collect
+
+    def count_rows(frame: Any) -> int:
+        counting.append(True)
+        try:
+            return count(frame)
+        finally:
+            counting.pop()
+
+    def spied(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if not counting:
+            work.append("collect")
+        return collect(self, *args, **kwargs)
+
+    monkeypatch.setattr(stats, "frame_row_count", count_rows)
+    monkeypatch.setattr(pl.LazyFrame, "collect", spied)
+
+
 def _spy_work(monkeypatch: pytest.MonkeyPatch, engine: str) -> List[str]:
     work: List[str] = []
 
@@ -137,7 +157,7 @@ def _spy_work(monkeypatch: pytest.MonkeyPatch, engine: str) -> List[str]:
 
         spy(polars_chain, "chain_polars")
         spy(polars_chain, "get_degrees_polars")
-        spy(pl.LazyFrame, "collect")
+        _spy_collects_besides_hook_statistics(monkeypatch, work)
     from graphistry.compute.gfql.call import executor
 
     spy(executor, "_execute_validated_call")
@@ -155,9 +175,9 @@ CASES = [pytest.param(engine, lazy, id=f"{engine}-{'lazy' if lazy else 'eager'}"
 @pytest.mark.parametrize("name", list(SHAPES))
 @pytest.mark.parametrize("engine,lazy", CASES)
 def test_hooks_match_pandas(engine: str, lazy: bool, name: str) -> None:
-    expected = _run("pandas", name, uncounted=lazy)
+    expected = _run("pandas", name)
     assert expected[0] == ("answered",) and expected[1]
-    assert _run(engine, name, lazy, uncounted=lazy) == expected
+    assert _run(engine, name, lazy) == expected
 
 
 @pytest.mark.parametrize("name", list(SHAPES))
