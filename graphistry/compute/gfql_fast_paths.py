@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from graphistry.compute.gfql.index.registry import ColStatsFact, DegreeFact, NodeIdIndex, PartitionValue
     from graphistry.compute.typing import ArrayLike, ArrayNamespace
     from graphistry.compute.chain_fast_paths import SeededReturn
+    from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, resolve_engine
 from graphistry.compute.endpoint_utils import endpoint_isin, endpoint_membership_domain
 from graphistry.util import setup_logger
@@ -2354,6 +2355,40 @@ def _same_dtype(left: DataFrameT, left_column: str, right: DataFrameT, right_col
     return left[left_column].dtype == right[right_column].dtype
 
 
+def unique_reentry_seeds(
+    plan: Optional["ReentryPlan"], start_nodes: Optional[DataFrameT], node_col: Optional[str],
+) -> Optional[Tuple[str, DataFrameT]]:
+    """``(alias, ids)`` carried by a ``WITH DISTINCT <node>`` prefix, when no id repeats; else None.
+
+    Unique ids restrict the first node exactly, so a count route can take them as part of its domain."""
+    if plan is None or start_nodes is None or node_col is None or not plan.seed_only_distinct:
+        return None
+    if plan.scalar_only or plan.free_form or plan.row_token_enabled or plan.scalar_columns:
+        return None
+    if is_polars_df(start_nodes):
+        import polars as pl
+        if not isinstance(start_nodes, pl.DataFrame):
+            return None
+    if node_col not in start_nodes.columns:
+        return None
+    ids = start_nodes[[node_col]]
+    # a null seed matches nothing, and pandas membership would match it to a null node id
+    ids = ids.drop_nulls() if is_polars_df(ids) else ids.dropna()
+    if len(ids) == 0:
+        return None  # nothing to save, and the general path shapes the empty answer
+    distinct = ids.unique() if is_polars_df(ids) else ids.drop_duplicates()
+    if len(distinct) != len(ids):
+        return None
+    return plan.reentry_alias_name, ids
+
+
+def _restrict_to_seeds(nodes: DataFrameT, seeds: DataFrameT, node_col: str, *, engine: Engine) -> DataFrameT:
+    ids = df_to_engine(seeds, engine)
+    if is_polars_df(nodes):
+        return nodes.join(ids, on=node_col, how="semi")
+    return nodes[endpoint_isin(nodes[node_col], ids[node_col], engine)]
+
+
 def _execute_single_hop_grouped_aggregate_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -2361,8 +2396,9 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     engine: Union[EngineAbstract, str],
     reentry_start_nodes: Optional[DataFrameT] = None,
     policy: Optional[PolicyDict] = None,
+    unique_seeds: Optional[Tuple[str, DataFrameT]] = None,
 ) -> Optional[Plottable]:
-    if reentry_start_nodes is not None:
+    if reentry_start_nodes is not None and unique_seeds is None:
         # seed comes from filter_dicts alone; engaging would widen a carried WITH..MATCH seed
         return None
     ops = list(chain.chain)
@@ -2403,6 +2439,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     start_alias = getattr(start_op, "_name", None)
     end_alias = getattr(end_op, "_name", None)
     if not isinstance(start_alias, str) or not isinstance(end_alias, str) or start_alias == end_alias:
+        return None
+    if unique_seeds is not None and unique_seeds[0] != start_alias:
         return None
     aliases = (start_alias, end_alias)
     edge_alias = edge_op._name
@@ -2508,6 +2546,9 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     # Without a total ORDER BY the general path's row order, and the rows a LIMIT keeps, would differ.
     if edge_alias is not None and not set(group_keys) <= {key for key, _ in order_keys}:
         return None
+    # which rows a LIMIT keeps must not depend on the route; the general path follows the seed order
+    if unique_seeds is not None and limit_value is not None and not set(group_keys) <= {key for key, _ in order_keys}:
+        return None
 
     requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
@@ -2531,6 +2572,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         return None
 
     nodes = cast(DataFrameT, nodes_obj)
+    if unique_seeds is not None and (start_alias in nodes.columns or end_alias in nodes.columns):
+        return None  # an alias that shadows a column keeps the general path's collision rules
     needed_by_alias: Dict[str, List[Tuple[str, str]]] = {start_alias: [], end_alias: []}
     for out_col, ref in with_items.items():
         alias, prop = ref
@@ -2562,6 +2605,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
     else:
         start_nodes = _connected_join_cached_node_filter(base_graph, nodes, start_match, engine=requested_engine, project=start_proj)
         end_nodes = _connected_join_cached_node_filter(base_graph, nodes, end_match, engine=requested_engine, project=end_proj)
+    if unique_seeds is not None:
+        start_nodes = _restrict_to_seeds(start_nodes, unique_seeds[1], node_col, engine=requested_engine)
     if lazy_edges:
         edges = _filtered_columns_of_lazy(edges_obj, edge_match, edge_proj, engine=requested_engine)
     else:
@@ -3219,8 +3264,9 @@ def _execute_two_hop_count_fast_path(
     *,
     engine: Union[EngineAbstract, str],
     reentry_start_nodes: Optional[DataFrameT] = None,
+    unique_seeds: Optional[Tuple[str, DataFrameT]] = None,
 ) -> Optional[Plottable]:
-    if reentry_start_nodes is not None:
+    if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
     alias = _two_hop_count_alias(chain)
@@ -3230,6 +3276,8 @@ def _execute_two_hop_count_fast_path(
     if ops is None:
         return None
     start_op, first_edge, middle_op, second_edge, end_op = ops
+    if unique_seeds is not None and unique_seeds[0] != start_op._name:
+        return None
     may_repeat = first_edge.relationship_scope != second_edge.relationship_scope  # separate MATCH clauses
 
     requested_engine = resolve_engine(cast(Any, engine), base_graph)
@@ -3245,6 +3293,8 @@ def _execute_two_hop_count_fast_path(
         return None
 
     nodes = cast(DataFrameT, nodes_obj)
+    if unique_seeds is not None and any(op._name in nodes.columns for op in (start_op, middle_op, end_op)):
+        return None  # an alias that shadows a column keeps the general path's collision rules
     # Count shape reads only these columns (see _filter_project; pinned per engine).
     node_proj = [node_col]
     edge_proj = list(dict.fromkeys([src_col, dst_col]))
@@ -3261,12 +3311,16 @@ def _execute_two_hop_count_fast_path(
         if end_op.filter_dict == start_op.filter_dict
         else _connected_join_cached_node_filter(base_graph, nodes, cast(Optional[dict], end_op.filter_dict), engine=requested_engine, project=node_proj)
     )
+    # only after the reuse above: equal filters do not make the middle or end domain the seeds
+    if unique_seeds is not None:
+        start_nodes = _restrict_to_seeds(start_nodes, unique_seeds[1], node_col, engine=requested_engine)
     edges_frame = cast(DataFrameT, edges_obj)
     first_match = cast(Optional[FilterDict], first_edge.edge_match)
     second_match = cast(Optional[FilterDict], second_edge.edge_match)
     first_edges = _connected_join_cached_edge_filter(base_graph, edges_frame, first_match, engine=requested_engine, project=edge_proj)
-    reuse_single_edge_domain = (
-        start_op.filter_dict == middle_op.filter_dict == end_op.filter_dict
+    reuse_single_edge_domain = (  # also gates the dense and memoized shortcuts, which assume one domain
+        unique_seeds is None
+        and start_op.filter_dict == middle_op.filter_dict == end_op.filter_dict
         and first_match == second_match
     )
     second_edges = (
