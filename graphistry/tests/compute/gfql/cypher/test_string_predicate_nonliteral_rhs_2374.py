@@ -2,6 +2,7 @@
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
+import sys
 
 import pandas as pd
 import pytest
@@ -9,7 +10,7 @@ import pytest
 import graphistry
 from graphistry.compute.gfql.row import pipeline as row_pipeline
 from graphistry.compute.gfql.row.dispatch import apply_string_predicate_scalar
-from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLValidationError
 
 
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
@@ -328,13 +329,28 @@ def test_a_pattern_column_with_no_strings_is_all_null(engine, pat):
     assert _regex_values(engine, nodes, _REGEX_RETURN) == [None] * 8
 
 
-@pytest.mark.parametrize("pattern", ["a(?=b)c", "(a)\\1", "a*+", "(?>a*)", "[[:alpha:]]", "x{2"])
+_PYTHON_311_REGEX = [  # possessive and atomic forms: Python 3.11+ reads them, older versions call them invalid
+    pytest.param(pattern, marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="invalid in Python re before 3.11"))
+    for pattern in ("a*+", "(?>a*)")
+]
+
+
+@pytest.mark.parametrize("pattern", ["a(?=b)c", "(a)\\1", *_PYTHON_311_REGEX, "[[:alpha:]]", "x{2"])
 def test_a_pattern_the_polars_engines_cannot_match_like_python_re_is_declined_by_name(engine, pattern):
     if engine not in _POLARS:
         pytest.skip("the Polars-only decline: lookaround, backreferences, possessive and atomic forms, nested sets, and patterns Rust rejects")
     nodes = _REGEX_NODES.assign(pat=["a.c"] * 7 + [pattern])
     with pytest.raises(NotImplementedError, match="cannot match like Python re"):
         _regex_values(engine, nodes, _REGEX_RETURN)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 11), reason="valid in Python re from 3.11, where Polars declines them by name")
+@pytest.mark.parametrize("pattern", ["a*+", "(?>a*)"])
+def test_a_possessive_or_atomic_pattern_is_invalid_like_pandas_before_python_311(engine, pattern):
+    nodes = _REGEX_NODES.assign(pat=["a.c"] * 7 + [pattern])
+    for name in ("pandas", engine):
+        with pytest.raises(GFQLCallExecutionError, match="invalid regex pattern"):
+            _regex_values(name, nodes, _REGEX_RETURN)
 
 
 def test_more_distinct_column_patterns_than_the_bound_is_declined_on_polars(engine, monkeypatch):
