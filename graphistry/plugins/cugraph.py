@@ -875,6 +875,21 @@ def compute_cugraph_core(
             g2 = g.compute_cugraph('katz_centrality', out_col='katz_centrality_renamed')
             assert 'katz_centrality_renamed' in g2._nodes.columns
 
+    **Example: Build the cuGraph graph once for several algorithms**
+        Without ``G`` every call builds its own graph. ``G`` is used as given: nothing checks that it was built from
+        ``g``, and it holds device memory until you drop it. Build it from the same ``g``, with ``directed=False`` for
+        algorithms that need an undirected graph. PageRank given such a ``G`` solves on it as is, not on the transposed
+        graph it otherwise builds for itself.
+        ::
+
+            edges = pd.DataFrame({'s': ['a','b','c','d'], 'd': ['c','c','e','e']})
+            g = graphistry.edges(edges, 's', 'd')
+            G = g.to_cugraph()
+            g2 = (g.compute_cugraph('betweenness_centrality', G=G)
+                   .compute_cugraph('pagerank', G=G))
+            del G
+            assert {'betweenness_centrality', 'pagerank'} <= set(g2._nodes.columns)
+
     """
 
     import cugraph
