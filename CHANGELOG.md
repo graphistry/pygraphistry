@@ -11,7 +11,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
-- **GFQL: a resident index no longer slows queries it cannot serve**: after `gfql_index_all()`, a query such as `MATCH (a)-[r1]->(b)-[r2]->(c) WHERE a.code = 'x' AND r1.day = r2.day WITH ... count(*)`, whose first node pattern carries no filter, ran a full traversal that nothing read. It now skips it, as it does without an index. `index_policy="force"` and queries resumed from carried nodes keep the traversal.
 - **GFQL: a resident index no longer slows queries it cannot serve**: after `gfql_index_all()`, a query such as `MATCH (a)-[r1]->(b)-[r2]->(c) WHERE a.code = 'x' AND r1.day = r2.day WITH ... count(*)`, whose pattern carries no property filter or label, ran a full traversal that nothing read. It now skips it, as it does without an index. `index_policy="force"` and queries resumed from carried nodes keep the traversal.
 
 ### Documentation
