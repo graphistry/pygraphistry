@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
 - `plot()` and `upload()` convert a categorical column whose categories mix types, such as `[1, 'x']`, to text like other mixed-type columns, instead of failing with `ArrowInvalid`. With `validate='strict'` they raise `ArrowConversionError` naming the column.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - **GFQL policy hooks on Polars**: with `engine="polars"` or `"polars-gpu"`, the `prechain`, `postchain` and `postload` hooks now run, and `precall` and `postcall` run for every call, in the same order as `engine="pandas"`. A `prechain` denial stops the chain before it reads a `LazyFrame` input, apart from counting its rows for the hook's `graph_stats`. While a policy is attached, Polars runs each chain segment and call separately instead of using its combined fast paths.
