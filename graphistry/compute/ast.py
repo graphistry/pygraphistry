@@ -709,7 +709,7 @@ class ASTEdge(ASTObject):
             # Use the auto-generated edge hop labels to find the max-distance
             # edges, then keep only their destination nodes (forward) or
             # source nodes (reverse).
-            edge_hop_col = label_edge_hops
+            edge_hop_col = resolved_hop_label_col(self, "edges", [] if g._edges is None else g._edges.columns)
             src_col = out_g._source
             dst_col = out_g._destination
             node_col = out_g._node
