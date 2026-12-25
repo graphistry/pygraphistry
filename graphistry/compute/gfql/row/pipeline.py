@@ -98,7 +98,7 @@ from graphistry.compute.gfql.row.entity_text import (
     entity_type_series,
     is_entity_text_scalar,
 )
-from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN, carries_edge_identity
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN, carries_edge_identity, entity_id_column
 from graphistry.compute.gfql.identifiers import (
     DEFAULT_ROW_EDGE_IDENTITY_COL,
     ROW_EDGE_IDENTITY_BASE,
@@ -1581,6 +1581,11 @@ class RowPipelineMixin:
                 from graphistry.compute.gfql.cypher.reentry.naming import _is_hidden_reentry_property
                 if node.property in table_df.columns and _is_hidden_reentry_property(node.property):
                     return True, table_df[node.property]
+                if (
+                    entity_id_column(alias_name) in table_df.columns
+                    and node.property in (NODE_IDENTITY_COLUMN, self._gfql_node_id_column())
+                ):
+                    return True, table_df[entity_id_column(alias_name)]
                 if alias_name == node.property:
                     restore_col = shadow_restore_column(alias_name)
                     if restore_col in table_df.columns:

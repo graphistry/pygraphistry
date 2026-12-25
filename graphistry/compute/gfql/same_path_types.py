@@ -12,6 +12,12 @@ if TYPE_CHECKING:
 ComparisonOp = Literal["==", "!=", "<", "<=", ">", ">="]
 NODE_IDENTITY_COLUMN: Final[str] = "__gfql_node_id__"
 EDGE_IDENTITY_COLUMN: Final[str] = "__gfql_edge_index_0__"
+
+
+def entity_id_column(alias: str) -> str:
+    return f"__gfql_entity_id__{alias}__"
+
+
 _WHERE_OP_MAP: Dict[str, ComparisonOp] = {
     "eq": "==",
     "neq": "!=",
