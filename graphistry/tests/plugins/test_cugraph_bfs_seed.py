@@ -160,7 +160,9 @@ class _Harness:
                     if other not in dist:
                         dist[other] = dist[node] + 1
                         queue.append(other)
-            out_vertices = [str(v) for v in vertices] if renumbered else vertices
+            # cuGraph hands back the ids it was given: text stays text, renumbered integers stay integers
+            integers = graph.edge_dtype.startswith(("int", "uint"))
+            out_vertices = [str(v) for v in vertices] if renumbered and not integers else vertices
             return _FakeCudfFrame({
                 "vertex": out_vertices,
                 "distance": pd.array([dist.get(key(v)) for v in vertices], dtype="Int64"),
@@ -490,3 +492,42 @@ def test_a_cudf_that_cannot_be_imported_holds_no_frames(monkeypatch, error):
 
     assert CG._is_cudf_or_pandas_frame(object()) is False
     assert CG._is_cudf_or_pandas_frame(pd.DataFrame()) is True
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("start", ["3", 3.0, 3.5, True, "nope"], ids=repr)
+def test_a_start_that_is_not_an_integer_behaves_as_on_develop(
+    monkeypatch: pytest.MonkeyPatch, version: str, start: Any
+) -> None:
+    harness = _Harness(version)
+    _install(monkeypatch, harness)
+    graph = _graph([0, 1, 2, 3], [1, 2, 0, 0])
+
+    assert CG._bfs_seed_adjustment(graph, {"start": start}) == ("ok", None)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_a_text_start_on_integer_ids_is_still_answered(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    harness = _Harness(version)
+    _install(monkeypatch, harness)
+
+    out = _graph([0, 1, 2, 3], [1, 2, 0, 0]).compute_cugraph("bfs", params={"start": "3"})
+
+    assert {i: int(d) for i, d in _distances(out).items() if pd.notna(d)} == {3: 0, 0: 1, 1: 2, 2: 3}
+
+
+@pytest.mark.parametrize("dtype, base", [(np.int32, 0), (np.int64, 2**62), (np.uint64, 2**63)])
+def test_the_added_row_keeps_the_id_type(monkeypatch: pytest.MonkeyPatch, dtype: Any, base: int) -> None:
+    harness = _Harness("25.02")
+    _install(monkeypatch, harness)
+    nodes = _FakeCudfFrame({"id": np.asarray([base + i for i in range(6)], dtype=dtype)})
+    edges = _FakeCudfFrame({
+        "s": np.asarray([base, base + 1, base + 2], dtype=dtype),
+        "d": np.asarray([base + 1, base + 2, base], dtype=dtype),
+    })
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    out = graph.compute_cugraph("bfs", params={"start": base + 5})  # on no edge
+
+    assert harness.edge_dtypes == [dtype.__name__, dtype.__name__]
+    assert {i: int(d) for i, d in _distances(out).items() if pd.notna(d)} == {base + 5: 0}

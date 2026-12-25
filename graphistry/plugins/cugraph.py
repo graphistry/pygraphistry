@@ -555,9 +555,10 @@ def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, O
         return ("ok", None)
     if self._edges is None or self._source is None or self._destination is None:
         return ("ok", None)
-    seed = seeds[0]
-    if not isinstance(seed, (int, float, str, bytes, bool, np.integer, np.floating)):
+    # only an integer compares with integer ids as it is: text, float and boolean starts stay with cuGraph
+    if isinstance(seeds[0], bool) or not isinstance(seeds[0], (int, np.integer)):
         return ("ok", None)
+    seed = int(seeds[0])
     if is_dask_cudf_df(self._edges) or not _is_cudf_or_pandas_frame(self._edges):
         return ("ok", None)
     if not (
@@ -676,10 +677,12 @@ def _to_cugraph_build(self: Plottable,
         }
         if self._edge_weight is not None:
             loop_data[self._edge_weight] = [0]
+        # the added row takes the id types, so that no id is widened (an unsigned one would become a float)
+        id_types = {column: edges_df[column].dtype for column in (source, destination)}
         if isinstance(edges_df, cudf.DataFrame):
-            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data)], ignore_index=True)
+            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data).astype(id_types)], ignore_index=True)
         elif isinstance(edges_df, pd.DataFrame):
-            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data)], ignore_index=True)
+            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data).astype(id_types)], ignore_index=True)
     if isinstance(edges_df, cudf.DataFrame):
         _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):
