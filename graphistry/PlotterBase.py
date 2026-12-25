@@ -3025,9 +3025,18 @@ class PlotterBase(Plottable):
         g: Plottable = self
         if g._edges is None:
             raise ValueError("plot_static requires edges to be set")
+        from graphistry.Engine import is_polars_df
+        from graphistry.compute.engine_coercion import ensure_pandas
+        from graphistry.compute.lazy_frames import check_size_limits
         if g._nodes is None:
+            check_size_limits(g, None, max_edges)
             g = g.materialize_nodes()
             assert g._nodes is not None
+        check_size_limits(g, max_nodes, max_edges)
+        if is_polars_df(g._nodes) or is_polars_df(g._edges):
+            nodes, edges = g._nodes, g._edges
+            g = g.bind()
+            g._nodes, g._edges = ensure_pandas(nodes), ensure_pandas(edges)
 
         x_col: Optional[str] = g._point_x
         y_col: Optional[str] = g._point_y
@@ -3038,10 +3047,6 @@ class PlotterBase(Plottable):
 
         use_positions = reuse_layout and x_col is not None and y_col is not None
 
-        if max_nodes is not None and len(g._nodes) > max_nodes:
-            raise ValueError(f"Graph has {len(g._nodes)} nodes; exceeds max_nodes={max_nodes}")
-        if max_edges is not None and len(g._edges) > max_edges:
-            raise ValueError(f"Graph has {len(g._edges)} edges; exceeds max_edges={max_edges}")
 
         g_render = g
         render_prog = prog

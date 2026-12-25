@@ -48,6 +48,7 @@ side effects and failure handling. Provide a failing example and a successful co
 - **Polars test registration:** any new or moved test file that imports or parametrizes `polars` must be listed in `POLARS_TEST_FILES` in `bin/test-polars.sh` (`pytest graphistry/tests/compute/gfql/test_polars_lane_completeness.py`).
 - **Python 3.9/3.10 & Polars <1.29 compatibility:** avoid Python 3.11+ `re` syntax (possessive quantifiers `a*+`, atomic groups `(?>...)`) without a `sys.version_info >= (3, 11)` guard, and keep Polars calls compatible with Polars 1.21+ (no unconditional `engine='streaming'` or `round(mode=...)`).
 - **Minimal-python & coverage baselines:** tests in core/layout suites must not require optional packages (`igraph`, `scipy`, `sklearn`) without `pytest.importorskip(...)` or a pure-Python fallback; cover every new branch so `changed-line-coverage` (>= 80%) passes, and keep `bin/ci/ci_cypher_surface_guard.py` and `bin/ci/ci_type_hygiene_guard.py` green.
+- **Polars `LazyFrame`, null/`NaN`, and cache safety:** treat `pl.LazyFrame` as a first-class input datatype (do not call `len()` or eagerly `.collect()` full scans where lazy plans work); test null IDs and float `NaN` predicates/group keys across engines; use `endpoint_isin(...)` instead of raw `.isin(...)` on node/edge IDs; and never `setattr` ad-hoc caches onto `Plottable` across calls (use `get_registry(g)`).
 
 ## What to paste in the pull request
 
@@ -59,6 +60,7 @@ Especially when a pull request is written or assisted by a coding agent, make th
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
 - a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and for GPU engines either the output or `"no GPU: maintainers please cover"`;
+- precision & dtype boundary check: for changes touching IDs, numeric columns, joins, indexing, aggregates, or engine conversions, state whether you checked 64-bit integer precision (`> 2**53`), mixed `int64`/`uint64` signedness, `NaN` vs `null` handling, and timestamp units (or `"n/a"` with reason);
 - for GFQL changes, conformance (`tck-gfql`) status: xfail-flip count (`0` or exact flipped scenarios) and whether any new TCK scenario is missing;
 - the performance/hot-path assessment: before-and-after benchmark table, or `"n/a"` with the reason (never cite private repository names or internal paths in public pull request text);
 - any useful nits you encountered but did not include; share them separately as a patch, note, or draft pull request rather than expanding the change unnecessarily.
