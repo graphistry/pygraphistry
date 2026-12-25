@@ -149,11 +149,12 @@ def test_exact_numeric_weights(
 def test_join_lookup_restores_physical_order() -> None:
     # Exercise the join contract on CPU, including an out-of-order join result.
     from unittest.mock import patch
+    from graphistry.layout.modularity_weighted import modularity_weighted
 
     endpoints = pd.Series([9, 2, 2], index=[4, 1, 4])
     lookup = pd.DataFrame({'node': [2, 9], 'community': [7, 3]})
     joined = pd.DataFrame({'index': [2, 0, 1], 'node': [2, 9, 2], 'community': [7, 3, 7]})
-    with patch('graphistry.layout.modularity_weighted.modularity_weighted.safe_merge', return_value=joined):
+    with patch.object(modularity_weighted, 'safe_merge', return_value=joined):
         actual = _gpu_endpoint_communities(endpoints, lookup, 'source')
     pd.testing.assert_series_equal(actual, pd.Series([3, 7, 7], index=[4, 1, 4], name='community'))
     with pytest.raises(ValueError, match='destination.*9'):
