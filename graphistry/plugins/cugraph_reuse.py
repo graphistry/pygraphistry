@@ -15,7 +15,7 @@ from graphistry.Plottable import Plottable
 if TYPE_CHECKING:
     import cupy
     import cugraph
-    from graphistry.compute.typing import DataFrameT, SeriesT
+    from graphistry.compute.typing import SeriesT
 
 # besides the columns a graph was built from, how many later sets each entry remembers
 _REMEMBERED = 8
@@ -42,8 +42,11 @@ class Column(NamedTuple):
 
     def same_memory(self, other: "Column") -> bool:
         return (
-            self.address is not None and self.address == other.address
-            and len(self.series) == len(other.series) and self.series.dtype == other.series.dtype
+            len(self.series) == len(other.series) and self.series.dtype == other.series.dtype
+            and (
+                self.series is other.series
+                or self.address is not None and self.address == other.address
+            )
         )
 
     def same_values(self, other: "Column") -> bool:
@@ -123,6 +126,7 @@ class CuGraphReuse:
     def __init__(self, max_graphs: int) -> None:
         self.max_graphs = max_graphs
         self._entries: "OrderedDict[GraphKey, _Entry]" = OrderedDict()
+        self._closed = False
 
     def graph(self, key: GraphKey, g: Plottable, build: "Callable[[], cugraph.Graph]") -> "cugraph.Graph":
         wanted = _topology(g)
@@ -143,25 +147,35 @@ class CuGraphReuse:
 
     def carry(self, before: Plottable, after: Plottable, written: Iterable[str]) -> None:
         """``after`` is ``before`` with attribute columns added by the library, so ``before``'s graphs stand for it too."""
-        if {before._source, before._destination, before._node, before._edge_weight} & set(written):
+        if {
+            before._source, before._destination, before._node, before._edge_weight,
+            after._source, after._destination, after._node, after._edge_weight,
+        } & set(written):
             return
         old, new = _topology(before), _topology(after)
         if old is None or new is None:
             return
-        for entry in self._entries.values():
+        bindings = (before._source, before._destination, before._edge_weight)
+        for key, entry in self._entries.items():
+            if (key.source, key.destination, key.weight) != bindings:
+                continue
             if entry.stands_for(old):
+                if any(known.matches(new, Column.same_memory) for known in entry.seen):
+                    continue
                 # the built one stays; of the later ones only the newest, so their columns do not pile up
                 entry.seen = [entry.seen[0], *entry.seen[1:][-(_REMEMBERED - 1):], new]
 
     def clear(self) -> None:
         self._entries.clear()
+        self._closed = True
 
 
 _ACTIVE: ContextVar[Optional[CuGraphReuse]] = ContextVar("graphistry_cugraph_reuse", default=None)
 
 
 def active_reuse() -> Optional[CuGraphReuse]:
-    return _ACTIVE.get()
+    reuse = _ACTIVE.get()
+    return None if reuse is None or reuse._closed else reuse
 
 
 @contextmanager

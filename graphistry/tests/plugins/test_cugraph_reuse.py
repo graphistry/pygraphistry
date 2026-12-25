@@ -5,12 +5,14 @@ The stand-ins and graphs are those of ``test_cugraph_prebuilt_graph``.
 from __future__ import annotations
 
 import builtins
+import contextvars
 import gc
 import sys
 import threading
 import weakref
 from typing import Any, Callable, Iterator, List
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -18,7 +20,7 @@ import graphistry
 from graphistry.compute.ast import call
 from graphistry.plugins import cugraph as plugin
 from graphistry.plugins import cugraph_reuse as reuse_module
-from graphistry.plugins.cugraph_reuse import active_reuse
+from graphistry.plugins.cugraph_reuse import CuGraphReuse, GraphKey, active_reuse
 from graphistry.tests.plugins import test_cugraph_prebuilt_graph as stand_in
 from graphistry.tests.plugins.test_cugraph_prebuilt_graph import EDGES, _Frame, _column, _graph
 
@@ -186,6 +188,81 @@ def test_a_block_that_keeps_nothing_is_refused() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         with graphistry.cugraph_reuse(max_graphs=0):
             pass
+
+
+def test_cudf_numeric_column_pointer_path_is_exercised_without_pandas() -> None:
+    class Values:
+        data = type("Data", (), {"ptr": 1234})()
+        strides = (8,)
+
+    class Series:
+        dtype = np.dtype("int64")
+        null_count = 0
+        values = Values()
+
+        def __len__(self) -> int:
+            return 2
+
+    series: Any = Series()
+    column = reuse_module._column(series)
+    assert column.array is column.series.values
+    assert column.address == (1234, 8)
+
+
+def test_real_cudf_numeric_column_pointer_path() -> None:
+    cudf = pytest.importorskip("cudf")
+    column = reuse_module._column(cudf.Series([1, 2], dtype="int64"))
+    assert column.address is not None
+    assert column.array is not None
+
+
+def test_carry_does_not_repeat_an_already_seen_memory_state(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        g.compute_cugraph("betweenness_centrality")
+        state = active_reuse()
+        assert state is not None
+        entry = next(iter(state._entries.values()))
+        seen_count = len(entry.seen)
+        topology = entry.seen[-1]
+        monkeypatch.setattr(reuse_module, "_topology", lambda _: topology)
+        state.carry(g, g, [])
+        state.carry(g, g, [])
+        assert len(entry.seen) == seen_count
+
+
+def test_carry_ignores_entries_with_different_bindings() -> None:
+    g = _graph(EDGES)
+    state = CuGraphReuse(max_graphs=2)
+    key = GraphKey(False, "Graph", True, "other-source", "d", None)
+    state.graph(key, g, object)
+    entry = state._entries[key]
+    original = entry.seen[0]
+    after = g.nodes(_Frame({"id": [10, 11, 12, 13]}), "id")
+    state.carry(g, after, [])
+    assert len(entry.seen) == 1 and entry.seen[0] is original
+
+
+def test_cleared_reuse_is_inactive_in_a_copied_context() -> None:
+    copied: contextvars.Context
+    with graphistry.cugraph_reuse():
+        copied = contextvars.copy_context()
+        assert active_reuse() is not None
+    assert copied.run(active_reuse) is None
+
+
+def test_carry_declines_when_a_written_column_is_the_after_node_binding(builds: List[int]) -> None:
+    before = _graph(EDGES).nodes(None)
+    after = before.nodes(_Frame({"id": [0, 1, 2, 3]}), "id")
+    with graphistry.cugraph_reuse():
+        before.compute_cugraph("betweenness_centrality")
+        state = active_reuse()
+        assert state is not None
+        state.carry(before, after, ["id"])
+        after.compute_cugraph("betweenness_centrality")
+    assert len(builds) == 2
 
 
 def _more_algorithms(monkeypatch: pytest.MonkeyPatch) -> None:
