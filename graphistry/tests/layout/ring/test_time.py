@@ -448,6 +448,18 @@ class Test_time_ring_degenerate(NoAuthTestCase):
         g_rev = _g_time(['2020-01-01'] * 3).time_ring_layout('t', reverse=True)
         assert (g_rev._nodes['r'] == MAX_R_DEFAULT).all()
 
+    def test_timezone_aware_times_use_local_time(self):
+        times = ['2024-03-09 12:00', '2024-03-10 12:00', None, '2024-03-14 12:00']
+        naive = _g_time(times).time_ring_layout('t')
+        for tz in ['UTC', 'US/Pacific']:
+            g = _g_time(times)
+            aware = g.nodes(g._nodes.assign(t=g._nodes['t'].dt.tz_localize(tz)))
+            for time_col in ['t', None]:
+                g2 = aware.time_ring_layout(time_col)
+                pd.testing.assert_frame_equal(g2._nodes[['x', 'y', 'r']], naive._nodes[['x', 'y', 'r']])
+                assert _axis_rows(g2) == _axis_rows(naive)
+                assert str(g2._nodes['t'].dt.tz) == tz
+
     def test_all_nat(self):
         g = _g_time([None, None, None]).time_ring_layout('t')
         assert g._nodes['r'].isna().all()
