@@ -1613,7 +1613,7 @@ def _chain_impl(
                 # Rebuild from the caller to remove the temporary edge binding,
                 # while carrying schema effects produced by the call.
                 result_schema = g_out._gfql_schema
-                g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
+                g_out = self.bind(schema=result_schema).nodes(g_out._nodes, g._node).edges(
                     final_edges_df, edge=original_edge
                 )
                 # A call such as create_index attaches an index registry to ITS result; rebuilding
