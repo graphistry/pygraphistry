@@ -77,6 +77,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
+    ungrouped_aggregate_identity_row,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
@@ -161,7 +162,8 @@ from graphistry.compute.gfql.cypher.shortest_path_aliases import (
     _shortest_path_alias_specs,
 )
 from graphistry.compute.gfql.cypher.optional_aggregate_guards import aggregate_shape_needs_null_extension_this_lowering_lacks
-from graphistry.compute.gfql.cypher.optional_aggregate_guards import count_with_null_row
+from graphistry.compute.gfql.cypher.optional_aggregate_guards import clauses_must_be_joined, count_with_null_row
+from graphistry.compute.gfql.cypher.post_aggregate_return import lower_post_aggregate_return
 from graphistry.compute.gfql.cypher.shortest_path_guards import (
     RequiredBindingsExistencePlan,
     reject_shortest_path_alias_references_after_follow_on_match,
@@ -8144,13 +8146,12 @@ def _is_connected_optional_match_query(query: CypherQuery) -> bool:
 
     Returns True when the first clause is non-optional and every subsequent
     clause is optional, and the query has no WITH/UNWIND/CALL stages.
+    Later non-optional clauses are accepted when merging would misapply a filter.
     The first MATCH may be a single-node or connected pattern.
     """
-    if len(query.matches) < 2:
+    if len(query.matches) < 2 or query.matches[0].optional or not any(m.optional for m in query.matches):
         return False
-    if query.matches[0].optional:
-        return False
-    if not all(m.optional for m in query.matches[1:]):
+    if not all(m.optional for m in query.matches[1:]) and not clauses_must_be_joined(query):
         return False
     if query.with_stages or query.unwinds or query.call is not None or query.row_sequence:
         return False
@@ -8166,10 +8167,11 @@ def _is_connected_optional_match_query(query: CypherQuery) -> bool:
 
 @dataclass(frozen=True)
 class _OptionalMatchArm:
-    """One OPTIONAL MATCH arm: its chain, join keys, and new aliases."""
+    """One later MATCH arm: its chain, join keys, and new aliases."""
     chain: Chain
     shared_node_aliases: Tuple[str, ...]
     opt_only_aliases: Tuple[str, ...]
+    optional: bool = True
 
 
 @dataclass(frozen=True)
@@ -8177,8 +8179,8 @@ class ConnectedOptionalMatchPlan:
     """Plan for 1 non-optional MATCH + N OPTIONAL MATCH left-outer-joins.
 
     Execution: run base_chain, then for each arm run its chain, left-outer-join
-    onto the accumulated result, and finally dispatch post_join_chain for
-    RETURN / ORDER BY / etc.
+    onto the accumulated result (inner-join when the arm is not optional), and
+    finally dispatch post_join_chain for RETURN / ORDER BY / etc.
     """
     base_chain: Chain
     arms: Tuple[_OptionalMatchArm, ...]
@@ -8226,7 +8228,7 @@ def _connected_component_from_pattern(
 def _logical_plan_from_query_graph(
     query_graph: QueryGraph,
     *,
-    optional: bool,
+    arms: Sequence[Optional[OptionalArm]] = (),
 ) -> LogicalPlan:
     next_op_id = 1
 
@@ -8258,7 +8260,7 @@ def _logical_plan_from_query_graph(
     )
 
     for idx, component in enumerate(query_graph.components[1:]):
-        arm = query_graph.optional_arms[idx] if idx < len(query_graph.optional_arms) else None
+        arm = arms[idx] if idx < len(arms) else None
         right = PatternMatch(
             op_id=_next_id(),
             pattern={
@@ -8266,7 +8268,7 @@ def _logical_plan_from_query_graph(
                 "edge_aliases": tuple(component.edge_aliases),
                 "entry_points": tuple(component.entry_points),
             },
-            optional=optional and arm is not None,
+            optional=arm is not None,
             arm_id=None if arm is None else arm.arm_id,
             output_schema=LogicalRowSchema(columns={}),
         )
@@ -8276,14 +8278,14 @@ def _logical_plan_from_query_graph(
             left=current,
             right=right,
             condition={"join_aliases": tuple(join_aliases)},
-            join_type="left" if optional and arm is not None else "inner",
+            join_type="left" if arm is not None else "inner",
             output_schema=LogicalRowSchema(columns={}),
         )
 
     return LogicalProject(
         op_id=_next_id(),
         input=current,
-        expressions=["connected_optional_match" if optional else "connected_match_join"],
+        expressions=["connected_optional_match" if arms else "connected_match_join"],
         output_schema=LogicalRowSchema(columns={}),
     )
 
@@ -8917,7 +8919,7 @@ def _compile_connected_match_join(
         boundary_aliases={},
         optional_arms=[],
     )
-    logical_plan = _logical_plan_from_query_graph(query_graph, optional=False)
+    logical_plan = _logical_plan_from_query_graph(query_graph)
 
     return CompiledCypherQuery(
         chain=Chain([]),
@@ -9062,8 +9064,8 @@ def _compile_connected_optional_match(
 ) -> Optional[CompiledCypherQuery]:
     """Compile a MATCH + N OPTIONAL MATCH query.
 
-    Lowers each clause independently, builds one arm per OPTIONAL MATCH for
-    chained left-outer-joins at runtime, and delegates RETURN / ORDER BY /
+    Lowers each clause independently, builds one arm per later clause for
+    chained joins at runtime, and delegates RETURN / ORDER BY /
     SKIP / LIMIT to the standard row pipeline.
 
     Returns None to DEFER to the general lowering for sub-shapes it serves
@@ -9098,7 +9100,7 @@ def _compile_connected_optional_match(
 
     arms: List[_OptionalMatchArm] = []
     optional_components: List[ConnectedComponent] = []
-    optional_arms_meta: List[OptionalArm] = []
+    optional_arms_meta: List[Optional[OptionalArm]] = []
     all_known_aliases = set(base_aliases)
     combined_alias_targets: Dict[str, ASTObject] = dict(base_alias_targets)
 
@@ -9154,6 +9156,7 @@ def _compile_connected_optional_match(
             chain=Chain(opt_chain_ops, where=opt_where),
             shared_node_aliases=tuple(shared_node_aliases),
             opt_only_aliases=tuple(sorted(opt_only_aliases)),
+            optional=opt_clause.optional,
         ))
         optional_components.append(
             _connected_component_from_pattern(
@@ -9166,7 +9169,7 @@ def _compile_connected_optional_match(
                 arm_id=f"optional_arm_{len(optional_arms_meta) + 1}",
                 join_aliases=frozenset(shared_node_aliases),
                 nullable_aliases=frozenset(opt_only_aliases),
-            )
+            ) if opt_clause.optional else None
         )
 
         all_known_aliases.update(opt_aliases)
@@ -9180,16 +9183,12 @@ def _compile_connected_optional_match(
     except GFQLValidationError:
         active = next(iter(combined_alias_targets)) if combined_alias_targets else None
 
-    item_aggregate_specs = [
-        _aggregate_spec(item, params=params, alias_targets=combined_alias_targets)
-        for item in query.return_.items
-    ]
-    return_aggregate_specs = [spec for spec in item_aggregate_specs if spec is not None]
-    if any(
-        spec is None
-        and _post_aggregate_expr_plan(item, params=params, alias_targets=combined_alias_targets) is not None
-        for item, spec in zip(query.return_.items, item_aggregate_specs)
-    ):
+    has_required_arm = not all(arm.optional for arm in arms)
+    return_aggregate_specs = _collect_aggregate_specs_for_clause(
+        query.return_, params=params, alias_targets=combined_alias_targets,
+    )
+    has_post_aggregates = any(spec.output_name.startswith("__cypher_postagg__") for spec in return_aggregate_specs)
+    if has_post_aggregates and not clauses_must_be_joined(query):
         return None
     has_aggregates = bool(return_aggregate_specs)
     if has_aggregates:
@@ -9230,12 +9229,10 @@ def _compile_connected_optional_match(
             relationship_count=0,
             allowed_match_aliases=set(combined_alias_targets),
         )
-        post_join_ops, _agg_scope, _agg_projection = _lower_match_alias_stage(
-            final_stage,
-            scope=agg_scope,
-            params=params,
-            final_stage=True,
-            semantic_entity_kinds=semantic_entity_kinds,
+        post_join_ops = lower_post_aggregate_return(final_stage, scope=agg_scope, params=params) if has_post_aggregates else (
+            _lower_match_alias_stage(
+                final_stage, scope=agg_scope, params=params, final_stage=True, semantic_entity_kinds=semantic_entity_kinds,
+            )[0]
         )
     else:
         plan = _projection._build_projection_plan(
@@ -9245,10 +9242,8 @@ def _compile_connected_optional_match(
             params=params,
             semantic_entity_kinds=semantic_entity_kinds,
         )
-        served_by_general_optional_null_fill = (
-            plan.whole_row_output_names
-            and len(query.matches) == 2
-            and _single_node_seed_alias(query.matches[0]) is not None
+        served_by_general_optional_null_fill = plan.whole_row_output_names and (
+            has_required_arm or (len(query.matches) == 2 and _single_node_seed_alias(query.matches[0]) is not None)
         )
         if served_by_general_optional_null_fill:
             return None
@@ -9289,9 +9284,9 @@ def _compile_connected_optional_match(
             *optional_components,
         ],
         boundary_aliases={},
-        optional_arms=optional_arms_meta,
+        optional_arms=[arm for arm in optional_arms_meta if arm is not None],
     )
-    logical_plan = _logical_plan_from_query_graph(query_graph, optional=True)
+    logical_plan = _logical_plan_from_query_graph(query_graph, arms=optional_arms_meta)
 
     return CompiledCypherQuery(
         chain=base_chain,
@@ -9307,6 +9302,9 @@ def _compile_connected_optional_match(
                 logical_plan=logical_plan,
             )
         ),
+        post_processing=_normalize_post_processing(CompiledCypherPostProcessing(
+            empty_result_row=ungrouped_aggregate_identity_row(post_join_ops),
+        )) if has_post_aggregates or has_required_arm else None,
     )
 
 

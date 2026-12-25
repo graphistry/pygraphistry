@@ -438,27 +438,35 @@ def _apply_optional_projection_row_guard(
     )
 
 
-def _semi_join_prune_arm_rows_to_base_keys(
-    opt_rows_df: DataFrameT,
-    joined: DataFrameT,
+def _rows_with_keys_in(
+    rows_df: DataFrameT,
+    keys_df: DataFrameT,
     join_cols: List[str],
 ) -> DataFrameT:
-    """Arm rows restricted to join-key values already present in the accumulated result."""
-    if is_polars_df(joined):
+    """``rows_df`` restricted to the join-key values present in ``keys_df``."""
+    if is_polars_df(keys_df):
         import polars as pl
         from graphistry.compute.gfql.lazy.engine.polars.membership import is_in_ids
         if len(join_cols) == 1:
             # polars-stub gap: ``is_polars_df`` cannot narrow the eager-or-lazy union.
-            return opt_rows_df.filter(is_in_ids(pl.col(join_cols[0]), joined[join_cols[0]]))
-        return opt_rows_df.join(
-            joined.select(join_cols).unique(maintain_order=True),
+            return rows_df.filter(is_in_ids(pl.col(join_cols[0]), keys_df[join_cols[0]]))
+        return rows_df.join(
+            keys_df.select(join_cols).unique(maintain_order=True),
             on=join_cols,
             how="inner",
             maintain_order="left",
         )
     if len(join_cols) == 1:
-        return opt_rows_df[opt_rows_df[join_cols[0]].isin(joined[join_cols[0]])]
-    return opt_rows_df.merge(joined[join_cols].drop_duplicates(), on=join_cols, how="inner")
+        return rows_df[rows_df[join_cols[0]].isin(keys_df[join_cols[0]])]
+    return rows_df.merge(keys_df[join_cols].drop_duplicates(), on=join_cols, how="inner")
+
+
+def _some_row_binds_every_key(rows_df: DataFrameT, join_cols: List[str]) -> bool:
+    """Whether any row can join at all: a row with a null join key matches nothing."""
+    if not join_cols:
+        return False
+    keys = rows_df[join_cols]
+    return len(keys.drop_nulls() if is_polars_df(keys) else keys.dropna()) > 0
 
 
 def _null_extend_full_arm_binding_schema(
@@ -545,7 +553,8 @@ def _apply_connected_optional_match(
 
     1. Run the base chain with rows(binding_ops) to produce base binding rows.
     2. For each OPTIONAL MATCH arm, run its chain, left-outer-join onto the
-       accumulated result on shared node aliases.
+       accumulated result on shared node aliases. An arm from a later required
+       MATCH first drops the accumulated rows it does not match.
     3. Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     """
     from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, serialize_binding_ops
@@ -764,10 +773,15 @@ def _apply_connected_optional_match(
                 and alias in opt_rows_df.columns
             ]
 
-        if opt_rows_df is not None and len(opt_rows_df) > 0 and join_cols:
+        arm_has_rows = opt_rows_df is not None and len(opt_rows_df) > 0 and _some_row_binds_every_key(joined, join_cols)
+        if not arm.optional:
+            joined = _rows_with_keys_in(joined, opt_rows_df, join_cols) if arm_has_rows else _slice_rows(joined, 0, 0)
+            arm_has_rows = arm_has_rows and len(joined) > 0
+
+        if opt_rows_df is not None and arm_has_rows:
             is_cudf_optional_match = resolve_engine(EngineAbstract.AUTO, joined) == Engine.CUDF
             opt_only_cols = [c for c in opt_rows_df.columns if c not in joined.columns or c in join_cols]
-            opt_rows_df = _semi_join_prune_arm_rows_to_base_keys(opt_rows_df, joined, join_cols)
+            opt_rows_df = _rows_with_keys_in(opt_rows_df, joined, join_cols)
             if is_polars_df(joined):
                 joined = joined.join(
                     opt_rows_df.select(opt_only_cols),
@@ -1744,13 +1758,16 @@ def _execute_compiled_query_via_physical_plan(
         )
 
     if connected_optional_match is not None:
-        return _apply_connected_optional_match(
+        joined_result = _apply_connected_optional_match(
             base_graph,
             connected_optional_match,
             engine=engine,
             policy=policy,
             context=context,
         )
+        if compiled_query.empty_result_row is None:
+            return joined_result
+        return _apply_empty_result_row(joined_result, engine=engine, empty_result_row=compiled_query.empty_result_row)
 
     if physical_plan.route in ("same_path", "row_pipeline"):
         # Record served/declined at the CALL SITE rather than inside each fast path:

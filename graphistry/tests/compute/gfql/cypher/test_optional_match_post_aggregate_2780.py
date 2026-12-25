@@ -234,22 +234,28 @@ def test_boolean_parameter_input_is_rejected(engine):
 
 
 @pytest.mark.parametrize("engine", _ENGINES)
-@pytest.mark.parametrize(
-    "query",
-    [
-        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present",
-        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) MATCH (a)-->(b) RETURN count(b) AS c",
-        "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(b) AS c",
-        "MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS present",
-        "MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 MATCH (a)-->(b) RETURN count(b) AS c",
-        "MATCH (a) WHERE a.id = 3 OPTIONAL MATCH (a)-->(b) WHERE b.id > 0 RETURN count(b) > 0 AS present",
-    ],
-)
-def test_earlier_optional_match_that_narrows_a_bound_alias_is_rejected(engine, query):
-    # The lowering merges that optional filter into the required pattern and loses the seed.
+def test_earlier_optional_filter_before_a_variable_length_arm_is_rejected(engine):
+    # The clauses cannot be joined here, and merging that optional filter into the pattern would lose the seed.
     g = _graph(_GRAPHS["matched"][1], engine, node_x=[0, 0, 0])
+    query = "MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-[*1..2]->(b) RETURN count(b) AS c"
     with pytest.raises(GFQLValidationError, match=_REJECTED):
         g.gfql(query, engine=engine)
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS c", True),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a {x: 5}) MATCH (a)-->(b) RETURN count(b) AS c", 1),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 OPTIONAL MATCH (a)-->(b) RETURN count(b) > 0 AS c", True),
+        ("MATCH (a {id: 1}) OPTIONAL MATCH (a) WHERE a.x = 5 MATCH (a)-->(b) RETURN count(b) AS c", 1),
+        ("MATCH (a) WHERE a.id = 3 OPTIONAL MATCH (a)-->(b) WHERE b.id > 0 RETURN count(b) > 0 AS c", False),
+    ],
+)
+def test_earlier_optional_filter_does_not_lose_the_seed(engine, query, expected):
+    g = _graph(_GRAPHS["matched"][1], engine, node_x=[0, 0, 0])
+    assert _rows(g, query, engine) == [{"c": expected}]
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
