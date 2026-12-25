@@ -9,13 +9,15 @@ import gc
 import sys
 import threading
 import weakref
-from typing import Any, List
+from typing import Any, Callable, Iterator, List
 
+import pandas as pd
 import pytest
 
 import graphistry
 from graphistry.compute.ast import call
 from graphistry.plugins import cugraph as plugin
+from graphistry.plugins import cugraph_reuse as reuse_module
 from graphistry.plugins.cugraph_reuse import active_reuse
 from graphistry.tests.plugins import test_cugraph_prebuilt_graph as stand_in
 from graphistry.tests.plugins.test_cugraph_prebuilt_graph import EDGES, _Frame, _column, _graph
@@ -150,16 +152,17 @@ def test_the_end_of_the_block_releases_the_graph(builds: List[int], monkeypatch:
     assert made[0]() is None and out is not None
 
 
-def test_a_graph_whose_frames_are_gone_is_released_before_the_end(builds: List[int], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_dropped_graph_is_released_when_another_takes_its_place(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
     made = _record_graphs(monkeypatch)
-    with graphistry.cugraph_reuse(max_graphs=2):
+    with graphistry.cugraph_reuse():
         temporary = _graph([[3], [0]])
-        temporary.compute_cugraph("pagerank")
+        temporary.compute_cugraph("betweenness_centrality")
         del temporary
-        gc.collect()
         _chain(_graph(EDGES), "betweenness_centrality")
         gc.collect()
-        assert made[0]() is None
+        assert made[0]() is None and made[1]() is not None
 
 
 def test_another_thread_has_no_block(builds: List[int]) -> None:
@@ -238,14 +241,114 @@ def test_a_cypher_call_result_fed_to_the_next_query_shares_it(builds: List[int])
     assert len(builds) == 1
 
 
-def test_separate_call_queries_on_one_graph_build_again(builds: List[int]) -> None:
-    """A known limit: each query hands ``compute_cugraph`` a fresh edge table."""
+def test_separate_call_queries_on_one_graph_share_it(builds: List[int]) -> None:
     g = _graph(EDGES)
     query = [call("compute_cugraph", {"alg": "betweenness_centrality"})]
     with graphistry.cugraph_reuse():
-        g.gfql(query)
-        g.gfql(query)
+        first = g.gfql(query)
+        second = g.gfql(query)
+    assert len(builds) == 1
+    assert _column(first, "betweenness_centrality") == _column(second, "betweenness_centrality")
+
+
+CYPHER = "CALL graphistry.cugraph.betweenness_centrality.write()"
+
+
+@pytest.fixture
+def shared_columns() -> Iterator[None]:
+    """pandas copy-on-write: a derived table shares the columns it did not change, as cuDF does."""
+    with pd.option_context("mode.copy_on_write", True):
+        yield
+
+
+@pytest.mark.parametrize("again", [
+    lambda g: g.edges(g._edges.assign(score=1)).compute_cugraph("betweenness_centrality"),
+    lambda g: g.nodes(g._nodes.assign(score=1)).compute_cugraph("betweenness_centrality"),
+    lambda g: g.edges(g._edges.assign(score=1)).nodes(g._nodes.assign(score=1)).compute_cugraph("betweenness_centrality"),
+    lambda g: g.gfql(CYPHER).gfql(CYPHER),
+    lambda g: g.gfql("GRAPH { " + CYPHER + " }"),
+    lambda g: g.gfql("GRAPH g1 = GRAPH { " + CYPHER + " } USE g1 " + CYPHER),
+], ids=["edges-assign", "nodes-assign", "both-assign", "cypher-twice", "graph-braces", "graph-then-call"])
+def test_derived_tables_and_cypher_pipelines_reuse_the_graph(
+    builds: List[int], shared_columns: None, again: Callable[[Any], Any]
+) -> None:
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        first = g.compute_cugraph("betweenness_centrality")
+        out = again(g)
+    assert len(builds) == 1
+    assert _column(out, "betweenness_centrality") == _column(first, "betweenness_centrality")
+
+
+def _other_column(frame: Any, name: str) -> Any:
+    return frame.assign(**{name: frame[name].iloc[::-1].to_numpy().copy()})
+
+
+@pytest.mark.parametrize("change", [
+    lambda g: g.edges(_other_column(g._edges, "s")),
+    lambda g: g.edges(_other_column(g._edges, "d")),
+    lambda g: g.edges(g._edges[g._edges["s"] == 0]),
+    lambda g: g.edges(g._edges.iloc[:2]),
+    lambda g: g.edges(pd.concat([g._edges, g._edges.iloc[:1]]).pipe(_Frame)),
+    lambda g: g.nodes(_other_column(g._nodes, "id")),
+    lambda g: g.nodes(g._nodes.iloc[:3]),
+], ids=["new-source", "new-destination", "filtered", "head", "appended", "new-ids", "fewer-nodes"])
+def test_another_topology_builds_again(
+    builds: List[int], shared_columns: None, change: Callable[[Any], Any]
+) -> None:
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        g.compute_cugraph("betweenness_centrality")
+        change(g).compute_cugraph("betweenness_centrality")
     assert len(builds) == 2
+
+
+def test_a_column_replaced_on_the_same_table_builds_again(builds: List[int], shared_columns: None) -> None:
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        g.compute_cugraph("betweenness_centrality")
+        g._edges["s"] = [1, 1, 0]
+        out = g.compute_cugraph("betweenness_centrality")
+    assert len(builds) == 2
+    assert _column(out, "betweenness_centrality") == _column(g.compute_cugraph("betweenness_centrality"), "betweenness_centrality")
+
+
+def test_a_new_weight_column_builds_again(builds: List[int], shared_columns: None) -> None:
+    g = _graph(EDGES)
+    g = g.edges(g._edges.assign(w=[1.0, 2.0, 3.0])).bind(edge_weight="w")
+    with graphistry.cugraph_reuse():
+        g.compute_cugraph("betweenness_centrality")
+        g.edges(g._edges.assign(score=1)).compute_cugraph("betweenness_centrality")
+        assert len(builds) == 1
+        g.edges(g._edges.assign(w=[3.0, 2.0, 1.0])).compute_cugraph("betweenness_centrality")
+    assert len(builds) == 2
+
+
+def test_a_strided_view_is_not_the_column_it_starts_at() -> None:
+    values = pd.Series([0, 1, 2, 3, 4, 5])
+    head, every_other = reuse_module._column(values.iloc[:3]), reuse_module._column(values.iloc[::2])
+    assert head is not None and every_other is not None
+    assert head.address == every_other.address and head.length == every_other.length and not head.same(every_other)
+
+
+def test_columns_without_an_address_fall_back_to_the_same_tables(builds: List[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reuse_module, "_column", lambda series: None)
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        _chain(g, "betweenness_centrality", "betweenness_centrality")
+        g.compute_cugraph("betweenness_centrality")
+        assert len(builds) == 1
+        g.edges(g._edges.assign(score=1)).compute_cugraph("betweenness_centrality")
+    assert len(builds) == 2
+
+
+def test_an_entry_remembers_a_bounded_number_of_tables(builds: List[int]) -> None:
+    with graphistry.cugraph_reuse():
+        _chain(_graph(EDGES), *["betweenness_centrality"] * 20)
+        state = active_reuse()
+        assert state is not None
+        (entry,) = state._entries.values()
+        assert len(builds) == 1 and len(entry.frames) <= reuse_module._REMEMBERED + 1
 
 
 def test_a_nested_block_keeps_its_own_graphs_and_hands_back_the_outer_ones(

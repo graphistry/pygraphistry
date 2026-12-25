@@ -52,7 +52,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- **`graphistry.cugraph_reuse()`**: inside `with graphistry.cugraph_reuse():`, `compute_cugraph` and `layout_cugraph` build a cuGraph graph once and reuse it across a pipeline that only adds result columns; nothing is kept after the block. Do not modify frames in place inside it.
+- **`graphistry.cugraph_reuse()`**: inside `with graphistry.cugraph_reuse():`, `compute_cugraph` and `layout_cugraph` build a cuGraph graph once and reuse it while the source, destination, weight and node id columns are unchanged: across a pipeline, after `edges.assign(score=...)`, and across GFQL queries such as `CALL graphistry.cugraph.betweenness_centrality.write()`. Nothing is kept after the block. Do not write into those columns in place inside it.
 - `graphistry.api_version()` returns the API version configured on the default client (#156).
 - Export small graphs as Graphviz DOT or Mermaid text with `graphistry.dot_export.to_dot` and `to_mermaid`. Both helpers accept edges-only graphs and limit the number of nodes and edges (#2583, #855, thanks @qiaobochi040726-source).
 - **GFQL staged converging two-hop traversals** (#2700): CPU Polars seeded converging patterns collect bounded edge frontiers and exact relationship-uniqueness statistics instead of materializing all binding rows. For example, `MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) WHERE a.id IN [0] AND b.id IN [2] RETURN DISTINCT x.id AS entity_id` is served.
