@@ -17,6 +17,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
 - **cuGraph node results attached by position on dense ids**: when the node table's id column is exactly `0..n-1` in row order and a cuGraph node algorithm returns one row per node, the result columns are scattered by vertex id on the device instead of joined with a keyed merge, which lowers peak device memory (measured on PageRank). A result column holding nulls is sorted by vertex id instead. Other ids, other row counts and non-numeric result columns use the keyed merge as before. `get_degrees` attaches its cuDF node columns the same way.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
