@@ -2974,6 +2974,7 @@ def _two_hop_equal_domain_dense_total(
     edge_endpoint_facts: Optional[Tuple["ColStatsFact", "ColStatsFact"]] = None,
     domain_interval_hint: Optional[Tuple[int, int]] = None,
     degree_fact: Optional["DegreeFact"] = None,
+    may_repeat: bool = False,
 ) -> Optional[int]:
     """PROOF-GATED dense-domain kernel for the EQUAL-DOMAIN two-hop count.
 
@@ -2995,7 +2996,7 @@ def _two_hop_equal_domain_dense_total(
     answers instead. Value-identical by construction when admitted:
     ``sum_b indeg(b) * outdeg(b)`` over the SAME filtered edge multiset the
     semi-join plan would count, minus the pairs relationship uniqueness forbids (one
-    per self-loop); multi-edges are included, and the inner join on the middle
+    per self-loop, none when ``may_repeat``); multi-edges are included, and the inner join on the middle
     node is subsumed because out-of-domain middles cannot exist under the proof (a
     zero on either side contributes zero to the sum).
 
@@ -3043,7 +3044,8 @@ def _two_hop_equal_domain_dense_total(
         # exist here -- that is exactly what _facts_prove_bounds established -- so the
         # slice loses no edge, and nodes outside the domain must not be counted.
         a, b = lo - degree_fact.lo, hi - degree_fact.lo + 1
-        return int(xp.dot(degree_fact.indeg[a:b], degree_fact.outdeg[a:b])) - degree_fact.self_loops
+        product = int(xp.dot(degree_fact.indeg[a:b], degree_fact.outdeg[a:b]))
+        return product if may_repeat else product - degree_fact.self_loops
     src_arr = col_to_array(edge_domain, src_col, engine)
     dst_arr = col_to_array(edge_domain, dst_col, engine)
     blocked = _backend == "numpy"
@@ -3072,7 +3074,7 @@ def _two_hop_equal_domain_dense_total(
                       else _self_loop_count(src_arr, dst_arr, xp=xp, blocked=blocked))
         in_counts = xp.bincount(dst_arr - lo, minlength=n)
         total = int(in_counts[src_arr - lo].sum())
-    return total - self_loops
+    return total if may_repeat else total - self_loops
 
 
 def _execute_two_hop_count_fast_path(
@@ -3092,6 +3094,7 @@ def _execute_two_hop_count_fast_path(
     if ops is None:
         return None
     start_op, first_edge, middle_op, second_edge, end_op = ops
+    may_repeat = first_edge.relationship_scope != second_edge.relationship_scope  # separate MATCH clauses
 
     requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
@@ -3224,6 +3227,7 @@ def _execute_two_hop_count_fast_path(
                 if _src_fact is not None and _dst_fact is not None else None),
             domain_interval_hint=_interval_hint,
             degree_fact=_deg,
+            may_repeat=may_repeat,
         )
         if dense_total is not None:
             if requested_engine in POLARS_ENGINES:
@@ -3240,7 +3244,7 @@ def _execute_two_hop_count_fast_path(
     shared_edge_domain = second_edges is first_edges
     counting_lane_derives_correction = reuse_single_edge_domain or (
         requested_engine in POLARS_ENGINES and shared_edge_domain)
-    illegal_pairs = 0 if counting_lane_derives_correction else _two_hop_trail_illegal_pairs(
+    illegal_pairs = 0 if may_repeat or counting_lane_derives_correction else _two_hop_trail_illegal_pairs(
         edges_frame,
         start_nodes,
         middle_nodes,
@@ -3270,7 +3274,7 @@ def _execute_two_hop_count_fast_path(
             src_col=src_col,
             dst_col=dst_col,
             alias=alias,
-            illegal_pairs=None if shared_edge_domain else illegal_pairs,
+            illegal_pairs=None if shared_edge_domain and not may_repeat else illegal_pairs,
         )
 
     if fused_total is not None:
@@ -3280,7 +3284,7 @@ def _execute_two_hop_count_fast_path(
     elif requested_engine in POLARS_ENGINES:
         import polars as pl
         if reuse_single_edge_domain:
-            in_counts, out_counts, illegal_pairs = _two_hop_equal_domain_degree_counts(
+            in_counts, out_counts, self_loops = _two_hop_equal_domain_degree_counts(
                 start_nodes,
                 first_edges,
                 node_col=node_col,
@@ -3288,11 +3292,12 @@ def _execute_two_hop_count_fast_path(
                 dst_col=dst_col,
                 engine=requested_engine,
             )
+            illegal_pairs = 0 if may_repeat else self_loops
         else:
             start_ids = start_nodes.select(node_col).unique()
             middle_ids = middle_nodes.select(node_col).unique()
             end_ids = end_nodes.select(node_col).unique()
-            if shared_edge_domain:
+            if shared_edge_domain and not may_repeat:
                 illegal_pairs = _self_loops_in_all_domains(
                     first_edges, (start_nodes, middle_nodes, end_nodes),
                     node_col=node_col, src_col=src_col, dst_col=dst_col, engine=requested_engine)
@@ -3321,7 +3326,7 @@ def _execute_two_hop_count_fast_path(
         out_nodes = cast(DataFrameT, total_df)
     else:
         if reuse_single_edge_domain:
-            in_counts, out_counts, illegal_pairs = _two_hop_equal_domain_degree_counts(
+            in_counts, out_counts, self_loops = _two_hop_equal_domain_degree_counts(
                 start_nodes,
                 first_edges,
                 node_col=node_col,
@@ -3329,6 +3334,7 @@ def _execute_two_hop_count_fast_path(
                 dst_col=dst_col,
                 engine=requested_engine,
             )
+            illegal_pairs = 0 if may_repeat else self_loops
         else:
             start_ids = endpoint_membership_domain(start_nodes[node_col].drop_duplicates(), requested_engine)
             middle_ids = endpoint_membership_domain(middle_nodes[node_col].drop_duplicates(), requested_engine)

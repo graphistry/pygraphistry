@@ -94,6 +94,7 @@ def try_execute_single_node_grouped_aggregate(
         return None
 
     import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
     from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import lower_select_items
@@ -134,7 +135,7 @@ def try_execute_single_node_grouped_aggregate(
     items = projection_op.params.get("items")
     if not isinstance(items, list):
         return None
-    source_plan = filter_by_dict_polars(nodes, node_op.filter_dict).lazy()
+    source_plan = filter_by_dict_polars(_pl_nan_to_null(nodes.lazy()), node_op.filter_dict).lazy()
     lower_columns = list(node_schema.names()) + [alias]
     lowered = lower_select_items(items, lower_columns)
     if lowered is None:

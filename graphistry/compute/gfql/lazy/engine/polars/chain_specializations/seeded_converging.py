@@ -45,14 +45,14 @@ def _collect_frontier(plan: "pl.DataFrame | pl.LazyFrame") -> "pl.DataFrame":
 
 def _edge_plan(
     edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[_EdgeMatch], column: str, ids: "pl.Series",
-    source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
+    source: str, destination: str, source_alias: str, middle_alias: str,
     valid_sources: Optional["pl.DataFrame | pl.LazyFrame"] = None, source_key: Optional[str] = None,
 ) -> "pl.LazyFrame":
     import polars as pl
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
 
     plan = _filter_ids(
-        filter_by_dict_polars(edges.lazy().with_row_index(identity), edge_match).filter(
+        filter_by_dict_polars(edges.lazy(), edge_match).filter(
             pl.col(source).is_not_null() & pl.col(destination).is_not_null()
         ),
         column,
@@ -63,19 +63,55 @@ def _edge_plan(
     return plan.select(
         pl.col(source).alias(source_alias),
         pl.col(destination).alias(middle_alias),
-        pl.col(identity),
     )
 
 
 def _edge_frontier(
     edges: "pl.DataFrame | pl.LazyFrame", edge_match: Optional[_EdgeMatch], column: str, ids: "pl.Series",
-    source: str, destination: str, source_alias: str, middle_alias: str, identity: str,
+    source: str, destination: str, source_alias: str, middle_alias: str,
     valid_sources: Optional["pl.DataFrame | pl.LazyFrame"] = None, source_key: Optional[str] = None,
 ) -> "pl.DataFrame":
     return _collect_frontier(_edge_plan(
         edges, edge_match, column, ids, source, destination, source_alias,
-        middle_alias, identity, valid_sources, source_key,
+        middle_alias, valid_sources, source_key,
     ))
+
+
+def _edges_matching_both(
+    seed_edges: "pl.DataFrame", seed_match: Optional[_EdgeMatch], far_match: Optional[_EdgeMatch],
+    edges: "pl.DataFrame | pl.LazyFrame", ids: "pl.Series", source: str, destination: str,
+    source_alias: str, middle_alias: str,
+) -> "pl.DataFrame":
+    """The rows of ``seed_edges`` that the far relationship matches too: one edge that could fill both roles."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    seed, far = seed_match or {}, far_match or {}
+    if seed == far:
+        return seed_edges
+    schema = edges.collect_schema()
+    # Two different strings exclude each other only on text; a datetime has spellings, a list has members.
+    if any(isinstance(seed[key], str) and isinstance(far[key], str) and seed[key] != far[key]
+           and schema[key] in (pl.String, pl.Categorical, pl.Enum)
+           for key in seed.keys() & far.keys()):
+        return seed_edges.clear()
+    return _edge_frontier(
+        filter_by_dict_polars(edges.lazy(), seed_match), far_match, source, ids, source, destination,
+        source_alias, middle_alias)
+
+
+def _middles_with_two_edges(
+    seed_edges: "pl.DataFrame", far_edges: "pl.DataFrame | pl.LazyFrame", both: "pl.DataFrame", middle: str,
+) -> "pl.DataFrame":
+    """Middles with a seed edge and a far edge that are different edges. Counts only: row numbers taken
+    from separate reads of a lazy frame need not name the same edge."""
+    import polars as pl
+
+    far_counts = _collect_frontier(far_edges.group_by(middle).agg((pl.len() >= 2).alias("far_several")))
+    seed_counts = seed_edges.group_by(middle).agg((pl.len() >= 2).alias("seed_several"))
+    met = seed_counts.join(far_counts, on=middle)
+    one_and_one = met.filter(~pl.col("seed_several") & ~pl.col("far_several")).join(both, on=middle, how="semi")
+    return met.join(one_and_one, on=middle, how="anti").select(middle)
 
 
 def _suffix_allowed(ops: Sequence[ASTObject]) -> bool:
@@ -193,6 +229,10 @@ def try_execute_seeded_converging_two_hop(
     edge_schema = edges.collect_schema()
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+    if node_schema[node].is_float():  # the general path reads NaN as null, so NaN ids never connect
+        nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
+    may_repeat = e1_op.relationship_scope != e2_op.relationship_scope  # separate MATCH clauses may reuse a relationship
     used = set(node_schema.names()) | set(edge_schema.names())
     for alias in (a_op._name, x_op._name, b_op._name):
         if alias in used:
@@ -231,11 +271,6 @@ def try_execute_seeded_converging_two_hop(
     a_key = _fresh_temp_name(temporary_names, "__gfql_converging_a__")
     b_key = _fresh_temp_name(temporary_names, "__gfql_converging_b__")
     mid_key = _fresh_temp_name(temporary_names, "__gfql_converging_x__")
-    edge_key = _fresh_temp_name(temporary_names, "__gfql_converging_e__")
-    left_count_key = _fresh_temp_name(temporary_names, "__gfql_converging_left_n__")
-    left_one_key = _fresh_temp_name(temporary_names, "__gfql_converging_left_one__")
-    right_count_key = _fresh_temp_name(temporary_names, "__gfql_converging_right_n__")
-    right_one_key = _fresh_temp_name(temporary_names, "__gfql_converging_right_one__")
     empty_edges = _empty_edges_with_alias_marker(
         pl.DataFrame(schema=dict(edge_schema)), e1_op._name, True
     )
@@ -259,28 +294,18 @@ def try_execute_seeded_converging_two_hop(
             return empty_result()
         left_edges = _edge_frontier(
             edges, e1_op.edge_match, source, a_ids, source, destination,
-            a_key, mid_key, edge_key,
+            a_key, mid_key,
         )
         right_edges = _edge_frontier(
             edges, e2_op.edge_match, source, b_ids, source, destination,
-            b_key, mid_key, edge_key,
+            b_key, mid_key,
         )
         if left_edges.height == 0 or right_edges.height == 0:
             return empty_result()
-        left_stats = left_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(left_count_key),
-            pl.col(edge_key).first().alias(left_one_key),
-        )
-        right_stats = right_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(right_count_key),
-            pl.col(edge_key).first().alias(right_one_key),
-        )
-        matched_entities = left_stats.join(right_stats, on=mid_key, how="inner").filter(
-            (pl.col(left_count_key) >= 2)
-            | (pl.col(right_count_key) >= 2)
-            | (pl.col(left_one_key) != pl.col(right_one_key))
-        ).select(mid_key).unique()
-        entities = _collect_frontier(matched_entities)
+        both = left_edges.clear() if may_repeat else _edges_matching_both(
+            left_edges, e1_op.edge_match, e2_op.edge_match, edges, a_ids, source, destination, a_key, mid_key)
+        entities = _middles_with_two_edges(
+            left_edges, right_edges, both.join(b_ids.to_frame(b_key), left_on=a_key, right_on=b_key, how="semi"), mid_key)
     elif a_selective:
         if b_op.filter_dict:
             return None
@@ -292,24 +317,19 @@ def try_execute_seeded_converging_two_hop(
             return empty_result()
         left_edges = _edge_frontier(
             edges, e1_op.edge_match, source, a_ids, source, destination,
-            a_key, mid_key, edge_key,
+            a_key, mid_key,
         )
         if left_edges.height == 0:
             return empty_result()
-        seed_stats = left_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(left_count_key),
-            pl.col(edge_key).first().alias(left_one_key),
-        )
         opposite_plan = _edge_plan(
             edges, e2_op.edge_match, destination, left_edges.get_column(mid_key).unique(),
-            source, destination, b_key, mid_key, edge_key,
+            source, destination, b_key, mid_key,
             valid_sources=filter_by_dict_polars(nodes, b_op.filter_dict).select(node),
             source_key=node,
         )
-        matched_entities = opposite_plan.join(seed_stats.lazy(), on=mid_key).filter(
-            (pl.col(left_count_key) >= 2) | (pl.col(edge_key) != pl.col(left_one_key))
-        ).select(mid_key).unique()
-        entities = _collect_frontier(matched_entities)
+        both = left_edges.clear() if may_repeat else _edges_matching_both(
+            left_edges, e1_op.edge_match, e2_op.edge_match, edges, a_ids, source, destination, a_key, mid_key)
+        entities = _middles_with_two_edges(left_edges, opposite_plan, both, mid_key)
     else:
         if a_op.filter_dict:
             return None
@@ -321,24 +341,19 @@ def try_execute_seeded_converging_two_hop(
             return empty_result()
         right_edges = _edge_frontier(
             edges, e2_op.edge_match, source, b_ids, source, destination,
-            b_key, mid_key, edge_key,
+            b_key, mid_key,
         )
         if right_edges.height == 0:
             return empty_result()
-        seed_stats = right_edges.group_by(mid_key).agg(
-            pl.col(edge_key).n_unique().alias(right_count_key),
-            pl.col(edge_key).first().alias(right_one_key),
-        )
         opposite_plan = _edge_plan(
             edges, e1_op.edge_match, destination, right_edges.get_column(mid_key).unique(),
-            source, destination, a_key, mid_key, edge_key,
+            source, destination, a_key, mid_key,
             valid_sources=filter_by_dict_polars(nodes, a_op.filter_dict).select(node),
             source_key=node,
         )
-        matched_entities = opposite_plan.join(seed_stats.lazy(), on=mid_key).filter(
-            (pl.col(right_count_key) >= 2) | (pl.col(edge_key) != pl.col(right_one_key))
-        ).select(mid_key).unique()
-        entities = _collect_frontier(matched_entities)
+        both = right_edges.clear() if may_repeat else _edges_matching_both(
+            right_edges, e2_op.edge_match, e1_op.edge_match, edges, b_ids, source, destination, b_key, mid_key)
+        entities = _middles_with_two_edges(right_edges, opposite_plan, both, mid_key)
     if entities.height == 0:
         return empty_result()
 
@@ -348,9 +363,9 @@ def try_execute_seeded_converging_two_hop(
     target_columns = list(dict.fromkeys(
         [node] + [prop for _, _, prop in select_items if prop != node]
     ))
-    target_rows = _collect_frontier(target_plan.select(
+    target_rows = _pl_nan_to_null(_collect_frontier(target_plan.select(
         [pl.col(prop).alias(mid_key if prop == node else prop) for prop in target_columns]
-    ))
+    )))
     if target_rows.height == 0:
         return empty_result()
     output_frame = target_rows.select([

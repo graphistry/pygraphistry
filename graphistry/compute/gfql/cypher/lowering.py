@@ -178,6 +178,7 @@ from graphistry.compute.gfql.temporal.folding import (
 from graphistry.compute.gfql.same_path_types import (
     EDGE_IDENTITY_COLUMN,
     NODE_IDENTITY_COLUMN,
+    entity_id_column,
     WhereComparison,
     col,
     compare,
@@ -510,6 +511,7 @@ class _StageScope:
     seed_rows: bool
     relationship_count: int
     allowed_match_aliases: Set[str] = field(default_factory=set)
+    node_entity_columns: Set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -5073,6 +5075,7 @@ def _lower_match_alias_aggregate_stage(
     output_to_source_property: Dict[str, str] = {}
     hidden_group_key_names: Set[str] = set()
     whole_row_group_aliases: List[str] = []
+    node_entity_columns: Set[str] = set()
 
     for item in non_aggregate_items:
         output_name = item.alias or item.expression.text
@@ -5120,6 +5123,10 @@ def _lower_match_alias_aggregate_stage(
                     whole_row_group_aliases.append(alias_name)
             else:
                 key_expr = raw_key_expr
+                carries_node_id = not final_stage and isinstance(scope.alias_targets.get(alias_name), ASTNode)
+                if carries_node_id:
+                    hidden_key_name = entity_id_column(output_name)
+                    node_entity_columns.add(output_name)
                 pre_items.append((hidden_key_name, key_expr))
                 pre_items.append(
                     (
@@ -5134,7 +5141,8 @@ def _lower_match_alias_aggregate_stage(
                     )
                 )
                 key_names.extend([hidden_key_name, output_name])
-                hidden_group_key_names.add(hidden_key_name)
+                if not carries_node_id:
+                    hidden_group_key_names.add(hidden_key_name)
                 available_columns.add(output_name)
             _add_output_mapping(
                 expr_to_output,
@@ -5348,6 +5356,7 @@ def _lower_match_alias_aggregate_stage(
         projected_columns={},
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
+        node_entity_columns=node_entity_columns,
     ), None if final_stage else None
 
 
@@ -5447,6 +5456,7 @@ def _lower_row_column_stage(
     next_projected_columns: Dict[str, _StageColumnBinding] = {}
     hidden_order_columns: List[str] = []
     temp_names: Set[str] = set()
+    node_entity_columns: Set[str] = set()
 
     for item in clause_items:
         output_name = item.alias or item.expression.text
@@ -5498,6 +5508,9 @@ def _lower_row_column_stage(
             )
         )
         available_columns.add(output_name)
+        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
+            node_entity_columns.add(output_name)
+            projection_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
         if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit:
             # alias-prefixed short-circuit expressions are literal DataFrame column names
             # that should not be re-resolved via projected_columns in subsequent stages.
@@ -5610,6 +5623,7 @@ def _lower_row_column_stage(
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
         allowed_match_aliases=set(),
+        node_entity_columns=node_entity_columns,
     )
 
 
@@ -5722,6 +5736,7 @@ def _lower_row_column_aggregate_stage(
     temp_names: Set[str] = set()
     available_columns: Set[str] = set()
     expr_to_output: Dict[str, str] = {}
+    node_entity_columns: Set[str] = set()
 
     for item in non_aggregate_items:
         output_name = item.alias or item.expression.text
@@ -5756,6 +5771,10 @@ def _lower_row_column_aggregate_stage(
         )
         key_names.append(output_name)
         available_columns.add(output_name)
+        if stage.clause.kind == "with" and item.expression.text in scope.node_entity_columns:
+            node_entity_columns.add(output_name)
+            pre_items.append((entity_id_column(output_name), entity_id_column(item.expression.text)))
+            key_names.append(entity_id_column(output_name))
         _add_output_mapping(
             expr_to_output,
             source_expr=item.expression.text,
@@ -5838,6 +5857,7 @@ def _lower_row_column_aggregate_stage(
             output_name = item.alias or item.expression.text
             post_projection_items.append((output_name, output_name))
             projected_columns.add(output_name)
+        post_projection_items.extend((entity_id_column(name), entity_id_column(name)) for name in sorted(node_entity_columns))
         for agg_spec in aggregate_specs:
             if agg_spec.output_name.startswith("__cypher_postagg__"):
                 continue
@@ -5926,6 +5946,7 @@ def _lower_row_column_aggregate_stage(
         seed_rows=scope.seed_rows,
         relationship_count=scope.relationship_count,
         allowed_match_aliases=set(),
+        node_entity_columns=node_entity_columns,
     )
 
 
