@@ -515,9 +515,24 @@ def _is_cudf_or_pandas_frame(frame: DataFrameT) -> bool:
         return True
     try:
         import cudf
-    except Exception:  # a broken or mismatched cuDF install holds no cuDF frames and must not raise here
+        return isinstance(frame, cudf.DataFrame)
+    except Exception:  # a broken, mismatched or empty cuDF install holds no cuDF frames and must not raise here
         return False
-    return isinstance(frame, cudf.DataFrame)
+
+
+def _type_holds(column: SeriesT, value: int) -> bool:
+    """Whether ``value`` fits the column's integer type. Extension types refuse a misfit themselves."""
+    dtype = column.dtype
+    if not isinstance(dtype, np.dtype):
+        return True
+    limits = np.iinfo(dtype)
+    return bool(limits.min <= value <= limits.max)
+
+
+def _a_row_can_hold(column: SeriesT, value: int) -> bool:
+    """Whether a row with ``value`` can join the column with every id intact: it fits, or a signed type widens."""
+    signed = np.iinfo(np.int64)
+    return _type_holds(column, value) or (column.dtype.kind == "i" and bool(signed.min <= value <= signed.max))
 
 
 def _bfs_seed_values(params: CuGraphParams) -> List[CuGraphParam]:
@@ -533,7 +548,7 @@ def _any_equals(series: SeriesT, value: NodeId) -> bool:
     return bool((series == value).any())
 
 
-def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, Optional[NodeId]]:
+def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, Optional[int]]:
     """Classify a scalar BFS start vertex for cuGraph's non-renumbered ``_ensure_args`` rule.
 
     cuGraph 25.02 ``cugraph/traversal/bfs.py::_ensure_args`` (lines 50-51, 69-83) requires the start vertex
@@ -545,10 +560,10 @@ def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, O
     (message: ``("one or more vertices are invalid. Call the method has_vertex ", "to identify the invalid
     vertices")``); the classification below is the same for both versions.
     Returns:
-      ("ok", None)        seed appears in both edgelist columns, a list/Series of seeds, no seed given, or a
-                          non-integer id graph (renumbered on the string path, unchanged behaviour);
-      ("loop", seed)      valid vertex missing from the destination column: add a (seed, seed) self-loop;
-      ("invalid", None)   not a vertex of the graph (node table if present, else edge endpoints).
+      ("ok", None)        seed appears in both edgelist columns; not one integer seed; a non-integer id graph; or
+                          edge id types no added row could hold the seed in (all unchanged behaviour);
+      ("loop", seed)      valid vertex missing from an edge column: add a (seed, seed) self-loop;
+      ("invalid", None)   not a vertex of the graph: in neither edge column nor the node table.
     """
     seeds = _bfs_seed_values(params)
     if len(seeds) != 1:
@@ -568,13 +583,15 @@ def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, O
         return ("ok", None)
     in_src = _any_equals(self._edges[self._source], seed)
     in_dst = _any_equals(self._edges[self._destination], seed)
-    if self._nodes is not None and self._node is not None and self._node in list(self._nodes.columns):
-        valid = _any_equals(self._nodes[self._node], seed)
-    else:
-        valid = in_src or in_dst
-    if not valid:
-        return ("invalid", None)
     if in_src and in_dst:
+        return ("ok", None)
+    # a node table may list only some of the endpoints, so it is asked only about a seed that is on no edge
+    if not (in_src or in_dst) and not (
+        self._nodes is not None and self._node is not None and self._node in list(self._nodes.columns)
+        and _any_equals(self._nodes[self._node], seed)
+    ):
+        return ("invalid", None)
+    if not all(_a_row_can_hold(self._edges[c], seed) for c in (self._source, self._destination)):
         return ("ok", None)
     return ("loop", seed)
 
@@ -638,7 +655,7 @@ def _to_cugraph_build(self: Plottable,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
     kind : CuGraphKind = 'Graph',
-    extra_self_loop: Optional[NodeId] = None
+    extra_self_loop: Optional[int] = None
 ) -> "cugraph.Graph":
     """Internal to_cugraph: optionally add one (seed, seed) edge so cuGraph's BFS start check accepts the seed."""
 
@@ -677,12 +694,15 @@ def _to_cugraph_build(self: Plottable,
         }
         if self._edge_weight is not None:
             loop_data[self._edge_weight] = [0]
-        # the added row takes the id types, so that no id is widened (an unsigned one would become a float)
-        id_types = {column: edges_df[column].dtype for column in (source, destination)}
+        # untyped, the row would widen columns (unsigned ids to float); only a too-narrow signed id may widen
+        types = {
+            column: edges_df[column].dtype for column in loop_data
+            if column not in (source, destination) or _type_holds(edges_df[column], extra_self_loop)
+        }
         if isinstance(edges_df, cudf.DataFrame):
-            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data).astype(id_types)], ignore_index=True)
+            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data).astype(types)], ignore_index=True)
         elif isinstance(edges_df, pd.DataFrame):
-            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data).astype(id_types)], ignore_index=True)
+            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data).astype(types)], ignore_index=True)
     if isinstance(edges_df, cudf.DataFrame):
         _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):

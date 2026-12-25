@@ -531,3 +531,76 @@ def test_the_added_row_keeps_the_id_type(monkeypatch: pytest.MonkeyPatch, dtype:
 
     assert harness.edge_dtypes == [dtype.__name__, dtype.__name__]
     assert {i: int(d) for i, d in _distances(out).items() if pd.notna(d)} == {base + 5: 0}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_an_endpoint_missing_from_a_partial_node_table_is_still_a_start(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    harness = _Harness(version)
+    _install(monkeypatch, harness)
+    full = _graph([0, 1, 2, 3], [1, 2, 0, 0])
+    partial = full.nodes(_FakeCudfFrame({"id": np.asarray([0, 1], dtype=np.int64)}), "id")
+
+    assert CG._bfs_seed_adjustment(partial, {"start": 3}) == ("loop", 3)
+    out = partial.compute_cugraph("bfs", params={"start": 3})
+    assert {i: int(d) for i, d in _distances(out).items() if pd.notna(d)} == {0: 1, 1: 2}
+
+
+@pytest.mark.parametrize("start", [True, np.bool_(True), np.float32(3), b"3"], ids=repr)
+def test_no_other_type_counts_as_an_integer_start(start: Any) -> None:
+    assert CG._bfs_seed_adjustment(_graph([0, 1], [1, 0]), {"start": start}) == ("ok", None)
+
+
+def test_i_start_is_read_like_start() -> None:
+    assert CG._bfs_seed_adjustment(_graph([0, 1, 2], [1, 2, 1]), {"i_start": 0}) == ("loop", 0)
+
+
+def _loads(monkeypatch: pytest.MonkeyPatch, harness: _Harness) -> list:
+    """Every graph load from here on: whether directed, and the column types it was given."""
+    _install(monkeypatch, harness)
+    graph_class = sys.modules["cugraph"].Graph
+    real = graph_class.from_cudf_edgelist
+    seen: list = []
+
+    def recording(graph: Any, frame: Any, *args: Any, **kwargs: Any) -> None:
+        seen.append((graph.directed, {str(c): str(t) for c, t in frame.dtypes.items()}))
+        real(graph, frame, *args, **kwargs)
+
+    monkeypatch.setattr(graph_class, "from_cudf_edgelist", recording)
+    return seen
+
+
+@pytest.mark.parametrize("directed", [True, False])
+def test_the_added_row_keeps_the_weight_type_and_the_direction(monkeypatch: pytest.MonkeyPatch, directed: bool) -> None:
+    seen = _loads(monkeypatch, _Harness("25.02"))
+    graph = _graph([0, 1, 2], [1, 2, 1])
+    graph = graph.edges(graph._edges.assign(w=np.asarray([1, 2, 3], dtype=np.float32))).bind(edge_weight="w")
+
+    graph.compute_cugraph("bfs", params={"start": 0}, directed=directed)
+
+    assert seen == [(directed, {"s": "int64", "d": "int64", "w": "float32"})] * 2
+
+
+def test_a_start_too_large_for_the_edge_ids_widens_them_and_loses_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _loads(monkeypatch, _Harness("25.02"))
+    nodes = _FakeCudfFrame({"id": np.asarray([0, 1, 2, 2**40], dtype=np.int64)})
+    edges = _FakeCudfFrame({"s": np.asarray([0, 1, 2], dtype=np.int32), "d": np.asarray([1, 2, 0], dtype=np.int32)})
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").compute_cugraph("bfs", params={"start": 2**40})
+
+    assert seen[-1][1] == {"s": "int64", "d": "int64"}
+    assert {i: int(d) for i, d in _distances(out).items() if pd.notna(d)} == {2**40: 0}
+
+
+def test_a_start_no_added_row_could_hold_is_left_to_develop() -> None:
+    nodes = _FakeCudfFrame({"id": np.asarray([-1, 0, 1], dtype=np.int64)})
+    edges = _FakeCudfFrame({"s": np.asarray([0, 1], dtype=np.uint64), "d": np.asarray([1, 0], dtype=np.uint64)})
+
+    assert CG._bfs_seed_adjustment(graphistry.nodes(nodes, "id").edges(edges, "s", "d"), {"start": -1}) == ("ok", None)
+
+
+def test_a_cudf_without_a_dataframe_type_holds_no_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "cudf", types.ModuleType("cudf"))  # as a stray namespace package imports
+
+    assert CG._is_cudf_or_pandas_frame(object()) is False  # type: ignore[arg-type]
