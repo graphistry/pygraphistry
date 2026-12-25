@@ -2557,8 +2557,9 @@ _COMPILED_STRING_QUERY_CACHE_MAX = 128
 #: Compiled plans, keyed by everything compilation actually depends on.
 #:
 #: ``compile_cypher_query(parse_cypher(query), params=..., node_dtypes=...)`` takes exactly
-#: those inputs and never sees the graph, so the plan for a given key is the same plan
-#: no matter which ``Plottable`` asked for it. This cache used to hang off the caller's
+#: those inputs, plus a flag derived from the engine in the key, and never sees the graph,
+#: so the plan for a given key is the same plan no matter which ``Plottable`` asked for it.
+#: This cache used to hang off the caller's
 #: Plottable by ``setattr``, which partitioned it by something that cannot change the
 #: answer -- so a ONE-SHOT query on a fresh graph recompiled a plan the process was already
 #: holding, so the FIRST query on a Plottable paid a recompile the second did not --
@@ -2721,7 +2722,12 @@ def _compile_string_query(
                 _COMPILED_STRING_QUERY_CACHE.move_to_end(cache_key)
                 return hit
 
-    compiled = compile_cypher_query(parse_cypher(query), params=params, node_dtypes=node_dtypes)
+    compiled = compile_cypher_query(
+        parse_cypher(query),
+        params=params,
+        node_dtypes=node_dtypes,
+        cross_alias_row_where=engine_key == Engine.POLARS.value,
+    )
     if cache_key is not None:
         with _COMPILED_STRING_QUERY_CACHE_LOCK:
             _COMPILED_STRING_QUERY_CACHE[cache_key] = compiled

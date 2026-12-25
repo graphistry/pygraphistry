@@ -56,6 +56,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- **GFQL Cypher `WHERE` between two nodes on Polars**: `engine="polars"` now runs comparisons between properties of two aliases, such as `MATCH (a {id: 1})-[]->(b)-[]->(c)-[]->(d) WHERE d.age >= 25 AND d.id <> a.id RETURN count(DISTINCT d.id)`, instead of raising `NotImplementedError`. `OPTIONAL MATCH`, variable-length paths, `GRAPH { }` and `engine="polars-gpu"` still raise it.
 - `graphistry.api_version()` returns the API version configured on the default client (#156).
 - Export small graphs as Graphviz DOT or Mermaid text with `graphistry.dot_export.to_dot` and `to_mermaid`. Both helpers accept edges-only graphs and limit the number of nodes and edges (#2583, #855, thanks @qiaobochi040726-source).
 - **GFQL staged converging two-hop traversals** (#2700): CPU Polars seeded converging patterns collect bounded edge frontiers and exact relationship-uniqueness statistics instead of materializing all binding rows. For example, `MATCH (a)-[e1 {edge_type: 'T'}]->(x)<-[e2 {edge_type: 'T'}]-(b) WHERE a.id IN [0] AND b.id IN [2] RETURN DISTINCT x.id AS entity_id` is served.

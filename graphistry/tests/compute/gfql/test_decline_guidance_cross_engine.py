@@ -61,6 +61,7 @@ def _rows(g: Plottable, cols: List[str]) -> List[Tuple[Any, ...]]:
 
 
 SAME_PATH_Q = "MATCH (x)-[e]->(y) WHERE x.v < y.v RETURN x.id AS xid, y.id AS yid"
+SAME_PATH_GRAPH_Q = "GRAPH { MATCH (x)-[e]->(y) WHERE x.v < y.v }"
 SCALAR_CARRY_Q = (
     "MATCH (p {kind:'person'}) WITH p, p.v AS pv MATCH (p)-[]->(q) RETURN pv, q.id AS qid"
 )
@@ -72,7 +73,7 @@ class TestPolarsDeclineNamesBothServingEngines:
     """Each polars NIE below is a shape pandas AND cuDF serve: the message must say so."""
 
     @pytest.mark.parametrize("query,feature", [
-        (SAME_PATH_Q, "cross-entity (same-path) WHERE"),
+        (SAME_PATH_GRAPH_Q, "cross-entity (same-path) WHERE"),
         (MIN_HOPS_Q, "not yet hop-gated"),
         (UNWIND_Q, "cypher row op"),
     ])
@@ -83,10 +84,16 @@ class TestPolarsDeclineNamesBothServingEngines:
         assert feature in msg, msg
         assert BOTH_ENGINES in msg, msg
 
-    @pytest.mark.parametrize("engine", ["pandas", "cudf"])
+    @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf"])
     def test_same_path_where_served(self, engine: str) -> None:
         got = _rows(_graph(engine).gfql(SAME_PATH_Q, engine=engine), ["xid", "yid"])
         assert got == SAME_PATH_LT_ROWS
+
+    @pytest.mark.parametrize("engine", ["pandas", "cudf"])
+    def test_same_path_where_graph_served(self, engine: str) -> None:
+        out = _graph(engine).gfql(SAME_PATH_GRAPH_Q, engine=engine)
+        edges = out._edges.to_pandas() if hasattr(out._edges, "to_pandas") else out._edges
+        assert sorted(edges[["s", "d"]].itertuples(index=False, name=None)) == SAME_PATH_LT_ROWS
 
     @pytest.mark.parametrize("engine", ["pandas", "polars", "cudf"])
     def test_scalar_with_carry_served(self, engine: str) -> None:
