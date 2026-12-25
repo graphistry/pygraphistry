@@ -163,6 +163,21 @@ def strictness_scope(
         _SCOPE.reset(token)
 
 
+@contextmanager
+def placeholder_row_scope() -> Iterator[None]:
+    """Resolve absent names to null, silently, while evaluating a placeholder row.
+
+    The lowering evaluates projections over a synthetic one-row table that carries
+    only the pattern literals, so the caller's strictness does not apply to it.
+    Unlike ``strictness_scope``, this overrides an outer scope.
+    """
+    token = _SCOPE.set(_StrictnessScope(level="quiet"))
+    try:
+        yield
+    finally:
+        _SCOPE.reset(token)
+
+
 def current_strict_level() -> StrictLevel:
     scope = _SCOPE.get()
     return scope.level if scope is not None else UNSCOPED_STRICT_LEVEL
