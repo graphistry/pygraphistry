@@ -11,7 +11,7 @@ from typing import Any, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 
-from graphistry.Engine import Engine
+from graphistry.Engine import Engine, POLARS_ENGINES
 from graphistry.compute.typing import DataFrameT, SeriesT
 from .engine_arrays import array_namespace, col_to_array
 from .registry import (
@@ -21,21 +21,53 @@ from .registry import (
 from .types import AdjacencyIndexKind, ArrayLike, ArrayNamespace
 
 
-def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace) -> Tuple[ArrayLike, ArrayLike, ArrayLike]:
+_POLARS_CSR_MIN_ROWS = 100_000
+
+
+def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Polars CSR build for large integer NumPy arrays."""
+    if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
+        return None
+    try:
+        import polars as pl
+    except ImportError:
+        return None
+    series = pl.Series("k", keys)
+    order_s = series.arg_sort()
+    sorted_s = series.gather(order_s)
+    rle = sorted_s.rle()
+    lengths = rle.struct.field("len")
+    unique_keys = rle.struct.field("value").to_numpy()
+    offsets = pl.concat(
+        [pl.Series([0], dtype=pl.Int64), lengths.cast(pl.Int64).cum_sum()]
+    ).to_numpy()
+    positions = order_s.cast(pl.Int64).to_numpy()
+    return unique_keys, offsets, positions
+
+
+def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace, *, engine: Engine = Engine.PANDAS) -> Tuple[ArrayLike, ArrayLike, ArrayLike]:
     """(keys array over E rows) -> (unique_keys, group_offsets[U+1], row_positions[E]).
 
     row_positions = the original row indices grouped (contiguously) by key value.
-    Fully vectorized: sorted unique NumPy keys directly form singleton buckets;
-    other inputs use argsort followed by a boundary scan.
     """
     E = int(keys.shape[0])
     if E == 0:
         empty = keys[:0]
         return empty, xp.zeros(1, dtype=xp.int64), xp.zeros(0, dtype=xp.int64)
-    import numpy as np
-    if type(keys) is np.ndarray and xp is np and keys.dtype.kind in "iuf" and E > 1 and int(xp.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
-        # Strict ordering proves the existing sort's identity permutation.
-        return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+    ordered = False
+    if isinstance(keys, np.ndarray) and type(keys) is np.ndarray and xp is np:
+        if keys.dtype.kind in "iuf" and E > 1:
+            if int(np.count_nonzero(keys[1:] > keys[:-1])) == E - 1:
+                # Strict ordering proves the existing sort's identity permutation.
+                return keys.copy(), xp.arange(E + 1, dtype=xp.int64), xp.arange(E, dtype=xp.int64)
+            ordered = int(np.count_nonzero(keys[1:] >= keys[:-1])) == E - 1
+            if not ordered and engine in POLARS_ENGINES:
+                polars_csr = _csr_from_keys_polars(keys)
+                if polars_csr is not None:
+                    return polars_csr
+    if ordered:
+        sorted_keys: ArrayLike = keys
+        row_positions: ArrayLike = xp.arange(E, dtype=xp.int64)
     else:
         order = xp.argsort(keys)
         sorted_keys = keys[order]
@@ -55,14 +87,21 @@ def _non_null_id_rows(
 ) -> Tuple[DataFrameT, Optional[ArrayLike]]:
     """Remove unlinked null ids before conversion; retain original row positions."""
     if engine in (Engine.POLARS, Engine.POLARS_GPU):
-        import polars as pl
-
         if not exclude_nan and columns and all(frame.get_column(column).null_count() == 0 for column in columns):
             return frame, None
-        valid = frame.select(pl.all_horizontal(
-            pl.col(column).is_not_null() & pl.col(column).is_not_nan() if exclude_nan
-            else pl.col(column).is_not_null() for column in columns
-        )).to_series()
+        masks = []
+        for index, column in enumerate(columns):
+            # Polars 1.29 reinterprets regex-like labels in Series null checks.
+            series = frame.get_column(column).alias(f"__gfql_non_null_{index}")
+            mask = series.is_not_null()
+            if exclude_nan:
+                mask = mask & series.is_not_nan()
+            masks.append(mask)
+        if not masks:
+            return frame, None
+        valid = masks[0]
+        for mask in masks[1:]:
+            valid = valid & mask
         if bool(valid.all()):
             return frame, None
         positions = xp.nonzero(valid.to_numpy())[0]
@@ -87,7 +126,7 @@ def build_adjacency_index(
     valid_edges, original_rows = _non_null_id_rows(edges, (key_col, other_col), engine, xp)
     keys = col_to_array(valid_edges, key_col, engine)
     other_values = col_to_array(valid_edges, other_col, engine)
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     if original_rows is not None:
         row_positions = original_rows[row_positions]
         neighbors = xp.zeros(len(edges), dtype=other_values.dtype)
@@ -220,7 +259,7 @@ def build_node_type_segment(
     )
     if engine == Engine.CUDF and isinstance(type_value, str):
         # cupy cannot encode text; registry keys drive lookup, not keys_sorted.
-        import cudf  # type: ignore[import]
+        import cudf
 
         keys = cast(ArrayLike, cudf.Series([type_value]))
     else:
@@ -258,11 +297,12 @@ def build_node_id_index(
     xp, backend = array_namespace(engine)
     valid_nodes, original_rows = _non_null_id_rows(nodes, (node_col,), engine, xp)
     keys = col_to_array(valid_nodes, node_col, engine)
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     n_keys = int(unique_keys.shape[0])
     if n_keys != int(keys.shape[0]):
         return None  # duplicate node ids -> not a valid unique index; scan fallback
-    first_row_per_key = row_positions[group_offsets[:-1]]  # length U, aligned to keys
+    # All keys are unique so every bucket has size 1 (group_offsets[:-1] == arange(n_keys)).
+    first_row_per_key = row_positions
     if original_rows is not None:
         first_row_per_key = original_rows[first_row_per_key]
     return NodeIdIndex(
@@ -313,7 +353,16 @@ def build_property_index(
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp, exclude_nan=True)
         keys = float_property_keys(valid_nodes, column, engine)
     elif is_string_property(nodes, column, engine):
-        valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
+        key_source = nodes
+        if engine == Engine.PANDAS:
+            import pandas as pd
+            from .property_keys import is_arrow_string_view_dtype
+            if is_arrow_string_view_dtype(nodes[column].dtype):
+                # PyArrow lacks `take`/`filter` kernels for string_view; materialize only this key column.
+                key_source = nodes.copy()
+                values = nodes[column].array.__arrow_array__().to_pylist()
+                key_source[column] = pd.Series(values, index=nodes.index, dtype=object)
+        valid_nodes, original_rows = _non_null_id_rows(key_source, (column,), engine, xp)
         keys, dictionary = string_property_keys(valid_nodes, column, engine)
     elif is_bool_property(nodes, column, engine):
         valid_nodes, original_rows = _non_null_id_rows(nodes, (column,), engine, xp)
@@ -333,7 +382,7 @@ def build_property_index(
             return None
     if str(keys.dtype.kind) not in ("i", "u", "f", "b"):  # numpy/cupy arrays always carry dtype.kind
         return None
-    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp)
+    unique_keys, group_offsets, row_positions = _csr_from_keys(keys, xp, engine=engine)
     if original_rows is not None:
         row_positions = original_rows[row_positions]
     string_key_positions, string_key_positions_bytes = bounded_string_key_positions(dictionary, engine)
@@ -441,7 +490,7 @@ def _dtype_kind(series: SeriesT) -> str:
     RAISE ``TypeError`` on cudf ``ListDtype`` (measured), which is precisely the
     exotic dtype this module must DECLINE cleanly rather than crash on.
     """
-    return str(series.dtype.kind)  # type: ignore[union-attr]  # engine seam: every backend dtype has .kind
+    return str(series.dtype.kind)  # engine seam: every backend dtype has .kind
 
 
 def _column_to_pylist(series: SeriesT, engine: Engine) -> List[PartitionValue]:
@@ -453,8 +502,8 @@ def _column_to_pylist(series: SeriesT, engine: Engine) -> List[PartitionValue]:
     object for a ``to_arrow`` attribute.
     """
     if engine == Engine.CUDF:
-        return list(series.to_arrow().to_pylist())  # type: ignore[union-attr]  # engine seam: cudf only
-    return list(series.tolist())  # type: ignore[union-attr]  # engine seam: pandas only
+        return list(series.to_arrow().to_pylist())  # engine seam: cudf only
+    return list(series.tolist())  # engine seam: pandas only
 
 
 def _type_column_is_scalar(frame: DataFrameT, type_column: str, engine: Engine) -> bool:
@@ -668,16 +717,24 @@ def build_category_index(
     if column not in frame.columns:
         return None
     try:
-        series = frame.get_column(column)  # type: ignore[operator]
+        series = frame.get_column(column)
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
     dtype = series.dtype
     if not (dtype == pl.Boolean or dtype.is_integer() or dtype in (pl.String, pl.Categorical)):
         return None
     _, backend = array_namespace(engine)
+    # Sketch physical categorical codes below 1.35.2; exact uniques still decide the cap.
+    sketch_series = series
+    if dtype == pl.Categorical:
+        from graphistry.compute.gfql.polars_compat import categorical_approx_n_unique_supported_here
+
+        if not categorical_approx_n_unique_supported_here():
+            # Cast the Series directly; to_physical() can interpret regex-like names via an expression.
+            sketch_series = series.cast(pl.UInt32)
     # Everything near the cap is still decided by the exact pass below.
     try:
-        if int(series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
+        if int(sketch_series.approx_n_unique()) > _CATEGORY_SKETCH_MARGIN * _MAX_CATEGORY_VALUES:
             return None
     except (AttributeError, TypeError, ValueError):
         pass
@@ -691,7 +748,7 @@ def build_category_index(
     mapping = pl.DataFrame(
         {column: pl.Series(values, dtype=dtype), "__gfql_code__": list(range(len(values)))}
     )
-    joined = frame.select([column]).join(mapping, on=column, how="left")  # type: ignore[operator]
+    joined = frame.select([column]).join(mapping, on=column, how="left")
     code_series = joined.get_column("__gfql_code__").fill_null(null_code)
     codes = code_series.to_numpy().astype("uint16" if null_code > 254 else "uint8")
     return CategoryIndex(
@@ -699,6 +756,38 @@ def build_category_index(
         backend=backend, engine=engine, n_rows=int(series.len()),
         fingerprint=frame_fingerprint(frame, (column,), engine), source_ref=frame,
     )
+
+
+# A table over [first key, last key] holds 4 bytes a slot; past this many slots per key it is not worth it.
+_DENSE_KEY_SPAN_FACTOR = 4
+
+
+def _key_offsets(values: ArrayLike, first: int, xp: ArrayNamespace) -> ArrayLike:
+    """``values - first`` for values already known to lie in the key range. uint64 arithmetic is
+    modular, so the difference is exact for signed, unsigned and mixed widths."""
+    offsets = values.astype(xp.uint64)  # the one temporary: subtract in place, then reinterpret
+    offsets -= xp.uint64(first % (1 << 64))
+    return offsets.view(xp.int64)
+
+
+def _dense_row_table(
+    keys: ArrayLike, row_positions: ArrayLike, n_rows: int, xp: ArrayNamespace,
+) -> Optional[Tuple[int, int, bool, ArrayLike]]:
+    """``(first, last, has_gaps, table)`` with ``table[id - first]`` the node row, -1 in a gap.
+    None when the sorted unique ``keys`` are not integers or are too sparse."""
+    if str(keys.dtype.kind) not in ("i", "u"):
+        return None
+    n_keys = int(keys.shape[0])
+    first, last = int(keys[:1].min()), int(keys[-1:].max())  # sorted: read the ends only
+    span = last - first + 1
+    if span > _DENSE_KEY_SPAN_FACTOR * n_keys:
+        return None
+    row_dtype = xp.int32 if n_rows <= 2 ** 31 else xp.int64
+    if span == n_keys:
+        return first, last, False, row_positions.astype(row_dtype)
+    table = xp.full(span, -1, dtype=row_dtype)
+    table[_key_offsets(keys, first, xp)] = row_positions
+    return first, last, True, table
 
 
 def build_endpoint_rows_fact(
@@ -724,6 +813,7 @@ def build_endpoint_rows_fact(
     total_keys = int(keys.shape[0])
     if total_keys == 0:
         return None
+    dense = _dense_row_table(keys, node_index.row_positions, int(nodes.shape[0]), xp)
     resolved = []
     for column in (src_col, dst_col):
         try:
@@ -732,15 +822,23 @@ def build_endpoint_rows_fact(
             return None
         if str(values.dtype.kind) not in ("i", "u"):  # numpy/cupy arrays always carry dtype.kind
             return None
-        probe = values
-        probe_keys = keys
-        if probe.dtype != probe_keys.dtype:
-            common = xp.promote_types(probe.dtype, probe_keys.dtype)  # promote, never narrow
-            probe = probe.astype(common)
-            probe_keys = probe_keys.astype(common)
-        position = xp.searchsorted(probe_keys, probe)
+        if int(values.shape[0]) == 0:
+            resolved.append(node_index.row_positions[:0] if dense is None else dense[3][:0])
+            continue
+        if int(values.min()) < int(keys[:1].min()) or int(values.max()) > int(keys[-1:].max()):
+            return None
+        if dense is not None:
+            first, _, has_gaps, table = dense
+            rows = table[_key_offsets(values, first, xp)]
+            if has_gaps and bool((rows < 0).any()):
+                return None
+            resolved.append(rows)
+            continue
+        # In key range, so the cast is exact; int64 against uint64 would promote to float.
+        probe = values if values.dtype == keys.dtype else values.astype(keys.dtype)
+        position = xp.searchsorted(keys, probe)
         clipped = xp.minimum(position, total_keys - 1)
-        if int(xp.count_nonzero(probe_keys[clipped] == probe)) != int(probe.shape[0]):
+        if int(xp.count_nonzero(keys[clipped] == probe)) != int(probe.shape[0]):
             return None  # an endpoint with no node row: decline rather than point at one
         resolved.append(node_index.row_positions[clipped])
     return EndpointRowsFact(
@@ -766,11 +864,12 @@ def build_temporal_text_fact(
     if engine != Engine.POLARS:
         return None
     import polars as pl
+    import polars.selectors as cs
 
     from graphistry.compute.gfql.temporal.constructors import TEMPORAL_CALL_EXPR_RE
 
     try:
-        schema = frame.schema  # type: ignore[union-attr]
+        schema = frame.schema
     except (AttributeError, TypeError):
         return None
     columns = [str(name) for name, dtype in schema.items() if dtype == pl.String]
@@ -778,8 +877,11 @@ def build_temporal_text_fact(
     verdicts = {}
     if columns:
         try:
-            row = frame.select(  # type: ignore[operator]
-                [pl.col(column).str.contains(pattern).any().alias(column) for column in columns]
+            row = frame.select(
+                [
+                    cs.by_name(column, require_all=True).str.contains(pattern).any().alias(column)
+                    for column in columns
+                ]
             ).row(0)
         except Exception:
             return None

@@ -1,14 +1,25 @@
 """Small CPU filters preserve expression filtering, including errors and fallback."""
+import datetime
+import warnings
+
 import pytest
 
 pl = pytest.importorskip("polars")
 from polars.testing import assert_frame_equal
+import graphistry
 from graphistry.Engine import Engine
+from graphistry.compute.ast import n
+from graphistry.compute.ast_temporal import DateTimeValue, DateValue, TimeValue
 from graphistry.compute.chain_fast_paths import _verify_scalar_filters_on_hit
+from graphistry.compute.exceptions import GFQLSchemaError
 from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql.lazy.engine.polars.predicates import (
     _filter_singleton_equalities, _filter_small_equalities, filter_by_dict_polars, filter_expr_by_dict_polars,
 )
+from graphistry.compute.predicates.is_in import is_in
+from graphistry.compute.predicates.numeric import gt
+from graphistry.compute.predicates.str import contains
+from graphistry.tests.compute.gfql.test_endpoint_closure_matrix import _require_engine
 
 
 def oracle(frame, filters):
@@ -80,10 +91,13 @@ def test_typed_native_equality_preserves_later_schema_error_after_no_match():
 
 
 def test_gpu_target_declines_native_typed_series_comparison(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"v": [0.1] * 33})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must retain canonical expression execution")
     monkeypatch.setattr(pl.Series, "__eq__", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert_frame_equal(filter_by_dict_polars(frame, {"v": 0.1}), oracle(frame, {"v": 0.1}))
 
@@ -146,10 +160,13 @@ def test_missing_column_error_after_mismatch():
 
 
 def test_gpu_target_declines_scalar_read(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"x": [1]})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must not extract a Python scalar")
     monkeypatch.setattr(pl.Series, "item", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert _filter_singleton_equalities(frame, {"x": 1}) is None
         assert _verify_scalar_filters_on_hit(frame, {"x": 1}, Engine.POLARS) is None
@@ -197,10 +214,13 @@ def test_small_filter_preserves_later_fallback_or_error(height, filters):
 
 
 def test_small_gpu_filter_does_not_extract_values(monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame({"x": [1, 2, None]})
     def forbidden(*args, **kwargs):
         raise AssertionError("GPU target must not extract Python values")
     monkeypatch.setattr(pl.Series, "to_list", forbidden)
+    monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU):
         assert _filter_small_equalities(frame, {"x": 1}) is None
         assert _verify_scalar_filters_on_hit(frame, {"x": 1}, Engine.POLARS) is None
@@ -252,9 +272,13 @@ def test_native_partial_nullable_scalar_filter_preserves_values_without_planning
     (pl.Duration("us"), "1 day"),
 ])
 @pytest.mark.parametrize("gpu_target", [False, True])
-def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target):
+def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target, monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame(schema={"time": dtype, "payload": pl.String})
     original = frame.clone()
+    if gpu_target:
+        monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU if gpu_target else ExecutionTarget.CPU):
         assert_frame_equal(filter_by_dict_polars(frame, {"time": text}), original)
     assert_frame_equal(frame, original)
@@ -262,9 +286,13 @@ def test_empty_temporal_text_preserves_schema(dtype, text, gpu_target):
 
 @pytest.mark.parametrize("dtype", [pl.Datetime("us"), pl.Date, pl.Time, pl.Duration("us")])
 @pytest.mark.parametrize("gpu_target", [False, True])
-def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target):
+def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target, monkeypatch):
+    from graphistry.compute.gfql import lazy
+
     frame = pl.DataFrame(schema={"time": dtype})
     original = frame.clone()
+    if gpu_target:
+        monkeypatch.setattr(lazy, "collect_active", lambda lazy_frame, **kwargs: lazy_frame.collect(engine="cpu"))
     with target_mode(ExecutionTarget.GPU if gpu_target else ExecutionTarget.CPU):
         if isinstance(dtype, pl.Duration):
             assert_frame_equal(filter_by_dict_polars(frame, {"time": "invalid-temporal"}), original)
@@ -272,3 +300,122 @@ def test_empty_temporal_malformed_text_preserves_behavior(dtype, gpu_target):
             with pytest.raises(pl.exceptions.InvalidOperationError):
                 filter_by_dict_polars(frame, {"time": "invalid-temporal"})
     assert_frame_equal(frame, original)
+
+
+DAYS = [datetime.date(2024, 1, 1), datetime.date(2024, 1, 2), None]
+TIMES = [datetime.time(9), datetime.time(14, 30), None]
+SPANS = [datetime.timedelta(days=1), datetime.timedelta(hours=1), None]
+
+
+@pytest.mark.parametrize("as_filter", [list, is_in])
+@pytest.mark.parametrize("cells,options,expected", [
+    (DAYS, ["2024-01-01"], [0]),
+    (DAYS, [DateValue("2024-01-01"), None], [0]),
+    (DAYS, [datetime.date(2024, 1, 2), datetime.date(2024, 1, 1)], [0, 1]),
+    (DAYS, [datetime.datetime(2024, 1, 1), datetime.datetime(2024, 1, 2, 12)], [0]),
+    (DAYS, [DateTimeValue("2024-01-01T12:00:00")], []),
+    (TIMES, ["14:30:00"], [1]),
+    (TIMES, ["09:00:00.000000000"], [0]),
+    ([datetime.time(9, microsecond=123456), datetime.time(9), None], ["09:00:00.123456000"], [0]),
+    (DAYS, [DateTimeValue("2024-01-01T00:00:00Z")], []),
+    (TIMES, [TimeValue("14:30:00"), datetime.time(9)], [0, 1]),
+    (SPANS, ["1 day"], [0]),
+])
+def test_membership_on_date_time_and_duration_columns(as_filter, cells, options, expected):
+    frame = pl.DataFrame({"order": range(3), "v": cells})
+    assert oracle(frame, {"v": as_filter(options)}).get_column("order").to_list() == expected
+
+
+@pytest.mark.parametrize("cells,options", [
+    (DAYS, ["not-a-date"]), (DAYS, [TimeValue("14:30:00")]), (DAYS, [20240101]),
+    (TIMES, ["not-a-time"]), (TIMES, [DateValue("2024-01-01")]), (SPANS, ["not-a-duration"]),
+    (TIMES, ["09:00:00.000000001"]), (TIMES, ["09:00:00+01:00"]),
+    (TIMES, [datetime.time(9, tzinfo=datetime.timezone.utc)]),
+])
+def test_membership_with_an_incomparable_temporal_option_is_a_schema_error(cells, options):
+    with pytest.raises(GFQLSchemaError, match='column "v"'):
+        oracle(pl.DataFrame({"v": cells}), {"v": options})
+
+
+@pytest.mark.parametrize("cells", [[1, 2], [0.5, 2.0], ["a", "b"], [None, None]])
+def test_temporal_option_matches_no_number_string_or_null(cells):
+    frame = pl.DataFrame({"v": cells})
+    assert oracle(frame, {"v": [DateValue("2024-01-01")]}).is_empty()
+    assert_frame_equal(oracle(frame, {"v": [DateValue("2024-01-01"), cells[1]]}), oracle(frame, {"v": [cells[1]]}))
+
+
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+@pytest.mark.parametrize("column,options,expected", [
+    ("d", ["2024-01-01"], [0]), ("d", DAYS[:2], [0, 1]), ("d", [datetime.datetime(2024, 1, 2, 12)], []),
+    ("t", ["14:30:00"], [1]), ("s", ["1 day"], [0]),
+])
+def test_temporal_membership_on_every_polars_engine(engine, column, options, expected):
+    _require_engine(engine)
+    cells = {"d": DAYS, "t": TIMES, "s": SPANS}[column]
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], column: cells}), "id")
+    try:
+        result = g.gfql([n({column: is_in(options)})], engine=engine)
+    except NotImplementedError as exc:
+        unsupported_time = (
+            "Time of day dtype not implemented" in str(exc)
+            or "Time nested inside another dtype is not supported" in str(exc)
+        )
+        if engine != "polars-gpu" or column != "t" or not unsupported_time:
+            raise
+        assert "polars-gpu" in str(exc)
+        return
+    assert result._nodes["id"].to_list() == expected
+
+
+@pytest.mark.parametrize("options", [["2024-01-01"], DAYS[:2], [datetime.datetime(2024, 1, 2, 12)]])
+def test_date_membership_agrees_with_the_pandas_engine(options):
+    g = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2], "d": DAYS}), "id")
+    polars, pandas = (g.gfql([n({"d": is_in(options)})], engine=e)._nodes["id"] for e in ("polars", "pandas"))
+    assert polars.to_list() == pandas.tolist()
+
+
+@pytest.mark.parametrize("frame,filters", [
+    (pl.LazyFrame({"x": [1, 5]}), {"x": 5}),
+    (pl.LazyFrame({"x": [1, 5]}), {"x": gt(1)}),
+    (pl.LazyFrame({"x": [1, 5], "s": ["a", "b"]}), {"s": contains("b"), "x": [1, 5]}),
+    (pl.LazyFrame({"id": [1, 2], "type": ["Person", "City"]}), {"label__Person": True}),
+    (pl.LazyFrame({"label__Person": [True, False]}), {"type": "Person"}),
+])
+def test_lazy_frame_filter_reads_schema_without_performance_warning(frame, filters):
+    """#2364: column and dtype lookups on a LazyFrame go through ``collect_schema()``."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        actual = filter_by_dict_polars(frame, filters)
+    assert_frame_equal(actual.collect(), oracle(frame.collect(), filters))
+
+
+def test_lazy_frame_missing_column_error_lists_columns_without_performance_warning():
+    frame = pl.LazyFrame({"x": [1]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        with pytest.raises(GFQLSchemaError) as raised:
+            filter_by_dict_polars(frame, {"missing": 1})
+    assert raised.value.context["suggestion"] == "Available columns: x"
+
+
+def test_cypher_edge_property_filter_does_not_warn_on_lazy_candidates():
+    """#2364: the Polars rows pipeline filters edges as a LazyFrame."""
+    nodes = pl.DataFrame({"id": [1, 2, 3], "v": [1, 2, 3]})
+    edges = pl.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        result = g.gfql("MATCH (n)-[e {w: 5}]->(m) WHERE m.v > 1 RETURN m.id AS id", engine="polars")
+    assert result._nodes["id"].to_list() == [2]
+
+
+@pytest.mark.parametrize("day", [datetime.datetime, datetime.date])
+def test_cypher_temporal_relationship_filter_does_not_warn_on_lazy_candidates(day):
+    """#2364: a temporal relationship property filter reaches resolve_filter_column on a LazyFrame."""
+    nodes = pl.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pl.DataFrame({"s": [1, 2, 3], "d": [2, 3, 4], "t": [day(2020, 3, 11), day(2020, 3, 12), day(2020, 3, 13)]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pl.exceptions.PerformanceWarning)
+        result = g.gfql('MATCH (a)-[r {t: date("2020-03-12")}]->(b) WHERE b.id > 1 RETURN b.id AS id, r.t AS t', engine="polars")
+    assert result._nodes.to_dicts() == [{"id": 3, "t": day(2020, 3, 12)}]

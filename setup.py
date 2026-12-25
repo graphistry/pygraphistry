@@ -52,6 +52,12 @@ dev_extras = {
 
 base_extras_light = {
     'igraph': ['igraph'],
+    'scipy': ['scipy>=1.5,<2'],
+    'graphblas': [
+      'python-graphblas>=2022.12',
+      'graphblas-algorithms>=2023.10.0,<2024; python_version >= "3.9"',
+    ],
+    'networkit': ['networkit>=11.0'],
     'networkx': ['networkx>=2.5,<4'],
     'gremlin': ['gremlinpython'],
     'bolt': ['neo4j', 'neotime'],
@@ -136,7 +142,6 @@ setup(
         'Intended Audience :: Science/Research',
         'Programming Language :: Python :: 3',
         'Programming Language :: Python :: 3.8',
-        'Programming Language :: Python :: 3.8',
         'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
@@ -162,7 +167,7 @@ setup(
         "Issues": "https://github.com/graphistry/pygraphistry/issues",
         "Funding": "https://www.graphistry.com",
         "Download": "https://pypi.org/project/graphistry/#files",
-        "Slack": "https://graphistry-community.slack.com",
+        "Discord": "https://discord.gg/JAnyW3JqCD",
         "Twitter": "https://twitter.com/graphistry",
         "LinkedIn": "https://www.linkedin.com/company/graphistry",
         "Contributing": "https://github.com/graphistry/pygraphistry/blob/master/CONTRIBUTING.md",

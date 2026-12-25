@@ -2,8 +2,8 @@
 branches.
 
 Pins: the decision table over the shared corpus (``"seeded-index"`` for a directed seeded hop,
-including a simple destination node filter, ``"skip-combine"`` for the other plain single hops
-except the filtered undirected one, None otherwise), a seeded chain (``start_nodes``) declines,
+including a simple destination node filter, ``"single-pass"`` for other simple one-hop chains,
+None otherwise), a seeded chain (``start_nodes``) declines,
 and every
 admitted shape stays value-identical to the pandas full path.
 """
@@ -20,12 +20,19 @@ from graphistry.tests.compute.gfql.routes.corpus import CORPUS, EDGES, NODES, by
 pl = pytest.importorskip("polars")
 
 EXPECTED = {
-    "plain single hop, unseeded": "skip-combine",
+    "plain single hop, unseeded": "single-pass",
     "plain single hop, seeded": "seeded-index",
     "plain single hop, seeded, reverse": "seeded-index",
     "plain single hop, seeded, destination filter": "seeded-index",
-    "plain single hop, undirected, unconstrained": "skip-combine",
-    "plain single hop, undirected, seeded": None,
+    "plain single hop, undirected, unconstrained": "single-pass",
+    "plain single hop, undirected, seeded": "single-pass",
+    "typed single hop, seeded": "single-pass",
+    "typed single hop, seeded, named": "single-pass",
+    "typed single hop, seeded, named, undirected": "single-pass",
+    "single hop, node and edge alias share a name": "single-pass",
+    "single hop, edge alias = filtered column": "single-pass",
+    "single hop, destination alias = its filtered column": "single-pass",
+    "single hop, source node match": "single-pass",
     "single hop, prune to endpoints": None,
 }
 

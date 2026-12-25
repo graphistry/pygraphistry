@@ -1,4 +1,7 @@
 import logging
+import sys
+import types
+
 import pandas as pd
 import pytest
 
@@ -41,6 +44,18 @@ def tree_g() -> Plottable:
         }),
         's', 'd'
     )
+
+@pytest.fixture
+def numeric_g() -> Plottable:
+    """Int ids in frames whose other columns are all float."""
+    return graphistry.edges(
+        pd.DataFrame({'s': [1, 2], 'd': [2, 3], 'w': [0.5, 1.5]}),
+        's', 'd'
+    ).nodes(
+        pd.DataFrame({'id': [1, 2, 3], 'x': [0.0, 1.0, 2.0], 'y': [0.0, 0.5, 1.0]}),
+        'id'
+    )
+
 
 @pytest.mark.skipif(not has_pgv, reason="Requires pygraphviz")
 class Test_graphviz():
@@ -157,6 +172,11 @@ class Test_graphviz():
         svg_bytes = render_graphviz(tree_g, "dot", format="svg", max_nodes=100, max_edges=200)
         assert b'<svg' in svg_bytes
 
+    def test_g_to_pgv_keeps_int_ids_next_to_float_columns(self, numeric_g: Plottable) -> None:
+        ag = g_to_pgv(numeric_g)
+        assert sorted(ag.nodes()) == ['1', '2', '3']
+        assert sorted(ag.edges()) == [('1', '2'), ('2', '3')]
+
 
 class Test_graphviz_bindings:
     """#1791: the id/endpoint bindings are Optional and are NOT implied by the frames
@@ -181,3 +201,34 @@ class Test_graphviz_bindings:
         assert g._source is None and g._destination is None
         with pytest.raises(ValueError, match='bound edge endpoint columns'):
             g_to_pgv(g)
+
+
+def test_plot_static_mermaid_keeps_int_ids_next_to_float_columns(numeric_g: Plottable) -> None:
+    mermaid = numeric_g.plot_static(engine='mermaid-code', reuse_layout=True)
+    assert '    1 --> 2' in mermaid.splitlines()
+    assert '    2 --> 3' in mermaid.splitlines()
+    assert '1.0 -->' not in mermaid
+
+
+class _RecordingAGraph:
+    """Stand-in for ``pygraphviz.AGraph`` that keys nodes and edges by ``str()``."""
+
+    def __init__(self, directed: bool = False, strict: bool = True) -> None:
+        self.node_names: list = []
+        self.edge_names: list = []
+
+    def add_node(self, n, **attrs) -> None:
+        if str(n) not in self.node_names:
+            self.node_names.append(str(n))
+
+    def add_edge(self, u, v, **attrs) -> None:
+        self.add_node(u)
+        self.add_node(v)
+        self.edge_names.append((str(u), str(v)))
+
+
+def test_g_to_pgv_keeps_int_ids_next_to_float_columns_without_pygraphviz(numeric_g: Plottable, monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, 'pygraphviz', types.SimpleNamespace(AGraph=_RecordingAGraph))
+    ag = g_to_pgv(numeric_g)
+    assert ag.node_names == ['1', '2', '3']
+    assert ag.edge_names == [('1', '2'), ('2', '3')]
