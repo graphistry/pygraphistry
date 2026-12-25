@@ -485,7 +485,6 @@
       "graphistry/compute/gfql/cypher/reentry/compiletime.py": 1,
       "graphistry/compute/gfql/cypher/reentry/execution.py": 1,
       "graphistry/compute/gfql/cypher/reentry/lowering_support.py": 1,
-      "graphistry/compute/gfql/cypher/shortest_path_aliases.py": 1,
       "graphistry/compute/gfql/expr_const_fold.py": 2,
       "graphistry/compute/gfql/expr_parser.py": 4,
       "graphistry/compute/gfql/frontends/cypher/binder.py": 1,

@@ -117,6 +117,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_string_predicate_nonstring_2335.py
     graphistry/tests/compute/gfql/cypher/test_string_predicate_families_2335.py
     graphistry/tests/compute/gfql/cypher/test_order_by_null_placement.py
+    graphistry/tests/compute/gfql/cypher/test_shortest_path_bounds.py
     graphistry/tests/compute/gfql/cypher/test_polars_procedure_user_nodeid.py
     # #2806 the CALL directed option is engine-parametrized; Polars params only run in this lane
     graphistry/tests/compute/gfql/cypher/test_networkx_call_directed.py
