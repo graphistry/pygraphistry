@@ -4,6 +4,7 @@ The stand-ins and graphs are those of ``test_cugraph_prebuilt_graph``.
 """
 from __future__ import annotations
 
+import builtins
 import gc
 import sys
 import threading
@@ -291,3 +292,27 @@ def test_a_build_that_fails_keeps_nothing(builds: List[int], monkeypatch: pytest
         monkeypatch.setattr(plugin, "to_cugraph", real)
         _chain(g, "betweenness_centrality", "betweenness_centrality")
     assert len(builds) == 1
+
+
+@pytest.mark.parametrize("name", ["cugraph", "cudf"])
+@pytest.mark.parametrize("error", [ImportError, RuntimeError, AttributeError])
+def test_a_missing_or_broken_library_fails_the_same_inside_a_block(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch, name: str, error: Any
+) -> None:
+    g = _graph(EDGES)
+    plain_import = builtins.__import__
+
+    def broken(module: str, *args: Any, **kwargs: Any) -> Any:
+        if module == name:
+            raise error(f"broken {name} install")
+        return plain_import(module, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", broken)
+    with pytest.raises(error) as outside:
+        g.compute_cugraph("betweenness_centrality")
+    with pytest.raises(error) as inside:
+        with graphistry.cugraph_reuse():
+            g.compute_cugraph("betweenness_centrality")
+
+    assert str(inside.value) == str(outside.value) == f"broken {name} install"
+    assert active_reuse() is None and builds == []
