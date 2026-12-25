@@ -1002,7 +1002,7 @@ def test_try_native_row_op_handles_whole_row_group_prefixes():
     from graphistry.compute.gfql.lazy.engine.polars.chain import _try_native_row_op
 
     op = group_by(["k"], [("count", "count", "v")], key_prefixes=["node."])
-    out = _try_native_row_op(_polars_graph(), op)
+    out = _try_native_row_op(_polars_graph(), op).graph
     assert out is not None
     assert sorted(out._nodes.select(["k", "count"]).rows()) == [("a", 2), ("b", 2)]
 
@@ -1142,7 +1142,7 @@ def test_property_attachment_preserves_schema_error_policy(lazy_input, decline):
         state, lookup = state.lazy(), lookup.lazy()
     args = (graphistry.nodes(pl.DataFrame({"id": [1]}), "id"), [ast.n(name="a")], state, {"a": lookup}, "id", None)
     if decline:
-        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True) is None
+        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True).graph is None
     else:
         with pytest.raises(pl.exceptions.SchemaError):
             _finish_binding_rows_polars(*args, decline_on_schema_error=False)
@@ -1330,7 +1330,7 @@ def test_group_by_maintain_order_boundary(maintain_order):
 
 
 @pytest.mark.parametrize("order,expected_maintain_order", [
-    ("node_type", False), ("shared_count DESC", True),
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
 ])
 def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
     calls = []
