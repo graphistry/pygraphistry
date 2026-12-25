@@ -210,3 +210,26 @@ def test_count_and_search_call_truth_table(function, params, needs_edges) -> Non
     from graphistry.compute.gfql.lazy.engine.polars.chain import _call_needs_edges
 
     assert _call_needs_edges(ASTCall(function, params)) is needs_edges
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("MATCH (n) RETURN count(*) AS c", [{"c": 5}]),
+    ("MATCH (n) WHERE n.score > 0.0 RETURN count(*) AS c", [{"c": 2}]),
+    ("MATCH (n) RETURN count(n.score) AS c", [{"c": 3}]),
+])
+def test_node_only_count_null_nan_parity_skips_lazy_edges(tmp_path, monkeypatch, query, expected) -> None:
+    nodes_path = tmp_path / "nodes_nan.parquet"
+    edges_path = tmp_path / "EDGE_SCAN_MARKER.parquet"
+    pl.DataFrame({
+        "id": [0, 1, 2, 3, 4],
+        "score": [1.5, float("nan"), None, -2.0, 3.0],
+    }).write_parquet(nodes_path)
+    pl.DataFrame({"s": [0, 1], "d": [1, 2]}).write_parquet(edges_path)
+    paths = (nodes_path, edges_path)
+    want = _records(_eager_graph(paths).gfql(query, engine="polars"))
+    assert want == expected
+    edge_collects = _spy_edge_scan_collects(monkeypatch)
+    result = _lazy_graph(paths).gfql(query, engine="polars")
+    assert _records(result) == want
+    assert edge_collects == []
+    assert isinstance(result._edges, pl.DataFrame) and result._edges.height == 0
