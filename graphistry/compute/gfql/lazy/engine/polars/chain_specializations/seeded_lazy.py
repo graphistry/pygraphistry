@@ -34,24 +34,26 @@ def _empty_output(
     return pl.DataFrame(schema=schema)
 
 
-def _collect(plan: "pl.LazyFrame") -> "pl.DataFrame":
+def _collect(plan: "pl.LazyFrame", stream: bool = True) -> "pl.DataFrame":
     from graphistry.compute.gfql.lazy import (
         CollectProfile, CpuCollectSite, collect, collect_profile_mode,
     )
 
+    if not stream:  # streaming start-up outweighs the work on small in-memory inputs
+        return collect(plan, site=CpuCollectSite.DEFAULT)
     with collect_profile_mode(CollectProfile.OUT_OF_CORE):
         return collect(plan, site=CpuCollectSite.DEFAULT, engine="streaming")
 
 
-def _two_hop_edge_matches(
-    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
-) -> Optional[_TwoHopMatches]:
+def _edge_equality_matches(
+    raw_rows: ASTCall, where_expr: Optional[str], aliases: Tuple[str, ...],
+) -> Optional[Tuple[Dict[str, _TwoHopScalar], ...]]:
+    """Per relationship alias, the scalar equalities the rows call and its filter put on it."""
     from graphistry.compute.gfql.expr_parser import (
         BinaryOp, ExprNode, Identifier, Literal, PropertyAccessExpr, parse_expr,
     )
 
-    aliases = (first_alias, second_alias)
-    if first_alias == second_alias:
+    if len(set(aliases)) != len(aliases):
         return None
 
     def merge(
@@ -63,7 +65,7 @@ def _two_hop_edge_matches(
         return True
 
     def equalities(node: ExprNode) -> Optional[Dict[str, Dict[str, _TwoHopScalar]]]:
-        matches: Dict[str, Dict[str, _TwoHopScalar]] = {first_alias: {}, second_alias: {}}
+        matches: Dict[str, Dict[str, _TwoHopScalar]] = {alias: {} for alias in aliases}
 
         def visit(current: ExprNode) -> bool:
             if isinstance(current, BinaryOp) and current.op == "and":
@@ -85,16 +87,14 @@ def _two_hop_edge_matches(
     params = raw_rows.params or {}
     binding_ops = params.get("binding_ops")
     raw_prefilters = params.get("alias_prefilters")
-    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+    if not isinstance(binding_ops, list) or len(binding_ops) != 2 * len(aliases) + 1:
         return None
     prefilter_specs = raw_prefilters or {}
     if not isinstance(prefilter_specs, dict) or (
         prefilter_specs and set(prefilter_specs) != set(aliases)
     ):
         return None
-    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {
-        first_alias: {}, second_alias: {},
-    }
+    prefilter_matches: Dict[str, Dict[str, _TwoHopScalar]] = {alias: {} for alias in aliases}
     for alias, specs in prefilter_specs.items():
         if not isinstance(specs, list) or len(specs) != 1:
             return None
@@ -105,12 +105,16 @@ def _two_hop_edge_matches(
         if parsed is None:
             return None
         prefilter_matches[alias] = parsed[alias]
-    if where_expr is None:
-        return prefilter_matches[first_alias], prefilter_matches[second_alias]
-    where_matches = equalities(parse_expr(where_expr))
-    if where_matches != prefilter_matches:
+    if where_expr is not None and equalities(parse_expr(where_expr)) != prefilter_matches:
         return None
-    return prefilter_matches[first_alias], prefilter_matches[second_alias]
+    return tuple(prefilter_matches[alias] for alias in aliases)
+
+
+def _two_hop_edge_matches(
+    raw_rows: ASTCall, where_expr: Optional[str], first_alias: str, second_alias: str,
+) -> Optional[_TwoHopMatches]:
+    matches = _edge_equality_matches(raw_rows, where_expr, (first_alias, second_alias))
+    return None if matches is None else (matches[0], matches[1])
 
 
 def _two_hop_pattern_ops(
@@ -207,6 +211,8 @@ def execute_seeded_lazy_single_hop(
         elif prop not in node_schema:
             return None
 
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+    nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)  # NaN is missing: it must not pass n.v > 0
     used = set(node_schema.names()) | set(edge_schema.names())
     order_key = _fresh_temp_name(used, "__gfql_seeded_lazy_order__")
     from_key = _fresh_temp_name(used, "__gfql_seeded_lazy_from__")
@@ -354,6 +360,8 @@ def execute_seeded_lazy_two_hop(
         if side != "dst" or prop not in node_schema:
             return None
 
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+    nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)  # as in the one-hop route
     from_key = "__gfql_seeded_lazy_two_hop_from__"
     to_key = "__gfql_seeded_lazy_two_hop_to__"
     while from_key in node_schema.names() or from_key in edge_schema.names():

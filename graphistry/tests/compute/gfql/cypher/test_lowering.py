@@ -20615,11 +20615,13 @@ def test_h3_fused_two_hop_count_serves_distinct_edge_domains(engine: str, monkey
     assert _h3_records(result) == oracle
 
 
-@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
-def test_h3_fused_two_hop_count_never_reached_by_equal_domain_shape(engine: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """EQUAL-DOMAIN NO-REGRESSION GUARD (structural). The equal-domain shape is served by the
-    dense kernel or the semi-join degree-count branch, both cheaper than the fused lane's
-    replan. Assert the fused lane is not even CALLED."""
+@pytest.mark.parametrize("engine,fused_calls", [("polars", []), ("polars-gpu", [True])])
+def test_h3_equal_domain_two_hop_count_uses_fused_lane_only_on_gpu_target(
+    engine: str, fused_calls: List[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EQUAL-DOMAIN ROUTING GUARD (structural). On CPU the dense kernel or the semi-join
+    degree-count branch answers and the fused lane is not even CALLED. On the GPU target those
+    eager arms never collect, so the fused lane serves instead."""
     nodes, edges = _mk_h3_base_data()
     oracle = _h3_records(_mk_graph(nodes, edges).gfql(_H3_EQUAL_DOMAIN_QUERY, engine="pandas"))
     graph = _mk_h3_graph(engine, nodes, edges)
@@ -20627,7 +20629,7 @@ def test_h3_fused_two_hop_count_never_reached_by_equal_domain_shape(engine: str,
     calls = _probe_fused_two_hop(monkeypatch)
     result = graph.gfql(_H3_EQUAL_DOMAIN_QUERY, engine=engine)
 
-    assert calls == [], "equal-domain shape must keep the cached degree-count branch"
+    assert calls == fused_calls
     assert _h3_records(result) == oracle == [{"numPaths": 7}]
 
 
@@ -20712,7 +20714,8 @@ def _mk_h3_case_data(fixture: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
 def test_h3_fused_two_hop_count_matches_eager_twin_and_pandas(
     engine: str, label: str, fixture: str, query: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DIFFERENTIAL: fused lane == eager twin == pandas oracle, and the fused lane really ran.
+    """DIFFERENTIAL: fused lane == CPU eager twin == pandas oracle, and the fused lane really ran.
+    The eager twin runs on CPU Polars only: it never collects, so the GPU target does not serve it.
     Multiplicity (parallel edges, self-loops, duplicate node rows), empty matches and non-numeric
     ids are all in the corpus -- the degree-product algebra is where a fused rewrite would
     silently lose or double-count paths."""
@@ -20721,13 +20724,13 @@ def test_h3_fused_two_hop_count_matches_eager_twin_and_pandas(
 
     with monkeypatch.context() as eager_ctx:
         _force_eager_two_hop(eager_ctx)
-        eager = _h3_records(_mk_h3_graph(engine, nodes, edges).gfql(query, engine=engine))
+        eager = _h3_records(_mk_h3_graph("polars", nodes, edges).gfql(query, engine="polars"))
 
     calls = _probe_fused_two_hop(monkeypatch)
     fused = _h3_records(_mk_h3_graph(engine, nodes, edges).gfql(query, engine=engine))
 
     assert calls == [True], f"{label}: fused lane did not serve -- differential is vacuous"
-    assert fused == eager, f"{label}: fused lane diverged from the eager twin"
+    assert fused == eager, f"{label}: fused lane diverged from the CPU eager twin"
     assert fused == oracle, f"{label}: fused lane diverged from the pandas oracle"
 
 
@@ -22897,9 +22900,9 @@ def test_issue_1047_duplicate_seed_graph_now_works() -> None:
         "RETURN post.id AS id ORDER BY id"
     )
     ids = [r["id"] for r in result._nodes.to_dict(orient="records")]
-    # Two prefix rows × two matching posts each = 4 rows (bag semantics, no implicit DISTINCT).
-    # Row order within each fan-out iteration is preserved; iterations are concatenated in order.
-    assert ids == ["post1", "post2", "post1", "post2"]
+    # Two prefix rows × two matching posts each = 4 rows (bag semantics, no implicit DISTINCT),
+    # and ORDER BY sorts all four, not each prefix row's two.
+    assert ids == ["post1", "post1", "post2", "post2"]
 
 
 def test_issue_1047_multi_row_scalar_prefix_on_cudf() -> None:

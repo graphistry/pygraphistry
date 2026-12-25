@@ -448,10 +448,25 @@ def combine_steps(
                 out_df[col] = out_df[col_x].fillna(out_df[col_y])
                 out_df = out_df.drop(columns=[col_x, col_y])
 
-    for idx, (op, _) in enumerate(steps):
-        op_label = label_steps[idx][0] if idx < len(label_steps) else op
-        if isinstance(op, ASTEdge):
-            out_df = apply_output_slice(op, op_label, out_df)
+    # Windows use each step's own distances: an id outside one stays only if another windowed step walks it inside its own.
+    inside, outside = [], []
+    for idx, ((op, g_step), (op_label, g_label)) in enumerate(zip(steps, label_steps)):
+        labels = g_label._nodes if kind == 'nodes' else g_label._edges
+        hop_col = resolved_hop_label_col(op_label, kind, base_cols) if isinstance(op_label, ASTEdge) else None
+        if hop_col is None or not {id, hop_col} <= set(labels.columns):
+            continue
+        kept = apply_output_slice(op, op_label, labels)
+        if kept is not labels:
+            walked = g_step._nodes[id] if kind == 'nodes' else g_step._edges[id]
+            if kind == 'nodes' and idx + 1 < len(steps):  # an edge step holds its start nodes, the next step its ends
+                walked = concat([walked, steps[idx + 1][1]._nodes[id]])
+            reached = kept[id][kept[hop_col] > 0]
+            inside.append(reached[endpoint_isin(reached, walked, engine)])
+            outside.append(labels[id][~endpoint_isin(labels[id], kept[id], engine)])
+    if outside:
+        dropped = concat(outside)
+        dropped = dropped[~endpoint_isin(dropped, concat(inside), engine)]
+        out_df = out_df[~endpoint_isin(out_df[id], dropped, engine)]
 
     if kind == 'nodes' and label_cols:
         label_seeds_requested = any(isinstance(op, ASTEdge) and op.label_seeds for op, _ in label_steps)
@@ -1199,7 +1214,7 @@ def _chain_with_strictness(
                 old_policy = getattr(call_thread_local, 'policy', None)
                 try:
                     call_thread_local.policy = policy
-                    return chain_polars(self, ops, start_nodes=start_nodes)
+                    return _chain_polars_with_hooks(self, ops, start_nodes, policy, context)
                 finally:
                     call_thread_local.policy = old_policy
             return chain_polars(self, ops, start_nodes=start_nodes)
@@ -1236,6 +1251,181 @@ def _calls_only_on_node_rows(ops: List[ASTObject]) -> bool:
         ):
             return False
     return True
+
+
+def _fire_prechain(g: Plottable, ops: List[ASTObject], policy: Optional[Dict[str, PolicyFunction]],
+                   context: 'ExecutionContext') -> None:
+    if policy and 'prechain' in policy:
+        stats = extract_graph_stats(g)
+        current_path = context.operation_path
+
+        prechain_context: 'PolicyContext' = {
+            'phase': 'prechain',
+            'hook': 'prechain',
+            'query': ops,
+            'current_ast': ops,
+            'query_type': 'chain',
+            'plottable': g,
+            'graph_stats': stats,
+            'execution_depth': context.execution_depth,
+            'operation_path': current_path,
+            'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
+            '_policy_depth': 0
+        }
+
+        try:
+            policy['prechain'](prechain_context)
+        except PolicyException:
+            raise
+
+
+def _fire_chain_exit_hooks(self: Plottable, ops: List[ASTObject], g_out: Optional[Plottable], success: bool, error: Optional[Exception],
+                           policy: Optional[Dict[str, PolicyFunction]], context: 'ExecutionContext') -> Tuple[Optional[PolicyException], Optional[PolicyException]]:
+    """postchain then postload, both on success and on failure; their own errors are returned, not raised."""
+    postchain_policy_error = None
+    if policy and 'postchain' in policy:
+
+        graph_for_stats = g_out if success and g_out is not None else self
+        stats = extract_graph_stats(graph_for_stats)
+        current_path = context.operation_path
+
+        postchain_context: 'PolicyContext' = {
+            'phase': 'postchain',
+            'hook': 'postchain',
+            'query': ops,
+            'current_ast': ops,
+            'query_type': 'chain',
+            'plottable': graph_for_stats,
+            'graph_stats': stats,
+            'success': success,
+            'execution_depth': context.execution_depth,
+            'operation_path': current_path,
+            'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
+            '_policy_depth': 0
+        }
+
+        if error is not None:
+            postchain_context['error'] = str(error)
+            postchain_context['error_type'] = type(error).__name__
+
+        try:
+            policy['postchain'](postchain_context)
+        except PolicyException as e:
+            postchain_policy_error = e
+
+    policy_error = None
+    if policy and 'postload' in policy:
+
+        graph_for_stats = g_out if success and g_out is not None else self
+        stats = extract_graph_stats(graph_for_stats)
+
+        policy_context: 'PolicyContext' = {
+            'phase': 'postload',
+            'hook': 'postload',
+            'query': ops,
+            'current_ast': ops,  # For chain, current == ops
+            'query_type': 'chain',
+            'plottable': graph_for_stats,  # RESULT or INPUT
+            'graph_stats': stats,
+            'success': success,  # True if successful, False if error
+            'execution_depth': context.execution_depth,  # Add execution depth
+            '_policy_depth': 0
+        }
+
+        if error is not None:
+            policy_context['error'] = str(error)
+            policy_context['error_type'] = type(error).__name__
+
+        try:
+            policy['postload'](policy_context)
+
+        except PolicyException as e:
+            if e.query_type is None:
+                e.query_type = 'chain'
+            if e.data_size is None:
+                e.data_size = stats
+            policy_error = e
+    return postchain_policy_error, policy_error
+
+
+def _raise_chain_errors(error: Optional[Exception], postchain_policy_error: Optional[PolicyException],
+                        policy_error: Optional[PolicyException]) -> None:
+    if postchain_policy_error is not None:
+        if error is not None:
+            raise postchain_policy_error from error
+        else:
+            raise postchain_policy_error
+    elif policy_error is not None:
+        if error is not None:
+            raise policy_error from error
+        else:
+            raise policy_error
+    elif error is not None:
+        raise error
+
+
+class _ChainHookSegment:
+    """One chain segment as the hooks see it (prefix, traversal or suffix): prechain on open, the exit hooks on close."""
+
+    def __init__(self, policy: Optional[Dict[str, PolicyFunction]], context: 'ExecutionContext') -> None:
+        self.policy, self.context, self.is_open = policy, context, False
+        self.graph: Optional[Plottable] = None
+        self.ops: List[ASTObject] = []
+
+    def open(self, g: Plottable, ops: List[ASTObject]) -> None:
+        self.graph, self.ops = g, _with_end_nodes(ops)
+        try:
+            _fire_prechain(g, self.ops, self.policy, self.context)
+        except Exception as error:  # as in _chain_impl, the exit hooks see a denied or failed prechain
+            self.close(None, error)
+        self.is_open = True
+
+    def close(self, g_out: Optional[Plottable], error: Optional[Exception]) -> None:
+        self.is_open = False
+        if self.graph is None:
+            raise RuntimeError("a chain hook segment was closed before it was opened")
+        hook_errors = _fire_chain_exit_hooks(
+            self.graph, self.ops, g_out, error is None, error, self.policy, self.context)
+        _raise_chain_errors(error, *hook_errors)
+
+
+def _with_end_nodes(ops: List[ASTObject]) -> List[ASTObject]:
+    """A traversal that starts or ends on an edge gets the node the executor adds there."""
+    end: List[ASTObject] = [ASTNode()]
+    if ops and isinstance(ops[0], ASTEdge):
+        ops = end + ops
+    if ops and isinstance(ops[-1], ASTEdge):
+        ops = ops + end
+    return ops
+
+
+def _chain_polars_with_hooks(g: Plottable, ops: Union[List[ASTObject], Chain], start_nodes: Optional[DataFrameT],
+                             policy: Optional[Dict[str, PolicyFunction]], context: Optional['ExecutionContext']) -> Plottable:
+    """The polars chain between the same hooks the pandas chain fires, opened before any input is collected."""
+    from graphistry.compute.gfql.lazy.engine.polars.chain import chain_polars
+    if context is None:
+        from .execution_context import ExecutionContext
+        context = ExecutionContext()
+    steps = list(ops.chain if isinstance(ops, Chain) else ops)
+    if not steps:
+        return chain_polars(g, ops, start_nodes=start_nodes)
+    first = steps
+    if any(isinstance(op, ASTCall) for op in steps) and any(isinstance(op, (ASTNode, ASTEdge)) for op in steps):
+        prefix, middle, _ = _get_boundary_calls(steps)
+        if any(isinstance(op, ASTCall) for op in middle):  # rejected before any segment opens, as on pandas
+            return chain_polars(g, ops, start_nodes=start_nodes)
+        first = prefix or middle
+    segment = _ChainHookSegment(policy, context)
+    segment.open(g, first)
+    try:
+        out = chain_polars(g, ops, start_nodes=start_nodes, segment=segment)
+    except Exception as error:
+        if segment.is_open:
+            segment.close(None, error)
+        raise
+    if segment.is_open:
+        segment.close(out, None)
+    return out
 
 
 def _chain_impl(
@@ -1379,28 +1569,7 @@ def _chain_impl(
         else:
             added_edge_index = False
 
-        if policy and 'prechain' in policy:
-            stats = extract_graph_stats(g)
-            current_path = context.operation_path
-
-            prechain_context: 'PolicyContext' = {
-                'phase': 'prechain',
-                'hook': 'prechain',
-                'query': ops,
-                'current_ast': ops,
-                'query_type': 'chain',
-                'plottable': g,
-                'graph_stats': stats,
-                'execution_depth': context.execution_depth,
-                'operation_path': current_path,
-                'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
-                '_policy_depth': 0
-            }
-
-            try:
-                policy['prechain'](prechain_context)
-            except PolicyException:
-                raise
+        _fire_prechain(g, ops, policy, context)
 
         # Phase 1: Forward pass to build step-local wavefronts.
         logger.debug('======================== FORWARDS ========================')
@@ -1632,7 +1801,19 @@ def _chain_impl(
                 missing = endpoints[~endpoint_isin(
                     endpoints[g_out._node], g_out._nodes[g_out._node], engine)]
                 nodes_out = g_out._nodes
-                if len(missing) > 0:  # only a dangling endpoint is backfilled; a present id would widen the attribute dtypes
+                if len(missing) > 0:  # a present id would widen the attribute dtypes
+                    # An output window can drop an input node that a kept edge still needs. Alias markers stay unset.
+                    marker_names = {op._name for op in ops if isinstance(op, ASTNode)}
+                    attr_cols = [
+                        c for c in g._nodes.columns
+                        if c != g_out._node and c in nodes_out.columns and c not in marker_names
+                        and not c.startswith(REENTRY_HIDDEN_COLUMN_PREFIX)
+                    ]
+                    if attr_cols:
+                        found = endpoint_isin(g._nodes[g_out._node], missing[g_out._node], engine_concrete)
+                        attrs = g._nodes[found][[g_out._node] + attr_cols].drop_duplicates(subset=[g_out._node])
+                        if len(attrs) > 0:
+                            missing = safe_merge(missing, attrs, on=g_out._node, how='left', engine=engine_concrete)
                     nodes_out = safe_row_concat([nodes_out, missing], ignore_index=True, sort=False)
                 node_dedup_cols = [g_out._node] + [
                     column for column in nodes_out.columns
@@ -1650,81 +1831,8 @@ def _chain_impl(
         error = e
 
     finally:
-        postchain_policy_error = None
-        if policy and 'postchain' in policy:
+        hook_errors = _fire_chain_exit_hooks(self, ops, g_out if success else None, success, error, policy, context)
 
-            graph_for_stats = cast(Plottable, g_out) if success else self
-            stats = extract_graph_stats(graph_for_stats)
-            current_path = context.operation_path
-
-            postchain_context: 'PolicyContext' = {
-                'phase': 'postchain',
-                'hook': 'postchain',
-                'query': ops,
-                'current_ast': ops,
-                'query_type': 'chain',
-                'plottable': graph_for_stats,
-                'graph_stats': stats,
-                'success': success,
-                'execution_depth': context.execution_depth,
-                'operation_path': current_path,
-                'parent_operation': current_path.rsplit('.', 1)[0] if '.' in current_path else 'query',
-                '_policy_depth': 0
-            }
-
-            if error is not None:
-                postchain_context['error'] = str(error)
-                postchain_context['error_type'] = type(error).__name__
-
-            try:
-                policy['postchain'](postchain_context)
-            except PolicyException as e:
-                postchain_policy_error = e
-
-        policy_error = None
-        if policy and 'postload' in policy:
-
-            graph_for_stats = cast(Plottable, g_out) if success else self
-            stats = extract_graph_stats(graph_for_stats)
-
-            policy_context: 'PolicyContext' = {
-                'phase': 'postload',
-                'hook': 'postload',
-                'query': ops,
-                'current_ast': ops,  # For chain, current == ops
-                'query_type': 'chain',
-                'plottable': graph_for_stats,  # RESULT or INPUT
-                'graph_stats': stats,
-                'success': success,  # True if successful, False if error
-                'execution_depth': context.execution_depth,  # Add execution depth
-                '_policy_depth': getattr(ops, '_policy_depth', 0) if hasattr(ops, '_policy_depth') else 0
-            }
-
-            if error is not None:
-                policy_context['error'] = str(error)
-                policy_context['error_type'] = type(error).__name__
-
-            try:
-                policy['postload'](policy_context)
-
-            except PolicyException as e:
-                if e.query_type is None:
-                    e.query_type = 'chain'
-                if e.data_size is None:
-                    e.data_size = stats
-                policy_error = e
-
-    if postchain_policy_error is not None:
-        if error is not None:
-            raise postchain_policy_error from error
-        else:
-            raise postchain_policy_error
-    elif policy_error is not None:
-        if error is not None:
-            raise policy_error from error
-        else:
-            raise policy_error
-    elif error is not None:
-        raise error
+    _raise_chain_errors(error, *hook_errors)
 
     return cast(Plottable, g_out)
