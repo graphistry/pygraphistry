@@ -14,7 +14,8 @@ def frame_columns(df: Any) -> List[str]:  # hygiene-ok: explicit-any -- engine-a
 
 def frame_row_count(df: Any) -> int:  # hygiene-ok: explicit-any -- engine-agnostic duck-typed probe
     if is_lazy_frame(df):
-        return int(df.select(__import__('polars').len()).collect().item())
+        import polars as pl
+        return int(df.select(pl.len()).collect().item())
     return len(df)
 
 
