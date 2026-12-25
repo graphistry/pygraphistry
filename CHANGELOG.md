@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
 - `plot()` and `upload()` convert a categorical column whose categories mix types, such as `[1, 'x']`, to text like other mixed-type columns, instead of failing with `ArrowInvalid`. With `validate='strict'` they raise `ArrowConversionError` naming the column.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
