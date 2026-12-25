@@ -4828,6 +4828,14 @@ def _build_initial_row_scope(
         )
 
 
+def _stage_distinct_node_keys(plan: _ProjectionPlan, alias_targets: Mapping[str, ASTObject]) -> Optional[List[str]]:
+    """``WITH DISTINCT`` over several node aliases keys on those aliases, not on the relationships joining them."""
+    sources = [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
+    if len(set(sources)) < 2 or not all(isinstance(alias_targets.get(source), ASTNode) for source in sources):
+        return None
+    return sources + [name for name, _ in plan.projection_items]
+
+
 def _lower_match_alias_stage(
     stage: ProjectionStage,
     *,
@@ -4933,7 +4941,7 @@ def _lower_match_alias_stage(
         # alias-prefixed bindings columns.
         row_steps.append(with_(plan.projection_items, extend=True))
     if stage.clause.distinct:
-        row_steps.append(distinct())
+        row_steps.append(distinct(subset=_stage_distinct_node_keys(plan, scope.alias_targets)))
     if stage.where is not None:
         where_expr = stage.where
         if not plan.whole_row_output_names:
