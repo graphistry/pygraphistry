@@ -733,6 +733,7 @@ def _below_polars_floor():
 @_below_polars_floor()
 def test_cpu_row_finish_streaming_threshold_below_at_above(monkeypatch):
     from graphistry.compute.gfql import lazy
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
     monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
@@ -744,17 +745,18 @@ def test_cpu_row_finish_streaming_threshold_below_at_above(monkeypatch):
     lazy.set_cpu_streaming(False)
     lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", 2)
     try:
-        for edge_count, expected in ((1, "in-memory"), (2, "streaming"), (3, "streaming")):
-            engines.clear()
-            seen.clear()
-            out = _tiny_polars_one_hop_graph(edge_count).gfql(
-                "MATCH (a)-[e]->(b) RETURN a.id AS src, count(*) AS n ORDER BY src", engine="polars"
-            )
-            assert out._nodes.height == edge_count
-            # The resolved policy is the product contract on every Polars version.
-            assert seen and seen[-1] == expected, (edge_count, seen)
-            if POLARS2_ENGINE_KWARG:
-                assert engines == [expected], (edge_count, engines)
+        with routes_off(["cypher-fast"]):
+            for edge_count, expected in ((1, "in-memory"), (2, "streaming"), (3, "streaming")):
+                engines.clear()
+                seen.clear()
+                out = _tiny_polars_one_hop_graph(edge_count).gfql(
+                    "MATCH (a)-[e]->(b) RETURN a.id AS src, count(*) AS n ORDER BY src", engine="polars"
+                )
+                assert out._nodes.height == edge_count
+                # The resolved policy is the product contract on every Polars version.
+                assert seen and seen[-1] == expected, (edge_count, seen)
+                if POLARS2_ENGINE_KWARG:
+                    assert engines == [expected], (edge_count, engines)
     finally:
         lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
         lazy.set_cpu_streaming(None)
@@ -763,6 +765,7 @@ def test_cpu_row_finish_streaming_threshold_below_at_above(monkeypatch):
 @_below_polars_floor()
 def test_cpu_row_finish_streaming_requires_polars_2_2(monkeypatch):
     from graphistry.compute.gfql import lazy
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
     monkeypatch.delenv("GFQL_POLARS_CPU_STREAMING", raising=False)
@@ -773,17 +776,18 @@ def test_cpu_row_finish_streaming_requires_polars_2_2(monkeypatch):
     lazy.set_cpu_streaming(False)
     lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", 2)
     try:
-        for version, expected in (((2, 1), "in-memory"), ((2, 2), "streaming")):
-            monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
-            engines.clear()
-            seen.clear()
-            out = _tiny_polars_one_hop_graph(3).gfql(
-                "MATCH (a)-[e]->(b) RETURN a.id AS src, count(*) AS n ORDER BY src", engine="polars"
-            )
-            assert out._nodes.height == 3
-            assert seen and seen[-1] == expected, (version, seen)
-            if POLARS2_ENGINE_KWARG:
-                assert engines == [expected], (version, engines)
+        with routes_off(["cypher-fast"]):
+            for version, expected in (((2, 1), "in-memory"), ((2, 2), "streaming")):
+                monkeypatch.setattr(lazy, "_polars_major_minor", lambda version=version: version)
+                engines.clear()
+                seen.clear()
+                out = _tiny_polars_one_hop_graph(3).gfql(
+                    "MATCH (a)-[e]->(b) RETURN a.id AS src, count(*) AS n ORDER BY src", engine="polars"
+                )
+                assert out._nodes.height == 3
+                assert seen and seen[-1] == expected, (version, seen)
+                if POLARS2_ENGINE_KWARG:
+                    assert engines == [expected], (version, engines)
     finally:
         lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
         lazy.set_cpu_streaming(None)
@@ -792,6 +796,7 @@ def test_cpu_row_finish_streaming_requires_polars_2_2(monkeypatch):
 @_below_polars_floor()
 def test_cpu_row_finish_shape_key_keeps_keyless_and_distinct_in_memory(monkeypatch):
     from graphistry.compute.gfql import lazy
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     monkeypatch.setattr(lazy, "_polars_major_minor", lambda: (2, 2))
     monkeypatch.setattr(lazy, "_polars_thread_pool_size", lambda: 8)
@@ -818,15 +823,16 @@ def test_cpu_row_finish_shape_key_keeps_keyless_and_distinct_in_memory(monkeypat
         ("MATCH (a)-[e]->(b) RETURN a.id AS src, count(DISTINCT b.id) AS n", "group-count-distinct", "in-memory"),
     )
     try:
-        for query, expected_shape, expected_engine in cases:
-            engines.clear()
-            seen.clear()
-            out = graph.gfql(query, engine="polars")
-            assert out._nodes.height >= 1
-            assert seen and seen[-1][1] == expected_shape, (query, seen)
-            assert seen[-1][2] == expected_engine, (query, seen)
-            if POLARS2_ENGINE_KWARG:
-                assert engines == [expected_engine], (query, engines)
+        with routes_off(["cypher-fast"]):
+            for query, expected_shape, expected_engine in cases:
+                engines.clear()
+                seen.clear()
+                out = graph.gfql(query, engine="polars")
+                assert out._nodes.height >= 1
+                assert seen and seen[-1][1] == expected_shape, (query, seen)
+                assert seen[-1][2] == expected_engine, (query, seen)
+                if POLARS2_ENGINE_KWARG:
+                    assert engines == [expected_engine], (query, engines)
     finally:
         lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
         lazy.set_cpu_streaming(None)
@@ -933,6 +939,7 @@ def _ordered_rows(frame):
 @pytest.mark.parametrize("name", sorted(GROUPED_STREAMING_QUERIES))
 def test_cpu_row_finish_streaming_keeps_grouped_values_and_order(monkeypatch, name):
     from graphistry.compute.gfql import lazy
+    from graphistry.tests.compute.gfql.routes.switch import routes_off
 
     query = GROUPED_STREAMING_QUERIES[name]
     nodes, edges = _null_tie_duplicate_graph()
@@ -945,12 +952,13 @@ def test_cpu_row_finish_streaming_keeps_grouped_values_and_order(monkeypatch, na
     _row_finish_policy_spy(monkeypatch, seen)
     lazy.set_cpu_streaming(False)
     try:
-        for threshold, expected in ((0, "streaming"), (10_000_000, "in-memory")):
-            lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", threshold)
-            seen.clear()
-            got = _ordered_rows(graph.gfql(query, engine="polars")._nodes)
-            assert seen and seen[-1] == expected, (name, seen)
-            assert got == oracle, (name, expected)
+        with routes_off(["cypher-fast"]):
+            for threshold, expected in ((0, "streaming"), (10_000_000, "in-memory")):
+                lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", threshold)
+                seen.clear()
+                got = _ordered_rows(graph.gfql(query, engine="polars")._nodes)
+                assert seen and seen[-1] == expected, (name, seen)
+                assert got == oracle, (name, expected)
     finally:
         lazy.set_cpu_row_finish_streaming_min_edge_rows("group-count", None)
         lazy.set_cpu_streaming(None)
