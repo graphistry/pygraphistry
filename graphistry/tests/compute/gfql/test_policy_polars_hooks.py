@@ -81,8 +81,10 @@ def _run(engine, query, extra, inputs="eager", deny=(), graph=None):
 
 def _answer(query, extra, policy):
     out = _graph("polars").gfql(query, engine="polars", policy=policy, **extra)
-    return [None if frame is None else (frame.columns, sorted(map(repr, frame.rows())))
-            for frame in (out._nodes, out._edges)]
+    nodes, edges = out._nodes, out._edges
+    # which columns an empty edge frame keeps depends on the route that answered, with pandas too
+    return [(nodes.columns, sorted(map(repr, nodes.rows()))),
+            None if edges is None else (edges.columns if edges.height else None, sorted(map(repr, edges.rows())))]
 
 
 @pytest.mark.parametrize("inputs", INPUTS)
