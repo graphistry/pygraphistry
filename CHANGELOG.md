@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `plot()` and `upload()` convert a categorical column whose categories mix types, such as `[1, 'x']`, to text like other mixed-type columns, instead of failing with `ArrowInvalid`. With `validate='strict'` they raise `ArrowConversionError` naming the column.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
+- `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
 
 ### Documentation
 
