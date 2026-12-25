@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 from typing_extensions import Literal
 from enum import Enum
 
@@ -209,6 +209,8 @@ def _cudf_from_pandas_best_effort(df: pd.DataFrame, *, validate: Optional[Valida
                 out_gdf[col] = cudf.from_pandas(df[[col]])[col]
             except Exception:
                 series = df[col]
+                if isinstance(series.dtype, pd.CategoricalDtype):
+                    series = series.astype(object)
                 non_null = series.dropna()
                 numeric_values = list(non_null.tolist()) if len(non_null) > 0 else []
                 if numeric_values and all(
@@ -448,8 +450,14 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
                 return df.to_pandas()
         if 'polars' in type_module:
             import polars as pl
+            pd_pl_val: ValidationParam = 'strict' if validate is None else validate
             if isinstance(df, pl.LazyFrame):
-                return _polars_to_pandas_exact(df.collect())
+                df = _collect_polars_lazy_validated(
+                    df,
+                    validate=pd_pl_val,
+                    warn=warn,
+                    raise_arrow_error=False,
+                )
             if isinstance(df, pl.DataFrame):
                 return _polars_to_pandas_exact(df)
         raise ValueError(f'Cannot convert type {type(df)} to pandas')
@@ -463,10 +471,23 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         # pandas float64+NaN, Boolean -> object), whereas Arrow preserves dtypes and nulls.
         if 'polars' in str(type(df).__module__):
             import polars as pl
+            cudf_val: ValidationParam = 'autofix' if validate is None else validate
             if isinstance(df, pl.LazyFrame):
-                df = df.collect()
+                df = _collect_polars_lazy_validated(
+                    df,
+                    validate=cudf_val,
+                    warn=warn,
+                    raise_arrow_error=True,
+                )
             if isinstance(df, pl.DataFrame):
-                return cudf.DataFrame.from_arrow(df.to_arrow())
+                df = _coerce_polars_object_columns_for_engine(
+                    df,
+                    validate=cudf_val,
+                    warn=warn,
+                    raise_arrow_error=True,
+                )
+                arrow_tbl = _unify_arrow_table_dictionaries(df.to_arrow())
+                return cudf.DataFrame.from_arrow(arrow_tbl)
         if not isinstance(df, pd.DataFrame):
             df = df_to_engine(df, Engine.PANDAS)
         return _cudf_from_pandas_best_effort(df, validate=validate, warn=warn)
@@ -482,8 +503,15 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         # polars-engine-specific NaN->null coercion lives with the polars engine; local
         # import (lazy/... never imports Engine at module load -> no cycle)
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+        pl_validate: ValidationParam = 'strict' if validate is None else validate
         if isinstance(df, pl.DataFrame):
-            return _pl_nan_to_null(df)
+            df_checked = _coerce_polars_object_columns_for_engine(
+                df,
+                validate=pl_validate,
+                warn=warn,
+                raise_arrow_error=False,
+            )
+            return _pl_nan_to_null(df_checked)
         if isinstance(df, pl.LazyFrame):
             # Collect via the target-aware lazy collect so the executor knobs apply:
             # engine=POLARS_GPU collects on the cudf-polars GPU executor (gpu_executor()),
@@ -491,16 +519,21 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
             # the CPU default executor and ignore both — the POLARS_ENGINES branch does not
             # otherwise distinguish POLARS from POLARS_GPU for a LazyFrame input. Function-local
             # import: lazy/__init__ imports no heavy deps and never imports Engine (no cycle).
-            from graphistry.compute.gfql.lazy import collect as _lazy_collect, target_mode, ExecutionTarget
+            from graphistry.compute.gfql.lazy import target_mode, ExecutionTarget
             _tgt = ExecutionTarget.GPU if engine == Engine.POLARS_GPU else ExecutionTarget.CPU
             with target_mode(_tgt):
-                return _pl_nan_to_null(_lazy_collect(df))
+                collected = _collect_polars_lazy_validated(
+                    df,
+                    validate=pl_validate,
+                    warn=warn,
+                    raise_arrow_error=False,
+                )
+                return _pl_nan_to_null(collected)
         if isinstance(df, pa.Table):
             # ``pl.from_arrow`` is declared ``DataFrame | Series`` because polars cannot
             # overload it on the pyarrow input type (see polars/convert/general.py); a
             # ``pa.Table`` in always yields a DataFrame, so the Series arm is unreachable here.
-            return _pl_nan_to_null(pl.from_arrow(df))
-        pl_validate: ValidationParam = 'strict' if validate is None else validate
+            return _pl_nan_to_null(pl.from_arrow(_unify_arrow_table_dictionaries(df)))
         if isinstance(df, pd.DataFrame):
             return _pl_from_pandas(df, validate=pl_validate, warn=warn)
         # cuDF (device) -> Arrow -> polars: a single host copy via cuDF's native
@@ -529,18 +562,353 @@ def graph_frames_to_engine(g: "Plottable", engine: Engine) -> "Plottable":
     return out
 
 
-def _mixed_type_object_columns(df) -> List[str]:
-    """Object columns holding >1 Python scalar type among non-null values.
+def _unify_arrow_table_dictionaries(table: pa.Table) -> pa.Table:
+    """Unify multi-chunk dictionary columns so Arrow IPC file writers and cuDF succeed."""
+    if not any(
+        pa.types.is_dictionary(field.type) and table.column(i).num_chunks > 1
+        for i, field in enumerate(table.schema)
+    ):
+        return table
+    try:
+        return table.unify_dictionaries()
+    except pa.lib.ArrowInvalid:
+        widened_cols: List[pa.ChunkedArray] = []
+        for i, field in enumerate(table.schema):
+            col = table.column(i)
+            if (
+                pa.types.is_dictionary(field.type)
+                and col.num_chunks > 1
+                and field.type.index_type != pa.int64()
+            ):
+                w_type = pa.dictionary(pa.int32(), field.type.value_type, ordered=field.type.ordered)
+                chunks = [
+                    pa.DictionaryArray.from_arrays(
+                        chunk.indices.cast(pa.int32()),
+                        chunk.dictionary,
+                        ordered=field.type.ordered,
+                    )
+                    for chunk in col.chunks
+                ]
+                widened_cols.append(pa.chunked_array(chunks, type=w_type))
+            else:
+                widened_cols.append(col)
+        return pa.Table.from_arrays(widened_cols, names=table.column_names).unify_dictionaries()
 
-    Cypher properties are dynamically typed, so a pandas object column can hold
-    e.g. ``int`` and ``str`` together; polars/Arrow cannot represent that in one
-    column. Used to name the offender in the honest ``NotImplementedError``."""
+
+_JsonVal = Union[str, int, float, bool, None, Dict[str, "_JsonVal"], List["_JsonVal"]]
+
+
+def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str]:
+    import glob as _glob
+
+    scan_type = scan_dict.get("scan_type")
+    if not (
+        scan_type == "Parquet"
+        or (isinstance(scan_type, Mapping) and "Parquet" in scan_type)
+    ):
+        return []
+    sources = scan_dict.get("sources")
+    if not isinstance(sources, Mapping):
+        return []
+    raw_paths = sources.get("Paths")
+    if not isinstance(raw_paths, list):
+        return []
+    usa = scan_dict.get("unified_scan_args")
+    expand_globs = True
+    if isinstance(usa, Mapping) and isinstance(usa.get("glob"), bool):
+        expand_globs = bool(usa.get("glob"))
+    resolved: List[str] = []
+    for item in raw_paths:
+        p_str: Optional[str] = None
+        if isinstance(item, str):
+            p_str = item
+        elif isinstance(item, Mapping) and isinstance(item.get("inner"), str):
+            p_str = str(item["inner"])
+        if not p_str:
+            continue
+        if expand_globs and _glob.has_magic(p_str):
+            resolved.extend(sorted(_glob.glob(p_str)))
+        else:
+            resolved.append(p_str)
+    return resolved
+
+
+def _extract_parquet_scan_paths(lf: "pl.LazyFrame") -> List[str]:
+    import json
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = json.loads(lf.serialize(format="json"))
+    except Exception:
+        return []
+
+    collected_paths: List[str] = []
+
+    def _visit(node: _JsonVal) -> None:
+        if isinstance(node, Mapping):
+            scan_sub = node.get("Scan")
+            if isinstance(scan_sub, Mapping):
+                for p in _parquet_paths_from_scan_dict(scan_sub):
+                    if p not in collected_paths:
+                        collected_paths.append(p)
+            for val in node.values():
+                if isinstance(val, (Mapping, list)):
+                    _visit(val)
+        elif isinstance(node, list):
+            for elem in node:
+                if isinstance(elem, (Mapping, list)):
+                    _visit(elem)
+
+    if isinstance(tree, (dict, list)):
+        _visit(tree)
+    return collected_paths
+
+
+def _find_mismatched_parquet_columns(
+    paths: List[str], exc: Optional[Exception] = None
+) -> List[str]:
+    import polars as pl
+    import re
+
+    bad: List[str] = []
+    if exc is not None:
+        msg = str(exc)
+        for pat in (
+            r"data type mismatch for column (.*?): incoming:",
+            r"column\s+[`'\"]?([A-Za-z0-9_.-]+)[`'\"]?",
+            r"field\s+named\s+[`'\"]?([A-Za-z0-9_.-]+)[`'\"]?",
+        ):
+            match = re.search(pat, msg)
+            if match:
+                col_name = match.group(1).strip().strip("`'\"")
+                if col_name and col_name not in bad:
+                    bad.append(col_name)
+    if len(paths) < 2:
+        return bad
+    try:
+        schemas = [pl.scan_parquet(p).collect_schema() for p in paths]
+    except Exception:
+        return bad
+    if not schemas:
+        return bad
+    for name in schemas[0].names():
+        if name in bad or not all(name in sc for sc in schemas):
+            continue
+        first_dt = schemas[0][name]
+        if any(sc[name] != first_dt for sc in schemas[1:]):
+            bad.append(name)
+    return bad
+
+
+def _rewrite_parquet_scans_in_lazyframe(
+    lf: "pl.LazyFrame", exc: Exception
+) -> Tuple[Optional["pl.LazyFrame"], List[str]]:
+    import io
+    import json
+    import polars as pl
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = json.loads(lf.serialize(format="json"))
+    except Exception:
+        paths = _extract_parquet_scan_paths(lf)
+        return None, _find_mismatched_parquet_columns(paths, exc)
+
+    all_bad: List[str] = []
+    rewritten_any = False
+
+    def _transform_scan(scan_sub: Mapping[str, _JsonVal]) -> Optional[Dict[str, _JsonVal]]:
+        nonlocal rewritten_any
+        paths = _parquet_paths_from_scan_dict(scan_sub)
+        if len(paths) < 2:
+            return None
+        scan_bad = _find_mismatched_parquet_columns(paths, exc)
+        if not scan_bad:
+            return None
+        for col_name in scan_bad:
+            if col_name not in all_bad:
+                all_bad.append(col_name)
+        usa = scan_sub.get("unified_scan_args")
+        inc_fp: Optional[str] = None
+        row_idx_name: Optional[str] = None
+        row_idx_offset = 0
+        if isinstance(usa, Mapping):
+            if isinstance(usa.get("include_file_paths"), str):
+                inc_fp = str(usa["include_file_paths"])
+            ri = usa.get("row_index")
+            if isinstance(ri, Mapping) and isinstance(ri.get("name"), str):
+                row_idx_name = str(ri["name"])
+                ri_off = ri.get("offset")
+                if isinstance(ri_off, int) and not isinstance(ri_off, bool):
+                    row_idx_offset = ri_off
+
+        bad_set = set(scan_bad)
+        frames: List[pl.LazyFrame] = []
+        for p in paths:
+            part_lf = (
+                pl.scan_parquet(p, include_file_paths=inc_fp)
+                if inc_fp is not None
+                else pl.scan_parquet(p)
+            )
+            part_schema = part_lf.collect_schema()
+            cast_exprs = [pl.col(c).cast(pl.String) for c in part_schema.names() if c in bad_set]
+            frames.append(part_lf.with_columns(cast_exprs) if cast_exprs else part_lf)
+
+        merged_lf = pl.concat(frames, how="vertical_relaxed")
+        if row_idx_name is not None:
+            merged_lf = merged_lf.with_row_index(name=row_idx_name, offset=row_idx_offset)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            repl_obj = json.loads(merged_lf.serialize(format="json"))
+        if isinstance(repl_obj, dict):
+            rewritten_any = True
+            return repl_obj
+        return None
+
+    def _walk(node: _JsonVal) -> _JsonVal:
+        if isinstance(node, dict):
+            scan_inner = node.get("Scan")
+            if len(node) == 1 and isinstance(scan_inner, Mapping):
+                repl = _transform_scan(scan_inner)
+                if repl is not None:
+                    return repl
+            return {k: _walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_walk(v) for v in node]
+        return node
+
+    new_tree = _walk(tree)
+    if not rewritten_any or not all_bad:
+        return None, all_bad
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rebuilt = pl.LazyFrame.deserialize(io.StringIO(json.dumps(new_tree)), format="json")
+        return rebuilt, all_bad
+    except Exception:
+        return None, all_bad
+
+
+def _collect_polars_lazy_validated(
+    lf: "pl.LazyFrame",
+    *,
+    validate: ValidationParam = "autofix",
+    warn: bool = True,
+    raise_arrow_error: bool = True,
+) -> "pl.DataFrame":
+    """Collect a Polars LazyFrame on the active target, handling mismatched Parquet dictionaries."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.validate.common import normalize_validation_params
+
+    validate_mode, should_warn = normalize_validation_params(validate, warn)
+    try:
+        return _lazy_collect(lf)
+    except (pl.exceptions.SchemaError, pl.exceptions.ComputeError) as exc:
+        rebuilt_lf, bad = _rewrite_parquet_scans_in_lazyframe(lf, exc)
+        if not bad:
+            raise
+        if validate_mode in ("strict", "strict-fast") or rebuilt_lf is None:
+            if raise_arrow_error:
+                from graphistry.exceptions import ArrowConversionError
+                raise ArrowConversionError(columns=bad, original_error=exc) from exc
+            raise NotImplementedError(
+                f"engine='polars' cannot represent a heterogeneous/mixed-type column "
+                f"(mixed-type column(s): {bad}); use engine='pandas', or validate='autofix' to coerce to string"
+            ) from exc
+
+        out = _lazy_collect(rebuilt_lf)
+        if should_warn:
+            warnings.warn(
+                f"Coerced mixed-type columns to string for Arrow conversion: {bad}. "
+                "Convert explicitly before plot() for better control.",
+                RuntimeWarning,
+            )
+        return out
+
+
+def _coerce_polars_object_columns_for_engine(
+    df: "pl.DataFrame",
+    *,
+    validate: ValidationParam = "autofix",
+    warn: bool = True,
+    raise_arrow_error: bool = True,
+) -> "pl.DataFrame":
+    """Validate or coerce ``pl.Object`` columns so Arrow/GPU conversion never leaks raw pointers."""
+    import polars as pl
+    from graphistry.validate.common import normalize_validation_params
+
+    obj_cols = [name for name, dt in df.schema.items() if dt == pl.Object]
+    if not obj_cols:
+        return df
+
+    validate_mode, should_warn = normalize_validation_params(validate, warn)
+    bad_cols: List[str] = []
+    clean_replacements: List[pl.Series] = []
+    first_err: Optional[Exception] = None
+
+    for col in obj_cols:
+        vals = df[col].to_list()
+        try:
+            arr = pa.array(vals)
+            clean_replacements.append(pl.Series(col, pl.from_arrow(arr)))
+        except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid, TypeError, ValueError) as exc:
+            if first_err is None:
+                first_err = exc
+            bad_cols.append(col)
+
+    if bad_cols:
+        if validate_mode in ("strict", "strict-fast"):
+            err = first_err if first_err is not None else TypeError(f"Mixed types in {bad_cols}")
+            if raise_arrow_error:
+                from graphistry.exceptions import ArrowConversionError
+                raise ArrowConversionError(columns=bad_cols, original_error=err) from err
+            raise NotImplementedError(
+                f"engine='polars' cannot represent a heterogeneous/mixed-type column "
+                f"(mixed-type column(s): {bad_cols}); use engine='pandas', or validate='autofix' to coerce to string"
+            ) from err
+
+        for col in bad_cols:
+            str_vals = [
+                None if v is None or (isinstance(v, float) and v != v) else str(v)
+                for v in df[col].to_list()
+            ]
+            clean_replacements.append(pl.Series(col, str_vals, dtype=pl.String))
+        if should_warn:
+            warnings.warn(
+                f"Coerced mixed-type columns to string for Arrow conversion: {bad_cols}. "
+                "Convert explicitly before plot() for better control.",
+                RuntimeWarning,
+            )
+
+    return df.with_columns(clean_replacements) if clean_replacements else df
+
+
+def _mixed_type_object_columns(df: pd.DataFrame) -> List[str]:
+    """Object or categorical columns holding >1 Python scalar type among non-null values.
+
+    Cypher properties and pandas Categoricals can hold heterogeneous scalar types
+    (e.g. ``int`` and ``str`` together); polars/Arrow/cuDF cannot represent that in
+    one column or dictionary. Used to name the offender in strict/autofix paths."""
     bad: List[str] = []
     for col in df.columns:
-        if str(getattr(df[col], "dtype", "")) != "object":
+        series = df[col]
+        if not isinstance(series, pd.Series):
+            continue
+        dtype = series.dtype
+        dtype_str = str(dtype)
+        if isinstance(dtype, pd.CategoricalDtype) or dtype_str == "category":
+            try:
+                pa.array(series, from_pandas=True)
+            except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid, TypeError, ValueError):
+                bad.append(str(col))
+            continue
+        if dtype_str != "object":
             continue
         types = set()
-        for value in df[col].to_numpy():
+        for value in series.to_numpy():
             if value is None or (isinstance(value, float) and value != value):  # None / NaN
                 continue
             types.add(type(value))
@@ -576,7 +944,11 @@ def _pl_from_pandas(df, *, validate: ValidationParam = 'strict', warn: bool = Tr
     except Exception as e:
         bad = _mixed_type_object_columns(df)
         if validate_mode == 'autofix' and bad:
-            fixed = df.astype({col: 'string' for col in bad})
+            fixed = df.copy()
+            for col in bad:
+                if isinstance(fixed[col].dtype, pd.CategoricalDtype):
+                    fixed[col] = fixed[col].astype(object)
+            fixed = fixed.astype({col: 'string' for col in bad})
             try:
                 out = pl.from_pandas(fixed)
             except Exception:
@@ -613,7 +985,54 @@ def _pl_concat(frames, *, ignore_index: bool = True, sort: bool = False, **_kw):
     if isinstance(frames[0], pl.Series):
         # Series concat only supports the default vertical strategy.
         return pl.concat(frames)
-    return pl.concat(frames, how="vertical_relaxed")
+    try:
+        res = pl.concat(frames, how="vertical_relaxed")
+        if isinstance(res, pl.LazyFrame):
+            res.collect_schema()
+        return res
+    except pl.exceptions.SchemaError:
+        schemas = [fr.collect_schema() for fr in frames]
+        all_cols: List[str] = []
+        for sc in schemas:
+            for col in sc.names():
+                if col not in all_cols:
+                    all_cols.append(col)
+        all_string_cat_cols = set()
+        cat_to_string_cols = set()
+        for col in all_cols:
+            present = [sc[col] for sc in schemas if col in sc]
+            if len(present) < 2 or all(dt == present[0] for dt in present[1:]):
+                continue
+            has_cat_or_enum = any(
+                dt == pl.Categorical or isinstance(dt, (pl.Categorical, pl.Enum))
+                for dt in present
+            )
+            if not has_cat_or_enum:
+                continue
+            all_string_like = all(
+                dt in (pl.String, pl.Categorical, pl.Null)
+                or isinstance(dt, (pl.Categorical, pl.Enum))
+                for dt in present
+            )
+            if all_string_like:
+                all_string_cat_cols.add(col)
+            else:
+                cat_to_string_cols.add(col)
+        if not all_string_cat_cols and not cat_to_string_cols:
+            raise
+        aligned = []
+        for fr, sc in zip(frames, schemas):
+            exprs = []
+            for col in sc.names():
+                dt = sc[col]
+                if col in all_string_cat_cols:
+                    exprs.append(pl.col(col).cast(pl.Categorical))
+                elif col in cat_to_string_cols and (
+                    dt == pl.Categorical or isinstance(dt, (pl.Categorical, pl.Enum))
+                ):
+                    exprs.append(pl.col(col).cast(pl.String))
+            aligned.append(fr.with_columns(exprs) if exprs else fr)
+        return pl.concat(aligned, how="vertical_relaxed")
 
 
 def df_concat(engine: Engine):

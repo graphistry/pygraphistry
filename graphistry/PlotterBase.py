@@ -2,7 +2,7 @@ from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING, Hashable, Mapping
 
 if TYPE_CHECKING:
-    from graphistry.compute.typing import DataFrameT
+    from graphistry.compute.typing import DataFrameT, DType
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
     from graphistry.compute.gfql.index.registry import GfqlIndexRegistry
@@ -3265,17 +3265,26 @@ class PlotterBase(Plottable):
         return df_to_engine(table, Engine.PANDAS)
 
 
+    @staticmethod
+    def _is_candidate_mixed_arrow_dtype(dtype: "DType") -> bool:
+        """True for object or categorical dtypes across pandas and cuDF."""
+        return (
+            dtype is object
+            or isinstance(dtype, pd.CategoricalDtype)
+            or str(dtype) in ("object", "category")
+        )
+
     def _find_bad_arrow_columns(self, df: Any, is_cudf: bool = False) -> List[str]:
         """Find columns that fail Arrow conversion due to mixed types."""
         bad_cols: List[str] = []
         for col in df.columns:
-            if df[col].dtype == object or isinstance(df[col].dtype, pd.CategoricalDtype):
+            if self._is_candidate_mixed_arrow_dtype(df[col].dtype):
                 try:
                     if is_cudf:
                         df[[col]].to_arrow()
                     else:
                         pa.array(df[col], from_pandas=True)
-                except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid):
+                except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid, TypeError, ValueError):
                     bad_cols.append(str(col))
         return bad_cols
 
@@ -3293,23 +3302,29 @@ class PlotterBase(Plottable):
         coerced_cols: List[str] = []
         coerce_cols: List[Any] = []
         for col in df.columns:
-            if df[col].dtype == object or isinstance(df[col].dtype, pd.CategoricalDtype):
+            if self._is_candidate_mixed_arrow_dtype(df[col].dtype):
                 try:
                     if is_cudf:
                         df[[col]].to_arrow()
                     else:
                         pa.array(df[col], from_pandas=True)
-                except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid):
+                except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid, TypeError, ValueError):
                     coerce_cols.append(col)
                     coerced_cols.append(str(col))
         if coerce_cols:
+            df_work = df
+            if not is_cudf and any(isinstance(df[col].dtype, pd.CategoricalDtype) for col in coerce_cols):
+                df_work = df.copy()
+                for col in coerce_cols:
+                    if isinstance(df_work[col].dtype, pd.CategoricalDtype):
+                        df_work[col] = df_work[col].astype(object)
             string_dtype = self._mixed_type_string_dtype(is_cudf=is_cudf)
             try:
-                df_fixed = df.astype({col: string_dtype for col in coerce_cols})
+                df_fixed = df_work.astype({col: string_dtype for col in coerce_cols})
             except (TypeError, ValueError, AttributeError):
                 if is_cudf or string_dtype is str:
                     raise
-                df_fixed = df.astype({col: str for col in coerce_cols})
+                df_fixed = df_work.astype({col: str for col in coerce_cols})
         else:
             df_fixed = df
         if coerced_cols and emit_warning:
@@ -3561,9 +3576,10 @@ class PlotterBase(Plottable):
             return None
 
         if isinstance(table, pa.Table):
+            from graphistry.Engine import _unify_arrow_table_dictionaries
             #TODO: should we hash just in case there's an older-identity hash match?
             return self._enforce_bound_schema_arrow(
-                table,
+                _unify_arrow_table_dictionaries(table),
                 schema_table=schema_table,
                 schema_validate=schema_validate,
             )
@@ -3637,7 +3653,7 @@ class PlotterBase(Plottable):
 
             try:
                 out = table.to_arrow()
-            except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid) as e:
+            except (pa.lib.ArrowTypeError, pa.lib.ArrowInvalid, TypeError, ValueError) as e:
                 if validate_mode in ('strict', 'strict-fast'):
                     bad_cols = self._find_bad_arrow_columns(table, is_cudf=True)
                     from graphistry.exceptions import ArrowConversionError
@@ -3698,10 +3714,24 @@ class PlotterBase(Plottable):
             )
 
         if not (maybe_polars() is None) and isinstance(table, (maybe_polars().DataFrame, maybe_polars().LazyFrame)):
-            # validate_mode and emit_warnings are not applied for polars input: polars frames are
-            # strictly typed so mixed-type columns cannot exist, making validation a no-op here.
+            from graphistry.Engine import (
+                _coerce_polars_object_columns_for_engine,
+                _collect_polars_lazy_validated,
+                _unify_arrow_table_dictionaries,
+            )
             if isinstance(table, maybe_polars().LazyFrame):
-                table = table.collect()
+                table = _collect_polars_lazy_validated(
+                    table,
+                    validate=validate_mode,
+                    warn=emit_warnings,
+                    raise_arrow_error=True,
+                )
+            table = _coerce_polars_object_columns_for_engine(
+                table,
+                validate=validate_mode,
+                warn=emit_warnings,
+                raise_arrow_error=True,
+            )
             hashed = None
             if memoize:
                 try:
@@ -3710,10 +3740,14 @@ class PlotterBase(Plottable):
                         + hashlib.sha256(str(table.columns).encode('utf-8')).hexdigest()
                     )
                     if hashed in PlotterBase._polars_hash_to_arrow:
-                        return PlotterBase._polars_hash_to_arrow[hashed].v
+                        return self._enforce_bound_schema_arrow(
+                            PlotterBase._polars_hash_to_arrow[hashed].v,
+                            schema_table=schema_table,
+                            schema_validate=schema_validate,
+                        )
                 except Exception:
                     logger.debug('Failed to hash polars frame', exc_info=True)
-            out = table.to_arrow().replace_schema_metadata({})
+            out = _unify_arrow_table_dictionaries(table.to_arrow()).replace_schema_metadata({})
             if memoize and hashed is not None:
                 w = WeakValueWrapper(out)
                 cache_coercion(hashed, w)

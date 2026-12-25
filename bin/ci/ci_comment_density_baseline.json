@@ -4,7 +4,7 @@
     "comment-block": {
       "graphistry/Engine.py": 17,
       "graphistry/Plottable.py": 1,
-      "graphistry/PlotterBase.py": 7,
+      "graphistry/PlotterBase.py": 6,
       "graphistry/ai_utils.py": 7,
       "graphistry/arrow_uploader.py": 9,
       "graphistry/bolt_util.py": 3,
