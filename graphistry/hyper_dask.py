@@ -3,7 +3,7 @@
 #
 
 from types import FrameType
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Hashable, List, Optional, Sequence, Tuple
 from typing_extensions import Literal
 from .Engine import Engine, EngineAbstractType, DataframeLike, DataframeLocalLike, resolve_input_engine, df_to_engine
 import numpy as np, pandas as pd, pyarrow as pa, sys, warnings
@@ -772,6 +772,27 @@ class Hypergraph():
             .bind(point_title=defs.title))
 
 
+def stringify_column_names(
+    events: DataframeLike, entity_types: Optional[Sequence[Hashable]], defs: HyperBindings, engine: Engine
+) -> Tuple[DataframeLike, Optional[List[str]]]:
+    """Node IDs are built from column names, so non-string names are converted up front, in the options too."""
+    names = [str(c) for c in events.columns]
+    if len(set(names)) != len(names):
+        raise ValueError('hypergraph(): column names must stay unique when converted to strings, got %s' % list(events.columns))
+    renamed = dict(zip(events.columns, names))
+
+    def to_names(columns: Sequence[Hashable]) -> List[str]:
+        return [renamed.get(c, str(c)) for c in columns]
+
+    defs.skip = to_names(defs.skip)
+    defs.categories = {k: to_names(cols) for k, cols in defs.categories.items()}
+    if defs.edges is not None:
+        defs.edges = {renamed.get(k, str(k)): to_names(cols) for k, cols in defs.edges.items()}
+    events = shallow_copy(events, engine)
+    events.columns = names
+    return events, None if entity_types is None else to_names(entity_types)
+
+
 def hypergraph(
     g,
     raw_events: Optional[DataframeLike] = None,
@@ -841,6 +862,8 @@ def hypergraph(
 
     event_id_omitted = 'EVENTID' not in opts
     defs = HyperBindings(**opts)
+    if not isinstance(raw_events, pa.Table) and any(not isinstance(c, str) for c in raw_events.columns):
+        raw_events, entity_types = stringify_column_names(raw_events, entity_types, defs, engine_resolved)
     if event_id_omitted and defs.event_id in raw_events.columns:
         warnings.warn(
             f"hypergraph(): using input column '{defs.event_id}' as the event key because EVENTID is omitted. "

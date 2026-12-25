@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 import pandas as pd
 
 from graphistry.compute.dataframe_utils import df_cons as template_df_cons
-from graphistry.compute.gfql.row.prefilter import AliasPrefilters, EdgeJoinPredicates
+from graphistry.compute.gfql.row.prefilter import AliasPrefilters, EdgeJoinPredicates, PreCollectPredicates
 from graphistry.utils.json import JSONVal
 
 if TYPE_CHECKING:
@@ -309,9 +309,11 @@ def rows(
     binding_ops: Optional[List[Dict[str, JSONVal]]] = None,
     alias_prefilters: Optional[AliasPrefilters] = None,
     edge_join_predicates: "Optional[EdgeJoinPredicates]" = None,
+    pre_collect_predicates: "Optional[PreCollectPredicates]" = None,
     attach_prop_aliases: Optional[List[str]] = None,
     attach_prop_columns: Optional[Dict[str, List[str]]] = None,
 ) -> "Plottable":
+    del pre_collect_predicates  # advisory hint consumed only by the Polars binding builder
     if binding_ops is not None:
         return ctx._gfql_binding_ops_row_table(
             binding_ops,
