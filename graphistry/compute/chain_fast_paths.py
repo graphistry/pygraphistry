@@ -377,7 +377,7 @@ def _index_answered_cudf_integral_membership(
             members = value.options if type(value) is IsIn else value if type(value) in (list, tuple) else None
             if members is not None and 1 <= len(members) <= 1024:
                 bounds = np.iinfo(dtype)
-                int_members = cast(Sequence[int], members)
+                int_members = cast(Sequence[int], members)  # hygiene-ok: explicit-cast -- narrow members for mypy 2.5 SupportsRichComparisonT
                 return (all(type(member) is int and bounds.min <= member <= bounds.max for member in int_members)
                         and tuple(sorted(set(int_members))) == n0f[column])
     return False
