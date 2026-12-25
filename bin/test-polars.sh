@@ -60,6 +60,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/plugins/scipy/test_scipy.py
     graphistry/tests/compute/test_polars.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
+    graphistry/tests/compute/gfql/cypher/test_reentry_cross_row_tail_2904.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
     graphistry/tests/compute/gfql/cypher/test_call_output_names.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
@@ -203,6 +204,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_native_seed_skip_refilter.py
     graphistry/tests/compute/gfql/test_polars_native_seed_resolution.py
     graphistry/tests/compute/gfql/test_polars_membership_seeded_hop.py
+    graphistry/tests/compute/gfql/test_reentry_unique_seeds.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_admission.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     # #2527 missing-binding checks raise ValueError (no assert) in the polars engine
