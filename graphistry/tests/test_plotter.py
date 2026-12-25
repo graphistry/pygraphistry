@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
-import copy, datetime as dt, graphistry, os, pandas as pd, pyarrow as pa, pytest
+import copy, datetime as dt, graphistry, numpy as np, os, pandas as pd, pyarrow as pa, pytest
 
 from unittest.mock import patch
 from graphistry.tests.common import NoAuthTestCase
@@ -196,6 +196,117 @@ class TestPlotterConversions(NoAuthTestCase):
 
         assertFrameEqual(e, edges)
         assertFrameEqual(n, nodes)
+
+    def test_from_networkx_keeps_clashing_attributes_as_properties(self):
+        nx = pytest.importorskip("networkx")
+
+        ng = nx.DiGraph()
+        ng.add_node("a", n="other")
+        ng.add_edge("a", "b", src="10.0.0.1", dst="10.0.0.2")
+        g = graphistry.bind().from_networkx(ng)
+        assert g._edges.to_dict("records") == [
+            {"src": "a", "dst": "b", "src_property": "10.0.0.1", "dst_property": "10.0.0.2"}
+        ]
+        assert g._nodes["n"].tolist() == ["a", "b"]
+        assert g._nodes["n_property"].tolist()[0] == "other"
+        # The input graph is left as it was
+        assert ng.edges["a", "b"] == {"src": "10.0.0.1", "dst": "10.0.0.2"}
+        assert ng.nodes["a"] == {"n": "other"}
+
+    def test_networkx_clashes_on_a_later_row_move_the_whole_attribute(self):
+        nx = pytest.importorskip("networkx")
+
+        ng = nx.MultiDiGraph()
+        ng.add_node("a", n="a")
+        ng.add_node("b", n="other")
+        ng.add_edge("a", "b", src="a")
+        ng.add_edge("a", "b", src="10.0.0.1")
+        g = graphistry.bind().from_networkx(ng)
+        assert g._edges[["src", "dst", "src_property"]].values.tolist() == [
+            ["a", "b", "a"], ["a", "b", "10.0.0.1"]
+        ]
+        assert g._nodes[["n", "n_property"]].values.tolist() == [["a", "a"], ["b", "other"]]
+
+    def test_from_networkx_undirected_clash_keeps_endpoints(self):
+        nx = pytest.importorskip("networkx")
+
+        ng = nx.Graph()
+        ng.add_nodes_from(["a", "b", "c"])
+        ng.add_edge("a", "b", src="b", dst="a")  # the same edge, written backwards
+        ng.add_edge("b", "c", src="10.0.0.1")
+        edges = graphistry.bind().from_networkx(ng)._edges
+        assert edges[["src", "dst"]].values.tolist() == [["a", "b"], ["b", "c"]]
+        assert edges[["src_property", "dst_property"]].fillna("-").values.tolist() == [
+            ["b", "a"], ["10.0.0.1", "-"]
+        ]
+
+    def test_from_networkx_property_names_already_in_use(self):
+        nx = pytest.importorskip("networkx")
+
+        ng = nx.DiGraph()
+        ng.add_edge("a", "b", src="x", src_property="y")
+        ng.add_edge("b", "c", src_property_="z")
+        edges = graphistry.bind().from_networkx(ng)._edges
+        assert edges["src"].tolist() == ["a", "b"]
+        first = edges.iloc[0]
+        assert [first["src_property"], first["src_property__"]] == ["y", "x"]
+
+        # A bound column name is not reused either
+        ng = nx.DiGraph()
+        ng.add_edge("a", "b", s="x")
+        g = graphistry.bind(source="s", destination="s_property").from_networkx(ng)
+        assert g._edges[["s", "s_property", "s_property_"]].values.tolist() == [["a", "b", "x"]]
+
+    def test_from_networkx_keeps_clashing_missing_and_array_values(self):
+        nx = pytest.importorskip("networkx")
+
+        for value in [None, float("nan"), pd.NA, np.array(["x", "y"])]:
+            ng = nx.DiGraph()
+            ng.add_node("a", n=value)
+            ng.add_edge("a", "b", src=value)
+            g = graphistry.bind().from_networkx(ng)
+            assert g._edges["src"].tolist() == ["a"]
+            kept = g._edges["src_property"].iloc[0]
+            assert kept is value if isinstance(value, np.ndarray) else pd.isna(kept)
+            assert g._nodes["n"].tolist() == ["a", "b"]
+
+    def test_networkx_attributes_that_rename_the_whole_graph(self):
+        nx = pytest.importorskip("networkx")
+
+        renamed = nx.DiGraph()
+        renamed.add_node(0, n="a")
+        renamed.add_node(1, n="b")
+        renamed.add_edge(0, 1, src="a", dst="b")
+        g = graphistry.bind().from_networkx(renamed)
+        assert g._edges[["src", "dst", "src_property", "dst_property"]].values.tolist() == [[0, 1, "a", "b"]]
+        assert g._nodes[["n", "n_property"]].values.tolist() == [[0, "a"], [1, "b"]]
+        g = graphistry.bind(source="s", destination="d", node="id").from_networkx(renamed)
+        assert g._edges[["s", "d", "src", "dst"]].values.tolist() == [[0, 1, "a", "b"]]
+        with pytest.raises(ValueError, match="Edge attribute"):
+            graphistry.bind(source="src", destination="dst").networkx_checkoverlap(renamed)
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind(node="n").networkx_checkoverlap(renamed)
+
+    def test_from_networkx_attributes_that_do_not_conflict(self):
+        nx = pytest.importorskip("networkx")
+
+        # A node may be named like the node column
+        ng = nx.DiGraph()
+        ng.add_edge("n", "m")
+        assert graphistry.bind().from_networkx(ng)._nodes["n"].tolist() == ["n", "m"]
+
+        # Attributes repeating the endpoints are fine, in either order when undirected
+        for ng in [nx.DiGraph(), nx.Graph()]:
+            ng.add_nodes_from(["b", "a"] if not ng.is_directed() else ["a", "b"])
+            ng.add_edge("a", "b", src="a", dst="b")
+            g = graphistry.bind().from_networkx(ng)
+            assert g._edges[["src", "dst"]].values.tolist() == [["a", "b"]]
+
+        # Other column names keep the attribute next to the endpoints
+        ng = nx.DiGraph()
+        ng.add_edge("a", "b", src="10.0.0.1")
+        g = graphistry.bind(source="from_id", destination="to_id").from_networkx(ng)
+        assert g._edges[["from_id", "to_id", "src"]].values.tolist() == [["a", "b", "10.0.0.1"]]
 
     def test_cypher_unconfigured(self):
         with pytest.raises(ValueError):
@@ -492,6 +603,21 @@ class TestPlotterArrowConversions(NoAuthTestCase):
             assert pd.isna(fixed['mixed_scalar'].iloc[2])
         else:
             assert fixed['mixed_scalar'].dtype == object
+
+    def test_table_to_arrow_mixed_categorical_coerced(self):
+        plotter = graphistry.bind()
+        df = pd.DataFrame({'mixed': pd.Categorical([1, 'x', None]), 'ok': pd.Categorical(['a', 'b', 'a'])})
+        with pytest.warns(RuntimeWarning, match='Coerced mixed-type columns'):
+            arr = plotter._table_to_arrow(df, memoize=False)
+        assert arr.column('mixed').to_pylist() == ['1', 'x', None]
+        assert pa.types.is_dictionary(arr.schema.field('ok').type)
+
+    def test_validate_strict_names_mixed_categorical(self):
+        from graphistry.exceptions import ArrowConversionError
+        plotter = graphistry.bind()
+        df = pd.DataFrame({'mixed': pd.Categorical([1, 'x'])})
+        with pytest.raises(ArrowConversionError, match='mixed'):
+            plotter._table_to_arrow(df, memoize=False, validate_mode='strict')
 
     def test_validate_autofix_cudf_dtype_keeps_existing_string_path(self):
         plotter = graphistry.bind()
