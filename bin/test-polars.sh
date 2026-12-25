@@ -73,6 +73,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_engine_polars_chain.py
     graphistry/tests/compute/test_chain_consecutive_edges.py
     graphistry/tests/compute/gfql/test_engine_polars_row_pipeline.py
+    graphistry/tests/compute/gfql/test_engine_polars_gpu_node_filter_pushdown.py
     graphistry/tests/compute/gfql/test_engine_polars_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_order_insensitive_binding_rows.py
     graphistry/tests/compute/gfql/test_engine_polars_fused_row_finish_aggregate.py
