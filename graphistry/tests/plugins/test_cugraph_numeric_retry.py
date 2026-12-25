@@ -887,3 +887,15 @@ def test_text_that_is_no_id_of_the_edge_type_is_refused_with_our_message(text: s
 
     with pytest.raises(ValueError, match="which is not an id of the edge id type"):
         _cast(edges, _FakeCudfFrame({"id": np.asarray(["1", text], dtype=object)}))
+
+
+@pytest.mark.parametrize("ids", [["1", "5000000000"], [1, 5_000_000_000]], ids=["text-nodes", "int-nodes"])
+def test_the_text_retry_keeps_each_edge_columns_type_on_mixed_integer_edges(monkeypatch: pytest.MonkeyPatch, ids: List[Any]) -> None:
+    _install(monkeypatch, _Harness())  # cuGraph refuses the numeric graph, so the text retry runs
+    nodes = np.asarray(ids, dtype=object if isinstance(ids[0], str) else np.int64)
+    g = _graph({"s": np.asarray([1], dtype=np.int32), "d": np.asarray([5_000_000_000], dtype=np.int64)}, nodes)
+
+    out = g.compute_cugraph("pagerank")
+
+    assert (out._edges["s"].dtype, out._edges["d"].dtype, out._nodes["id"].dtype) == (np.int32, np.int64, np.int64)
+    assert out._edges["d"].tolist() == [5_000_000_000] and sorted(out._nodes["id"].tolist()) == [1, 5_000_000_000]
