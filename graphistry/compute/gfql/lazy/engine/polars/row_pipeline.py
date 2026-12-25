@@ -3455,6 +3455,13 @@ def _binding_rows_polars_outcome(
             seed_nodes, first_op._name, alias_prefilters,
             categorical_columns=_source_categorical_columns(g, "nodes"),
         )  # honoured, never dropped (#1804)
+        # declared so pyright need not infer them through the edge loop below
+        state: "pl.LazyFrame"
+        edges_f: "pl.LazyFrame"
+        oriented: "pl.LazyFrame"
+        next_nodes: "pl.LazyFrame"
+        candidate_nodes: "pl.LazyFrame"
+        carry: bool
         if reentry_token_col is not None:
             hidden_cols = [
                 col for col in _names(seed_nodes)
