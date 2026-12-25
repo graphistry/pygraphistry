@@ -2,7 +2,12 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
@@ -388,7 +393,18 @@ class ComputeMixin(Plottable):
         deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
 
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
-        nodes_df = safe_merge(g_nodes._nodes[keep], deg, on=node_id, how="left")
+        nodes_base = g_nodes._nodes[keep]
+        nodes_df = None
+        if (
+            is_cudf_series(nodes_base[node_id])
+            and len(deg) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_id])
+        ):
+            ordered = device_ordered_output(deg, node_id)
+            if ordered is not None:
+                nodes_df = attach_ordered_node_columns(nodes_base, ordered, node_id)
+        if nodes_df is None:
+            nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
             degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
             degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
@@ -451,10 +467,9 @@ class ComputeMixin(Plottable):
         }
 
         hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[g._node]
-        for c in hits.columns:
-            if c != g._node:
-                hits_s = hits_s & hits[c]
+        hits_s = hits[hits.columns[0]]
+        for c in hits.columns[1:]:
+            hits_s = hits_s & hits[c]
         new_nodes = g._nodes[hits_s]
         new_node_ids = new_nodes[g._node].to_numpy()
         new_edges_hits_df = (

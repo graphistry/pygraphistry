@@ -197,6 +197,81 @@ class TestPlotterConversions(NoAuthTestCase):
         assertFrameEqual(e, edges)
         assertFrameEqual(n, nodes)
 
+    def test_from_networkx_attributes_cannot_overwrite_structure(self):
+        nx = pytest.importorskip("networkx")
+
+        for key in ["src", "dst"]:
+            ng = nx.DiGraph()
+            ng.add_edge("a", "b", **{key: "other"})
+            with pytest.raises(ValueError, match="Edge attribute"):
+                graphistry.bind().from_networkx(ng)
+
+        ng = nx.DiGraph()
+        ng.add_node("a", n="other")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind().from_networkx(ng)
+
+    def test_networkx_conflicts_on_a_later_row_or_with_swapped_ends(self):
+        nx = pytest.importorskip("networkx")
+
+        swapped = nx.DiGraph()
+        swapped.add_edge("a", "b", src="b", dst="a")
+        later_edge = nx.MultiDiGraph()
+        later_edge.add_edge("a", "b")
+        later_edge.add_edge("a", "b", src="other")
+        later_node = nx.DiGraph()
+        later_node.add_node("a", n="a")
+        later_node.add_node("b", n="other")
+        for ng, message in [(swapped, "Edge"), (later_edge, "Edge"), (later_node, "Vertex")]:
+            with pytest.raises(ValueError, match=f"{message} attribute"):
+                graphistry.bind().from_networkx(ng)
+
+        same = nx.DiGraph()
+        same.add_node("a", n="a")
+        assert graphistry.bind().from_networkx(same)._nodes["n"].tolist() == ["a"]
+
+        unbound = nx.DiGraph()
+        unbound.add_node("a", _n_implicit="other")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind(source="s", destination="d").networkx2pandas(unbound)
+
+    def test_networkx_attributes_that_rename_the_whole_graph(self):
+        nx = pytest.importorskip("networkx")
+
+        renamed = nx.DiGraph()
+        renamed.add_node(0, n="a")
+        renamed.add_node(1, n="b")
+        renamed.add_edge(0, 1, src="a", dst="b")
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind().from_networkx(renamed)
+        g = graphistry.bind(source="s", destination="d", node="id").from_networkx(renamed)
+        assert g._edges[["s", "d", "src", "dst"]].values.tolist() == [[0, 1, "a", "b"]]
+        with pytest.raises(ValueError, match="Edge attribute"):
+            graphistry.bind(source="src", destination="dst").networkx_checkoverlap(renamed)
+        with pytest.raises(ValueError, match="Vertex attribute"):
+            graphistry.bind(node="n").networkx_checkoverlap(renamed)
+
+    def test_from_networkx_attributes_that_do_not_conflict(self):
+        nx = pytest.importorskip("networkx")
+
+        # A node may be named like the node column
+        ng = nx.DiGraph()
+        ng.add_edge("n", "m")
+        assert graphistry.bind().from_networkx(ng)._nodes["n"].tolist() == ["n", "m"]
+
+        # Attributes repeating the endpoints are fine, in either order when undirected
+        for ng in [nx.DiGraph(), nx.Graph()]:
+            ng.add_nodes_from(["b", "a"] if not ng.is_directed() else ["a", "b"])
+            ng.add_edge("a", "b", src="a", dst="b")
+            g = graphistry.bind().from_networkx(ng)
+            assert g._edges[["src", "dst"]].values.tolist() == [["a", "b"]]
+
+        # Other column names keep the attribute next to the endpoints
+        ng = nx.DiGraph()
+        ng.add_edge("a", "b", src="10.0.0.1")
+        g = graphistry.bind(source="from_id", destination="to_id").from_networkx(ng)
+        assert g._edges[["from_id", "to_id", "src"]].values.tolist() == [["a", "b", "10.0.0.1"]]
+
     def test_cypher_unconfigured(self):
         with pytest.raises(ValueError):
             graphistry.bind().cypher("MATCH (a)-[b]-(c) RETURN a,b,c")

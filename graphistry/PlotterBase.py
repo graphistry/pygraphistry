@@ -1,5 +1,5 @@
 from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING, Hashable, Mapping
 
 if TYPE_CHECKING:
     from graphistry.compute.typing import DataFrameT
@@ -2713,32 +2713,51 @@ class PlotterBase(Plottable):
 
     def networkx_checkoverlap(self, g: Any) -> None:
         """
-        Raise an error if the node attribute already exists in the graph
+        Raise an error if a node or edge attribute would overwrite a node id or an edge endpoint
+
+        Attributes under a bound column name are allowed when they repeat the value they replace
         """
 
-        import networkx as nx
-        [_major, _minor] = nx.__version__.split('.', 1)
+        for node, data in g.nodes(data=True):
+            self._check_networkx_node(node, data)
+        directed = g.is_directed()
+        for u, v, data in g.edges(data=True):
+            self._check_networkx_edge(u, v, data, directed)
 
-        vattribs = None
-        if _major == '1':
-            vattribs = g.nodes(data=True)[0][1] if g.number_of_nodes() > 0 else []
-        else:
-            vattribs = g.nodes(data=True) if g.number_of_nodes() > 0 else []
-        if not (self._node is None) and self._node in vattribs:
-            error('Vertex attribute "%s" already exists.' % self._node)
+    def _check_networkx_node(self, node: Hashable, data: Mapping[str, Hashable]) -> None:
+        if self._node is not None and self._node in data and (data[self._node],) != (node,):
+            error(
+                'Vertex attribute "%s" differs from the id of node %r. '
+                'Bind another name first, such as g.bind(node="node_id").' % (self._node, node)
+            )
+
+    def _check_networkx_edge(self, u: Hashable, v: Hashable, data: Mapping[str, Hashable], directed: bool) -> None:
+        src, dst = self._source, self._destination
+        if src is None or dst is None:
+            return
+        ends = (data.get(src, u), data.get(dst, v))
+        if ends != (u, v) and (directed or ends != (v, u)):
+            error(
+                'Edge attribute "%s" or "%s" differs from the endpoints of edge %r. '
+                'Bind other names first, such as g.bind(source="from_id", destination="to_id").' % (src, dst, (u, v))
+            )
 
     def networkx2pandas(self, G: Any) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
         def get_nodelist(g):
             for n in g.nodes(data=True):
+                if self._node in n[1]:
+                    self._check_networkx_node(n[0], n[1])
                 yield dict({self._node: n[0]}, **n[1])
 
         def get_edgelist(g):
+            directed = g.is_directed()
             for e in g.edges(data=True):
+                if self._source in e[2] or self._destination in e[2]:
+                    self._check_networkx_edge(e[0], e[1], e[2], directed)
                 yield dict({self._source: e[0], self._destination: e[1]}, **e[2])
 
         self._check_mandatory_bindings(False)
-        self.networkx_checkoverlap(G)
         
         self._node = self._node or PlotterBase._defaultNodeId
         nodes = pd.DataFrame(get_nodelist(G))
@@ -2972,12 +2991,12 @@ class PlotterBase(Plottable):
             # Falls back to raw bytes if IPython not available
             try:
                 from IPython.display import SVG, Image
-                if fmt == 'svg':
-                    return SVG(result)
-                if fmt == 'png':
-                    return Image(result)
-            except ImportError:
-                pass
+            except Exception:  # IPython missing, broken or mismatched: the raw bytes still work
+                return result
+            if fmt == 'svg':
+                return SVG(result)
+            if fmt == 'png':
+                return Image(result)
             return result
 
         if engine == 'graphviz-dot':
@@ -3799,6 +3818,8 @@ class PlotterBase(Plottable):
         This method runs a Cypher query on a Neo4j, Memgraph, or Amazon Neptune graph database using a BOLT driver. 
         The query results are transformed into DataFrames for nodes and edges, which are then bound to the current 
         graph visualization context. You can also pass parameters to the Cypher query via the `params` argument.
+
+        The column `type` holds the node labels or the relationship type. A property named `type` is returned as `type_property`.
 
         :param query: The Cypher query string to execute.
         :type query: str
