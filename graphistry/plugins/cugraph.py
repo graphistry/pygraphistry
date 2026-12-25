@@ -1349,18 +1349,22 @@ def _coerce_and_retry_cugraph(
             g2._node: g2._nodes[g2._node].astype(str)
         }
         g2 = g2.nodes(g2._nodes.assign(**node_string_columns))
-    dtype = self._edges[self._source].dtype
+    # each edge column returns to its own type; node ids to the one that holds both, as one type's cast would wrap on cuDF
+    source_dtype, destination_dtype = self._edges[self._source].dtype, self._edges[self._destination].dtype
+    common = _edge_id_dtype(self)
+    node_dtype = source_dtype if common is None else common
     g_computed = core_fn(g2, *args, **kwargs)
     # revert to original dtype; built on the computed graph, which carries the bindings a layout added
     source, destination = g_computed._source, g_computed._destination
     assert source is not None and destination is not None
     g_out = g_computed.edges(g_computed._edges.assign(
-        **{source: g_computed._edges[source].astype(dtype), destination: g_computed._edges[destination].astype(dtype)}
+        **{source: g_computed._edges[source].astype(source_dtype),
+           destination: g_computed._edges[destination].astype(destination_dtype)}
     ))
     if g_computed._nodes is not None:
         node = g_computed._node
         assert node is not None
-        g_out = g_out.nodes(g_computed._nodes.assign(**{node: g_computed._nodes[node].astype(dtype)}))
+        g_out = g_out.nodes(g_computed._nodes.assign(**{node: g_computed._nodes[node].astype(node_dtype)}))
     return g_out
 
 
