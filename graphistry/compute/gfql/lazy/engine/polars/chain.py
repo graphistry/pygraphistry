@@ -567,8 +567,8 @@ def _apply_node_names(out: "pl.LazyFrame", g: "_LazyShim",
         named = g_step._nodes.filter(pl.col(op._name)).select(pl.col(node_col)).unique()
         # #1741 hop-distance gate: a node named AFTER a variable-length edge carries the alias
         # only if its hop distance lands inside that edge's [min_hop, max_hop] window (pandas
-        # chain.py:456-501). An unlabeled node (null distance) always fails — which is how the
-        # seed of an undirected `*1..2` walk loses the alias when the walk backtracks into it.
+        # combine_steps). A start node has no distance (null), and an undirected hop returns it
+        # only when a walk reaches it again, so a window from 1 keeps it.
         if idx > 0:
             prev_op, _prev_step = step_list[idx - 1]
             # The distance travels WITH the wavefront, so it lands on this node step's own frame.
@@ -578,6 +578,8 @@ def _apply_node_names(out: "pl.LazyFrame", g: "_LazyShim",
                 in_window = hop.is_not_null() & (hop >= min_hop)
                 if max_hop is not None:
                     in_window = in_window & (hop <= max_hop)
+                if min_hop == 1 and prev_op.output_max_hops is None:
+                    in_window = in_window | hop.is_null()
                 named = named.join(
                     g_step._nodes.filter(in_window).select(pl.col(node_col)),
                     on=node_col, how="semi")

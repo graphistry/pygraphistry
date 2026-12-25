@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL undirected `min_hops=1` ranges name every end node** (#3042): `[n(), e_undirected(min_hops=1, max_hops=2), n(name="end")]` left out end nodes that were also start nodes, on `a-b-c` all of them, while `e_undirected(hops=2)` named them. `MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b` now also returns `p0` when a second edge leads back to it, as `RETURN DISTINCT b` did. Fixed on pandas and Polars.
 - `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
 
