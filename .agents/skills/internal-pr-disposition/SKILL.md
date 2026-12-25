@@ -61,6 +61,7 @@ https://github.com/graphistry/pygraphistry/pull/<number>
   - *User-visible change:* <what changes>
   - *How the code works & tradeoffs:* <files, mechanism, choke-point/single-pass check>
   - *Red-before-green:* <exact failing count/symptom on develop vs passing on PR>
+  - *Precision & dtype check:* <`float64 > 2**53`, mixed `int64`/`uint64`, `NaN` vs `null`, `LazyFrame` safety, signed zero, timestamp units — verified or N/A>
   - *Risks / edge cases / sister-engine gaps:* <real limits + follow-on issues>
 - **Review-skill acceptance map (`.agents/skills/review/SKILL.md`):**
   - Review convergence: `SATISFIED | LIMITED | UNSATISFIED` (`<W>/3 waves, <B>B/<I>I/<S>S, <tokens>k/<1000>k`)
