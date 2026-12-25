@@ -388,6 +388,28 @@ def test_undirected_chain_end_names_rediscovered_seeds(engine, topology, seeds, 
     assert sorted(nodes.loc[nodes["end"].astype(bool), "id"].tolist()) == expected
 
 
+# On a path 0-1-..-k seeded at both ends, each seed is k edges from the other and on no cycle,
+# so a window comes back to them only when it is at least k long.
+@pytest.mark.parametrize("window", [{"hops": 2}, {"min_hops": 1, "max_hops": 2}], ids=["hops", "range"])
+@pytest.mark.parametrize("engine", ENGINES + [pytest.param("cudf", marks=cudf_only)])
+@pytest.mark.parametrize("k,ends", [(2, [0, 1, 2]), (3, [1, 2]), (4, [1, 2, 3])])
+def test_undirected_window_needs_to_reach_the_other_seed(engine, window, k, ends):
+    ndf = pd.DataFrame({"id": list(range(k + 1))})
+    edf = pd.DataFrame({"s": list(range(k)), "d": list(range(1, k + 1))})
+    seeds = ndf[ndf["id"].isin([0, k])]
+    if engine == "polars":
+        ndf, edf, seeds = pl.from_pandas(ndf), pl.from_pandas(edf), pl.from_pandas(seeds)
+    if engine == "cudf":
+        import cudf
+        ndf, edf, seeds = cudf.from_pandas(ndf), cudf.from_pandas(edf), cudf.from_pandas(seeds)
+    g = graphistry.nodes(ndf, "id").edges(edf, "s", "d")
+    wavefront = g.hop(nodes=seeds, direction="undirected", return_as_wave_front=True, engine=engine, **window)
+    assert node_ids(wavefront) == ends
+    out = g.gfql([n({"id": is_in([0, k])}), e_undirected(**window), n(name="end")], engine=engine)._nodes
+    out = out if engine == "pandas" else out.to_pandas()
+    assert sorted(out.loc[out["end"].astype(bool), "id"].tolist()) == ends
+
+
 # The cells above are unfiltered, where topology alone decides. A filter can
 # stop the traversal from ever reaching a seed the topology would rediscover --
 # a seed on a cycle whose way home the filter forbids is NOT re-encountered.

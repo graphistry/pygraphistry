@@ -210,27 +210,14 @@ def test_f4_bounded_window_respects_cycle_length(engine, hops, expect):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-def test_f4_length_blind_residue_on_a_mid_length_window(engine):
-    """RESIDUE PIN (#1918 F4, deliberately NOT fixed) -- a value test so it cannot rot.
-
-    The rediscovery rule answers "is this seed re-encountered at SOME length", which is exact
-    for to_fixed_point and a NECESSARY condition for a bounded window. It is therefore
-    length-blind in one direction: a seed whose only way home is a cycle LONGER than the
-    window is still kept, as long as the retained edge set contains that whole cycle.
-
-    5-cycle seeded at {0}, hops=3. Hand oracle: edge-disjoint walks of length <= 3 from 0 are
-    0-1, 0-4, 0-1-2, 0-4-3, 0-1-2-3, 0-4-3-2 -- none returns to 0, which needs all 5 edges.
-    So the oracle is {1,2,3,4} and both engines answer {0,1,2,3,4}.
-
-    (hops=2 is NOT affected and is pinned green above: there the retained edges stop one short
-    of closing the cycle, so the topology sees an acyclic component and drops the seed. The
-    residue only bites once the window is long enough to retain the full cycle but too short
-    to walk it.) Closing it needs shortest-cycle-through-a-vertex, per-seed and length-bounded.
-    """
+def test_f4_window_that_retains_the_cycle_but_cannot_walk_it(engine):
+    """5-cycle seeded at {0}, hops=3. The retained edges hold the whole cycle, but edge-disjoint
+    walks of length <= 3 from 0 are 0-1, 0-4, 0-1-2, 0-4-3, 0-1-2-3, 0-4-3-2 -- none returns to
+    0, which needs all 5 edges. So 0 is excluded, as it is for hops=2 above."""
     r = _cycle_graph(engine, 5).hop(
         nodes=_seeds(engine, [0]), hops=3, direction="undirected",
         return_as_wave_front=True, engine=engine)
-    assert node_ids(r) == [0, 1, 2, 3, 4]      # oracle is [1, 2, 3, 4]
+    assert node_ids(r) == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize("engine", ENGINES)
