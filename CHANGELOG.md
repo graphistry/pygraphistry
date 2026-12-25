@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL policy hooks on Polars**: with `engine="polars"` or `"polars-gpu"`, the `prechain`, `postchain` and `postload` hooks now run, and `precall` and `postcall` run for every call, in the same order as `engine="pandas"`. A `prechain` denial stops the chain before it collects a `LazyFrame` input. While a policy is attached, Polars runs each chain segment and call separately instead of using its combined fast paths.
+
 ### Documentation
 
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).

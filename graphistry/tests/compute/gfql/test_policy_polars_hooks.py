@@ -1,0 +1,237 @@
+"""Policy hooks on engine="polars" match the pandas chain: same events, same denials, nothing computed first."""
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.ast import ASTLet, call, e_forward, n
+from graphistry.compute.ASTSerializable import ASTSerializable
+from graphistry.compute.gfql.policy import PolicyException
+
+pl = pytest.importorskip("polars")
+
+HOOKS = ("preload", "postload", "precompile", "postcompile", "prechain", "postchain", "precall", "postcall",
+         "prelet", "postlet", "preletbinding", "postletbinding")
+
+NAMED = [n(name="a"), e_forward(name="r"), n(name="b")]
+
+SHAPES = [
+    ("chain-hop", [n(), e_forward(), n()], {}),
+    ("chain-seeded", [n({"id": 1}), e_forward(), n()], {}),
+    ("chain-edge-first", [e_forward()], {}),
+    ("chain-rows", [n(name="a"), e_forward(), n(name="b"), call("rows", {"table": "nodes", "source": "b"})], {}),
+    ("rows-limit", [n(), call("rows", {"table": "nodes"}), call("limit", {"value": 2})], {}),
+    ("call-only", [call("get_degrees")], {}),
+    ("named-rows", NAMED + [call("rows")], {}),
+    ("named-rows-where", NAMED + [call("rows"), call("where_rows", {"expr": "a.p > 1"})], {}),
+    ("cypher-match", "MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
+    ("cypher-count", "MATCH (a)-[r]->(b) RETURN count(*) AS c", {}),
+    ("cypher-group", "MATCH (a)-[r]->(b) RETURN a.id AS a, count(*) AS c ORDER BY a", {}),
+    ("cypher-optional", "MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
+    ("cypher-union", "MATCH (a) RETURN a.id AS a UNION MATCH (b) RETURN b.id AS a", {}),
+    ("cypher-unknown-column", "MATCH (a) RETURN a.id AS a ORDER BY nope", {}),
+    ("let-chain", ASTLet({"one": n({"p": 1}), "two": n()}), {"output": "two"}),
+    ("let-call", ASTLet({"deg": call("get_degrees")}), {}),
+]
+CHAIN_ROWS = dict((name, query) for name, query, _ in SHAPES)["chain-rows"]
+INPUTS = ["eager", "lazy", "indexed"]
+# every shape but the one that fails to compile and the let() of a bare call, which run no chain
+CHAINED = [shape for shape in SHAPES if shape[0] not in ("cypher-unknown-column", "let-call")]
+
+
+def _graph(engine, inputs="eager"):
+    nodes = pd.DataFrame({"id": [1, 2, 3], "p": [1, 2, 3]})
+    edges = pd.DataFrame({"src": [1, 2, 3], "dst": [2, 3, 1]})
+    if engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if inputs == "lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    g = graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+    return g.gfql_index_all(engine=engine) if inputs == "indexed" else g
+
+
+def _scanned_graph(directory):
+    eager = _graph("polars")
+    eager._nodes.write_parquet(directory / "nodes.parquet")
+    eager._edges.write_parquet(directory / "edges.parquet")
+    nodes, edges = pl.scan_parquet(directory / "nodes.parquet"), pl.scan_parquet(directory / "edges.parquet")
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def _run(engine, query, extra, inputs="eager", deny=(), graph=None):
+    """(outcome, events). Each hook in ``deny`` raises the first time it runs."""
+    events = []
+
+    def handler(hook):
+        def run(context):
+            events.append((hook, context.get("query_type"), context.get("operation_path"),
+                           context.get("execution_depth"), context.get("success")))
+            if hook in deny and sum(1 for event in events if event[0] == hook) == 1:
+                raise PolicyException(context["phase"], f"no {hook}")
+        return run
+
+    try:
+        g = _graph(engine, inputs) if graph is None else graph
+        g.gfql(query, engine=engine, policy={hook: handler(hook) for hook in HOOKS}, **extra)
+    except PolicyException as error:
+        return (error.phase, error.reason, type(error.__cause__).__name__), events
+    except Exception as error:  # noqa: BLE001
+        return (type(error).__name__,), events
+    return ("answered",), events
+
+
+def _answer(query, extra, policy):
+    out = _graph("polars").gfql(query, engine="polars", policy=policy, **extra)
+    return [None if frame is None else (frame.columns, sorted(map(repr, frame.rows())))
+            for frame in (out._nodes, out._edges)]
+
+
+@pytest.mark.parametrize("inputs", INPUTS)
+@pytest.mark.parametrize("name,query,extra", SHAPES, ids=[shape[0] for shape in SHAPES])
+def test_polars_fires_the_pandas_hooks(name, query, extra, inputs):
+    outcome, events = _run("pandas", query, extra)
+    assert any(event[0] == "preload" for event in events), name
+    assert _run("polars", query, extra, inputs) == (outcome, events)
+
+
+@pytest.mark.parametrize("name,query,extra", SHAPES, ids=[shape[0] for shape in SHAPES])
+def test_denial_outcome_and_later_events_match_pandas(name, query, extra):
+    fired = {event[0] for event in _run("pandas", query, extra)[1]}
+    for hook in sorted(fired):
+        assert _run("polars", query, extra, deny=(hook,)) == _run("pandas", query, extra, deny=(hook,)), hook
+
+
+def _serialized(value):
+    if isinstance(value, list):
+        return [_serialized(item) for item in value]
+    return value.to_json(validate=False) if isinstance(value, ASTSerializable) else value
+
+
+def _handed_to_hooks(engine, query, extra):
+    seen = []
+
+    def record(context):
+        stats = context.get("graph_stats") or {}
+        seen.append((context["hook"], context.get("call_op"), repr(context.get("call_params")),
+                     repr(_serialized(context.get("query"))), stats.get("nodes"), stats.get("edges"),
+                     context.get("error_type"), sorted((key, type(value).__name__) for key, value in context.items()),
+                     sorted(context.get("graph_stats") or {})))
+
+    try:
+        _graph(engine).gfql(query, engine=engine, policy={hook: record for hook in HOOKS}, **extra)
+    except Exception as error:  # noqa: BLE001
+        seen.append(type(error).__name__)
+    return seen
+
+
+# Polars runs OPTIONAL MATCH by seeding the optional arm with node ids, which its prechain query shows
+SAME_PLAN = [shape for shape in SHAPES if shape[0] != "cypher-optional"]
+
+
+@pytest.mark.parametrize("name,query,extra", SAME_PLAN, ids=[shape[0] for shape in SAME_PLAN])
+def test_polars_hooks_are_handed_what_pandas_hooks_are_handed(name, query, extra):
+    assert _handed_to_hooks("polars", query, extra) == _handed_to_hooks("pandas", query, extra), name
+
+
+@pytest.mark.parametrize("deny", [("prechain", "postchain"), ("precall", "postchain"), ("postchain", "postload"),
+                                  ("postcall", "postload")], ids="+".join)
+def test_which_denial_wins_matches_pandas(deny):
+    query = CHAIN_ROWS
+    expected = _run("pandas", query, {}, deny=deny)
+    assert expected[0][0] != "answered"
+    assert _run("polars", query, {}, deny=deny) == expected
+
+
+@pytest.mark.parametrize("name,query,extra", SHAPES, ids=[shape[0] for shape in SHAPES])
+def test_a_policy_does_not_change_the_polars_answer(name, query, extra):
+    if name == "cypher-unknown-column":
+        pytest.skip("raises with and without a policy")
+    answer = _answer(query, extra, None)
+    assert any(frame is not None and frame[1] for frame in answer)
+    assert _answer(query, extra, {hook: lambda context: None for hook in HOOKS}) == answer
+
+
+@pytest.mark.parametrize("inputs", INPUTS)
+@pytest.mark.parametrize("name,query,extra", CHAINED, ids=[shape[0] for shape in CHAINED])
+def test_prechain_denial_stops_before_any_work(monkeypatch, name, query, extra, inputs):
+    from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain
+
+    g = _graph("polars", inputs)
+    work = []
+    collect, run_chain = pl.LazyFrame.collect, polars_chain.chain_polars
+    monkeypatch.setattr(pl.LazyFrame, "collect", lambda self, *a, **k: (work.append("collect"), collect(self, *a, **k))[1])
+    monkeypatch.setattr(polars_chain, "chain_polars", lambda *a, **k: (work.append("chain"), run_chain(*a, **k))[1])
+
+    def deny(context):
+        raise PolicyException(context["phase"], "no")
+
+    with pytest.raises((PolicyException, RuntimeError), match="no"):  # let() wraps in RuntimeError, as on pandas
+        g.gfql(query, engine="polars", policy={"prechain": deny}, **extra)
+    assert work == []
+
+
+@pytest.mark.parametrize("query", [[call("get_degrees")], ASTLet({"deg": call("get_degrees")})], ids=["chain", "let"])
+def test_precall_denial_stops_before_the_call_runs(monkeypatch, query):
+    from graphistry.compute.gfql.call import executor
+    from graphistry.compute.gfql.lazy.engine.polars import chain as polars_chain
+
+    work = []
+    for module, name in ((polars_chain, "get_degrees_polars"), (executor, "_execute_validated_call")):
+        kernel = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *a, _kernel=kernel, **k: (work.append(1), _kernel(*a, **k))[1])
+
+    def deny(context):
+        raise PolicyException(context["phase"], "no")
+
+    _graph("polars").gfql(query, engine="polars")
+    assert work, "the spy must see the call run"
+    work.clear()
+    with pytest.raises((PolicyException, RuntimeError), match="no"):
+        _graph("polars").gfql(query, engine="polars", policy={"precall": deny})
+    assert work == []
+
+
+@pytest.mark.parametrize("name,query,extra", CHAINED, ids=[shape[0] for shape in CHAINED])
+def test_scan_input_fires_the_pandas_hooks_and_a_denial_reads_nothing(monkeypatch, tmp_path, name, query, extra):
+    g = _scanned_graph(tmp_path)
+    assert _run("polars", query, extra, graph=g) == _run("pandas", query, extra), name
+    reads = []
+    collect = pl.LazyFrame.collect
+    monkeypatch.setattr(pl.LazyFrame, "collect", lambda self, *a, **k: (reads.append(1), collect(self, *a, **k))[1])
+    assert _run("polars", query, extra, graph=g, deny=("prechain",))[0][0] != "answered"
+    assert reads == []
+
+
+@pytest.mark.parametrize("query", [[n(name="a"), e_forward(), n(name="a")], [n(), call("rows"), e_forward(), n()]],
+                         ids=["duplicate-alias", "interior-call"])
+def test_a_rejected_chain_fires_the_pandas_hooks(query):
+    expected = _run("pandas", query, {})
+    assert expected[0][0] != "answered"
+    assert _run("polars", query, {}) == expected
+
+
+def test_a_query_inside_a_hook_and_the_next_query_are_not_policied():
+    from graphistry.compute.gfql.call.executor import _thread_local
+
+    events = []
+
+    def prechain(context):
+        events.append(context["operation_path"])
+        _graph("polars").gfql(CHAIN_ROWS, engine="polars")
+
+    _graph("polars").gfql(SHAPES[0][1], engine="polars", policy={"prechain": prechain})
+    assert len(events) == 1
+    assert getattr(_thread_local, "policy", None) is None
+
+
+def test_hooks_see_the_rows_before_a_where_that_could_run_early():
+    """Without a policy, part of this WHERE runs inside rows(); with hooks, where_rows() must do it."""
+    from graphistry.tests.compute.gfql import test_q2_scheduled_precollect as early
+
+    seen = []
+
+    def record(context):
+        seen.append((context.get("call_op"), (context.get("graph_stats") or {}).get("nodes")))
+
+    early._graph().gfql(early._q(), engine="polars", policy={"postcall": record})
+    (first, before), (second, after) = seen[:2]
+    assert (first, second, after) == ("rows", "where_rows", 5) and before > after, seen
