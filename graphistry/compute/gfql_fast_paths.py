@@ -3043,6 +3043,166 @@ def _two_hop_equal_domain_dense_total(
     return total - self_loops
 
 
+def _seeded_two_hop_distinct_count_polars(
+    base_graph: Plottable,
+    chain: Chain,
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Fused lazy Polars plan for a seeded two-hop count(DISTINCT property)."""
+    if requested_engine is not Engine.POLARS or chain.where:
+        return None
+    ops = list(chain.chain)
+    if len(ops) != 9:
+        return None
+    n0_op, e1_op, n1_op, e2_op, n2_op, rows_op, select_op, group_op, final_op = ops
+    if not (
+        isinstance(n0_op, ASTNode) and isinstance(e1_op, ASTEdge) and isinstance(n1_op, ASTNode)
+        and isinstance(e2_op, ASTEdge) and isinstance(n2_op, ASTNode)
+        and isinstance(rows_op, ASTCall) and isinstance(select_op, ASTCall)
+        and isinstance(group_op, ASTCall) and isinstance(final_op, ASTCall)
+    ):
+        return None
+    if not (rows_op.function == "rows" and select_op.function in ("with_", "select")
+            and group_op.function == "group_by" and final_op.function == "select"):
+        return None
+    rows_params = rows_op.params or {}
+    if rows_params.get("table", "nodes") != "nodes" or rows_params.get("binding_ops") is not None:
+        return None
+    if not e1_op.is_simple_single_hop() or not e2_op.is_simple_single_hop():
+        return None
+    if e1_op.direction not in ("forward", "reverse") or e2_op.direction not in ("forward", "reverse"):
+        return None
+    n0_name, n1_name, n2_name = n0_op._name, n1_op._name, n2_op._name
+    if not (isinstance(n0_name, str) and n0_name and isinstance(n1_name, str) and n1_name
+            and isinstance(n2_name, str) and n2_name) or len({n0_name, n1_name, n2_name}) != 3:
+        return None
+    if rows_params.get("source") != n2_name:
+        return None
+    n0_filter = n0_op.filter_dict
+    if not isinstance(n0_filter, dict) or not any(not str(k).startswith("label__") for k in n0_filter):
+        return None
+    for node_op in (n1_op, n2_op):
+        if node_op.filter_dict is not None and not isinstance(node_op.filter_dict, dict):
+            return None
+    for edge_op in (e1_op, e2_op):
+        if edge_op.edge_match is not None and not isinstance(edge_op.edge_match, dict):
+            return None
+    raw_items = (select_op.params or {}).get("items")
+    if not isinstance(raw_items, (list, tuple)) or len(raw_items) != 2:
+        return None
+    agg_ref: Optional[str] = None
+    has_group_literal = False
+    for item in raw_items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        name, ref = item
+        if name == "__cypher_group__" and ref == 1:
+            has_group_literal = True
+        elif name == "__cypher_agg__" and isinstance(ref, str):
+            agg_ref = ref
+        else:
+            return None
+    if not has_group_literal or agg_ref is None or "." not in agg_ref:
+        return None
+    ref_alias, stat_prop = agg_ref.split(".", 1)
+    if ref_alias != n2_name or not stat_prop or "." in stat_prop:
+        return None
+    group_params = group_op.params or {}
+    if group_params.get("keys") != ["__cypher_group__"]:
+        return None
+    raw_aggs = group_params.get("aggregations")
+    if not isinstance(raw_aggs, list) or len(raw_aggs) != 1:
+        return None
+    agg = raw_aggs[0]
+    if not isinstance(agg, (list, tuple)) or len(agg) != 3:
+        return None
+    out_alias, func, expr_alias = agg
+    if (not isinstance(out_alias, str) or str(func).lower() != "count_distinct"
+            or expr_alias != "__cypher_agg__"):
+        return None
+    final_items = (final_op.params or {}).get("items")
+    if not isinstance(final_items, (list, tuple)) or len(final_items) != 1:
+        return None
+    final_item = final_items[0]
+    if (not isinstance(final_item, (list, tuple)) or len(final_item) != 2
+            or final_item[0] != out_alias or final_item[1] != out_alias):
+        return None
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_expr_by_dict_polars
+    nodes = base_graph._nodes
+    edges = base_graph._edges
+    node_col, src_col, dst_col = base_graph._node, base_graph._source, base_graph._destination
+    if not isinstance(nodes, pl.DataFrame) or not isinstance(edges, pl.DataFrame):
+        return None
+    if node_col is None or src_col is None or dst_col is None or src_col == dst_col:
+        return None
+    if node_col not in nodes.columns or src_col not in edges.columns or dst_col not in edges.columns:
+        return None
+    if stat_prop not in nodes.columns:
+        return None
+    if nodes.schema[node_col] != edges.schema[src_col] or nodes.schema[node_col] != edges.schema[dst_col]:
+        return None
+    node_cols = set(map(str, nodes.columns))
+    edge_cols = set(map(str, edges.columns))
+    if any(alias in node_cols for alias in (n0_name, n1_name, n2_name)):
+        return None
+    if any(edge_op._name in edge_cols for edge_op in (e1_op, e2_op) if edge_op._name is not None):
+        return None
+    internal_names = (
+        "__gfql_s2h_seed__", "__gfql_s2h_mid__", "__gfql_s2h_end__", "__gfql_s2h_val__",
+    )
+    if any(name in node_cols or name in edge_cols or name == out_alias for name in internal_names):
+        return None
+    seed_key, mid_key, end_key, val_key = internal_names
+    n0_expr = filter_expr_by_dict_polars(nodes, n0_filter)
+    if n0_expr is None:
+        return None
+    n1_expr = filter_expr_by_dict_polars(nodes, n1_op.filter_dict) if n1_op.filter_dict else None
+    n2_expr = filter_expr_by_dict_polars(nodes, n2_op.filter_dict) if n2_op.filter_dict else None
+    e1_expr = filter_expr_by_dict_polars(edges, e1_op.edge_match) if e1_op.edge_match else None
+    e2_expr = filter_expr_by_dict_polars(edges, e2_op.edge_match) if e2_op.edge_match else None
+    nodes_lf = nodes.lazy()
+    edges_lf = edges.lazy()
+    seed_lf = nodes_lf.filter(n0_expr).select(pl.col(node_col).alias(seed_key))
+    n1_lf = nodes_lf if n1_expr is None else nodes_lf.filter(n1_expr)
+    n1_lf = n1_lf.select(node_col)
+    n2_lf = nodes_lf if n2_expr is None else nodes_lf.filter(n2_expr)
+    def _edge_sides(edge_op: ASTEdge) -> Tuple[str, str]:
+        return (src_col, dst_col) if edge_op.direction == "forward" else (dst_col, src_col)
+    prev1, next1 = _edge_sides(e1_op)
+    prev2, next2 = _edge_sides(e2_op)
+    first_lf = edges_lf if e1_expr is None else edges_lf.filter(e1_expr)
+    first_lf = first_lf.filter(pl.col(prev1).is_not_null() & pl.col(next1).is_not_null())
+    first_lf = first_lf.join(seed_lf, left_on=prev1, right_on=seed_key, how="semi")
+    first_lf = first_lf.select(pl.col(next1).alias(mid_key))
+    first_lf = first_lf.join(n1_lf, left_on=mid_key, right_on=node_col, how="semi")
+    second_lf = edges_lf if e2_expr is None else edges_lf.filter(e2_expr)
+    second_lf = second_lf.filter(pl.col(prev2).is_not_null() & pl.col(next2).is_not_null())
+    second_lf = second_lf.select([
+        pl.col(prev2).alias(mid_key),
+        pl.col(next2).alias(end_key),
+    ])
+    paths_lf = first_lf.join(second_lf, on=mid_key, how="inner")
+    if stat_prop == node_col:
+        ends_lf = paths_lf.select(pl.col(end_key)).join(
+            n2_lf.select(node_col), left_on=end_key, right_on=node_col, how="semi"
+        ).drop_nulls(end_key)
+        counted_lf = ends_lf.select(pl.col(end_key).n_unique().cast(pl.Int64).alias(out_alias))
+    else:
+        lookup_lf = n2_lf.select([
+            pl.col(node_col).alias(end_key), pl.col(stat_prop).alias(val_key)
+        ])
+        vals_lf = paths_lf.select(pl.col(end_key)).join(
+            lookup_lf, on=end_key, how="inner"
+        ).drop_nulls(val_key)
+        counted_lf = vals_lf.select(pl.col(val_key).n_unique().cast(pl.Int64).alias(out_alias))
+    out = base_graph.bind()
+    out._nodes = _lazy_collect(counted_lf)
+    out._edges = edges.head(0)
+    return out
+
+
 def _execute_two_hop_count_fast_path(
     base_graph: Plottable,
     chain: Chain,
@@ -3053,6 +3213,12 @@ def _execute_two_hop_count_fast_path(
     if reentry_start_nodes is not None:
         # same seed-blindness as the grouped-aggregate path above
         return None
+    requested_engine = resolve_engine(cast(Any, engine), base_graph)
+    seeded_distinct = _seeded_two_hop_distinct_count_polars(
+        base_graph, chain, requested_engine=requested_engine,
+    )
+    if seeded_distinct is not None:
+        return seeded_distinct
     alias = _two_hop_count_alias(chain)
     if alias is None:
         return None
@@ -3061,7 +3227,6 @@ def _execute_two_hop_count_fast_path(
         return None
     start_op, first_edge, middle_op, second_edge, end_op = ops
 
-    requested_engine = resolve_engine(cast(Any, engine), base_graph)
     nodes_obj = base_graph._nodes
     edges_obj = base_graph._edges
     if (nodes_obj is None or edges_obj is None or base_graph._node is None
@@ -3608,6 +3773,221 @@ def _execute_seeded_node_lookup_fast_path(
     return apply_result_projection(base_graph.nodes(tagged), projection)
 
 
+def _seeded_two_hop_grouped_aggregate_polars(
+    base_graph: Plottable,
+    ops: List[ASTObject],
+    *,
+    requested_engine: Engine,
+) -> Optional[Plottable]:
+    """Fused lazy Polars plan for a seeded two-hop grouped count."""
+    if requested_engine is not Engine.POLARS or len(ops) < 3 or len(ops) > 5:
+        return None
+    rows_op, select_op, group_op = ops[0], ops[1], ops[2]
+    if not (isinstance(rows_op, ASTCall) and isinstance(select_op, ASTCall)
+            and isinstance(group_op, ASTCall)):
+        return None
+    if not (rows_op.function == "rows" and select_op.function in ("with_", "select")
+            and group_op.function == "group_by"):
+        return None
+    rows_params = rows_op.params or {}
+    if rows_params.get("table", "nodes") != "nodes":
+        return None
+    if rows_params.get("attach_prop_aliases") is not None:
+        return None
+    binding_ops = rows_params.get("binding_ops")
+    if not isinstance(binding_ops, list) or len(binding_ops) != 5:
+        return None
+    from graphistry.compute.ast import from_json as ast_from_json
+    parsed = [ast_from_json(op_json, validate=False) for op_json in binding_ops]
+    n0, e1, n1, e2, n2 = parsed
+    if not (isinstance(n0, ASTNode) and isinstance(e1, ASTEdge) and isinstance(n1, ASTNode)
+            and isinstance(e2, ASTEdge) and isinstance(n2, ASTNode)):
+        return None
+    if not e1.is_simple_single_hop() or not e2.is_simple_single_hop():
+        return None
+    if e1.direction not in ("forward", "reverse") or e2.direction not in ("forward", "reverse"):
+        return None
+    n0_name, n1_name, n2_name = n0._name, n1._name, n2._name
+    if not (isinstance(n0_name, str) and n0_name and isinstance(n1_name, str) and n1_name
+            and isinstance(n2_name, str) and n2_name) or len({n0_name, n1_name, n2_name}) != 3:
+        return None
+    aliases = (n0_name, n1_name, n2_name)
+    n0_filter = n0.filter_dict
+    if not isinstance(n0_filter, dict) or not any(not str(k).startswith("label__") for k in n0_filter):
+        return None
+    for node_op in (n1, n2):
+        if node_op.filter_dict is not None and not isinstance(node_op.filter_dict, dict):
+            return None
+    for edge_op in (e1, e2):
+        if edge_op.edge_match is not None and not isinstance(edge_op.edge_match, dict):
+            return None
+    select_params = select_op.params or {}
+    if select_params.get("extend") is not True:
+        return None
+    raw_items = select_params.get("items")
+    if not isinstance(raw_items, (list, tuple)) or not raw_items:
+        return None
+    out_specs: List[Tuple[str, str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        out_name, ref = item
+        if not isinstance(out_name, str) or not isinstance(ref, str) or "." not in ref:
+            return None
+        ref_alias, prop = ref.split(".", 1)
+        if ref_alias not in aliases or not prop or "." in prop:
+            return None
+        if any(out_name == existing for existing, _, _ in out_specs):
+            return None
+        out_specs.append((out_name, ref_alias, prop))
+    out_names = [out_name for out_name, _, _ in out_specs]
+    select_by_name = {out_name: (ref_alias, prop) for out_name, ref_alias, prop in out_specs}
+    group_params = group_op.params or {}
+    group_keys_raw = group_params.get("keys")
+    if (not isinstance(group_keys_raw, list) or not group_keys_raw
+            or not all(isinstance(key, str) for key in group_keys_raw)):
+        return None
+    group_keys: List[str] = list(group_keys_raw)
+    if any(key not in select_by_name or select_by_name[key][1] is None for key in group_keys):
+        return None
+    raw_aggs = group_params.get("aggregations")
+    if not isinstance(raw_aggs, list) or not raw_aggs:
+        return None
+    agg_specs: List[str] = []
+    for agg in raw_aggs:
+        if not isinstance(agg, (list, tuple)) or len(agg) != 2:
+            return None
+        agg_alias, func = agg
+        if not isinstance(agg_alias, str) or str(func).lower() != "count":
+            return None
+        if agg_alias in group_keys or agg_alias in agg_specs or agg_alias in out_names:
+            return None
+        agg_specs.append(agg_alias)
+    order_keys: List[Tuple[str, bool]] = []
+    allowed_order_names = set(group_keys) | set(agg_specs)
+    limit_value: Optional[int] = None
+    order_seen = False
+    for op in ops[3:]:
+        if not isinstance(op, ASTCall):
+            return None
+        if op.function == "order_by" and not order_seen and limit_value is None:
+            raw_order = (op.params or {}).get("keys")
+            if not isinstance(raw_order, list) or not raw_order:
+                return None
+            for item in raw_order:
+                if (not isinstance(item, (list, tuple)) or len(item) != 2
+                        or not isinstance(item[0], str)):
+                    return None
+                key_name, direction = item
+                direction_l = str(direction).lower()
+                if (key_name not in allowed_order_names or key_name in {k for k, _ in order_keys}
+                        or direction_l not in ("asc", "ascending", "desc", "descending")):
+                    return None
+                order_keys.append((key_name, direction_l in ("desc", "descending")))
+            order_seen = True
+        elif op.function == "limit" and limit_value is None:
+            raw_limit = (op.params or {}).get("value")
+            if not isinstance(raw_limit, int) or isinstance(raw_limit, bool) or raw_limit < 0:
+                return None
+            limit_value = raw_limit
+        else:
+            return None
+    if not order_keys or not set(group_keys).issubset({key for key, _ in order_keys}):
+        return None
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_expr_by_dict_polars
+    from graphistry.compute.gfql.lazy.engine.polars.dtypes import is_stringlike
+    nodes = base_graph._nodes
+    edges = base_graph._edges
+    node_col, src_col, dst_col = base_graph._node, base_graph._source, base_graph._destination
+    if not isinstance(nodes, pl.DataFrame) or not isinstance(edges, pl.DataFrame):
+        return None
+    if node_col is None or src_col is None or dst_col is None or src_col == dst_col:
+        return None
+    if node_col not in nodes.columns or src_col not in edges.columns or dst_col not in edges.columns:
+        return None
+    if nodes.schema[node_col] != edges.schema[src_col] or nodes.schema[node_col] != edges.schema[dst_col]:
+        return None
+    node_cols = set(map(str, nodes.columns))
+    edge_cols = set(map(str, edges.columns))
+    if any(alias in node_cols for alias in aliases):
+        return None
+    if any(edge_op._name in edge_cols for edge_op in (e1, e2) if edge_op._name is not None):
+        return None
+    for _, _, prop in out_specs:
+        if prop not in node_cols:
+            return None
+        prop_dtype = nodes.schema[prop]
+        if is_stringlike(prop_dtype) and prop_dtype != pl.String:
+            return None
+    internal_names = (
+        "__gfql_s2h_n0__", "__gfql_s2h_n1__", "__gfql_s2h_n2__",
+        "__gfql_s2h_eid__", "__gfql_s2h_e1__", "__gfql_s2h_e2__",
+    )
+    used_names = node_cols | edge_cols | set(out_names) | set(group_keys) | set(agg_specs)
+    if any(name in used_names for name in internal_names):
+        return None
+    n0_key, n1_key, n2_key, edge_id_col, e1_id_col, e2_id_col = internal_names
+    n0_expr = filter_expr_by_dict_polars(nodes, n0_filter)
+    if n0_expr is None:
+        return None
+    n1_expr = filter_expr_by_dict_polars(nodes, n1.filter_dict) if n1.filter_dict else None
+    n2_expr = filter_expr_by_dict_polars(nodes, n2.filter_dict) if n2.filter_dict else None
+    e1_expr = filter_expr_by_dict_polars(edges, e1.edge_match) if e1.edge_match else None
+    e2_expr = filter_expr_by_dict_polars(edges, e2.edge_match) if e2.edge_match else None
+    def _alias_select(alias_name: str, key_name: str) -> List["pl.Expr"]:
+        return [pl.col(node_col).alias(key_name)] + [
+            pl.col(prop).alias(out_name)
+            for out_name, ref_alias, prop in out_specs
+            if ref_alias == alias_name
+        ]
+    def _edge_sides(edge_op: ASTEdge) -> Tuple[str, str]:
+        return (src_col, dst_col) if edge_op.direction == "forward" else (dst_col, src_col)
+    nodes_lf = nodes.lazy()
+    n0_lf = nodes_lf.filter(n0_expr).select(_alias_select(n0_name, n0_key))
+    n1_lf = nodes_lf if n1_expr is None else nodes_lf.filter(n1_expr)
+    n1_lf = n1_lf.select(_alias_select(n1_name, n1_key))
+    n2_lf = nodes_lf if n2_expr is None else nodes_lf.filter(n2_expr)
+    n2_lf = n2_lf.select(_alias_select(n2_name, n2_key))
+    prev1, next1 = _edge_sides(e1)
+    prev2, next2 = _edge_sides(e2)
+    edges_lf = edges.lazy().with_row_index(edge_id_col)
+    first_lf = edges_lf if e1_expr is None else edges_lf.filter(e1_expr)
+    first_lf = first_lf.filter(pl.col(prev1).is_not_null() & pl.col(next1).is_not_null())
+    first_cols = [
+        pl.col(next1).alias(n1_key),
+        pl.col(edge_id_col).alias(e1_id_col),
+    ] + [pl.col(out_name) for out_name, ref_alias, _ in out_specs if ref_alias == n0_name]
+    first_lf = first_lf.join(n0_lf, left_on=prev1, right_on=n0_key, how="inner").select(first_cols)
+    work_lf = first_lf.join(n1_lf, on=n1_key, how="inner")
+    second_lf = edges_lf if e2_expr is None else edges_lf.filter(e2_expr)
+    second_lf = second_lf.filter(pl.col(prev2).is_not_null() & pl.col(next2).is_not_null())
+    second_lf = second_lf.select([
+        pl.col(prev2).alias(n1_key),
+        pl.col(next2).alias(n2_key),
+        pl.col(edge_id_col).alias(e2_id_col),
+    ])
+    work_lf = work_lf.join(second_lf, on=n1_key, how="inner").filter(
+        pl.col(e1_id_col) != pl.col(e2_id_col)
+    )
+    work_lf = work_lf.join(n2_lf, on=n2_key, how="inner")
+    agg_exprs = [
+        polars_conform_agg_dtype(pl.len(), "count", None, agg_alias) for agg_alias in agg_specs
+    ]
+    out_lf = work_lf.group_by(group_keys, maintain_order=True).agg(agg_exprs)
+    out_lf = out_lf.sort(
+        [key for key, _ in order_keys],
+        descending=[desc for _, desc in order_keys],
+        nulls_last=[not desc for _, desc in order_keys],
+    )
+    if limit_value is not None:
+        out_lf = out_lf.head(limit_value)
+    out = base_graph.bind()
+    out._nodes = _lazy_collect(out_lf)
+    out._edges = edges.head(0)
+    return out
+
+
 def _execute_seeded_typed_hop_fast_path(
     base_graph: Plottable,
     compiled_query: CompiledCypherQuery,
@@ -3664,6 +4044,12 @@ def _execute_seeded_typed_hop_fast_path(
         or compiled_query.execution_extras.connected_optional_match is not None
     ):
         return None
+    if projection is None:
+        two_hop_grouped = _seeded_two_hop_grouped_aggregate_polars(
+            base_graph, list(compiled_query.chain.chain), requested_engine=requested_engine,
+        )
+        if two_hop_grouped is not None:
+            return two_hop_grouped
     ops = list(compiled_query.chain.chain)
     select_op: Optional[ASTCall] = None
     suffix_ops: List[ASTCall] = []

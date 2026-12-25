@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- **GFQL Polars seeded two-hop aggregates** (#3010): seeded `count(DISTINCT c.id)` two-hop queries and edge-filtered two-hop grouped counts (`RETURN c2.id AS target, count(*) AS paths ORDER BY ... LIMIT ...`) now run as single fused lazy Polars plans that filter the seed, join only projected alias columns, preserve path multiplicity, and apply openCypher null ordering in one collect. Other engines, unseeded patterns, unsupported suffixes, non-total ordering, and the `attach_prop_aliases` lowering keep the existing pipeline.
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs
