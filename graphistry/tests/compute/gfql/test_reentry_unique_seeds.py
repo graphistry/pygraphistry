@@ -185,3 +185,32 @@ def test_control_answers_as_with_the_routes_off(case, engine):
     if isinstance(routed, list) and case != "optional_prefix":
         seen = fast_path_decisions(g, query, engine=engine)
         assert not seen.get("single_hop_grouped_aggregate") and not seen.get("two_hop_count"), seen
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_limit_without_covering_order_by_keeps_general_path(engine):
+    query = PREFIX + f"WITH DISTINCT m MATCH (m)-{F}->(t) RETURN t.city AS city, count(*) AS n LIMIT 1"
+    g = _graph(engine)
+    routed = _rows(g, query, engine)
+    with routes_off(["cypher-fast"]):
+        assert routed == _rows(g, query, engine)
+    assert not _served(g, query, engine)
+
+
+def test_unique_reentry_seeds_declines_empty_duplicate_and_missing():
+    from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
+    from graphistry.compute.gfql_fast_paths import unique_reentry_seeds
+
+    plan = ReentryPlan(reentry_alias_name="m", seed_only_distinct=True)
+    assert unique_reentry_seeds(plan, pd.DataFrame({"other": [1]}), "id") is None
+    assert unique_reentry_seeds(plan, pd.DataFrame({"id": [None]}), "id") is None
+    assert unique_reentry_seeds(plan, pd.DataFrame({"id": [1, 1]}), "id") is None
+
+
+def test_unique_reentry_seeds_declines_lazy_polars():
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
+    from graphistry.compute.gfql_fast_paths import unique_reentry_seeds
+
+    plan = ReentryPlan(reentry_alias_name="m", seed_only_distinct=True)
+    assert unique_reentry_seeds(plan, pl.DataFrame({"id": [1]}).lazy(), "id") is None
