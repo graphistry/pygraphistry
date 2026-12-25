@@ -1,0 +1,64 @@
+"""A whole node in the RETURN after a connected OPTIONAL MATCH keeps every other column it names, and only those."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+import pandas as pd
+import pytest
+
+import graphistry
+from graphistry.compute.exceptions import GFQLValidationError
+
+ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
+
+NODES = pd.DataFrame({"id": [1, 2, 3], "city": ["NY", "SF", "LA"], "age": [10, 20, 30]})
+EDGES = pd.DataFrame({"s": [1, 1, 2], "d": [2, 3, 3], "w": [5, 6, 7]})
+
+# Rows of the match, by r.w: 5 is 1->2->3, 6 is 1->3 and 7 is 2->3, both without a next edge.
+A = {"a.id": [1, 1, 2], "a.city": ["NY", "NY", "SF"], "a.age": [10, 10, 20]}
+C = {"c.id": [3, None, None], "c.city": ["LA", None, None], "c.age": [30, None, None]}
+W = {"w": [5, 6, 7]}
+
+QUERIES = [
+    ("RETURN a, b.city AS bcity, r.w AS w ORDER BY w", {**A, "bcity": ["SF", "LA", "LA"], **W}),
+    ("RETURN r.w AS w, b.city AS bcity, a ORDER BY w", {**W, "bcity": ["SF", "LA", "LA"], **A}),
+    ("RETURN a, b.age + 1 AS older, r.w AS w ORDER BY w", {**A, "older": [21, 31, 31], **W}),
+    ("RETURN a, c.city AS ccity, r.w AS w ORDER BY w", {**A, "ccity": ["LA", None, None], **W}),
+    ("RETURN c, r.w AS w, a ORDER BY w", {**C, **W, **A}),
+    ("RETURN a AS x, r.w AS w ORDER BY w DESC LIMIT 2", {"x.id": [2, 1], "x.city": ["SF", "NY"], "x.age": [20, 10], "w": [7, 6]}),
+    ("RETURN a, b.city AS id, b.age AS b, r.w AS w ORDER BY w", {**A, "id": ["SF", "LA", "LA"], "b": [20, 30, 30], **W}),
+    ("RETURN a, a.city, r.w AS w ORDER BY w", {**A, **W}),
+    ("RETURN DISTINCT a ORDER BY a.id", {"a.id": [1, 2], "a.city": ["NY", "SF"], "a.age": [10, 20]}),
+    ("RETURN DISTINCT b, b.age * 2 AS twice ORDER BY twice", {
+        "b.id": [2, 3], "b.city": ["SF", "LA"], "b.age": [20, 30], "twice": [40, 60]}),
+    ("RETURN a ORDER BY a.id", {key: values for key, values in A.items()}),
+]
+
+
+def _frame(df: pd.DataFrame, engine: str) -> Any:
+    if engine in ("polars", "polars-gpu"):
+        return pytest.importorskip("polars").from_pandas(df)
+    return pytest.importorskip("cudf").from_pandas(df) if engine == "cudf" else df
+
+
+def _run(returned: str, engine: str) -> pd.DataFrame:
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    graph = graphistry.nodes(_frame(NODES, engine), "id").edges(_frame(EDGES, engine), "s", "d")
+    result = graph.gfql(f"MATCH (a)-[r]->(b) OPTIONAL MATCH (b)-[t]->(c) {returned}", engine=engine)._nodes
+    return result if isinstance(result, pd.DataFrame) else result.to_pandas()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("returned,expected", QUERIES, ids=[returned for returned, _ in QUERIES])
+def test_whole_node_keeps_exactly_the_named_columns(returned: str, expected: Dict[str, List[Any]], engine: str) -> None:
+    frame = _run(returned, engine)
+    assert list(frame.columns) == list(expected)
+    assert frame.astype(object).where(frame.notna(), None).to_dict("list") == expected
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_column_named_like_a_field_of_the_node_is_rejected(engine: str) -> None:
+    with pytest.raises(GFQLValidationError, match="a.id"):
+        _run("RETURN a, b.city AS `a.id`", engine)
