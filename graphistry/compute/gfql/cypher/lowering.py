@@ -7598,11 +7598,7 @@ def _lower_general_row_projection(
                     ),
                 ),
                 columns=tuple(written_return_order(query.return_, [
-                    ResultProjectionColumn(
-                        output_name=item.alias or item.expression.text,
-                        kind="whole_row",
-                        source_name=item.expression.text,
-                    )
+                    ResultProjectionColumn(output_name=item.alias or item.expression.text, kind="whole_row", source_name=item.expression.text)
                     for item in non_aggregate_items
                     if item.expression.text in alias_targets
                 ] + [
