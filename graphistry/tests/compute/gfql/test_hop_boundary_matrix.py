@@ -36,6 +36,7 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry import e_undirected, is_in, n
 
 try:
     import polars as pl
@@ -374,6 +375,17 @@ def test_undirected_tfp_equals_saturated_bounded(engine, topology, seeds, expect
               return_as_wave_front=True, hops=9, engine=engine)
     assert node_ids(g.hop(to_fixed_point=True, **kw)) == \
         node_ids(g.hop(to_fixed_point=False, **kw))
+
+
+# A chain names the end nodes of a hop. `min_hops=1` is the default, so spelling it out names
+# the same nodes, start nodes that come back included.
+@pytest.mark.parametrize("hops", [{"hops": 9}, {"min_hops": 1, "max_hops": 9}], ids=["hops", "range"])
+@pytest.mark.parametrize("engine,topology,seeds,expected", _rediscovery_params(set(), ""))
+def test_undirected_chain_end_names_rediscovered_seeds(engine, topology, seeds, expected, hops):
+    out = _graph(topology, engine).gfql(
+        [n({"id": is_in(seeds)}), e_undirected(**hops), n(name="end")], engine=engine)
+    nodes = out._nodes if engine == "pandas" else out._nodes.to_pandas()
+    assert sorted(nodes.loc[nodes["end"].astype(bool), "id"].tolist()) == expected
 
 
 # The cells above are unfiltered, where topology alone decides. A filter can
