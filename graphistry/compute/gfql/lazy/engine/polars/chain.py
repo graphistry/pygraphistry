@@ -696,7 +696,7 @@ def _validate_polars_post_match_calls(
 
 _ROW_TABLE_ONLY_CALLS = frozenset({
     "select", "return_", "with_", "where_rows", "order_by", "skip", "limit", "distinct",
-    "unwind", "group_by", "fill_empty_row", "drop_cols",
+    "unwind", "group_by", "fill_empty_row", "drop_cols", "search_any",
 })
 
 
@@ -707,6 +707,8 @@ def _call_needs_edges(op: ASTCall) -> bool:
             or op.params.get("binding_ops") is not None
             or op.params.get("alias_endpoints") is not None
         )
+    if op.function == "count_table":
+        return op.params.get("table") != "nodes"
     return op.function not in _ROW_TABLE_ONLY_CALLS
 
 
