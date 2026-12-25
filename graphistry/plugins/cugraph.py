@@ -1,10 +1,19 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Type, TypeVar, Union
 
 import numpy as np
 import pandas as pd
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import ModuleType
+from typing_extensions import Concatenate, ParamSpec
 
 from graphistry.constants import NODE
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
 from graphistry.Engine import EngineAbstract, is_dask_cudf_df
@@ -18,6 +27,11 @@ if TYPE_CHECKING:
 
 logger = setup_logger(__name__)
 
+P = ParamSpec('P')
+T = TypeVar('T')
+# what a cuGraph entry point returns varies: a frame, a tuple, a graph or a distributed frame
+CuGraphCall = Callable[..., Any]
+
 _TRANSPOSED_ARC_ALGS = frozenset({'pagerank'})
 
 #import logging
@@ -30,17 +44,27 @@ DST_CUGRAPH = 'target'
 NODE_CUGRAPH = NODE
 
 
-def _allocate_singleton_component_labels(
-    component_labels: Iterable[Optional[Union[int, np.integer]]],
+def _component_label_max(component_values: SeriesT) -> Optional[int]:
+    """Largest existing component label via a reduction on the column, without a host copy."""
+    max_value = component_values.max()
+    return None if pd.isna(max_value) else int(max_value)
+
+
+def _allocate_singleton_component_labels_after(
+    max_label: Optional[int],
     count: int,
     dtype: Union[np.dtype, Type[np.generic]],
+    used_labels: Optional[Iterable[Optional[Union[int, np.integer]]]] = None,
 ) -> Tuple[np.dtype, Union[range, List[int]], bool]:
-    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    """Choose integer labels for missing component nodes after the largest existing label.
+
+    `max_label` is None when there are no existing labels. `used_labels` is only consulted when the
+    int64 label space overflows; pass it when the caller has the labels on the host.
+    """
     label_dtype = np.dtype(dtype)
     if count < 0:
         raise ValueError('count must be non-negative')
-    existing_labels = [int(label) for label in component_labels if label is not None]
-    first_label = max(existing_labels) + 1 if existing_labels else 0
+    first_label = 0 if max_label is None else int(max_label) + 1
     labels = range(first_label, first_label + count)
     if count == 0:
         return label_dtype, labels, False
@@ -55,11 +79,14 @@ def _allocate_singleton_component_labels(
     if last_label <= np.iinfo(np.int64).max:
         return np.dtype('int64'), labels, True
 
-    used_labels = set(existing_labels)
+    if used_labels is None:
+        raise OverflowError('cuGraph component labels cannot represent additional singleton IDs')
+
+    used = {int(label) for label in used_labels if label is not None}
     singleton_labels: List[int] = []
     next_label = 0
     while len(singleton_labels) < count:
-        if next_label not in used_labels:
+        if next_label not in used:
             singleton_labels.append(next_label)
         next_label += 1
         if next_label > label_info.max:
@@ -67,16 +94,38 @@ def _allocate_singleton_component_labels(
     return label_dtype, singleton_labels, True
 
 
+def _allocate_singleton_component_labels(
+    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    count: int,
+    dtype: Union[np.dtype, Type[np.generic]],
+) -> Tuple[np.dtype, Union[range, List[int]], bool]:
+    """Choose integer labels for missing component nodes without cuGraph dependencies."""
+    existing_labels = [int(label) for label in component_labels if label is not None]
+    return _allocate_singleton_component_labels_after(
+        max(existing_labels) if existing_labels else None,
+        count,
+        dtype,
+        used_labels=existing_labels,
+    )
+
+
 def _append_missing_component_nodes(
     out: DataFrameT,
     nodes: DataFrameT,
     node_col: Optional[str],
     component_col: str,
-    component_labels: Iterable[Optional[Union[int, np.integer]]],
+    component_labels: Optional[Iterable[Optional[Union[int, np.integer]]]],
     series_factory: Callable[..., SeriesT],
     concat_factory: Callable[..., DataFrameT],
+    component_label_max: Optional[int] = None,
 ) -> DataFrameT:
-    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API."""
+    """Append missing nodes with distinct labels using a pandas/cuDF-compatible table API.
+
+    Pass `component_labels` (host sequence of existing labels) or, to keep the column on the device,
+    `component_labels=None` with `component_label_max` from `_component_label_max`. Raises OverflowError
+    when `component_labels` is None and the next singleton labels would exceed the int64 range; pass
+    `component_labels` in that case.
+    """
     if node_col is None:
         raise ValueError('node column must be provided')
     missing_nodes = nodes.loc[
@@ -85,9 +134,14 @@ def _append_missing_component_nodes(
     if not len(missing_nodes):
         return out
 
-    label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
-        component_labels, len(missing_nodes), out[component_col].dtype
-    )
+    if component_labels is None:
+        label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels_after(
+            component_label_max, len(missing_nodes), out[component_col].dtype
+        )
+    else:
+        label_dtype, singleton_labels, cast_existing = _allocate_singleton_component_labels(
+            component_labels, len(missing_nodes), out[component_col].dtype
+        )
     if cast_existing:
         out[component_col] = out[component_col].astype(label_dtype)
     missing_nodes = missing_nodes.reset_index(drop=True)
@@ -475,7 +529,7 @@ def to_cugraph(self: Plottable,
     elif kind == 'BiPartiteGraph':
         CG = cugraph.BiPartiteGraph
 
-    G = CG(directed=directed)
+    G = _call_cugraph(CG, directed=directed)
     
     opts = {
         'source': self._source,
@@ -491,16 +545,16 @@ def to_cugraph(self: Plottable,
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        G.from_cudf_edgelist(edges_df, **opts)
+        _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):
-        G.from_pandas_edgelist(edges_df, **opts)
+        _call_cugraph(G.from_pandas_edgelist, edges_df, **opts)
     else:
         was_dask = False
         try:
             import dask_cudf
             if isinstance(edges_df, dask_cudf.DataFrame):
                 was_dask = True
-                G.from_dask_cudf_edgelist(edges_df, **opts)
+                _call_cugraph(G.from_dask_cudf_edgelist, edges_df, **opts)
         except ImportError:
             1
         if not was_dask:
@@ -508,7 +562,7 @@ def to_cugraph(self: Plottable,
 
     if self._node is not None and self._nodes is not None:
         nodes_gdf = self._nodes if isinstance(self._nodes, cudf.DataFrame) else cudf.from_pandas(self._nodes)
-        G.add_nodes_from(nodes_gdf[self._node])
+        _call_cugraph(G.add_nodes_from, nodes_gdf[self._node])
 
     return G
 
@@ -703,14 +757,16 @@ def to_cugraph_arc_graph(
 
     if kind not in ('Graph', 'MultiGraph'):
         raise ValueError('Arc graph construction requires kind="Graph" or "MultiGraph"')
-    G = cugraph.Graph(directed=True)
+    G = _call_cugraph(cugraph.Graph, directed=True)
     if is_dask:
-        G.from_dask_cudf_edgelist(
+        _call_cugraph(
+            G.from_dask_cudf_edgelist,
             edges, source=source, destination=destination,
             edge_attr=weight, store_transposed=store_transposed,
         )
     else:
-        G.from_cudf_edgelist(
+        _call_cugraph(
+            G.from_cudf_edgelist,
             edges, source=source, destination=destination,
             edge_attr=weight, store_transposed=store_transposed,
         )
@@ -853,14 +909,14 @@ def compute_cugraph_core(
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
-            distributed = getattr(getattr(cugraph, 'dask', None), alg, None)  # hygiene-ok: dynamic-attr -- Dask algorithms are selected by registry name
+            distributed = _find_cugraph_entrypoint(cugraph, f'dask.{alg}')
             if distributed is None:
                 raise NotImplementedError(
                     f"distributed cuGraph does not support {alg} through this plugin"
                 )
-            out = distributed(G, **params)
+            out = _call_cugraph(distributed, G, **params)
         else:
-            out = getattr(cugraph, alg)(G, **params)
+            out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
@@ -883,18 +939,38 @@ def compute_cugraph_core(
         if alg in ('connected_components', 'strongly_connected_components'):
             import cudf
             component_col = out_col
-            component_labels = out[component_col].to_pandas().dropna().tolist()
-            out = _append_missing_component_nodes(
-                out, g._nodes, g._node, component_col, component_labels,
-                cudf.Series, cudf.concat,
-            )
-        nodes_gdf = (g
-            ._nodes[[x for x in g._nodes.columns if x not in out.columns or x == g._node]]
-            .merge(out, how='left', on=g._node)
-        )
+            component_label_max = _component_label_max(out[component_col])
+            try:
+                out = _append_missing_component_nodes(
+                    out, g._nodes, g._node, component_col, None,
+                    cudf.Series, cudf.concat, component_label_max=component_label_max,
+                )
+            except OverflowError:
+                component_labels = out[component_col].to_pandas().dropna().tolist()
+                out = _append_missing_component_nodes(
+                    out, g._nodes, g._node, component_col, component_labels,
+                    cudf.Series, cudf.concat,
+                )
+        node_col = g._node
+        nodes_base = g._nodes[[x for x in g._nodes.columns if x not in out.columns or x == node_col]]
+        nodes_gdf = None
+        if (
+            node_col is not None
+            and is_cudf_series(nodes_base[node_col])
+            and len(out) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_col])
+        ):
+            if ordered_vertex_ids(out[node_col]):
+                nodes_gdf = attach_ordered_node_columns(nodes_base, out, node_col)
+            else:
+                ordered = device_ordered_output(out, node_col)
+                if ordered is not None:
+                    nodes_gdf = attach_ordered_node_columns(nodes_base, ordered, node_col)
+        if nodes_gdf is None:
+            nodes_gdf = nodes_base.merge(out, how='left', on=node_col)
         return g.nodes(nodes_gdf)
     elif alg in edge_compute_algs_to_attr:
-        out = getattr(cugraph, alg)(G, **params)
+        out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if 'source' in out.columns:
@@ -917,7 +993,7 @@ def compute_cugraph_core(
         )
         return g.edges(edges_gdf)
     elif alg in graph_compute_algs:
-        out = getattr(cugraph, alg)(G, **params)
+        out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
         if out_col is not None:
@@ -931,11 +1007,70 @@ def compute_cugraph_core(
     raise ValueError('Unsupported algorithm: %s', alg)
 
 
+class CuGraphNumericRetryError(ValueError):
+    """A ValueError raised inside a cuGraph call (graph build or algorithm).
+
+    Only this error is eligible for the numeric-id string-coercion retry; ValueErrors raised by our own
+    post-processing (write-back, merge, conversions, dense-id checks, isolate completion) are plain
+    ValueError and propagate unchanged.
+    """
+
+
+# set only while compute_cugraph or layout_cugraph runs: the callers that can retry and that unwrap the marker
+_RETRY_SCOPE: ContextVar[bool] = ContextVar('graphistry_cugraph_retry_scope', default=False)
+
+
+@contextmanager
+def _numeric_retry_scope() -> Iterator[None]:
+    token = _RETRY_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _RETRY_SCOPE.reset(token)
+
+
+def _call_cugraph(fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Run a cuGraph call. Inside a retrying caller, mark its ValueError as raised by cuGraph itself.
+
+    Anywhere else (``to_cugraph``, the other builders, the ``*_core`` functions) the library's error passes as it is.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as exc:
+        if not _RETRY_SCOPE.get():
+            raise
+        raise CuGraphNumericRetryError(str(exc)) from exc
+
+
+def _find_cugraph_entrypoint(module: ModuleType, path: str) -> Optional[CuGraphCall]:
+    """The function at ``path`` below the cuGraph module (``pagerank``, ``dask.pagerank``), or None."""
+    found: Union[ModuleType, CuGraphCall, None] = module
+    for name in path.split('.'):
+        found = getattr(found, name, None)  # hygiene-ok: dynamic-attr -- cuGraph functions are selected by registry name
+    return found if callable(found) else None
+
+
+def _cugraph_entrypoint(module: ModuleType, name: str) -> CuGraphCall:
+    """The cuGraph function registered as ``name``; raises AttributeError, like a plain lookup, when absent."""
+    entrypoint = _find_cugraph_entrypoint(module, name)
+    if entrypoint is None:
+        raise AttributeError(f"module 'cugraph' has no attribute {name!r}")
+    return entrypoint
+
+
+def _original_cugraph_error(exc: CuGraphNumericRetryError) -> ValueError:
+    """The ValueError the cuGraph call itself raised (the chained cause), re-raised at the public boundary."""
+    cause = exc.__cause__
+    return cause if isinstance(cause, ValueError) else exc
+
+
 def _is_retryable_cugraph_call(self: Plottable) -> bool:
     """
     Whether can retry with Plottable cudf numeric graph indexes coerced to strings
     """
-    if self._edges is not None:
+    if self._edges is None:
+        return False
+    try:
         import cudf
         from cudf.api.types import is_numeric_dtype
         return (
@@ -944,18 +1079,104 @@ def _is_retryable_cugraph_call(self: Plottable) -> bool:
             and (self._source in self._edges.columns)
             and is_numeric_dtype(self._edges[self._source])
         )
-    return False
+    except Exception:  # a missing, broken or mismatched cuDF holds no cuDF frames and must not raise from this check
+        return False
 
-def _coerce_and_retry_cugraph(self: Plottable, core_fn, *args, **kwargs):
-    """
-    Attempts to run the core function and retries with coerced edge/node types if the first attempt fails
-    """
 
+def _edge_id_dtype(self: Plottable) -> Optional[np.dtype]:
+    """The dtype that holds the ids of both edge endpoint columns, or None when text node ids cannot be cast to one."""
+    source, destination = self._source, self._destination
+    if self._edges is None or source is None or destination is None or destination not in self._edges.columns:
+        return None
+    dtypes = [self._edges[source].dtype, self._edges[destination].dtype]
+    if any(pd.api.types.is_bool_dtype(d) or not pd.api.types.is_numeric_dtype(d) for d in dtypes):
+        return None
+    common = np.result_type(*dtypes)
+    if common.kind == 'f' and all(d.kind != 'f' for d in dtypes):
+        return None  # uint64 with int64 meets only in float64, which cannot tell large ids apart
+    return common
+
+def _node_ids_are_text_over_numeric_edges(self: Plottable) -> bool:
+    """Numeric edge endpoints against a text node id column, so results cannot be merged onto the nodes as they are.
+
+    Reads dtypes only; no column is scanned.
+    """
+    # the node table is looked at first: nothing needs cuDF unless there are text node ids
+    if self._nodes is None or self._node is None or self._node not in self._nodes.columns:
+        return False
+    ids = self._nodes[self._node]
+    kept = ids.dtype.categories.dtype if ids.dtype.name == 'category' else ids.dtype
+    if not pd.api.types.is_string_dtype(kept):  # object or a pandas string dtype
+        return False
+    return _is_retryable_cugraph_call(self) and _edge_id_dtype(self) is not None
+
+
+# what a text node id may look like: a whole number, or a decimal spelling of one ("10.0", "1e1")
+_NUMBER_TEXT = r'^[+-]?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))([eE][+-]?[0-9]+)?$'
+_INTEGER_TEXT = r'^[+-]?[0-9]+$'
+
+
+def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
+    """Text node ids as ``dtype`` values, matched to the edge ids by number; a null stays null.
+
+    Raises for a value that cannot be such an id, before anything is solved. Text-to-integer casts do not check
+    for overflow on the GPU, so the range is checked on the digits.
+    """
+    present = ids.notna()
+    text = ids.astype(str).where(present, '0')
+
+    def require(ok: SeriesT) -> None:
+        if not ok.all():
+            raise ValueError(
+                f"node id column {column!r} holds {text[~ok].iloc[0]!r}, which is not an id of the edge id type "
+                f"{dtype}; the edge endpoints are numbers, so give the nodes matching numeric ids")
+
+    require(text.str.match(_NUMBER_TEXT) & ~text.str.contains('\n', regex=False))  # '$' also matches before one
+    if pd.api.types.is_float_dtype(dtype):
+        numbers = text.astype(dtype)
+        require(~numbers.isin([np.inf, -np.inf]))  # text too large for the type turns into infinity
+    else:
+        written = text
+        integral = written.str.match(_INTEGER_TEXT)
+        if not integral.all():
+            decimals = written.where(~integral, '0').astype('float64')
+            require((decimals % 1 == 0) & (decimals.abs() < 2 ** 53))  # from 2**53 a float64 no longer tells ids apart
+            written = written.where(integral, decimals.astype('int64').astype(str))
+        negative = written.str.startswith('-')
+        digits = written.str.lstrip('+-').str.lstrip('0')
+        digits = digits.where(digits != '', '0')
+        limits = np.iinfo(dtype)
+        size = digits.str.len()
+        lowest, highest = str(-int(limits.min)), str(int(limits.max))
+        below = (size < len(lowest)) | ((size == len(lowest)) & (digits <= lowest))
+        above = (size < len(highest)) | ((size == len(highest)) & (digits <= highest))
+        require(below.where(negative, above))
+        numbers = digits.where(~negative | (digits == '0'), '-' + digits).astype(dtype)
+    if present.all():
+        return numbers
+    if isinstance(numbers, pd.Series) and numbers.dtype.kind in 'iu':
+        # pandas would turn int64 with a null into float64, which merges neighbouring ids above 2**53
+        nullable = numbers.dtype.name.replace('uint', 'UInt') if numbers.dtype.kind == 'u' else numbers.dtype.name.replace('int', 'Int')
+        return numbers.astype(nullable).where(present, pd.NA)
+    return numbers.where(present, None)
+
+
+def _with_node_ids_as_edge_ids(self: Plottable) -> Plottable:
+    """``self`` with its text node ids cast to the edge id dtype; edges are left as they are."""
+    node, dtype = self._node, _edge_id_dtype(self)
+    assert self._nodes is not None and node is not None and dtype is not None
+    ids = _text_ids_as_numbers(self._nodes[node], dtype, node)
+    return self.nodes(self._nodes.assign(**{node: ids}))
+
+
+def _coerce_and_retry_cugraph(
+    self: Plottable, core_fn: Callable[Concatenate[Plottable, P], Plottable], *args: P.args, **kwargs: P.kwargs
+) -> Plottable:
+    """Run the core function on edge and node ids cast to text, then restore the edge id dtype."""
     assert _is_retryable_cugraph_call(self), "Check _is_retryable_cugraph_call before calling this function"
     assert self._source is not None
     assert self._destination is not None
 
-    logger.warning('Failed to run cugraph algorithm and src/dst columns are numeric, coercing to strings and retrying')
     edge_string_columns: Dict[str, Any] = {
         self._source: self._edges[self._source].astype(str),
         self._destination: self._edges[self._destination].astype(str),
@@ -967,17 +1188,22 @@ def _coerce_and_retry_cugraph(self: Plottable, core_fn, *args, **kwargs):
             g2._node: g2._nodes[g2._node].astype(str)
         }
         g2 = g2.nodes(g2._nodes.assign(**node_string_columns))
+    # each edge column returns to its own type; node ids to the one that holds both, as one type's cast would wrap on cuDF
+    source_dtype, destination_dtype = self._edges[self._source].dtype, self._edges[self._destination].dtype
+    common = _edge_id_dtype(self)
+    node_dtype = source_dtype if common is None else common
     g_computed = core_fn(g2, *args, **kwargs)
-    # revert to original dtype
-    dtype = self._edges[self._source].dtype
-    g_out = g2.edges(g_computed._edges.assign(
-        **{g_computed._source: g_computed._edges[g_computed._source].astype(dtype),
-            g_computed._destination: g_computed._edges[g_computed._destination].astype(dtype)}
+    # revert to original dtype; built on the computed graph, which carries the bindings a layout added
+    source, destination = g_computed._source, g_computed._destination
+    assert source is not None and destination is not None
+    g_out = g_computed.edges(g_computed._edges.assign(
+        **{source: g_computed._edges[source].astype(source_dtype),
+           destination: g_computed._edges[destination].astype(destination_dtype)}
     ))
     if g_computed._nodes is not None:
-        g_out = g_out.nodes(g_computed._nodes.assign(
-            **{g_computed._node: g_computed._nodes[g_out._node].astype(dtype)}
-        ))
+        node = g_computed._node
+        assert node is not None
+        g_out = g_out.nodes(g_computed._nodes.assign(**{node: g_computed._nodes[node].astype(node_dtype)}))
     return g_out
 
 
@@ -987,16 +1213,27 @@ def compute_cugraph(
     kind : CuGraphKind = 'Graph', directed = True,
     G: Optional[Any] = None
 ) -> Plottable:
-    try:
-        return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
-    except ValueError as e:
+    # a node result is merged onto the node table: give text node ids the edge ids' type before solving
+    if alg in node_compute_algs_to_attr and _node_ids_are_text_over_numeric_edges(self):
+        self = _with_node_ids_as_edge_ids(self)
+    with _numeric_retry_scope():
+        try:
+            return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
+        except CuGraphNumericRetryError as e:
+            failed = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
+            logger.warning('cuGraph failed with numeric ids (%s); coercing to strings and retrying', str(failed))
             try:
                 return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
             except ValueError as e2:
                 logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+            except Exception as other:
+                raise other from failed
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 compute_cugraph.__doc__ = compute_cugraph_core.__doc__
@@ -1087,7 +1324,7 @@ def layout_cugraph_core(
     if G is None:
         G = to_cugraph(self, kind=kind, directed=directed)
 
-    out = getattr(cugraph, layout)(G, **params)
+    out = _call_cugraph(_cugraph_entrypoint(cugraph, layout), G, **params)
     if 'source' in out.columns:
         out = out.rename(columns={'source': 'src', 'destination': 'dst'})
 
@@ -1117,16 +1354,26 @@ def layout_cugraph(
     y_out_col: str = 'y',
     play: Optional[int] = 0,
 ) -> Plottable:
-    try:
-        return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
-    except ValueError as e:
+    if _node_ids_are_text_over_numeric_edges(self):  # positions are merged onto the node table
+        self = _with_node_ids_as_edge_ids(self)
+    with _numeric_retry_scope():
+        try:
+            return layout_cugraph_core(self, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
+        except CuGraphNumericRetryError as e:
+            failed = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
+            logger.warning('cuGraph failed with numeric ids (%s); coercing to strings and retrying', str(failed))
             try:
                 return _coerce_and_retry_cugraph(self, layout_cugraph_core, layout, params, kind, directed, G, bind_position, x_out_col, y_out_col, play)
             except ValueError as e2:
                 logger.error('Failed to run cugraph layout even with numeric->string coercion: %s', e2, exc_info=True)
-                raise e
-        raise e
+            except Exception as other:
+                raise other from failed
+    # raised outside the handlers so no context or cycle is added: the graphs built above are freed with the error
+    try:
+        raise failed
+    finally:
+        del failed
 
 
 layout_cugraph.__doc__ = layout_cugraph_core.__doc__
