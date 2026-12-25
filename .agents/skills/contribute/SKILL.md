@@ -48,6 +48,7 @@ side effects and failure handling. Provide a failing example and a successful co
 - **Polars test registration:** any new or moved test file that imports or parametrizes `polars` must be listed in `POLARS_TEST_FILES` in `bin/test-polars.sh` (`pytest graphistry/tests/compute/gfql/test_polars_lane_completeness.py`).
 - **Python 3.9/3.10 & Polars <1.29 compatibility:** avoid Python 3.11+ `re` syntax (possessive quantifiers `a*+`, atomic groups `(?>...)`) without a `sys.version_info >= (3, 11)` guard, and keep Polars calls compatible with Polars 1.21+ (no unconditional `engine='streaming'` or `round(mode=...)`).
 - **Minimal-python & coverage baselines:** tests in core/layout suites must not require optional packages (`igraph`, `scipy`, `sklearn`) without `pytest.importorskip(...)` or a pure-Python fallback; cover every new branch so `changed-line-coverage` (>= 80%) passes, and keep `bin/ci/ci_cypher_surface_guard.py` and `bin/ci/ci_type_hygiene_guard.py` green.
+- **Polars `LazyFrame`, null/`NaN`, and cache safety:** treat `pl.LazyFrame` as a first-class input datatype (do not call `len()` or eagerly `.collect()` full scans where lazy plans work); test null IDs and float `NaN` predicates/group keys across engines; use `endpoint_isin(...)` instead of raw `.isin(...)` on node/edge IDs; and never `setattr` ad-hoc caches onto `Plottable` across calls (use `get_registry(g)`).
 
 ## What to paste in the pull request
 
