@@ -39,7 +39,12 @@ def _pairs(value: Any) -> Optional[List[Tuple[str, str]]]:  # hygiene-ok: explic
 
 
 def parse_count_suffix(ops: Sequence[ASTObject]) -> Optional[CountSuffix]:
-    """``with_ group_by [select|return_] order_by [skip] [limit]``, or None for anything else."""
+    """``with_ group_by [select|return_] order_by [skip] [limit] [select]``, or None for anything else.
+
+    The last ``select`` may only reorder the columns, as RETURN writes them.
+    """
+    from graphistry.compute.gfql_fast_paths import _reordered_outputs
+
     calls = [op for op in ops if isinstance(op, ASTCall)]
     if len(calls) != len(ops) or len(calls) < 3 or calls[0].function != "with_" or calls[1].function != "group_by":
         return None
@@ -68,6 +73,9 @@ def parse_count_suffix(ops: Sequence[ASTObject]) -> Optional[CountSuffix]:
         if projected is None or sorted(source for _, source in projected) != sorted([key_output, count_output]):
             return None
         columns, rest = tuple(projected), rest[1:]
+    returned = _reordered_outputs(rest[-1], [output for output, _ in columns]) if rest else None
+    if returned is not None:
+        columns, rest = tuple((output, dict(columns)[output]) for output in returned), rest[:-1]
     if not rest or rest[0].function != "order_by":
         return None
     order = _pairs(rest[0].params.get("keys"))

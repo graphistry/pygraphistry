@@ -111,6 +111,10 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
     graphistry/tests/compute/gfql/test_polars_seeded_shared_count.py
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
+    graphistry/tests/compute/gfql/test_grouped_count_named_edge.py
+    graphistry/tests/compute/gfql/test_grouped_count_named_edge_adversarial.py
+    graphistry/tests/compute/gfql/test_grouped_count_null_ids.py
+    graphistry/tests/compute/gfql/test_two_hop_count_null_ids.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
     # polars, and the polars params (native size() lowering must keep declining a
@@ -201,6 +205,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_native_seed_skip_refilter.py
     graphistry/tests/compute/gfql/test_polars_native_seed_resolution.py
     graphistry/tests/compute/gfql/test_polars_membership_seeded_hop.py
+    graphistry/tests/compute/gfql/test_reentry_unique_seeds.py
     graphistry/tests/compute/gfql/lazy/engine/polars/chain_specializations/test_polars_admission.py
     graphistry/tests/compute/gfql/lazy/engine/polars/test_predicates.py
     # #2527 missing-binding checks raise ValueError (no assert) in the polars engine
@@ -234,6 +239,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_seeded_typed_hop_fastpath.py
     graphistry/tests/compute/gfql/test_residual_polars_native.py
     graphistry/tests/compute/gfql/index/test_engine_arrays.py
+    graphistry/tests/compute/gfql/index/test_endpoint_rows_dense.py
     graphistry/tests/compute/gfql/index/test_auto_engine_agreement.py
     graphistry/tests/compute/gfql/index/test_degree_consult.py
     graphistry/tests/compute/gfql/test_single_alias_cache_key.py
@@ -340,6 +346,8 @@ POLARS_TEST_FILES=(
     # polars params only ever run here
     graphistry/tests/compute/gfql/test_has_label_dup_id_fast_path.py
     graphistry/tests/compute/test_engine_coercion.py
+    graphistry/tests/compute/test_lazy_frames.py
+    graphistry/tests/compute/test_lazy_frames_behaviour.py
     graphistry/tests/compute/test_let_binding_contracts.py
     # index tests exercise the seeded-index hook in the polars hop entry (hop.py) — without
     # them the hook dominates the now-thin file and trips its per-file coverage floor
@@ -364,6 +372,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py

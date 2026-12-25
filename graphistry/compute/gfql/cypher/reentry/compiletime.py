@@ -478,6 +478,13 @@ def _compile_bounded_reentry_query(
     *,
     params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledCypherQuery:
+    # read before any rewrite: a rewrite can drop an unused name from the WITH
+    seed_only_distinct = (
+        len(query.with_stages) == 1 and len(query.reentry_matches) == 1
+        and not query.unwinds and not query.reentry_unwinds
+        and query.with_stages[0].clause.distinct and len(query.with_stages[0].clause.items) == 1
+        and _is_bare_carry_with_item(query.with_stages[0].clause.items[0]) is not None
+    )
     if query.unwinds:
         rewritten_query = _rewrite_collect_unwind_reentry_query(query)
         if rewritten_query is None:
@@ -777,6 +784,7 @@ def _compile_bounded_reentry_query(
             scalar_only=False,
             free_form=free_form,
             row_token_enabled=row_token_enabled,
+            seed_only_distinct=seed_only_distinct,
         )
 
     def rewrite_expr(expr: ExpressionText, field: str) -> ExpressionText:

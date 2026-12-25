@@ -817,6 +817,7 @@ from .gfql_fast_paths import (
     _execute_seeded_typed_hop_fast_path,
     _execute_single_hop_grouped_aggregate_fast_path,
     _execute_two_hop_count_fast_path,
+    unique_reentry_seeds,
 )
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.single_node_grouped import (
     try_execute_single_node_grouped_aggregate,
@@ -1836,16 +1837,21 @@ def _execute_compiled_query_via_physical_plan(
         if fast_single_node_grouped is not None:
             return fast_single_node_grouped
 
+        unique_seeds = unique_reentry_seeds(
+            None if policy is not None or compiled_query.optional_reentry else compiled_query.reentry_plan,
+            start_nodes, base_graph._node)
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
             lambda: _execute_single_hop_grouped_aggregate_fast_path(
-                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
+                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes, policy=policy,
+                unique_seeds=unique_seeds))
         if fast_grouped is not None:
             return fast_grouped
         fast_count = _try_fast(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(
-                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
+                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes,
+                unique_seeds=unique_seeds))
         if fast_count is not None:
             return _count_the_null_row(fast_count, compiled_query.empty_result_row, engine=engine)
         fast_hop = _try_fast(
