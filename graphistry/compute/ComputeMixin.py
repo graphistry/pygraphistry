@@ -2,7 +2,12 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -382,7 +387,18 @@ class ComputeMixin(Plottable):
         deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
 
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
-        nodes_df = safe_merge(g_nodes._nodes[keep], deg, on=node_id, how="left")
+        nodes_base = g_nodes._nodes[keep]
+        nodes_df = None
+        if (
+            is_cudf_series(nodes_base[node_id])
+            and len(deg) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_id])
+        ):
+            ordered = device_ordered_output(deg, node_id)
+            if ordered is not None:
+                nodes_df = attach_ordered_node_columns(nodes_base, ordered, node_id)
+        if nodes_df is None:
+            nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
             degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
             degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
@@ -421,7 +437,7 @@ class ComputeMixin(Plottable):
         """
         Limit nodes and edges to those selected by parameter nodes
         For edges, both source and destination must be in nodes
-        Nodes can be a list or series of node IDs, or a dictionary
+        Nodes can be a list, set, tuple, index or series of node IDs, or a dictionary
         When a dictionary, each key corresponds to a node column, and nodes will be included when all match
         """
         g = self.materialize_nodes()
@@ -430,15 +446,19 @@ class ComputeMixin(Plottable):
             pass
         elif isinstance(nodes, np.ndarray) or isinstance(nodes, list):
             nodes = {g._node: nodes}
+        elif isinstance(nodes, (set, frozenset, tuple)):
+            nodes = {g._node: list(nodes)}
+        elif isinstance(nodes, (pd.Series, pd.Index)):
+            nodes = {g._node: nodes.to_numpy()}
         else:
-            if isinstance(nodes, pd.Series):
-                nodes = {g._node: nodes.to_numpy()}
-            else:
+            try:
                 import cudf
-                if isinstance(nodes, cudf.Series):
-                    nodes = {g._node: nodes.to_numpy()}
-                else:
-                    raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+                is_cudf_values = isinstance(nodes, (cudf.Series, cudf.Index))
+            except ImportError:
+                is_cudf_values = False
+            if not is_cudf_values:
+                raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+            nodes = {g._node: nodes.to_numpy()}
         nodes = {
             k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
             for k, v in nodes.items()

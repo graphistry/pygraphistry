@@ -366,7 +366,7 @@ def _try_native_projection(
             _record_entity_meta(entity_meta, view, projection, source_alias, column.output_name, id_column)
             continue
         src = column.source_name
-        if src is not None:
+        if src is not None and not (column.kind == "expr" and src in rows_df.columns):
             src = primary_columns.get(src, src)
         if src is None or src not in rows_df.columns:
             return None  # expression needing evaluation / missing -> defer (NIE)

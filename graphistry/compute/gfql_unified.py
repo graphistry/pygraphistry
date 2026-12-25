@@ -1573,6 +1573,21 @@ def _execute_compiled_query(
     )
 
 
+def _read_returned_nan_as_null(result: Plottable) -> Plottable:
+    """Fast routes read the bound frames as stored; the general Polars path reads ``NaN`` as missing."""
+    rows = result._nodes
+    if rows is None or not is_polars_df(rows):
+        return result
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+
+    cleaned = _pl_nan_to_null(rows)
+    if cleaned is rows:
+        return result
+    out = result.bind()
+    out._nodes = cleaned
+    return out
+
+
 def _execute_compiled_query_non_union(
     base_graph: Plottable,
     *,
@@ -1743,7 +1758,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_lazy_converging",
+            "seeded_lazy_converging", "seeded_three_hop",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1793,6 +1808,21 @@ def _execute_compiled_query_via_physical_plan(
                 )
                 if fast_converging is not None:
                     return fast_converging
+
+                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_three_hop import (
+                    is_three_hop_distinct, try_execute_seeded_three_hop,
+                )
+
+                if is_three_hop_distinct(compiled_query):
+                    fast_three_hop = _try_fast(
+                        "seeded_three_hop",
+                        lambda: try_execute_seeded_three_hop(
+                            base_graph, compiled_query, physical_plan,
+                            engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                        ),
+                    )
+                    if fast_three_hop is not None:
+                        return fast_three_hop
         fast_single_node_grouped = _try_fast(
             "single_node_grouped_aggregate",
             lambda: _execute_single_node_grouped_fast_path(
@@ -1806,7 +1836,7 @@ def _execute_compiled_query_via_physical_plan(
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
             lambda: _execute_single_hop_grouped_aggregate_fast_path(
-                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes))
+                base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes, policy=policy))
         if fast_grouped is not None:
             return fast_grouped
         fast_count = _try_fast(
@@ -1821,14 +1851,14 @@ def _execute_compiled_query_via_physical_plan(
                 base_graph, compiled_query, physical_plan,
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_hop is not None:
-            return fast_hop
+            return _read_returned_nan_as_null(fast_hop)
         fast_lookup = _try_fast(
             "seeded_node_lookup",
             lambda: _execute_seeded_node_lookup_fast_path(
                 base_graph, compiled_query, physical_plan,
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_lookup is not None:
-            return fast_lookup
+            return _read_returned_nan_as_null(fast_lookup)
         from graphistry.compute.gfql.index.or_bindings import prepare_indexed_or_bindings
         indexed_dispatch = None
         if policy is None and start_nodes is None and compiled_query.empty_result_row is None:
