@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
 - `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
 - **GFQL undirected `min_hops=1` ranges name every end node** (#3042): `[n(), e_undirected(min_hops=1, max_hops=2), n(name="end")]` left out end nodes that were also start nodes, on `a-b-c` all of them, while `e_undirected(hops=2)` named them. `MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b` now also returns `p0` when a second edge leads back to it, as `RETURN DISTINCT b` did. Fixed on pandas and Polars.
+- **GFQL bounded undirected hops leave out a start node that is too far to reach again** (#3042): with start nodes `a` and `b` on `a-x-y-b`, `hop(hops=2, direction='undirected', return_as_wave_front=True)` returned `a` and `b`, which are 3 edges apart, and so did a chain with `e_undirected(hops=2)`. The same went for a start node on a cycle longer than the window. Fixed on pandas and Polars.
 
 ### Documentation
 

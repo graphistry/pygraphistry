@@ -547,7 +547,9 @@ def hop_polars(
             and not (not to_fixed_point and resolved_max_hops is not None
                      and resolved_max_hops <= 1)):
         from .seed_rediscovery import rediscovered_seed_ids
-        kept_seeds = rediscovered_seed_ids(out_edges, src, dst, seed.select(NID), NID)
+        kept_seeds = rediscovered_seed_ids(
+            out_edges, src, dst, seed.select(NID), NID,
+            max_hops=None if to_fixed_point else resolved_max_hops)
         dropped_seeds = seed.select(NID).join(kept_seeds, on=NID, how="anti")
         if dropped_seeds.height > 0:
             visited_nodes = visited_nodes.join(dropped_seeds, on=NID, how="anti")

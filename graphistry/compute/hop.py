@@ -1345,7 +1345,8 @@ def hop(self: Plottable,
         # A one-edge window is edge-disjoint by construction, so reached alone is already exact.
         if direction == 'undirected' and not single_edge_window:
             keep_seeds = rediscovered_seed_ids(
-                final_edges, source_col, destination_col, wavefront_seed_ids_df, node_col)
+                final_edges, source_col, destination_col, wavefront_seed_ids_df, node_col,
+                max_hops=None if to_fixed_point else resolved_max_hops)
             if matches_nodes is None or len(matches_nodes) == 0:
                 keep_seeds = keep_seeds.iloc[:0]
             else:
