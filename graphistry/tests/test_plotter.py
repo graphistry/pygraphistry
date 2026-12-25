@@ -568,6 +568,21 @@ class TestPlotterArrowConversions(NoAuthTestCase):
         else:
             assert fixed['mixed_scalar'].dtype == object
 
+    def test_table_to_arrow_mixed_categorical_coerced(self):
+        plotter = graphistry.bind()
+        df = pd.DataFrame({'mixed': pd.Categorical([1, 'x', None]), 'ok': pd.Categorical(['a', 'b', 'a'])})
+        with pytest.warns(RuntimeWarning, match='Coerced mixed-type columns'):
+            arr = plotter._table_to_arrow(df, memoize=False)
+        assert arr.column('mixed').to_pylist() == ['1', 'x', None]
+        assert pa.types.is_dictionary(arr.schema.field('ok').type)
+
+    def test_validate_strict_names_mixed_categorical(self):
+        from graphistry.exceptions import ArrowConversionError
+        plotter = graphistry.bind()
+        df = pd.DataFrame({'mixed': pd.Categorical([1, 'x'])})
+        with pytest.raises(ArrowConversionError, match='mixed'):
+            plotter._table_to_arrow(df, memoize=False, validate_mode='strict')
+
     def test_validate_autofix_cudf_dtype_keeps_existing_string_path(self):
         plotter = graphistry.bind()
 

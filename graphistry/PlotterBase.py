@@ -3166,7 +3166,7 @@ class PlotterBase(Plottable):
         """Find columns that fail Arrow conversion due to mixed types."""
         bad_cols: List[str] = []
         for col in df.columns:
-            if df[col].dtype == object:
+            if df[col].dtype == object or isinstance(df[col].dtype, pd.CategoricalDtype):
                 try:
                     if is_cudf:
                         df[[col]].to_arrow()
@@ -3190,7 +3190,7 @@ class PlotterBase(Plottable):
         coerced_cols: List[str] = []
         coerce_cols: List[Any] = []
         for col in df.columns:
-            if df[col].dtype == object:
+            if df[col].dtype == object or isinstance(df[col].dtype, pd.CategoricalDtype):
                 try:
                     if is_cudf:
                         df[[col]].to_arrow()
