@@ -1770,9 +1770,12 @@ def _execute_compiled_query_via_physical_plan(
                 path=path_name, engine=engine, served=out is not None, reason=reason)
             return out
 
+        unique_seeds = unique_reentry_seeds(
+            None if policy is not None or compiled_query.optional_reentry else compiled_query.reentry_plan,
+            start_nodes, base_graph._node)
         if (
             policy is None
-            and start_nodes is None
+            and (start_nodes is None or unique_seeds is not None)
             and base_graph._nodes is not None
             and base_graph._edges is not None
             and len(compiled_query.chain.chain) >= 4
@@ -1806,6 +1809,7 @@ def _execute_compiled_query_via_physical_plan(
                     lambda: try_execute_seeded_converging_two_hop(
                         base_graph, compiled_query, physical_plan,
                         engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                        unique_seeds=unique_seeds,
                     ),
                 )
                 if fast_converging is not None:
@@ -1821,6 +1825,7 @@ def _execute_compiled_query_via_physical_plan(
                         lambda: try_execute_seeded_three_hop(
                             base_graph, compiled_query, physical_plan,
                             engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                            unique_seeds=unique_seeds,
                         ),
                     )
                     if fast_three_hop is not None:
@@ -1835,9 +1840,6 @@ def _execute_compiled_query_via_physical_plan(
         if fast_single_node_grouped is not None:
             return fast_single_node_grouped
 
-        unique_seeds = unique_reentry_seeds(
-            None if policy is not None or compiled_query.optional_reentry else compiled_query.reentry_plan,
-            start_nodes, base_graph._node)
         fast_grouped = _try_fast(
             "single_hop_grouped_aggregate",
             lambda: _execute_single_hop_grouped_aggregate_fast_path(

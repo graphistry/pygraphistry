@@ -8,7 +8,7 @@ from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.gfql.cypher.lowering import _fresh_temp_name
 from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_lazy import (
-    _collect, _edge_equality_matches,
+    _collect, _edge_equality_matches, carried_seed_ids_polars,
 )
 from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _filter_ids
 
@@ -54,13 +54,14 @@ def try_execute_seeded_three_hop(
     policy: Optional["PolicyDict"],
     context: "ExecutionContext",
     start_nodes: Optional["DataFrameT"],
+    unique_seeds: Optional[Tuple[str, "DataFrameT"]] = None,
 ) -> Optional[Plottable]:
     import polars as pl
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
 
     if (
         policy is not None
-        or start_nodes is not None
+        or (start_nodes is not None and unique_seeds is None)
         or compiled_query.empty_result_row is not None
         or compiled_query.result_projection is not None
         or compiled_query.chain.where != []
@@ -131,11 +132,25 @@ def try_execute_seeded_three_hop(
         ):
             return None
     node_schema, edge_schema = nodes.collect_schema(), edges.collect_schema()
-    names = [op._name for op in (*node_ops, *edge_ops)]
-    if len(set(names)) != 7 or any(not isinstance(n, str) or n in node_schema or n in edge_schema for n in names):
+    node_names = [op._name for op in node_ops]
+    named_edge_names = [edge._name for edge in edge_ops if edge._name is not None]
+    if (
+        len(set(node_names)) != 4
+        or any(not isinstance(name, str) or name in node_schema or name in edge_schema for name in node_names)
+        or len(set(named_edge_names)) != len(named_edge_names)
+        or any(name in node_names for name in named_edge_names)
+        or any(not isinstance(name, str) or name in node_schema or name in edge_schema for name in named_edge_names)
+    ):
         return None
     seed_filter = node_ops[0].filter_dict
-    if not (seed_filter and any(not str(key).startswith("label__") for key in seed_filter)):
+    carried_ids = None
+    if unique_seeds is not None:
+        if unique_seeds[0] != node_ops[0]._name:
+            return None
+        carried_ids = carried_seed_ids_polars(unique_seeds, node)
+        if carried_ids is None:
+            return None
+    if carried_ids is None and not (seed_filter and any(not str(key).startswith("label__") for key in seed_filter)):
         return None
     if any(column not in node_schema for op in node_ops for column in (op.filter_dict or {})):
         return None
@@ -144,10 +159,15 @@ def try_execute_seeded_three_hop(
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
 
-    aliases = tuple(str(edge._name) for edge in edge_ops)
-    prefiltered = _edge_equality_matches(raw_rows, where_expr, aliases)
-    if prefiltered is None:
+    edge_aliases = tuple(edge._name for edge in edge_ops)
+    if all(alias is not None for alias in edge_aliases):
+        prefiltered = _edge_equality_matches(raw_rows, where_expr, tuple(str(alias) for alias in edge_aliases))
+        if prefiltered is None:
+            return None
+    elif where_expr is not None or raw_rows.params.get("alias_prefilters"):
         return None
+    else:
+        prefiltered = tuple({} for _ in edge_ops)
     matches: List[_Match] = []
     for edge, extra in zip(edge_ops, prefiltered):
         combined: _Match = dict(edge.edge_match or {})
@@ -200,7 +220,7 @@ def try_execute_seeded_three_hop(
         nodes.lazy(), edges.lazy(), node_ops, matches, items, node, source, destination,
         set(node_schema.names()) | set(edge_schema.names()),
         one_plan=eager_up_to(_SMALL_FRAME_ROWS), stream=not eager_up_to(_IN_MEMORY_ROWS),
-        returnable=(every_column if wide else nodes).lazy())
+        returnable=(every_column if wide else nodes).lazy(), carried_seed_ids=carried_ids)
     if output_frame is None:
         return None
     from graphistry.compute.chain import chain as chain_impl
@@ -228,6 +248,7 @@ def _three_hop_targets(
     nodes: "pl.LazyFrame", edges: "pl.LazyFrame", node_ops: Sequence[ASTNode], matches: Sequence[_Match],
     items: Sequence[Tuple[str, str]], node: str, source: str, destination: str, taken: "set[str]", *,
     one_plan: bool, stream: bool, returnable: "pl.LazyFrame",
+    carried_seed_ids: Optional["pl.Series"] = None,
 ) -> Optional["pl.DataFrame"]:
     """Target rows of every trail ``n0-e1->n1-e2->n2-e3->n3``; None when walk counts could pass int64.
 
@@ -267,8 +288,15 @@ def _three_hop_targets(
     def total(frame: "pl.DataFrame", left: str, right: str, name: str) -> "pl.DataFrame":
         return frame.group_by(head).agg((pl.col(left) * pl.col(right)).sum().alias(name))
 
-    seeds = _collect(filter_by_dict_polars(nodes, node_ops[0].filter_dict).select(
-        pl.col(node).alias(head)), stream).get_column(head).drop_nulls().unique()
+    if carried_seed_ids is None:
+        seeds = _collect(filter_by_dict_polars(nodes, node_ops[0].filter_dict).select(
+            pl.col(node).alias(head)), stream).get_column(head).drop_nulls().unique()
+    else:
+        seeds = carried_seed_ids
+        if node_ops[0].filter_dict:
+            passing_rows = _collect(filter_by_dict_polars(nodes, node_ops[0].filter_dict).select(
+                pl.col(node).alias(head)), stream)
+            seeds = seeds.to_frame(head).join(passing_rows, on=head, how="semi").get_column(head)
     # The other roles' match columns travel with each hop, to tell which edges could fill two of them.
     first = hop(node_ops[1], matches[0], seeds, list(matches[2]))
     second = hop(node_ops[2], matches[1], first.get_column(head).unique(), list({**matches[0], **matches[2]}))

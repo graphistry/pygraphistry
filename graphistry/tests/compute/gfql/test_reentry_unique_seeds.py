@@ -10,28 +10,40 @@ import graphistry
 from graphistry.compute.gfql.index import index_trace
 from graphistry.tests.compute.gfql.engagement import assert_fast_path, fast_path_decisions
 from graphistry.tests.compute.gfql.routes.switch import routes_off
+from graphistry.tests.gpu_lanes import requires_cudf
 
 CITY = {0: "a", 1: "b", 2: "c", 3: "a", 4: "x", 5: "y", 6: "x", 7: None}
 # parallel edges 1->4, self-loops on a seed (1) and beyond it (5), a missing city (7)
 EDGES = [(0, 1), (0, 2), (3, 1), (3, 2), (1, 4), (1, 4), (1, 5), (2, 5), (4, 6), (5, 5), (1, 1), (2, 7)]
 ENGINES = ["pandas", "polars"]
+PARITY_ENGINES = ["pandas", "polars", pytest.param("cudf", marks=requires_cudf)]
 F = "[{rel: 'F'}]"
 PREFIX = f"MATCH (p)-{F}->(m) WHERE p.id IN [0, 3] "
 GROUPED = f"MATCH (m)-{F}->(t {{kind: 'P'}}) RETURN t.city AS city, count(*) AS n ORDER BY city"
 TWO_HOP = f"MATCH (m)-{F}->(u)-{F}->(v) RETURN count(*) AS n"
+THREE_HOP = f"MATCH (m)-{F}->(t)-{F}->(u)-{F}->(v) RETURN DISTINCT v.id AS id ORDER BY id"
+CONVERGING_COUNT = (
+    f"MATCH (m)-{F}->(x)<-{F}-(b) RETURN x.id AS xid, count(b) AS n ORDER BY xid"
+)
 
 
-def _graph(engine):
+def _graph(engine, *, lazy=False):
     nodes = pd.DataFrame({"id": list(CITY), "city": list(CITY.values()), "kind": ["P"] * len(CITY)})
     edges = pd.DataFrame(EDGES, columns=["s", "d"]).assign(rel="F")
     if engine == "polars":
         pl = pytest.importorskip("polars")
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if lazy:
+            nodes, edges = nodes.lazy(), edges.lazy()
+    elif engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
     return graphistry.nodes(nodes, "id").edges(edges, "s", "d")
 
 
 def _rows(g, query, engine):
     out = g.gfql(query, engine=engine)._nodes
+    out = out.collect() if hasattr(out, "collect") else out
     out = out.to_pandas() if hasattr(out, "to_pandas") else out
     return [tuple(None if pd.isna(v) else v for v in row) for row in out.itertuples(index=False, name=None)]
 
@@ -204,6 +216,7 @@ def test_unique_reentry_seeds_declines_empty_duplicate_and_missing():
     plan = ReentryPlan(reentry_alias_name="m", seed_only_distinct=True)
     assert unique_reentry_seeds(plan, pd.DataFrame({"other": [1]}), "id") is None
     assert unique_reentry_seeds(plan, pd.DataFrame({"id": [None]}), "id") is None
+    assert unique_reentry_seeds(plan, pd.DataFrame({"id": [1, None]}), "id") is None
     assert unique_reentry_seeds(plan, pd.DataFrame({"id": [1, 1]}), "id") is None
 
 
@@ -214,3 +227,97 @@ def test_unique_reentry_seeds_declines_lazy_polars():
 
     plan = ReentryPlan(reentry_alias_name="m", seed_only_distinct=True)
     assert unique_reentry_seeds(plan, pl.DataFrame({"id": [1]}).lazy(), "id") is None
+
+
+def test_generalized_unique_reentry_seeds_boundaries():
+    from graphistry.compute.gfql.cypher.reentry_plan import CarriedAlias, ReentryPlan
+    from graphistry.compute.gfql_fast_paths import unique_reentry_seeds
+
+    plan = ReentryPlan(
+        reentry_alias_name="m", carried_seed_unique=True, scalar_columns=("c",), row_token_enabled=True,
+    )
+    seeds = unique_reentry_seeds(plan, pd.DataFrame({"id": [1, 2], "c": [3, 4]}), "id")
+    assert seeds is not None and seeds[0] == "m"
+    multi_alias = ReentryPlan(
+        reentry_alias_name="m", carried_seed_unique=True,
+        aliases=(CarriedAlias("m", "nodes", True), CarriedAlias("p", "nodes", False)),
+    )
+    assert unique_reentry_seeds(multi_alias, pd.DataFrame({"id": [1, 2]}), "id") is None
+    assert unique_reentry_seeds(plan, pd.DataFrame({"id": [1, 1]}), "id") is None
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", PARITY_ENGINES)
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_grouped_key_carried_seeds_serves_count_routes(shape, engine, monkeypatch):
+    suffix, expected, route = SHAPES[shape]
+    query = PREFIX + "WITH m, count(*) AS c " + suffix
+    g = _graph(engine)
+    rows = _rows(g, query, engine)
+    assert rows == expected(_seeds(True))
+    with monkeypatch.context() as patch:
+        with routes_off(["cypher-fast"]):
+            patch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+            assert _rows(g, query, engine) == rows
+    assert_fast_path(g, query, route, served=True, engine=engine)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", PARITY_ENGINES)
+def test_unique_node_scan_with_carried_scalar_serves_grouped_route(engine, monkeypatch):
+    query = (
+        "MATCH (u) WHERE u.id IN [1, 2] WITH u, u.city AS city "
+        f"MATCH (u)-{F}->(t {{kind: 'P'}}) RETURN city, count(*) AS n ORDER BY city"
+    )
+    g = _graph(engine)
+    rows = _rows(g, query, engine)
+    assert rows == [("b", 4), ("c", 2)]
+    with monkeypatch.context() as patch:
+        with routes_off(["cypher-fast"]):
+            patch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+            assert _rows(g, query, engine) == rows
+    assert_fast_path(g, query, "single_hop_grouped_aggregate", served=True, engine=engine)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", PARITY_ENGINES)
+def test_distinct_multi_column_carried_scalar_serves_grouped_route(engine, monkeypatch):
+    query = PREFIX + f"WITH DISTINCT m, m.city AS home MATCH (m)-{F}->(t) RETURN home, count(*) AS n ORDER BY home"
+    g = _graph(engine)
+    rows = _rows(g, query, engine)
+    assert rows == [("b", 4), ("c", 2)]
+    with monkeypatch.context() as patch:
+        with routes_off(["cypher-fast"]):
+            patch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+            assert _rows(g, query, engine) == rows
+    assert_fast_path(g, query, "single_hop_grouped_aggregate", served=True, engine=engine)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_polars_carried_seeds_serve_three_hop_and_converging_counts(lazy, monkeypatch):
+    pytest.importorskip("polars")
+    g = _graph("polars", lazy=lazy)
+    cases = [
+        (PREFIX + "WITH DISTINCT m " + THREE_HOP, "seeded_three_hop"),
+        (PREFIX + "WITH m, count(*) AS c " + CONVERGING_COUNT, "seeded_lazy_converging"),
+    ]
+    for query, route in cases:
+        rows = _rows(g, query, "polars")
+        with monkeypatch.context() as patch:
+            with routes_off(["cypher-fast"]):
+                patch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+                assert _rows(g, query, "polars") == rows
+        assert_fast_path(g, query, route, served=True, engine="polars")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_grouped_key_limit_without_covering_order_by_keeps_general_path(engine, monkeypatch):
+    query = PREFIX + f"WITH m, count(*) AS c MATCH (m)-{F}->(t) RETURN t.city AS city, count(*) AS n LIMIT 1"
+    g = _graph(engine)
+    rows = _rows(g, query, engine)
+    with monkeypatch.context() as patch:
+        with routes_off(["cypher-fast"]):
+            patch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+            assert _rows(g, query, engine) == rows
+    assert not _served(g, query, engine)
