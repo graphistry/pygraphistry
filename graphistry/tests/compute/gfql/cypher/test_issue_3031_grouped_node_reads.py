@@ -250,3 +250,45 @@ def test_lazy_frames(engine):
     graph = graphistry.nodes(pl.DataFrame(NODES).lazy(), "id").edges(pl.DataFrame(EDGES).lazy(), "s", "d")
     out = graph.gfql(GROUP + "RETURN a.id AS id, a.k AS k", engine=engine)._nodes
     assert out.lazy().collect().rows() == [(1, "x"), (2, "x"), (3, "y")]
+
+
+TIES = {"id": [12, 17, 18, 5], "q": [1, 2, 2, 3], "z": [1, 1, 1, 1]}
+
+
+@pytest.mark.parametrize("tail, expected", [
+    ("ORDER BY a.q DESC", [5, 17, 18, 12]),
+    ("ORDER BY a.q DESC LIMIT 2", [5, 17]),
+    ("ORDER BY a.q DESC SKIP 1 LIMIT 1", [17]),
+    ("ORDER BY a.z DESC, a.q DESC", [5, 17, 18, 12]),
+    ("ORDER BY a.q", [12, 17, 18, 5]),
+], ids=["desc", "desc-limit", "desc-skip-limit", "two-keys-control", "asc-control"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_tied_grouped_nodes_keep_the_match_order(engine, tail, expected):
+    rows = _table(_graph(engine, TIES), GROUP + "RETURN a.id AS id " + tail, engine)[1]
+    assert rows == [(i,) for i in expected]
+
+
+@pytest.mark.parametrize("values, tail, expected", [
+    ([1, 2, 2, 3], "ORDER BY q DESC", [4, 2, 3, 1]),
+    ([1, 2, 2, 3], "ORDER BY q DESC LIMIT 2", [4, 2]),
+    ([1, 2, 2, 3], "ORDER BY q", [1, 2, 3, 4]),
+    ([None, None, 2, 2], "ORDER BY q DESC", [1, 2, 3, 4]),
+    ([1, 1, None, None], "ORDER BY q", [1, 2, 3, 4]),
+], ids=["desc", "desc-limit", "asc-control", "nulls-desc", "nulls-asc-control"])
+@pytest.mark.parametrize("engine", POLARS_ENGINES)
+def test_ties_in_a_column_marked_as_sorted_keep_the_match_order(engine, values, tail, expected):
+    graph = _graph(engine, {"id": [1, 2, 3, 4], "q": pl.Series(values, dtype=pl.Int64).set_sorted()})
+    rows = _table(graph, "MATCH (a) RETURN a.id AS id, a.q AS q " + tail, engine)[1]
+    assert [row[0] for row in rows] == expected
+
+
+@pytest.mark.skipif(pl is None, reason="polars not installed")
+@pytest.mark.parametrize("tail, frame, expected", [
+    ("RETURN a.id, a.k", "polars", [(1, "x"), (2, "x"), (3, "y")]),
+    ("RETURN a.k AS k, properties(a) AS p", "pandas",
+     [("x", "{k: 'x', v: 1}"), ("x", "{k: 'x', v: 2}"), ("y", "{k: 'y', v: 3}")]),
+], ids=["answered", "refused-control"])
+def test_auto_keeps_polars_frames_where_polars_answers(tail, frame, expected):
+    table = _graph("polars").gfql(GROUP + tail, engine="auto")._nodes
+    assert isinstance(table, pl.DataFrame if frame == "polars" else pd.DataFrame)
+    assert (table.rows() if frame == "polars" else list(table.itertuples(index=False, name=None))) == expected
