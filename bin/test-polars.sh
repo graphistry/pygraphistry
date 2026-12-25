@@ -102,6 +102,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_parallel_same_endpoint_tck.py
     graphistry/tests/compute/gfql/test_relationship_parallel_edges_2720.py
     graphistry/tests/compute/gfql/test_polars_compat.py
+    graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
     graphistry/tests/compute/gfql/test_polars_constant_in.py
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
