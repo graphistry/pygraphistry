@@ -277,7 +277,7 @@ ABSENT_ARITHMETIC = [
 ]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("level", ["warn", "quiet"])
 @pytest.mark.parametrize("expr", ABSENT_ARITHMETIC)
 def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engine: str) -> None:
@@ -285,14 +285,14 @@ def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engin
     assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("expr", [e for e in ABSENT_ARITHMETIC if "nope_col" in e])
 def test_arithmetic_over_an_absent_property_raises_under_strict(expr: str, engine: str) -> None:
     with pytest.raises(GFQLSchemaError):
         _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="strict")
 
 
-@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("expr,expected", [("-n.p", [-2.0, None, -3.0]), ("n.p ^ 2", [4.0, None, 9.0])])
 def test_arithmetic_over_a_present_nullable_property_is_unchanged(
     expr: str, expected: List[Optional[float]], engine: str
@@ -300,6 +300,8 @@ def test_arithmetic_over_a_present_nullable_property_is_unchanged(
     nodes = pd.DataFrame({"id": [1, 2, 3], "p": [2.0, None, 3.0]})
     if engine == "polars":
         nodes = pytest.importorskip("polars").from_pandas(nodes)
+    elif engine == "cudf":
+        nodes = pytest.importorskip("cudf").from_pandas(nodes)
     g = _graph(engine).nodes(nodes, "id")
     result = g.gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="warn")
     assert [_norm(row["v"]) for row in _rows(result)] == expected

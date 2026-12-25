@@ -1672,6 +1672,8 @@ class RowPipelineMixin:
             if node.op == "-":
                 if operand is None:
                     return True, None
+                if is_series_like(operand) and operand.dtype == object and bool(operand.isna().all()):
+                    return True, self._gfql_broadcast_scalar(table_df, float("nan"))
                 # floats negate directly (keeps -0.0); `0 - x` keeps boolean operands arithmetic
                 is_float = (
                     pd.api.types.is_float_dtype(operand.dtype)
