@@ -12,6 +12,7 @@ import pytest
 from graphistry import PyGraphistry
 from graphistry.compute.ast import ASTCall, n, e_forward
 from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.tests.gpu_lanes import requires_cudf
 from graphistry.tests.test_compute import CGFull
 
 
@@ -293,6 +294,31 @@ class TestASTCallChainHazards:
     # ========================================================================
     # CATEGORY 9: Safelist Validation
     # ========================================================================
+
+    @pytest.mark.parametrize("engine", ["pandas", pytest.param("cudf", marks=requires_cudf)])
+    @pytest.mark.parametrize("function,column,values", [
+        ("get_degrees", "degree", [1, 2, 1]),
+        ("get_indegrees", "degree_in", [0, 1, 1]),
+        ("get_topological_levels", "level", [0, 1, 2]),
+    ])
+    def test_enrichment_on_edges_only_graph_reaches_the_next_step(self, engine, function, column, values):
+        """The nodes made from the edges keep their id binding, so n() can filter on the new column."""
+        edges = pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]})
+        g = CGFull().edges(edges, "s", "d")
+
+        enriched = g.gfql([ASTCall(function)], engine=engine)
+        assert enriched._node == "id"
+
+        ids = ["a", "b", "c"]
+        for value in set(values):
+            out = g.gfql([ASTCall(function), n({column: value})], engine=engine)._nodes
+            assert sorted(out["id"].to_numpy().tolist()) == [i for i, v in zip(ids, values) if v == value]
+
+    def test_enrichment_on_edges_only_graph_then_hop(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d")
+        out = g.gfql([ASTCall("get_degrees"), n({"degree_in": 0}), e_forward(), n()])
+        assert out._nodes.set_index("id")["degree"].to_dict() == {"a": 1, "b": 2}
+        assert out._edges.to_dict(orient="records") == [{"s": "a", "d": "b"}]
 
     def test_filter_edges_in_safelist(self):
         """Verify filter_edges_by_dict is in call safelist."""
