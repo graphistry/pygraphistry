@@ -327,6 +327,24 @@ def _requested_hop_label_col(op: ASTObject, kind: Literal['nodes', 'edges', 'nod
     return None
 
 
+def drop_internal_hop_labels(result: Plottable, source: Plottable, ops: Sequence[ASTObject]) -> Plottable:
+    """Drop the hop label columns a chain over ``source`` added for itself, keeping requested labels."""
+    nodes, edges = result._nodes, result._edges
+    if nodes is not None:
+        source_cols = [] if source._nodes is None else source._nodes.columns
+        internal = allocated_hop_label_col(INTERNAL_NODE_HOP_LABEL, source_cols)
+        if internal in nodes.columns and internal not in [resolved_hop_label_col(op, "nodes", source_cols) for op in ops
+                                                          if isinstance(op, ASTEdge) and op.label_node_hops]:
+            result = result.nodes(nodes.drop(columns=[internal]))
+    if edges is not None:
+        source_cols = [] if source._edges is None else source._edges.columns
+        internal = allocated_hop_label_col(INTERNAL_EDGE_HOP_LABEL, source_cols)
+        if internal in edges.columns and internal not in [resolved_hop_label_col(op, "edges", source_cols) for op in ops
+                                                          if isinstance(op, ASTEdge) and op.label_edge_hops]:
+            result = result.edges(edges.drop(columns=[internal]))
+    return result
+
+
 class ASTEdge(ASTObject):
     """
     Internal, not intended for use outside of this module.

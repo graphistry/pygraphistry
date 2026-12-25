@@ -6,7 +6,7 @@ from typing import Dict, Literal, Sequence, List, Optional, Any, Tuple, Set
 
 from graphistry.Engine import Engine, safe_map_series, safe_merge
 from graphistry.Plottable import Plottable
-from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject, resolved_hop_label_col
+from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject, drop_internal_hop_labels, resolved_hop_label_col
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.gfql.ref.enumerator import OracleCaps, OracleResult, enumerate_chain
 from graphistry.compute.gfql.identifiers import shadow_restore_column
@@ -405,7 +405,7 @@ def execute_same_path_chain(g: Plottable, chain: Sequence[ASTObject], where: Seq
         result = result.nodes(result._nodes.drop(columns=carried, errors="ignore"))
     if result._edges is not None and any(col in result._edges.columns for col in carried):
         result = result.edges(result._edges.drop(columns=carried, errors="ignore"))
-    return result
+    return drop_internal_hop_labels(result, g, chain)
 
 
 def _collect_alias_bindings(chain: Sequence[ASTObject]) -> Dict[str, AliasBinding]:
