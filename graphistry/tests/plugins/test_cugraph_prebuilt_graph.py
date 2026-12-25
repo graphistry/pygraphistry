@@ -38,7 +38,12 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> List[int]:
     cudf.Series = _Series  # type: ignore[attr-defined]
     cudf.DataFrame = _Frame  # type: ignore[attr-defined]
     cudf.from_pandas = lambda frame, **kwargs: _Frame(frame)  # type: ignore[attr-defined]
-    cudf.concat = lambda objs, **kwargs: _Frame(pd.concat(objs, **kwargs))  # type: ignore[attr-defined]
+
+    def concat(objs: Any, **kwargs: Any) -> Any:
+        joined = pd.concat(objs, **kwargs)
+        return _Frame(joined) if isinstance(joined, pd.DataFrame) else _Series(joined)
+
+    cudf.concat = concat  # type: ignore[attr-defined]
     cudf.__version__ = "25.02.02"
     api = types.ModuleType("cudf.api")
     api_types = types.ModuleType("cudf.api.types")
@@ -118,3 +123,13 @@ def test_the_graph_passed_in_is_the_one_solved(builds: List[int]) -> None:
     out = _graph(EDGES).compute_cugraph("betweenness_centrality", G=other)
 
     assert _column(out, "betweenness_centrality") == [0.0, 0.0, 0.0, 3.0]
+
+
+def test_pagerank_without_it_solves_another_graph_when_edges_repeat(builds: List[int]) -> None:
+    """Its own graph holds (0, 1) once, weighted, and a self-loop for the node on no edge; ``to_cugraph`` holds every row."""
+    g = _graph([[0, 0, 0, 1], [1, 1, 1, 2]])
+
+    g.compute_cugraph("pagerank")
+    g.compute_cugraph("pagerank", G=g.to_cugraph())
+
+    assert builds == [3, 4]

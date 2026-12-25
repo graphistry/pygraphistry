@@ -878,8 +878,9 @@ def compute_cugraph_core(
     **Example: Build the cuGraph graph once for several algorithms**
         Without ``G`` every call builds its own graph. ``G`` is used as given: nothing checks that it was built from
         ``g``, and it holds device memory until you drop it. Build it from the same ``g``, with ``directed=False`` for
-        algorithms that need an undirected graph. PageRank given such a ``G`` solves on it as is, not on the transposed
-        graph it otherwise builds for itself.
+        algorithms that need an undirected graph. PageRank without ``G`` builds its own graph, where repeated edges are
+        summed into a weight and a node on no edge gets a self-loop. Given a ``G`` from ``to_cugraph`` it solves that
+        graph as is, so its values can differ when edges repeat or a node has no edge.
         ::
 
             edges = pd.DataFrame({'s': ['a','b','c','d'], 'd': ['c','c','e','e']})
