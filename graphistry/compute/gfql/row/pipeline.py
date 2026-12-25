@@ -5484,7 +5484,8 @@ class RowPipelineMixin:
 
             if (isinstance(edge_alias, str) and edges_df_step is not None and EDGE_IDENTITY_COLUMN not in edges_df_step.columns
                     and carries_edge_identity(identity_aliases, edge_alias, base_graph._edge)):
-                edges_df_step = edges_df_step.assign(**{EDGE_IDENTITY_COLUMN: edges_df_step[ident_col]})
+                edges_df_step = edges_df_step.copy(deep=False)  # assign() would copy every column
+                edges_df_step[EDGE_IDENTITY_COLUMN] = edges_df_step[ident_col]
             rename_map = {}
             if isinstance(edge_alias, str) and edges_df_step is not None:
                 # Same marker shadowing as the node side, keyed on the edge identity column.

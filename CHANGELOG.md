@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Performance
 
+- **GFQL relationship identity is carried only when read**: without an edge id, `OPTIONAL MATCH`, comma patterns, `WHERE` patterns, a `WITH` before another `MATCH`, and a `rows(binding_ops=...)` whose later calls name no relationship no longer add an identity column to the matched rows.
 - **cuGraph node results attached by position on dense ids**: when the node table's id column is exactly `0..n-1` in row order and a cuGraph node algorithm returns one row per node, the result columns are scattered by vertex id on the device instead of joined with a keyed merge, which lowers peak device memory (measured on PageRank). A result column holding nulls is sorted by vertex id instead. Other ids, other row counts and non-numeric result columns use the keyed merge as before. `get_degrees` attaches its cuDF node columns the same way.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
 - **GFQL Polars two-alias predicate before the collect**: in a binding query such as `MATCH (a)-[r1]->(b)-[r2]->(c) WHERE r1.CRSArrTime + 100 <= r2.CRSDepTime RETURN count(*)`, the predicate also filters the binding rows before they are collected (CPU Polars, Int64 columns). Rows are unchanged.

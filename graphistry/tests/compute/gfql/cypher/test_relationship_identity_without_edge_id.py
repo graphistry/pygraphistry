@@ -150,9 +150,10 @@ def _binding_columns(params: Dict[str, Any]) -> List[str]:
         ("RETURN a.id AS i, count(DISTINCT r) AS c", ["r"], True),
         ("RETURN a.id AS i, type(r) AS t", ["r"], True),
         ("WHERE r IS NOT NULL AND a.id = 1 RETURN b.id AS i", ["r"], True),
-        ("WHERE (a)-[]->() RETURN b.id AS i", None, True),
+        ("WHERE (a)-[]->() RETURN b.id AS i", [], False),
+        ("WHERE (a)-[r]->(b) RETURN b.id AS i", None, True),
     ],
-    ids=["property", "where-and", "where-or-not", "count", "count-distinct", "function", "where-whole", "undecided"],
+    ids=["property", "where-and", "where-or-not", "count", "count-distinct", "function", "where-whole", "pattern-elsewhere", "undecided"],
 )
 def test_identity_column_follows_the_whole_use_decision(query: str, decision: Any, held: bool) -> None:
     params = _rows_params(query)

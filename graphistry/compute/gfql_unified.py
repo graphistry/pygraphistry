@@ -27,6 +27,7 @@ from .gfql.policy import (
     QueryType,
     expand_policy
 )
+from graphistry.compute.gfql.rows_identity import with_derived_identity_aliases
 from graphistry.compute.gfql.identifiers import cypher_pipeline, shadow_restore_column, TRAIL_ARM_EDGE_ALIAS_PREFIX
 from graphistry.compute.gfql.same_path_types import (
     EDGE_IDENTITY_COLUMN,
@@ -701,7 +702,9 @@ def _apply_connected_optional_match(
     base_binding_chain, base_post_ops = _split_binding_and_post_ops(plan.base_chain.chain)
     base_binding_ops = serialize_binding_ops(base_binding_chain)
     base_with_rows = Chain(
-        list(base_binding_chain) + [ASTCall("rows", {"binding_ops": base_binding_ops})] + base_post_ops,
+        list(base_binding_chain)
+        + [ASTCall("rows", {"binding_ops": base_binding_ops, **_identity_params(plan.identity_aliases)})]
+        + base_post_ops,
         where=plan.base_chain.where,
     )
     base_rows_result = _chain_dispatch(base_graph, base_with_rows, engine, policy, context)
@@ -734,7 +737,9 @@ def _apply_connected_optional_match(
                 )
         opt_binding_ops = serialize_binding_ops(opt_binding_chain)
         opt_with_rows = Chain(
-            list(opt_binding_chain) + [ASTCall("rows", {"binding_ops": opt_binding_ops})] + opt_post_ops,
+            list(opt_binding_chain)
+            + [ASTCall("rows", {"binding_ops": opt_binding_ops, **_identity_params(plan.identity_aliases)})]
+            + opt_post_ops,
             where=arm.chain.where,
         )
         opt_rows_result = _chain_dispatch(
@@ -913,6 +918,10 @@ def _trail_edge_identity_col(base_graph: Plottable) -> str:
     return generate_safe_column_name(EDGE_INDEX_BASE, edges)
 
 
+def _identity_params(aliases: Optional[Sequence[str]]) -> Dict[str, List[str]]:
+    return {} if aliases is None else {"identity_aliases": list(aliases)}
+
+
 def _with_edge_identity(base_graph: Plottable, *, engine: Engine, identity_col: str) -> Plottable:
     edges_obj = base_graph._edges
     if edges_obj is None:
@@ -1035,6 +1044,7 @@ def _apply_connected_match_join(
         rows_params: Dict[str, Any] = {"binding_ops": serialize_binding_ops(pattern_chain.chain)}
         if idx < len(pattern_attach_prop_aliases) and pattern_attach_prop_aliases[idx] is not None:
             rows_params["attach_prop_aliases"] = list(cast(Tuple[str, ...], pattern_attach_prop_aliases[idx]))
+        rows_params.update(_identity_params(plan.identity_aliases))
         with_rows = Chain(
             list(pattern_chain.chain) + [ASTCall("rows", rows_params)],
             where=pattern_chain.where,
@@ -3232,6 +3242,10 @@ def _gfql_with_strictness(
                 logger.debug('GFQL executing as DAG')
                 return chain_let_impl(dispatch_self, query, engine, output, policy=expanded_policy, context=context)
             elif isinstance(query, Chain):
+                if compiled_query is None:  # Cypher decided its own lists, conservatively
+                    derived = with_derived_identity_aliases(query.chain)
+                    if derived != query.chain:
+                        query = Chain(derived, where=query.where)
                 logger.debug('GFQL executing as Chain')
                 if output is not None:
                     logger.warning('output parameter ignored for chain queries')
@@ -3268,6 +3282,7 @@ def _gfql_with_strictness(
                         converted_query.append(from_json(item))
                     else:
                         converted_query.append(item)
+                converted_query = with_derived_identity_aliases(converted_query)
 
                 return _chain_dispatch(
                     dispatch_self,

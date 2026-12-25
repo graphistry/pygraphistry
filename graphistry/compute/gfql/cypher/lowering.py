@@ -146,6 +146,9 @@ from graphistry.compute.gfql.cypher.call_procedures import (
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
     compile_cypher_call,
 )
+from graphistry.compute.gfql.cypher.connected_plans import (
+    ConnectedMatchJoinPlan, ConnectedOptionalMatchPlan, _OptionalMatchArm,
+)
 from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows, whole_relationship_uses
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
@@ -8147,37 +8150,6 @@ def _is_connected_optional_match_query(query: CypherQuery) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class _OptionalMatchArm:
-    """One OPTIONAL MATCH arm: its chain, join keys, and new aliases."""
-    chain: Chain
-    shared_node_aliases: Tuple[str, ...]
-    opt_only_aliases: Tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ConnectedOptionalMatchPlan:
-    """Plan for 1 non-optional MATCH + N OPTIONAL MATCH left-outer-joins.
-
-    Execution: run base_chain, then for each arm run its chain, left-outer-join
-    onto the accumulated result, and finally dispatch post_join_chain for
-    RETURN / ORDER BY / etc.
-    """
-    base_chain: Chain
-    arms: Tuple[_OptionalMatchArm, ...]
-    post_join_chain: Chain
-
-
-@dataclass(frozen=True)
-class ConnectedMatchJoinPlan:
-    """Plan for a connected non-linear comma MATCH lowered through joined rows."""
-
-    pattern_chains: Tuple[Chain, ...]
-    pattern_shared_node_aliases: Tuple[Tuple[str, ...], ...]
-    post_join_chain: Chain
-    pattern_attach_prop_aliases: Tuple[Optional[Tuple[str, ...]], ...] = ()
-
-
 def _pattern_alias_lists(pattern: Sequence[PatternElement]) -> Tuple[List[str], List[str]]:
     node_aliases: List[str] = []
     edge_aliases: List[str] = []
@@ -8902,6 +8874,8 @@ def _compile_connected_match_join(
     )
     logical_plan = _logical_plan_from_query_graph(query_graph, optional=False)
 
+    join_uses = whole_relationship_uses(query, combined_alias_targets, params)
+
     return CompiledCypherQuery(
         chain=Chain([]),
         seed_rows=False,
@@ -8912,6 +8886,7 @@ def _compile_connected_match_join(
                     pattern_shared_node_aliases=tuple(shared_aliases_per_pattern),
                     post_join_chain=Chain(row_steps),
                     pattern_attach_prop_aliases=tuple(pattern_attach_prop_aliases),
+                    identity_aliases=None if join_uses is None else tuple(join_uses),
                 ),
                 query_graph=query_graph,
                 logical_plan=logical_plan,
@@ -9042,6 +9017,7 @@ def _compile_connected_optional_match(
     params: Optional[Mapping[str, Any]] = None,
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
     post_join_row_filter: Optional[ExpressionText] = None,
+    source_query: Optional[CypherQuery] = None,
 ) -> Optional[CompiledCypherQuery]:
     """Compile a MATCH + N OPTIONAL MATCH query.
 
@@ -9276,6 +9252,9 @@ def _compile_connected_optional_match(
     )
     logical_plan = _logical_plan_from_query_graph(query_graph, optional=True)
 
+    # a flattened WITH drops names from the RETURN, so read the query as it was written
+    optional_uses = whole_relationship_uses(source_query or query, combined_alias_targets, params)
+
     return CompiledCypherQuery(
         chain=base_chain,
         seed_rows=False,
@@ -9285,6 +9264,7 @@ def _compile_connected_optional_match(
                     base_chain=base_chain,
                     arms=tuple(arms),
                     post_join_chain=Chain(post_join_ops),
+                    identity_aliases=None if optional_uses is None else tuple(optional_uses),
                 ),
                 query_graph=query_graph,
                 logical_plan=logical_plan,
@@ -9608,6 +9588,7 @@ def compile_cypher_query(
                     params=params,
                     semantic_entity_kinds=bound_context.entity_kinds,
                     post_join_row_filter=stage_row_filter,
+                    source_query=query,
                 )
                 if compiled_flattened is not None:
                     return _attach_graph_context(compiled_flattened)

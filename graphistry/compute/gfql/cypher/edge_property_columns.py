@@ -9,10 +9,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
-    SourceSpan,
     CypherQuery,
     ExpressionText,
+    PatternElement,
     PropertyRef,
+    SourceSpan,
     WhereClause,
     WherePatternPredicate,
     WherePredicate,
@@ -127,6 +128,14 @@ def binding_edge_property_columns(
     }
 
 
+def _pattern_reads(pattern: Sequence[PatternElement], neq: Optional[Tuple[str, str]], names: Set[str]) -> bool:
+    """Whether a WHERE pattern can read one of ``names``: by variable, in its ``<>``, or in a computed property value."""
+    return bool(names.intersection(neq or ())) or any(
+        element.variable in names or any(isinstance(entry.value, ExpressionText) for entry in element.properties)
+        for element in pattern
+    )
+
+
 def whole_relationship_uses(
     query: CypherQuery,
     alias_targets: Mapping[str, ASTObject],
@@ -142,22 +151,30 @@ def whole_relationship_uses(
         or query.reentry_matches
         or query.reentry_wheres
         or query.reentry_unwinds
-        or query.return_is_reentry_carry
     ):
         return None
+    # a path holds its relationships: any mention of its name leaves the question open
+    paths = [alias for match in query.matches for alias in match.pattern_aliases if alias is not None]
+    relationships = edge_aliases | set(paths)
 
     expressions: List[Tuple[str, SourceSpan]] = []
     wheres = [match.where for match in query.matches] + [query.where]
     for where in wheres:
         if where is None:
             continue
-        if not all(isinstance(predicate, WherePredicate) for predicate in where.predicates):
-            return None
+        for predicate in where.predicates:
+            if isinstance(predicate, WherePatternPredicate):
+                if _pattern_reads(predicate.pattern, predicate.pattern_neq, relationships):
+                    return None
+            elif not isinstance(predicate, WherePredicate):
+                return None
         stack = [where.expr_tree] if where.expr_tree is not None else []
         while stack:
             node = stack.pop()
             if node.op == "pattern":
-                return None
+                if node.pattern is None or _pattern_reads(node.pattern, node.pattern_neq, relationships):
+                    return None
+                continue
             if node.op == "atom":
                 if node.atom_text is None:
                     return None
@@ -174,8 +191,6 @@ def whole_relationship_uses(
                 return None
             expressions.append((item.expression.text, item.expression.span))
 
-    # a path holds its relationships: any mention of its name leaves the question open
-    paths = [alias for match in query.matches for alias in match.pattern_aliases if alias is not None]
     if any(re.search(rf"\b{re.escape(alias)}\b", text) for alias in paths for text, _ in expressions):
         return None
     used: Set[str] = set()
