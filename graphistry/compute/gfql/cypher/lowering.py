@@ -459,6 +459,7 @@ class ResultProjectionPlan:
     table: Literal["nodes", "edges"]
     columns: Tuple[ResultProjectionColumn, ...]
     exclude_columns: Tuple[str, ...] = ()
+    dotted_columns: Tuple[Tuple[str, str, bool], ...] = ()
 
 
 @dataclass(frozen=True)

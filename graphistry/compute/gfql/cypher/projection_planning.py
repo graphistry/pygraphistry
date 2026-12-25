@@ -796,17 +796,25 @@ def _joined_rows_return(
         if query.return_.distinct:
             row_steps.append(distinct(subset=_whole_node_distinct_keys(plan)))
         projection = _result_projection_plan(plan, alias_targets=alias_targets)
+        dotted = {temporary[name]: name for name in temporary if _returned_node_with_prefix_of(plan, name) is not None}
         columns = [column for column in projection.columns if column.kind == "whole_row"] + [
-            ResultProjectionColumn(output_name=name, kind="expr", source_name=temporary_name)
+            ResultProjectionColumn(
+                output_name=temporary_name if temporary_name in dotted else name, kind="expr", source_name=temporary_name,
+            )
             for name, temporary_name in temporary.items()
-            if not _is_field_of_a_returned_node(query, plan=plan, name=name)
         ]
         entity_alias = plan.whole_row_sources[plan.whole_row_output_names[0]]
         projection = replace(
             projection,
             alias=entity_alias,
             table="nodes" if isinstance(alias_targets[entity_alias], ASTNode) else "edges",
-            columns=tuple(written_return_order(query.return_, columns, name=lambda column: column.output_name)),
+            columns=tuple(written_return_order(
+                query.return_, columns, name=lambda column: dotted.get(column.output_name, column.output_name),
+            )),
+            dotted_columns=tuple(
+                (temporary_name, name, _is_field_of_a_returned_node(query, plan=plan, name=name))
+                for temporary_name, name in dotted.items()
+            ),
         )
         plan = replace(plan, output_to_source_property=temporary, output_to_expr_source={})
     else:
@@ -821,21 +829,16 @@ def _joined_rows_return(
     return row_steps, projection
 
 
+def _returned_node_with_prefix_of(plan: _ProjectionPlan, name: str) -> Optional[str]:
+    """The whole node ``a`` when column ``name`` is written like one of its fields, ``a.x``."""
+    return next((output for output in plan.whole_row_output_names if name.startswith(f"{output}.")), None)
+
+
 def _is_field_of_a_returned_node(query: CypherQuery, *, plan: _ProjectionPlan, name: str) -> bool:
-    """Whether column ``name`` is ``a.x`` next to the whole node ``a``, which returns that field itself."""
-    output_name = next((output for output in plan.whole_row_output_names if name.startswith(f"{output}.")), None)
-    if output_name is None:
-        return False
+    """Whether column ``name``, written like a field of a returned node, holds that field."""
+    output_name = _returned_node_with_prefix_of(plan, name)
     item = next(item for item in query.return_.items if (item.alias or item.expression.text) == name)
-    if item.expression.text != plan.whole_row_sources.get(output_name, plan.source_alias) + name[len(output_name):]:
-        raise _unsupported(
-            f"Cypher RETURN cannot name another column {name!r} next to the whole node {output_name!r}",
-            field=query.return_.kind,
-            value=name,
-            line=item.span.line,
-            column=item.span.column,
-        )
-    return True
+    return item.expression.text == plan.whole_row_sources[output_name] + name[len(output_name):]
 
 
 def _plan_with_visible_projected_columns(
