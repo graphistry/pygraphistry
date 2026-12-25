@@ -967,7 +967,7 @@ def _connected_join_two_star_fast_grouped_count(
     residual_map, rest_chain = split
 
     post_ops = [op for op in rest_chain.chain if isinstance(op, ASTCall)]
-    if len(post_ops) not in (2, 3, 4):
+    if len(post_ops) not in (2, 3, 4, 5):
         return None
     if post_ops[0].function != "with_" or post_ops[1].function != "group_by":
         return None
@@ -2280,6 +2280,49 @@ def _has_edge_destination_disambiguated_nodes(
     return nodes[nodes[label_col].fillna(False).astype(bool)]
 
 
+def _rows_without_null(
+    frame: DataFrameT,
+    columns: Sequence[str],
+    *,
+    base_graph: Optional[Plottable] = None,
+    base_frame: Optional[DataFrameT] = None,
+    role: Optional[Literal["nodes", "edges"]] = None,
+    engine: Optional[Engine] = None,
+) -> DataFrameT:
+    """Drop pandas / cuDF rows with a null in ``columns``; skips work when dtype, ColStatsFact, or hasnans proves none."""
+    import numpy as np
+    reg = None
+    if base_graph is not None and base_frame is not None and role is not None and engine is not None:
+        from graphistry.compute.gfql.index.api import get_registry
+        reg = get_registry(base_graph)
+    for column in columns:
+        if reg is not None and base_frame is not None and role is not None and engine is not None:
+            fact = reg.get_col_stats_valid(role, column, base_frame, engine)
+            if fact is not None and fact.null_count == 0:
+                continue
+        values = frame[column]
+        if isinstance(values, pd.Series):
+            if isinstance(values.dtype, np.dtype) and values.dtype.kind in "iub":
+                continue  # numpy integer/bool columns hold no null (cuDF integer columns can)
+            if not bool(values.hasnans):
+                continue
+            frame = frame[values.notna()]
+        elif values.null_count != 0:
+            frame = frame[values.notna()]
+    return frame
+
+
+def _reordered_outputs(op: ASTObject, outputs: Sequence[str]) -> Optional[List[str]]:
+    """The column order of a projection that only reorders ``outputs``; None for any other op."""
+    if not isinstance(op, ASTCall) or op.function != "select":
+        return None
+    items = op.params.get("items", [])
+    if any(name != source for name, source in items):
+        return None
+    names = [name for name, _ in items]
+    return names if sorted(names) == sorted(outputs) else None
+
+
 def _filtered_columns_of_lazy(
     frame: DataFrameT, match: Optional[FilterDict], project: Sequence[str], *, engine: Engine,
 ) -> DataFrameT:
@@ -2323,7 +2366,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         # seed comes from filter_dicts alone; engaging would widen a carried WITH..MATCH seed
         return None
     ops = list(chain.chain)
-    if len(ops) not in (3, 4, 5) or not all(isinstance(op, ASTCall) for op in ops):
+    if len(ops) not in (3, 4, 5, 6) or not all(isinstance(op, ASTCall) for op in ops):
         return None
     rows_call = cast(ASTCall, ops[0])
     with_call = cast(ASTCall, ops[1])
@@ -2336,11 +2379,14 @@ def _execute_single_hop_grouped_aggregate_fast_path(
 
     order_call: Optional[ASTCall] = None
     limit_call: Optional[ASTCall] = None
+    select_call: Optional[ASTCall] = None
     for op in suffix:
-        if op.function == "order_by" and order_call is None and limit_call is None:
+        if select_call is None and op.function == "order_by" and order_call is None and limit_call is None:
             order_call = op
-        elif op.function == "limit" and limit_call is None:
+        elif select_call is None and op.function == "limit" and limit_call is None:
             limit_call = op
+        elif select_call is None and op.function == "select":
+            select_call = op
         else:
             return None
 
@@ -2430,6 +2476,12 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             return None
         aggregations.append((alias, func, cast(Optional[str], expr_alias)))
 
+    returned_order: Optional[List[str]] = None
+    if select_call is not None:
+        returned_order = _reordered_outputs(select_call, group_keys + [alias for alias, _, _ in aggregations])
+        if returned_order is None:
+            return None
+
     order_keys: List[Tuple[str, bool]] = []
     if order_call is not None:
         raw_order = order_call.params.get("keys")
@@ -2514,6 +2566,13 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         edges = _filtered_columns_of_lazy(edges_obj, edge_match, edge_proj, engine=requested_engine)
     else:
         edges = _connected_join_cached_edge_filter(base_graph, edges_obj, edge_match, engine=requested_engine, project=edge_proj)
+    if requested_engine not in POLARS_ENGINES:
+        # Null-free node domains prevent downstream isin/merge from matching null edge endpoints.
+        same_end = end_nodes is start_nodes
+        start_nodes = _rows_without_null(
+            start_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        end_nodes = start_nodes if same_end else _rows_without_null(
+            end_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
 
     # Unlabeled HAS_<Label> destinations on a duplicate-id table must narrow BEFORE the
     # property joins (they join by node id, so a colliding id attaches every same-id row);
@@ -2537,10 +2596,6 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             )
 
     if edge_alias is not None and requested_engine not in POLARS_ENGINES:
-        # isin/merge match null ids, and the lookup keeps one row per duplicate id; the binding builder does neither.
-        start_nodes = start_nodes[start_nodes[node_col].notna()]
-        end_nodes = end_nodes[end_nodes[node_col].notna()]
-        edges = edges[edges[src_col].notna() & edges[dst_col].notna()]
         if not (start_nodes[node_col].is_unique and end_nodes[node_col].is_unique):
             return None
 
@@ -2771,6 +2826,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             out_df = cast(DataFrameT, out_df.head(limit_value))
         out_df = df_to_engine(out_df.reset_index(drop=True), requested_engine)
 
+    if returned_order is not None:
+        out_df = out_df[returned_order]
     out = base_graph.bind()
     out._nodes = out_df
     out._edges = df_cons(requested_engine)()
@@ -3217,6 +3274,20 @@ def _execute_two_hop_count_fast_path(
         if first_match == second_match
         else _connected_join_cached_edge_filter(base_graph, edges_frame, second_match, engine=requested_engine, project=edge_proj)
     )
+
+    if requested_engine not in POLARS_ENGINES:
+        same_mid = middle_nodes is start_nodes
+        same_end_mid = end_nodes is middle_nodes
+        same_end_start = end_nodes is start_nodes
+        start_nodes = _rows_without_null(
+            start_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        middle_nodes = start_nodes if same_mid else _rows_without_null(
+            middle_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        end_nodes = (
+            middle_nodes if same_end_mid else
+            start_nodes if same_end_start else
+            _rows_without_null(
+                end_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine))
 
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     # GPU target: the dense kernel and eager twin never collect, so only the lazy fused lane may serve.

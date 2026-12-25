@@ -111,6 +111,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
     graphistry/tests/compute/gfql/test_grouped_count_named_edge.py
     graphistry/tests/compute/gfql/test_grouped_count_named_edge_adversarial.py
+    graphistry/tests/compute/gfql/test_grouped_count_null_ids.py
+    graphistry/tests/compute/gfql/test_two_hop_count_null_ids.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
     # polars, and the polars params (native size() lowering must keep declining a
@@ -365,6 +367,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_optional_null_row_aggregates_2845.py
     # #2846 WHERE on several MATCH clauses: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_multi_match_where_2846.py
+    graphistry/tests/compute/gfql/cypher/test_aggregate_return_order_2968.py
     graphistry/tests/compute/gfql/cypher/test_aggregate_named_like_property_2984.py
     # #2795 user columns ending in _x/_y: the polars params only run here
     graphistry/tests/compute/gfql/test_user_suffix_columns_2795.py
