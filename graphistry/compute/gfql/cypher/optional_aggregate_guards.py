@@ -73,6 +73,34 @@ def _where_on_more_than_one_clause(query: CypherQuery) -> bool:
     return sum(clause.where is not None for clause in query.matches) > 1
 
 
+def _merged_pattern_misapplies_a_clause_filter(query: CypherQuery) -> bool:
+    """Whether filtering one merged pattern would drop a clause's filter or apply it to another clause's rows."""
+    return _earlier_optional_clause_can_lose_a_seed(query) or _where_on_more_than_one_clause(query)
+
+
+def _a_relationship_alias_spans_clauses(query: CypherQuery) -> bool:
+    """Whether two clauses name the same relationship, as in ``(a)-[r]->(b)`` and ``(a)-[r]->(c)``."""
+    per_clause = [
+        {
+            element.variable
+            for pattern in clause.patterns
+            for element in pattern
+            if isinstance(element, RelationshipPattern) and element.variable is not None
+        }
+        for clause in query.matches
+    ]
+    return len(set().union(*per_clause)) < sum(len(aliases) for aliases in per_clause)
+
+
+def clauses_must_be_joined(query: CypherQuery) -> bool:
+    """Whether each clause has to be matched and filtered by itself, and joining the clauses on nodes is sound.
+
+    :param query: a query whose clauses could otherwise be merged into one pattern
+    :returns: False also when a relationship alias repeats, because a join on nodes does not compare relationships
+    """
+    return _merged_pattern_misapplies_a_clause_filter(query) and not _a_relationship_alias_spans_clauses(query)
+
+
 def _is_null_on_the_null_row(node: ExprNode, null_aliases: Set[str]) -> bool:
     if isinstance(node, Identifier):
         return node.name in null_aliases
@@ -156,7 +184,7 @@ def aggregate_shape_needs_null_extension_this_lowering_lacks(
         spec.func == "count" and spec.expr_text is None and not spec.distinct
         for spec in all_aggregate_specs
     )
-    where_is_misapplied = _earlier_optional_clause_can_lose_a_seed(query) or _where_on_more_than_one_clause(query)
+    where_is_misapplied = _merged_pattern_misapplies_a_clause_filter(query)
     only_the_first_clause_is_optional = len(query.matches) > 1 and not any(clause.optional for clause in query.matches[1:])
     if only_the_first_clause_is_optional or _unwind_drops_the_null_row(query, substitute_params):
         # A later MATCH on the null row, like UNWIND of null, yields no row to lose.
