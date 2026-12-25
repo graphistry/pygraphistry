@@ -111,6 +111,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_seeded_small_inputs.py
     graphistry/tests/compute/gfql/test_grouped_count_named_edge.py
     graphistry/tests/compute/gfql/test_grouped_count_named_edge_adversarial.py
+    graphistry/tests/compute/gfql/test_grouped_count_null_ids.py
+    graphistry/tests/compute/gfql/test_two_hop_count_null_ids.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
     # polars, and the polars params (native size() lowering must keep declining a
