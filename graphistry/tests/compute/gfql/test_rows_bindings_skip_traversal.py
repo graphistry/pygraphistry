@@ -265,7 +265,7 @@ def test_a_condition_on_any_step_keeps_the_traversal(engine, query):
     assert _consulted(graph(engine), query, engine, "use") == {True}
 
 
-@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.route_engaged(ROUTE, "index-hop")
 def test_a_seeded_query_still_traverses_through_the_index(engine, route_context):
     """A pinned first node with an edge WHERE: the index serves a hop, so the skip must stay out of the way."""
     if route_context != "default":
