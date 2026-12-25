@@ -2343,7 +2343,7 @@ def _restrict_to_seeds(nodes: DataFrameT, seeds: DataFrameT, node_col: str, *, e
     ids = df_to_engine(seeds, engine)
     if is_polars_df(nodes):
         return nodes.join(ids, on=node_col, how="semi")
-    return nodes[nodes[node_col].isin(ids[node_col])]
+    return nodes[endpoint_isin(nodes[node_col], ids[node_col], engine)]
 
 
 def _execute_single_hop_grouped_aggregate_fast_path(
