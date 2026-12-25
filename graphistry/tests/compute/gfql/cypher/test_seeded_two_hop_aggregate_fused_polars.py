@@ -1,9 +1,20 @@
 """Parity and gating tests for the seeded two-hop Polars aggregate plans."""
+from copy import deepcopy
+import warnings
+
 import pandas as pd
 import pytest
 
 import graphistry
 import graphistry.compute.gfql_unified as gfql_unified
+from graphistry.Engine import Engine
+from graphistry.compute.ast import ASTNode
+from graphistry.compute.chain import Chain
+from graphistry.compute.gfql.cypher.api import compile_cypher
+from graphistry.compute.gfql_fast_paths import (
+    _seeded_two_hop_distinct_count_polars,
+    _seeded_two_hop_grouped_aggregate_polars,
+)
 from graphistry.tests.compute.gfql.engagement import fast_path_decisions
 
 Q_L1 = 'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
@@ -106,3 +117,228 @@ def test_unsupported_suffixes_decline_and_match_full(query):
     decisions = fast_path_decisions(graph, query, engine="polars")
     assert decisions.get("two_hop_count") is False and decisions.get("seeded_typed_hop") is False
     pd.testing.assert_frame_equal(_canon(graph.gfql(query, engine="polars")), _canon(_run_full(graph, query)))
+
+
+Q_L1_NAMED = 'MATCH (a {id: "a"})-[r1]->(b)-[r2]->(c) RETURN count(DISTINCT c.id) AS reached'
+
+
+def _compiled_ops(query):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return [deepcopy(op) for op in compile_cypher(query).chain.chain]
+
+
+def _add_column(ops, index, field, value):
+    ops[0].params["binding_ops"][index][field] = value
+
+
+def _with_node_col(graph, name):
+    pl = pytest.importorskip("polars")
+    graph._nodes = graph._nodes.with_columns(pl.lit(1).alias(name))
+    return graph
+
+
+def _with_edge_col(graph, name):
+    pl = pytest.importorskip("polars")
+    graph._edges = graph._edges.with_columns(pl.lit(1).alias(name))
+    return graph
+
+
+def _mixed_endpoint_graph():
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({
+        "id": ["a", "b", "c"], "kind": ["Person", "Company", "Company"],
+        "active": [True, True, True], "score": [1, 2, 3]})
+    edges = pl.DataFrame({
+        "src": [1, 2], "dst": [2, 3], "type": ["R", "R"], "active": [True, True]})
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+DISTINCT_SHAPE_DECLINES = [
+    ("non_call_op", lambda ops: ops.__setitem__(5, ASTNode(name="b"))),
+    ("wrong_rows_function", lambda ops: setattr(ops[5], "function", "filter")),
+    ("non_nodes_table", lambda ops: ops[5].params.update(table="edges")),
+    ("multi_hop_edge", lambda ops: setattr(ops[1], "hops", 2)),
+    ("undirected_edge", lambda ops: setattr(ops[1], "direction", "undirected")),
+    ("duplicate_alias", lambda ops: setattr(ops[0], "_name", "b")),
+    ("rows_source_mismatch", lambda ops: ops[5].params.update(source="b")),
+    ("label_only_seed", lambda ops: setattr(ops[0], "filter_dict", {"label__x": "Person"})),
+    ("non_dict_mid_filter", lambda ops: setattr(ops[2], "filter_dict", "bad")),
+    ("non_dict_edge_match", lambda ops: setattr(ops[1], "edge_match", "bad")),
+    ("select_items_wrong_len", lambda ops: ops[6].params.update(items=[("__cypher_group__", 1)])),
+    ("malformed_select_item", lambda ops: ops[6].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__",)])),
+    ("unknown_select_item", lambda ops: ops[6].params.update(
+        items=[("__cypher_group__", 1), ("other", "c.id")])),
+    ("agg_ref_without_property", lambda ops: ops[6].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__", "c")])),
+    ("agg_ref_wrong_alias", lambda ops: ops[6].params.update(
+        items=[("__cypher_group__", 1), ("__cypher_agg__", "zz.id")])),
+    ("wrong_group_keys", lambda ops: ops[7].params.update(keys=["other"])),
+    ("missing_aggregations", lambda ops: ops[7].params.update(aggregations=[])),
+    ("malformed_aggregation", lambda ops: ops[7].params.update(
+        aggregations=[("reached", "count_distinct")])),
+    ("non_distinct_aggregation", lambda ops: ops[7].params.update(
+        aggregations=[("reached", "count", "__cypher_agg__")])),
+    ("final_items_wrong_len", lambda ops: ops[8].params.update(items=[])),
+    ("final_projection_mismatch", lambda ops: ops[8].params.update(items=[("reached", "other")])),
+]
+
+
+@pytest.mark.parametrize(
+    "mutate", [mutate for _, mutate in DISTINCT_SHAPE_DECLINES],
+    ids=[name for name, _ in DISTINCT_SHAPE_DECLINES])
+def test_distinct_plan_declines_on_lowered_shape_mismatch(mutate):
+    graph = _graph("polars")
+    ops = _compiled_ops(Q_L1)
+    mutate(ops)
+    chain = Chain(ops, validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS) is None
+
+
+def test_distinct_plan_declines_missing_property():
+    graph = _graph("polars")
+    query = 'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.nope) AS reached'
+    chain = Chain(_compiled_ops(query), validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS) is None
+
+
+def test_distinct_plan_declines_non_polars_frames_and_metadata():
+    chain = Chain(_compiled_ops(Q_L1), validate=False)
+    pandas_graph = _graph("pandas")
+    assert _seeded_two_hop_distinct_count_polars(
+        pandas_graph, chain, requested_engine=Engine.POLARS) is None
+    graph = _graph("polars")
+    graph._source = None
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS) is None
+    graph = _graph("polars")
+    graph._source = "missing"
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS) is None
+
+
+def test_distinct_plan_declines_mismatched_endpoint_dtypes():
+    chain = Chain(_compiled_ops(Q_L1), validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        _mixed_endpoint_graph(), chain, requested_engine=Engine.POLARS) is None
+
+
+def test_distinct_plan_declines_alias_and_internal_column_collisions():
+    chain = Chain(_compiled_ops(Q_L1), validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        _with_node_col(_graph("polars"), "a"), chain, requested_engine=Engine.POLARS) is None
+    named_chain = Chain(_compiled_ops(Q_L1_NAMED), validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        _with_edge_col(_graph("polars"), "r1"), named_chain,
+        requested_engine=Engine.POLARS) is None
+    assert _seeded_two_hop_distinct_count_polars(
+        _with_node_col(_graph("polars"), "__gfql_s2h_seed__"), chain,
+        requested_engine=Engine.POLARS) is None
+
+
+GROUPED_SHAPE_DECLINES = [
+    ("non_call_op", lambda ops: ops.__setitem__(0, ASTNode(name="p"))),
+    ("wrong_rows_function", lambda ops: setattr(ops[0], "function", "filter")),
+    ("non_nodes_table", lambda ops: ops[0].params.update(table="edges")),
+    ("malformed_binding_ops", lambda ops: ops[0].params.update(binding_ops=[])),
+    ("bad_binding_op_type", lambda ops: ops[0].params["binding_ops"].__setitem__(
+        0, deepcopy(ops[0].params["binding_ops"][1]))),
+    ("multi_hop_edge", lambda ops: _add_column(ops, 1, "hops", 2)),
+    ("undirected_edge", lambda ops: _add_column(ops, 1, "direction", "undirected")),
+    ("duplicate_alias", lambda ops: _add_column(ops, 2, "name", "p")),
+    ("label_only_seed", lambda ops: _add_column(ops, 0, "filter_dict", {"label__x": "Person"})),
+    ("select_not_extending", lambda ops: ops[1].params.pop("extend")),
+    ("empty_select_items", lambda ops: ops[1].params.update(items=[])),
+    ("malformed_select_item", lambda ops: ops[1].params.update(items=[("target",)])),
+    ("non_string_select_name", lambda ops: ops[1].params.update(items=[(1, "c2.id")])),
+    ("unknown_select_alias", lambda ops: ops[1].params.update(items=[("target", "zz.id")])),
+    ("duplicate_select_name", lambda ops: ops[1].params.update(
+        items=[("target", "c2.id"), ("target", "c2.kind")])),
+    ("empty_group_keys", lambda ops: ops[2].params.update(keys=[])),
+    ("group_key_not_selected", lambda ops: ops[2].params.update(keys=["missing"])),
+    ("empty_aggregations", lambda ops: ops[2].params.update(aggregations=[])),
+    ("malformed_aggregation", lambda ops: ops[2].params.update(aggregations=[("paths",)])),
+    ("non_count_aggregation", lambda ops: ops[2].params.update(aggregations=[("paths", "sum")])),
+    ("aggregation_collides_group_key", lambda ops: ops[2].params.update(
+        aggregations=[("target", "count")])),
+    ("non_call_suffix", lambda ops: ops.__setitem__(3, ASTNode(name="x"))),
+    ("empty_order_keys", lambda ops: ops[3].params.update(keys=[])),
+    ("malformed_order_item", lambda ops: ops[3].params.update(keys=[("paths",)])),
+    ("bad_order_direction", lambda ops: ops[3].params.update(keys=[("paths", "sideways")])),
+    ("negative_limit", lambda ops: ops[4].params.update(value=-1)),
+    ("unsupported_suffix_call", lambda ops: setattr(ops[4], "function", "tail")),
+]
+
+
+@pytest.mark.parametrize(
+    "mutate", [mutate for _, mutate in GROUPED_SHAPE_DECLINES],
+    ids=[name for name, _ in GROUPED_SHAPE_DECLINES])
+def test_grouped_plan_declines_on_lowered_shape_mismatch(mutate):
+    graph = _graph("polars")
+    ops = _compiled_ops(Q_L2)
+    mutate(ops)
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_without_ordering():
+    graph = _graph("polars")
+    ops = _compiled_ops(Q_L2)
+    ops.pop(3)
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_non_polars_frames_and_metadata():
+    ops = _compiled_ops(Q_L2)
+    pandas_graph = _graph("pandas")
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        pandas_graph, ops, requested_engine=Engine.POLARS) is None
+    graph = _graph("polars")
+    graph._source = None
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS) is None
+    graph = _graph("polars")
+    graph._source = "missing"
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_mismatched_endpoint_dtypes():
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        _mixed_endpoint_graph(), _compiled_ops(Q_L2),
+        requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_alias_and_internal_column_collisions():
+    ops = _compiled_ops(Q_L2)
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        _with_node_col(_graph("polars"), "p"), ops,
+        requested_engine=Engine.POLARS) is None
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        _with_edge_col(_graph("polars"), "r1"), ops,
+        requested_engine=Engine.POLARS) is None
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        _with_node_col(_graph("polars"), "__gfql_s2h_n0__"), ops,
+        requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_missing_property():
+    ops = _compiled_ops(Q_L2)
+    ops[1].params["items"] = [("target", "c2.nope")]
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        _graph("polars"), ops, requested_engine=Engine.POLARS) is None
+
+
+def test_grouped_plan_declines_non_plain_string_target_dtype():
+    pl = pytest.importorskip("polars")
+    graph = _graph("polars")
+    graph._nodes = graph._nodes.with_columns(
+        pl.col("kind").cast(pl.Categorical).alias("kind"))
+    ops = _compiled_ops(Q_L2)
+    ops[1].params["items"] = [("target", "c2.kind")]
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS) is None
