@@ -1743,7 +1743,7 @@ def _execute_compiled_query_via_physical_plan(
 
         _FastPathName = Literal[
             "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
-            "seeded_lazy_converging",
+            "seeded_lazy_converging", "seeded_three_hop",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
 
@@ -1793,6 +1793,21 @@ def _execute_compiled_query_via_physical_plan(
                 )
                 if fast_converging is not None:
                     return fast_converging
+
+                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.seeded_three_hop import (
+                    is_three_hop_distinct, try_execute_seeded_three_hop,
+                )
+
+                if is_three_hop_distinct(compiled_query):
+                    fast_three_hop = _try_fast(
+                        "seeded_three_hop",
+                        lambda: try_execute_seeded_three_hop(
+                            base_graph, compiled_query, physical_plan,
+                            engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                        ),
+                    )
+                    if fast_three_hop is not None:
+                        return fast_three_hop
         fast_single_node_grouped = _try_fast(
             "single_node_grouped_aggregate",
             lambda: _execute_single_node_grouped_fast_path(
