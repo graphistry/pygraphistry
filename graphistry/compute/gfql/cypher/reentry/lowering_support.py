@@ -294,6 +294,7 @@ def _demote_secondary_whole_row_aliases(
     *,
     prefix_stage: ProjectionStage,
     primary_alias: Optional[str],
+    params: Optional[Mapping[str, object]] = None,
 ) -> Tuple[CypherQuery, ProjectionStage, Tuple[str, ...], Mapping[str, Tuple[str, ...]]]:
     """Demote secondary whole-row aliases in a reentry prefix into scalar carries."""
     if not query.reentry_matches:
@@ -315,6 +316,13 @@ def _demote_secondary_whole_row_aliases(
         return query, prefix_stage, (), {}
     if primary_alias is None:
         return query, prefix_stage, (), {}
+    preserve_secondary_identity = prefix_stage.clause.distinct or bool(
+        _lowering._collect_aggregate_specs_for_clause(
+            prefix_stage.clause,
+            params=params,
+            alias_targets={},
+        )
+    )
 
     primary_indices = {idx for idx, item in whole_row_items if item.expression.text == primary_alias}
     if not primary_indices:
@@ -384,7 +392,7 @@ def _demote_secondary_whole_row_aliases(
     secondary_drop_indices = {idx for idx, _item in secondary_items}
     new_items: List[ReturnItem] = [
         item for idx, item in enumerate(prefix_stage.clause.items)
-        if idx not in secondary_drop_indices
+        if preserve_secondary_identity or idx not in secondary_drop_indices
     ]
     template_span = prefix_stage.span
     for alias_name, prop in sorted(refs_collected):
