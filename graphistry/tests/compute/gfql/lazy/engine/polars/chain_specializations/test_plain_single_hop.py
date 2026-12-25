@@ -390,3 +390,29 @@ def test_followup_gaps123_parity_dangling_aliases():
         assert seen and seen[0]["served"] is expect_served, (name, seen)
         ref = g_pd.gfql(ops, engine="pandas", index_policy="off")
         assert _signature(actual) == _signature(ref), name
+
+
+def test_followup_empty_graph_and_empty_edge_match_parity():
+    empty_nodes_pd = pd.DataFrame({"id": pd.Series([], dtype="int64"), "label": pd.Series([], dtype="object")})
+    empty_edges_pd = pd.DataFrame({
+        "s": pd.Series([], dtype="int64"),
+        "d": pd.Series([], dtype="int64"),
+        "kind": pd.Series([], dtype="object"),
+    })
+    g_empty_pd = graphistry.nodes(empty_nodes_pd, "id").edges(empty_edges_pd, "s", "d")
+    g_empty_pl = graphistry.nodes(pl.from_pandas(empty_nodes_pd), "id").edges(pl.from_pandas(empty_edges_pd), "s", "d")
+
+    nonempty_nodes_pd = pd.DataFrame({"id": [0, 1, 2], "label": ["A", "A", "B"]})
+    nonempty_edges_pd = pd.DataFrame({"s": [0, 1], "d": [1, 2], "kind": ["K", "K"]})
+    g_ne_pd = graphistry.nodes(nonempty_nodes_pd, "id").edges(nonempty_edges_pd, "s", "d")
+    g_ne_pl = graphistry.nodes(pl.from_pandas(nonempty_nodes_pd), "id").edges(pl.from_pandas(nonempty_edges_pd), "s", "d")
+
+    ops = [n(), e_forward({"kind": "NO_MATCH"}), n()]
+    for name, g_pd, g_pl in (("empty_graph", g_empty_pd, g_empty_pl), ("empty_edge_match", g_ne_pd, g_ne_pl)):
+        with index_trace() as tr:
+            actual = hot._plain_single_hop_polars(g_pl, ops)
+        assert actual is not None, name
+        seen = [dict(s) for s in tr if dict(s).get("seam") == "hop_open_endpoint"]
+        assert seen and seen[0]["served"] is True, (name, seen)
+        ref = g_pd.gfql(ops, engine="pandas", index_policy="off")
+        assert _signature(actual) == _signature(ref), name

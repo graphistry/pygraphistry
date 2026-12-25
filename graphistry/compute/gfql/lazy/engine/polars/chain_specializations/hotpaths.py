@@ -159,6 +159,8 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     check_cols: Tuple[str, ...] = ()
     deferred_other: Optional[Tuple[str, ASTNode, Optional[Dict[str, object]]]] = None
     undir_bound: Optional[Tuple[bool, "pl.Series"]] = None
+    from_frame: Optional[DataFrameT] = None
+    to_frame: Optional[DataFrameT] = None
     crowded = False
 
     if not from_has and not to_has and e1.edge_match and edges.height * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH <= raw_edge_rows:
@@ -201,8 +203,6 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                     oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
-        from_frame: Optional[DataFrameT] = None
-        to_frame: Optional[DataFrameT] = None
         if from_has != to_has:
             bound_col = from_col if from_has else to_col
             open_col = to_col if from_has else from_col
