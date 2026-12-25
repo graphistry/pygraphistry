@@ -128,7 +128,9 @@ def rediscovered_seed_ids(edges: DataFrameT, src: str, dst: str, seeds: DataFram
                           ) -> DataFrameT:
     """The seeds (one column ``id_col``) an undirected wavefront over ``edges`` re-encounters."""
     seed_ids = _ids(seeds, id_col, id_col)
-    edges = edges[[src, dst]].dropna()
+    # The node id can share its name with an endpoint column, which a merge would then suffix.
+    edges = edges[[src, dst]].dropna().rename(columns={src: "__src__", dst: "__dst__"})
+    src, dst = "__src__", "__dst__"
     if len(seed_ids) == 0 or len(edges) == 0:
         return seed_ids.iloc[:0]
     shared = _seeds_sharing_a_component(edges, src, dst, seed_ids, id_col)
