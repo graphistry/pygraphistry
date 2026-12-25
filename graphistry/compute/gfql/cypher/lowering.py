@@ -4437,6 +4437,49 @@ def _append_shortest_path_plain_match_filter(
         )
 
 
+def _optional_shortest_path_where_hop_columns(query: CypherQuery) -> Tuple[str, ...]:
+    """Hop columns to null-extend instead of filtering rows when an OPTIONAL MATCH
+    shortestPath carries a WHERE over already-bound required endpoints."""
+    required = [clause for clause in query.matches if not clause.optional]
+    if not required or any(clause.where is not None for clause in required):
+        return ()
+    optional_sp_with_where = [
+        clause
+        for clause in query.matches
+        if clause.optional
+        and clause.where is not None
+        and "shortestPath" in clause.resolved_pattern_alias_kinds
+    ]
+    if len(optional_sp_with_where) != 1:
+        return ()
+    opt_clause = optional_sp_with_where[0]
+    if any(kind != "shortestPath" for kind in opt_clause.resolved_pattern_alias_kinds):
+        return ()
+    required_aliases = required_match_aliases(query, _match_clause_aliases)
+    specs = _shortest_path_alias_specs(query)
+    opt_aliases = {
+        alias
+        for alias, kind in zip(
+            opt_clause.pattern_aliases or tuple(None for _ in opt_clause.patterns),
+            opt_clause.resolved_pattern_alias_kinds,
+        )
+        if alias is not None and kind == "shortestPath"
+    }
+    cols: List[str] = []
+    for alias in sorted(opt_aliases):
+        spec = specs.get(alias)
+        if (
+            spec is None
+            or spec.start_alias is None
+            or spec.end_alias is None
+            or spec.start_alias not in required_aliases
+            or spec.end_alias not in required_aliases
+        ):
+            return ()
+        cols.append(f"{spec.end_alias}.{spec.hop_column}")
+    return tuple(cols)
+
+
 def _append_match_row_where(
     row_steps: List[ASTObject],
     *,
@@ -4445,6 +4488,7 @@ def _append_match_row_where(
     active_alias: Optional[str],
     allowed_match_aliases: Optional[AbstractSet[str]],
     params: Optional[Mapping[str, Any]],
+    optional_sp_hop_columns: Tuple[str, ...] = (),
 ) -> None:
     if lowered.row_pre_filters:
         row_steps.extend(lowered.row_pre_filters)
@@ -4464,6 +4508,28 @@ def _append_match_row_where(
         line=expr.span.line,
         column=expr.span.column,
     )
+    if optional_sp_hop_columns:
+        row_steps.append(
+            with_(
+                [
+                    (
+                        col,
+                        _row_expr_arg(
+                            ExpressionText(
+                                text=f"CASE WHEN ({expr.text}) THEN {col} ELSE NULL END",
+                                span=expr.span,
+                            ),
+                            params=params,
+                            alias_targets=alias_targets,
+                            field="where",
+                        ),
+                    )
+                    for col in optional_sp_hop_columns
+                ],
+                extend=True,
+            )
+        )
+        return
     row_steps.append(
         where_rows(
             expr=_row_expr_arg(
@@ -4554,6 +4620,7 @@ def _lower_projection_chain(
         active_alias=plan.source_alias,
         allowed_match_aliases=(allowed_match_aliases | pre_scope_binding_row_aliases) or None,
         params=params,
+        optional_sp_hop_columns=_optional_shortest_path_where_hop_columns(query),
     )
     _append_shortest_path_plain_match_filter(
         row_steps,
@@ -4775,6 +4842,7 @@ def _build_initial_row_scope(
         active_alias=active_match_alias,
         allowed_match_aliases=binding_row_aliases or None,
         params=params,
+        optional_sp_hop_columns=_optional_shortest_path_where_hop_columns(query),
     )
     _append_shortest_path_plain_match_filter(
         row_steps,
@@ -6827,6 +6895,7 @@ def lower_match_query(
 
     row_where: Optional[ExpressionText] = None
     row_where_predicates: List[str] = list(dynamic_row_where_predicates)
+    optional_sp_where = bool(_optional_shortest_path_where_hop_columns(query))
     if query.where is not None:
         if _cartesian_node_only_patterns(merged_match) is not None and query.where.expr_tree is not None:
             where_expr_upper = boolean_expr_to_text(query.where.expr_tree).upper()
@@ -6853,13 +6922,17 @@ def lower_match_query(
             for op in row_pre_filters
             if isinstance(op.params.get("out_col"), str)
         }
-        if where_expr is not None:
+        if where_expr is not None and not optional_sp_where:
             where_expr = peel_literal_membership_where(where_expr, alias_targets=alias_targets, params=params)
         if where_expr is not None:
-            type_where = _extract_relationship_type_where(
-                where_expr,
-                alias_targets=alias_targets,
-                params=params,
+            type_where = (
+                None
+                if optional_sp_where
+                else _extract_relationship_type_where(
+                    where_expr,
+                    alias_targets=alias_targets,
+                    params=params,
+                )
             )
             if type_where is None:
                 row_where = where_expr
@@ -6906,6 +6979,11 @@ def lower_match_query(
                 )
                 row_where_predicates.append(marker_col)
                 continue
+            if optional_sp_where:
+                row_predicate_expr = _row_where_predicate_text(predicate, params=params)
+                if row_predicate_expr is not None:
+                    row_where_predicates.append(row_predicate_expr)
+                    continue
             if isinstance(predicate.left, LabelRef):
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
@@ -7341,6 +7419,7 @@ def _lower_general_row_projection(
         active_alias=active_match_alias,
         allowed_match_aliases=binding_row_aliases or None,
         params=params,
+        optional_sp_hop_columns=_optional_shortest_path_where_hop_columns(query),
     )
     _append_shortest_path_plain_match_filter(
         row_steps,
