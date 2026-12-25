@@ -33,7 +33,7 @@ from . import util
 from . import bolt_util
 from .plotter import Plotter
 from .util import display_in_notebook, in_databricks, prompt_user, setup_logger, in_ipython
-from .exceptions import SsoRetrieveTokenTimeoutException, TokenExpireException, SsoStateInvalidException  # noqa: F401 -- first one kept importable from here
+from .exceptions import SsoRetrieveTokenTimeoutException, TokenExpireException, SsoStateInvalidException, SsoTokenPendingException  # noqa: F401 -- first one kept importable from here
 
 from .messages import (
     MSG_REGISTER_MISSING_PASSWORD,
@@ -299,8 +299,12 @@ class GraphistryClient(AuthManagerProtocol):
         if sso_timeout is not None:
             time.sleep(1)
             elapsed_time = 1
+            last_answer = None
             while True:
-                token, org_name = self._sso_get_token()
+                try:
+                    token, org_name = self._sso_get_token()
+                except SsoTokenPendingException as pending:
+                    token, org_name, last_answer = None, None, str(pending)
                 if token:
                     break
                 if elapsed_time % 10 == 1:
@@ -321,6 +325,8 @@ class GraphistryClient(AuthManagerProtocol):
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
+                if last_answer:
+                    prompt_user(f"No login after {sso_timeout} seconds. Last answer from the server: {last_answer}")
                 prompt_user("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
                 return None
         else:
@@ -340,7 +346,12 @@ class GraphistryClient(AuthManagerProtocol):
             return None
 
     def sso_get_token(self) -> Optional[str]:
-        """ Get authentication token in SSO non-blocking mode"""
+        """Get authentication token in SSO non-blocking mode, or after register() stopped waiting
+
+        :returns: token
+        :rtype: Optional[str]
+        :raises SsoTokenPendingException: the sign-in is not finished yet; sign in, then call this again
+        """
         token, org_name = self._sso_get_token()
         # set org_name to sso org
         self.session.org_name = org_name

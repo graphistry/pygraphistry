@@ -21,6 +21,11 @@ class SsoStateInvalidException(SsoException):
     pass
 
 
+class SsoTokenPendingException(SsoException):
+    """Raised when the server has no SSO token yet, usually because the user has not finished signing in."""
+    pass
+
+
 
 class TokenExpireException(Exception):
     """
