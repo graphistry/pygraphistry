@@ -2280,6 +2280,38 @@ def _has_edge_destination_disambiguated_nodes(
     return nodes[nodes[label_col].fillna(False).astype(bool)]
 
 
+def _rows_without_null(
+    frame: DataFrameT,
+    columns: Sequence[str],
+    *,
+    base_graph: Optional[Plottable] = None,
+    base_frame: Optional[DataFrameT] = None,
+    role: Optional[Literal["nodes", "edges"]] = None,
+    engine: Optional[Engine] = None,
+) -> DataFrameT:
+    """Drop pandas / cuDF rows with a null in ``columns``; skips work when dtype, ColStatsFact, or hasnans proves none."""
+    import numpy as np
+    reg = None
+    if base_graph is not None and base_frame is not None and role is not None and engine is not None:
+        from graphistry.compute.gfql.index.api import get_registry
+        reg = get_registry(base_graph)
+    for column in columns:
+        if reg is not None and base_frame is not None and role is not None and engine is not None:
+            fact = reg.get_col_stats_valid(role, column, base_frame, engine)
+            if fact is not None and fact.null_count == 0:
+                continue
+        values = frame[column]
+        if isinstance(values, pd.Series):
+            if isinstance(values.dtype, np.dtype) and values.dtype.kind in "iub":
+                continue  # numpy integer/bool columns hold no null (cuDF integer columns can)
+            if not bool(values.hasnans):
+                continue
+            frame = frame[values.notna()]
+        elif values.null_count != 0:
+            frame = frame[values.notna()]
+    return frame
+
+
 def _reordered_outputs(op: ASTObject, outputs: Sequence[str]) -> Optional[List[str]]:
     """The column order of a projection that only reorders ``outputs``; None for any other op."""
     if not isinstance(op, ASTCall) or op.function != "select":
@@ -2534,6 +2566,13 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         edges = _filtered_columns_of_lazy(edges_obj, edge_match, edge_proj, engine=requested_engine)
     else:
         edges = _connected_join_cached_edge_filter(base_graph, edges_obj, edge_match, engine=requested_engine, project=edge_proj)
+    if requested_engine not in POLARS_ENGINES:
+        # Null-free node domains prevent downstream isin/merge from matching null edge endpoints.
+        same_end = end_nodes is start_nodes
+        start_nodes = _rows_without_null(
+            start_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        end_nodes = start_nodes if same_end else _rows_without_null(
+            end_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
 
     # Unlabeled HAS_<Label> destinations on a duplicate-id table must narrow BEFORE the
     # property joins (they join by node id, so a colliding id attaches every same-id row);
@@ -2557,10 +2596,6 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             )
 
     if edge_alias is not None and requested_engine not in POLARS_ENGINES:
-        # isin/merge match null ids, and the lookup keeps one row per duplicate id; the binding builder does neither.
-        start_nodes = start_nodes[start_nodes[node_col].notna()]
-        end_nodes = end_nodes[end_nodes[node_col].notna()]
-        edges = edges[edges[src_col].notna() & edges[dst_col].notna()]
         if not (start_nodes[node_col].is_unique and end_nodes[node_col].is_unique):
             return None
 
@@ -3239,6 +3274,20 @@ def _execute_two_hop_count_fast_path(
         if first_match == second_match
         else _connected_join_cached_edge_filter(base_graph, edges_frame, second_match, engine=requested_engine, project=edge_proj)
     )
+
+    if requested_engine not in POLARS_ENGINES:
+        same_mid = middle_nodes is start_nodes
+        same_end_mid = end_nodes is middle_nodes
+        same_end_start = end_nodes is start_nodes
+        start_nodes = _rows_without_null(
+            start_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        middle_nodes = start_nodes if same_mid else _rows_without_null(
+            middle_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine)
+        end_nodes = (
+            middle_nodes if same_end_mid else
+            start_nodes if same_end_start else
+            _rows_without_null(
+                end_nodes, [node_col], base_graph=base_graph, base_frame=nodes_obj, role="nodes", engine=requested_engine))
 
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
     # GPU target: the dense kernel and eager twin never collect, so only the lazy fused lane may serve.
