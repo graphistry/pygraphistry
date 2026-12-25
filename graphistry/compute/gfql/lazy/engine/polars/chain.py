@@ -1398,7 +1398,7 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
             return attach_handoff(g_mid, IndexedBindingsHandoff(binding_ops=serialize_binding_ops(middle)))
 
         engine = _active_polars_engine()
-        if may_skip_unread_middle_traversal(self, middle, suffix, engine):
+        if may_skip_unread_middle_traversal(self, middle, suffix, engine, has_start_nodes=start_nodes is not None):
             twin_answer = run_without_traversal(
                 self, middle, engine,
                 traverse=lambda empty: _chain_traversal_polars(empty, middle, None),
