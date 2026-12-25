@@ -357,6 +357,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/index/test_indexed_bindings_relationship_uniqueness.py
     # relationship-row aggregates vs a path oracle: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_relationship_row_aggregates.py
+    # relationship-uniqueness aggregates: engine-parametrized, polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_issue_2943_relationship_uniqueness_aggregates.py
     # #2396 one-hop properties()/keys() scope: the polars params only run here
     graphistry/tests/compute/gfql/cypher/test_one_hop_properties_2396.py
     # #2780 OPTIONAL MATCH post-aggregate guard: the polars params only run here
