@@ -144,3 +144,67 @@ def test_converging_end_alias_group_keys_preserve_identity_after_with(engine):
         graph_factory=_converging_graph,
     )
     assert _identity_counts(*result, alias="b") == Counter({("b1", 4), ("b2", 1)})
+
+
+def _lone_node_graph(engine, id_column):
+    nodes = pd.DataFrame({id_column: [1, 2, 3], "p": [1, 1, 2]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    if engine in {"polars", "polars-gpu"}:
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    elif engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    return graphistry.nodes(nodes, id_column).edges(edges, "s", "d")
+
+
+@pytest.mark.parametrize("id_column", ["id", "nid"])
+@pytest.mark.parametrize("query", [
+    "MATCH (a) WITH a, count(*) AS c RETURN a.{id} AS out, c AS n",
+    "MATCH (a) WITH a AS x, count(*) AS c RETURN x.{id} AS out, c AS n",
+    "MATCH (a) WITH a AS x, count(*) AS c WITH x, c RETURN x.{id} AS out, c AS n",
+    "MATCH (a) WITH a, count(*) AS c WITH a, sum(c) AS s RETURN a.{id} AS out, s AS n",
+])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_lone_node_group_key_keeps_node_id(engine, query, id_column):
+    query = query.format(id=id_column)
+
+    def graph_factory(engine_name):
+        return _lone_node_graph(engine_name, id_column)
+
+    if engine in {"polars", "polars-gpu"}:
+        with pytest.raises(NotImplementedError):
+            _run(engine, query, graph_factory=graph_factory)
+        return
+    columns, rows = _run(engine, query, graph_factory=graph_factory)
+    assert columns == ["out", "n"]
+    assert sorted((row["out"], row["n"]) for row in rows) == [(1, 1), (2, 1), (3, 1)]
+
+
+DATAFRAME_ENGINES = ["pandas", pytest.param("cudf", marks=pytest.mark.skipif(not CUDF_LANE, reason="cudf tests need TEST_CUDF=1"))]
+
+
+@pytest.mark.parametrize("ids", [[1, 2, 3], ["n1", "n2", "n3"]], ids=["integer", "string"])
+@pytest.mark.parametrize("tail, expected", [
+    ("WITH a, count(*) AS c WITH a, sum(c) + 1 AS s RETURN a.id AS out, s AS n", [(0, 2), (1, 2), (2, 2)]),
+    ("WITH a, count(*) AS c WHERE a.id = $second RETURN a.id AS out, c AS n", [(1, 1)]),
+    ("WITH a, count(*) AS c ORDER BY a.id DESC LIMIT 1 RETURN a.id AS out, c AS n", [(2, 1)]),
+    ("WITH a, count(*) AS c WITH DISTINCT a, c RETURN a.id AS out, c AS n", [(0, 1), (1, 1), (2, 1)]),
+], ids=["expression-over-aggregate", "where", "order-limit", "distinct"])
+@pytest.mark.parametrize("engine", DATAFRAME_ENGINES)
+def test_node_id_survives_later_clauses(engine, tail, expected, ids):
+    nodes, edges = pd.DataFrame({"id": ids, "p": [1, 1, 2]}), pd.DataFrame({"s": ids[:1], "d": ids[1:2]})
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    table = g.gfql("MATCH (a) " + tail, engine=engine, params={"second": ids[1]})._nodes
+    table = table.to_pandas() if hasattr(table, "to_pandas") else table
+    assert list(table.columns) == ["out", "n"]
+    assert sorted(zip(table["out"], table["n"])) == [(ids[row], n) for row, n in expected]
+
+
+@pytest.mark.parametrize("engine", DATAFRAME_ENGINES)
+def test_return_star_shows_the_node_and_no_internal_column(engine):
+    table = _lone_node_graph(engine, "id").gfql("MATCH (a) WITH a, count(*) AS c RETURN *", engine=engine)._nodes
+    assert list(table.columns) == ["a", "c"]
