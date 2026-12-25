@@ -34,7 +34,8 @@ def _small_tables_admitted() -> Iterator[None]:
     saved = dict(row_pipeline._seed_first_min_edge_rows_override)
     row_pipeline._seed_first_min_edge_rows_override.update({"no_prefilter": 0, "with_prefilter": 0})
     try:
-        yield
+        with patch.object(row_pipeline, "CPU_DESTINATION_FIRST_EDGES_PER_ID", 1):
+            yield
     finally:
         row_pipeline._seed_first_min_edge_rows_override.clear()
         row_pipeline._seed_first_min_edge_rows_override.update(saved)
@@ -89,3 +90,19 @@ def test_string_ids_give_the_same_rows() -> None:
     text = QUERY.format(a="'1'", k=0)
     with _small_tables_admitted():
         assert _rows(graph, text) == _rows(graph, text, off=True) == _pandas_rows(graph, text)
+
+
+@pytest.mark.route_engaged("polars-destination-first")
+@pytest.mark.parametrize("edge_rows, ids, served", [
+    (100_000, 1, False), (999_999, 1, False),
+    (1_000_000, 10_000, True), (1_000_000, 10_001, False),
+    (3_000_000, 30_000, True), (3_000_000, 30_001, False),
+    (12_000_000, 50_000, True), (12_000_000, 50_001, False),
+])
+def test_the_cut_takes_one_id_per_hundred_edges_up_to_fifty_thousand(edge_rows: int, ids: int, served: bool) -> None:
+    nodes = pl.LazyFrame({"id": list(range(ids))})
+    oriented = pl.LazyFrame({row_pipeline.WALK_TO_COL: [0, ids]})
+    cut = row_pipeline._destination_first_restrict(oriented, nodes, "id", edge_rows)
+    assert (cut is not None) == served
+    if cut is not None:
+        assert cut.collect().to_series().to_list() == [0]

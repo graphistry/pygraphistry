@@ -124,8 +124,9 @@ CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
 }
 # Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
 CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
-# Most destination rows a filter may keep for the edges to be cut by membership instead of by a semi join.
-CPU_DESTINATION_FIRST_MAX_IDS = 10_000
+# The cut takes one destination id per this many edges, up to the largest id count measured.
+CPU_DESTINATION_FIRST_EDGES_PER_ID = 100
+CPU_DESTINATION_FIRST_MAX_IDS = 50_000
 _seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
 register_exempt(
     "_seed_first_min_edge_rows_override",
@@ -2005,6 +2006,10 @@ def _seed_first_restrict(
     return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
 
 
+def _destination_first_id_cap(edge_rows: int) -> int:
+    return min(CPU_DESTINATION_FIRST_MAX_IDS, edge_rows // CPU_DESTINATION_FIRST_EDGES_PER_ID)
+
+
 def _destination_first_restrict(
     oriented: "pl.LazyFrame", next_nodes: "pl.LazyFrame", node_id: str, edge_rows: int,
 ) -> "Optional[pl.LazyFrame]":
@@ -2019,8 +2024,9 @@ def _destination_first_restrict(
     if oriented.collect_schema().get(WALK_TO_COL) != next_nodes.collect_schema().get(node_id):
         return None
     # Bounded read: a broad filter stops here instead of materialising its ids.
-    ids = _lazy_collect_cpu(next_nodes.select(node_id).head(CPU_DESTINATION_FIRST_MAX_IDS + 1))
-    if ids.height > CPU_DESTINATION_FIRST_MAX_IDS:
+    cap = _destination_first_id_cap(edge_rows)
+    ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
+    if ids.height > cap:
         return None
     return oriented.filter(is_in_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
 
