@@ -51,6 +51,7 @@ Especially when a pull request is written or assisted by a coding agent, make th
 - the exact commands/test files you ran and the last lines of their output (the `=== summary` block of `./bin/check-gfql.sh`);
 - the test that failed before and passes after (`path::test_name`) with brief before-state proof;
 - a cross-engine / cross-platform matrix: every engine you ran (`pandas`, `Polars (CPU)`, `cuDF`, `polars-gpu`), Python and RAPIDS versions where applicable, and for GPU engines either the output or `"no GPU: maintainers please cover"`;
+- precision & dtype boundary check: for changes touching IDs, numeric columns, joins, indexing, aggregates, or engine conversions, state whether you checked 64-bit integer precision (`> 2**53`), mixed `int64`/`uint64` signedness, `NaN` vs `null` handling, and timestamp units (or `"n/a"` with reason);
 - for GFQL changes, conformance (`tck-gfql`) status: xfail-flip count (`0` or exact flipped scenarios) and whether any new TCK scenario is missing;
 - the performance/hot-path assessment: before-and-after benchmark table, or `"n/a"` with the reason (never cite private repository names or internal paths in public pull request text);
 - any useful nits you encountered but did not include; share them separately as a patch, note, or draft pull request rather than expanding the change unnecessarily.

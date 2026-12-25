@@ -210,6 +210,12 @@ git show origin/<base>:<file>
 - Prefer behavioral tests over implementation-detail assertions.
 - Never approve removal or suppression of a published benchmark number without explicit maintainer approval; require staleness to be labeled and linked to a re-measure issue instead.
 - Treat broad exception catches (`except Exception`, bare `except`) as a bad dynamic/over-defensive typing pattern by default. Require narrowed, documented exception types at local helpers; allow broad catches only at explicit isolation boundaries where the PR explains why programmer errors must be contained.
+- **Numeric and dtype precision errors (check and explicitly report):** audit every changed indexing, join, filter, aggregate, or engine-conversion path for silent precision loss or type-coercion bugs, including:
+  - 64-bit integer rounding through `float64` (values outside `[-2**53, 2**53]`, e.g. Arrow/Polars nullable `Int64`/`UInt64` converted to pandas float or numpy `float64`);
+  - mixed signed/unsigned 64-bit integer comparisons, indexing, or promotion (`int64` vs `uint64` near `2**63 - 1` or negative values);
+  - floating-point `NaN` vs `null` divergence (e.g. `NaN` passing filters, matching in joins, or forming a separate group from `null`), signed zero (`-0.0` vs `0.0`), and non-finite values (`inf`/`-inf`);
+  - timestamp/duration unit or timezone truncation across engines.
+  Report any precision finding as `BLOCKER` when it alters query/algorithm answers silently, and state explicitly in the review summary which precision boundaries were checked (or not applicable).
 ### Encoding: names, tests, structure — not prose
 
 Meaning belongs in a **name**, a **test**, or the **structure**; a comment is the last resort.
