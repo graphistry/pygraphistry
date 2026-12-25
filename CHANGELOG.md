@@ -11,6 +11,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 
 - `to_dot()` and `to_mermaid()` write whole-number float IDs as integers, so a missing value in an integer ID column no longer drops edges or duplicates nodes.
+- `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
 
 ### Documentation
@@ -91,6 +92,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
