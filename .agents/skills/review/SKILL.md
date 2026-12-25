@@ -281,9 +281,20 @@ python -m pytest -q [targeted_test]
   with zero rows on both sides, or where another route served the query, tests nothing: assert the
   expected row count and the serving route.
 - **Sweep the siblings.** A change to one engine, lane or shape is checked on every sibling before it
-  is landable: pandas, cuDF, polars, polars-gpu, and each specialization of the same shape
+  is landable: pandas, cuDF, polars, polars-gpu, lazy Parquet, and each specialization of the same shape
   (`chain_specializations/`, `gfql/lazy/engine/polars/chain_specializations/`, the indexed bindings
-  kernel, the row pipeline). Report the siblings that were probed and what each did.
+  kernel, the row pipeline). Report the siblings that were probed and what each did, and list any
+  out-of-scope sister-engine or sibling-column gaps as concrete follow-on issues (`help wanted`,
+  `good first issue`, `ai-friendly`).
+- **Wave-1 Performance Gate (never hand-wave "low risk").** Any PR touching GFQL, compute, layout, or
+  engine execution paths (`lowering.py`, `multihop.py`, `aggregate_bindings.py`, `optional_aggregate_guards.py`,
+  `gfql_fast_paths.py`, `witness.py`, `row/pipeline.py`, `lazy/engine/polars/`, etc.) MUST trigger
+  before/after performance measurement at **Wave 1** (not after merge briefing) on target priority
+  workloads (Airlines, Bluesky, or purpose-built triggering queries when existing suites do not hit
+  the path) plus nearby-query regression checks. Never dismiss perf as "low risk / O(1)" without data.
+- **Wave-1 choke-point & single-pass design check.** Before approving an implementation that adds
+  per-fast-path shims or a second-pass redo, explicitly verify whether an earlier, cleaner single
+  choke-point or single-pass structure achieves the same invariant with lower overhead.
 - **Engagement is a pin, not a timing.** "The index/fast path is used" is proven by a `gfql_explain`
   assertion (`used_index`, `decision_code`, the seam name) marked `@pytest.mark.route_engaged(...)`
   so `bin/test-routes-off.sh` can replay the parity half with the route disabled. Parity stays an
