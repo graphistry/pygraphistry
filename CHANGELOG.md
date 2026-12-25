@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- `keep_nodes()` accepts a set, tuple or pandas Index of node ids. Without cuDF installed these raised `ModuleNotFoundError: No module named 'cudf'`, and any other unsupported type now raises `ValueError`.
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
 - **GFQL policy hooks on Polars**: with `engine="polars"` or `"polars-gpu"`, the `prechain`, `postchain` and `postload` hooks now run, and `precall` and `postcall` run for every call, in the same order as `engine="pandas"`. A `prechain` denial stops the chain before it collects a `LazyFrame` input. While a policy is attached, Polars runs each chain segment and call separately instead of using its combined fast paths.
 
@@ -18,6 +19,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
 - **cuGraph node results attached by position on dense ids**: when the node table's id column is exactly `0..n-1` in row order and a cuGraph node algorithm returns one row per node, the result columns are scattered by vertex id on the device instead of joined with a keyed merge, which lowers peak device memory (measured on PageRank). A result column holding nulls is sorted by vertex id instead. Other ids, other row counts and non-numeric result columns use the keyed merge as before. `get_degrees` attaches its cuDF node columns the same way.
 - Adding a relationship type with `g.gfql_index_edges("both", type_column="type", type_values=["K"])` reuses valid forward and reverse indexes independently. Explicit untyped index builds still rebuild the requested directions.
@@ -31,6 +33,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - A Polars hop such as `g.hop(nodes=seeds, engine="polars")` under automatic indexing avoids rebuilding temporary indexes after choosing a scan when the graph and seed frame retain their identity. Converted or recollected inputs may require another decision.
 
+- **GFQL grouped counts over a named relationship**: `MATCH (a)-[e]->(b) RETURN a.id, count(e)` (also keyed by `e.<source>` / `e.<destination>`) with an `ORDER BY` that covers every key is now served by the grouped route instead of materializing one row per relationship. On Polars LazyFrame inputs this route collects only the matching rows' endpoint and key columns. With `index_policy="force"`, a named relationship keeps the general path.
 - **GFQL `engine="polars"` seeded three-hop targets**: `MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [...] RETURN DISTINCT d.<prop>` is answered from per-hop frontiers instead of materializing every path.
 - **GFQL Polars grouped projections** (#2699): when the next operation fully orders every group key, grouped counts may use parallel hash aggregation; extended projections avoid scanning unprojected passthrough string columns while preserving temporal-constructor decline boundaries. For example, `MATCH (n) WHERE n.in_p0 = true RETURN n.node_type AS node_type, count(n) AS shared_count ORDER BY node_type` runs faster on large tables.
 - **GFQL `engine="polars"` seeded shared-count queries**: `MATCH (a)-[]->(x)<-[]-(b) WHERE a.id IN [...]` returning `x.id, count(b)`, `x.id, count(*)` or `b.id, count(DISTINCT x)` with an `ORDER BY` that includes the id no longer builds every path. On 240.9M nodes and up to 34M edges, warm time went from 13-17 s to 0.2-0.7 s and peak memory from 32-37 GB to 7-10 GB.
@@ -89,11 +92,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
 - **GFQL Polars seeded one-hop and two-hop queries on LazyFrames read `NaN` as missing** (#2976): `MATCH (a {id: 0})-[e]->(b) WHERE b.score > 0` returned nodes whose `score` is `NaN`.
 - **GFQL Cypher node id after grouping by a whole node** (#2946, thanks @AbdAlrahmanAlQaroot): on pandas and cuDF, `MATCH (a) WITH a, count(*) AS c RETURN a.id` returned `null` for the node id, and the same happened through `WITH a AS x`. It now returns each node's id, whatever the node id column is named. `RETURN *` after such a `WITH` now includes the node, and `ORDER BY a.id` in it works. `engine="polars"` still raises `NotImplementedError` for this query.
 - **GFQL `engine="polars"` on Polars releases below 1.29** (such as 1.21 in the RAPIDS 25.02 images): every query over lazy frames failed with `Invalid engine argument engine='streaming'`, `round(x, digits)` failed on the missing `mode=` argument, and `toInteger('<string literal>')` failed with a length mismatch. The affected calls are now selected by the installed Polars version; Polars 1.29 and newer runs the same calls as before.
+- **A broken IPython no longer breaks graphistry**: with a missing, broken or mismatched IPython install, the notebook check answers "not a notebook" and `plot_static()` returns the raw bytes, whatever error the install raises. The notebook check also no longer imports IPython when nothing else has, so the first graph built outside a notebook skips that import.
 - Neo4j results with a node or relationship property named `type` no longer fail or lose the `type` column: `g.cypher()` keeps the labels or relationship type in `type` and returns the property as `type_property`. Before, a relationship property raised `ValueError`, and a node property split the column into `type_x` and `type_y`.
 
 - **GFQL Polars aggregate named like a node property** (#2984): with a whole node in `RETURN`, an aggregate whose name is also a property of that node returned the property. `MATCH (a)-[r]->(b) RETURN a, count(b) AS city` gave the city name in `city` on `engine="polars"`; it now gives the count, as pandas does.
