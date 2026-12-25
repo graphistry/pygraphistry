@@ -922,6 +922,30 @@ graph_compute_algs = [
 
 compute_algs: List[str] = list(node_compute_algs_to_attr.keys()) + list(edge_compute_algs_to_attr.keys()) + graph_compute_algs
 
+def _solve_or_retry_bfs_seed(
+    self: Plottable,
+    cugraph: ModuleType,
+    alg: str,
+    G: "cugraph.Graph",
+    params: CuGraphParams,
+    kind: CuGraphKind,
+    directed: bool,
+    caller_supplied_G: bool,
+) -> DataFrameT:
+    """The node algorithm's result; a BFS start cuGraph refused on our own graph is retried on numeric ids."""
+    try:
+        return _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
+    except ValueError as exc:
+        if alg != 'bfs' or caller_supplied_G:
+            raise
+        refused = exc
+    # outside the except block, so that an error of the retry does not chain onto the refusal
+    try:
+        return _retry_bfs_with_numeric_seed(self, cugraph, alg, params, kind, directed, refused)
+    finally:
+        del refused
+
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
@@ -1013,18 +1037,7 @@ def compute_cugraph_core(
                 )
             out = _call_cugraph(distributed, G, **params)
         else:
-            refused: Optional[ValueError] = None
-            try:
-                out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
-            except ValueError as exc:
-                if alg != 'bfs' or caller_supplied_G:
-                    raise
-                refused = exc
-            if refused is not None:
-                try:
-                    out = _retry_bfs_with_numeric_seed(self, cugraph, alg, params, kind, directed, refused)
-                finally:
-                    del refused
+            out = _solve_or_retry_bfs_seed(self, cugraph, alg, G, params, kind, directed, caller_supplied_G)
         if isinstance(out, tuple):
             out = out[0]
         if G.is_multi_gpu():
