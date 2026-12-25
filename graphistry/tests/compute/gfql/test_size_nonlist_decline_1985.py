@@ -30,6 +30,7 @@ declines a non-sequence operand with a typed ``NotImplementedError``; it is pinn
 the cross-engine story stays "value or typed decline, never the row count".
 """
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 from typing import Any, List, Tuple, Union
@@ -49,7 +50,7 @@ except ImportError:
 
 polars_only = pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")
 cudf_only = pytest.mark.skipif(
-    "TEST_CUDF" not in os.environ, reason="cuDF lane: set TEST_CUDF=1"
+    not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1"
 )
 
 ENGINES = [

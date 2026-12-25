@@ -13,6 +13,11 @@ from graphistry.pygraphistry import PyGraphistry
 
 
 class TestArrowUploader_Core(unittest.TestCase):
+    def setUp(self):
+        # PyGraphistry.privacy() sets the shared session's privacy; restore it so
+        # later tests do not post share links.
+        self.addCleanup(setattr, PyGraphistry.session, "privacy", PyGraphistry.session.privacy)
+
     def test_au_init_plain(self):
         au = ArrowUploader()
         with pytest.raises(Exception):
@@ -120,6 +125,7 @@ class TestArrowUploader_Core(unittest.TestCase):
         g = graphistry.bind(
             source="s",
             destination="d",
+            edge="eid",
             edge_color="c",
             edge_title="t",
             edge_label="l",
@@ -136,6 +142,7 @@ class TestArrowUploader_Core(unittest.TestCase):
             "bindings": {
                 "source": "s",
                 "destination": "d",
+                "edge": "eid",
                 "edge_color": "c",
                 "edge_title": "t",
                 "edge_label": "l",

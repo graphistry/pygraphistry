@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import cast
 
 import pytest
@@ -22,6 +23,7 @@ from graphistry.compute.gfql.cypher import (
 )
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
 from graphistry.compute.gfql.cypher.ast import BooleanExpr, GraphBinding, GraphConstructor, UseClause
+from graphistry.compute.gfql.cypher.parser import _parse_number_token
 
 
 def _parse_query(query: str) -> CypherQuery:
@@ -583,6 +585,16 @@ def test_parse_numeric_literal_forms(query: str, expr_text: str) -> None:
     assert parsed.return_.items[0].expression.text == expr_text
 
 
+@pytest.mark.parametrize(
+    ("token", "expected_sign"),
+    [("-0.0", -1.0), ("+0.0", 1.0), ("0.0", 1.0), ("-2.0", -1.0), ("+2.0", 1.0)],
+)
+def test_parse_number_token_keeps_float_sign(token: str, expected_sign: float) -> None:
+    value = _parse_number_token(token)
+
+    assert math.copysign(1.0, value) == expected_sign
+
+
 def test_parse_with_where_pipeline() -> None:
     parsed = _parse_query("UNWIND [true, false, null] AS a WITH a WHERE a IS NULL RETURN a")
 
@@ -1107,6 +1119,31 @@ def test_parse_accepts_where_position_exists_subqueries(query: str) -> None:
     not((..)) spellings keep their fail-fast)."""
     parsed = parse_cypher(query)
     assert isinstance(parsed, CypherQuery)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "RETURN EXISTS { (n)--() }",
+        "MATCH (n) WITH NOT EXISTS { (n)--() } AS has_edge RETURN has_edge",
+        "RETURN /* comment */ EXISTS { (n)--() }",
+        "GRAPH { MATCH (n) WHERE EXISTS { (n)--() } }",
+    ],
+)
+def test_parse_rejects_exists_in_projection_and_graph_pipeline(query: str) -> None:
+    with pytest.raises(GFQLValidationError, match="Pattern existence expressions"):
+        _parse_query(query)
+
+
+def test_exists_projection_prescan_handles_long_repeated_clauses_and_comments() -> None:
+    from time import perf_counter
+
+    from graphistry.compute.gfql.cypher.parser import _check_unsupported_syntax_patterns
+
+    query = "RETURN value /* comment */ " * 5000
+    start = perf_counter()
+    _check_unsupported_syntax_patterns(query)
+    assert perf_counter() - start < 2.0
 
 
 @pytest.mark.parametrize(

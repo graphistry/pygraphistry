@@ -1,3 +1,6 @@
+import requests
+
+
 class SsoException(Exception):
     """
     Koa, 15 Sep 2022  Custom Base Exception to handle Sso exception scenario
@@ -24,6 +27,21 @@ class TokenExpireException(Exception):
     Koa, 15 Mar 2024  Custom Exception for JWT Token expiry when refresh
     """
     pass
+
+
+class GraphistryConnectionError(requests.exceptions.ConnectionError):
+    """Raised when the client cannot reach the Graphistry server.
+
+    Subclasses ``requests.exceptions.ConnectionError`` so existing handlers keep working.
+    """
+    def __init__(self, url: str, original_error: requests.exceptions.ConnectionError) -> None:
+        self.url = url
+        self.original_error = original_error
+        msg = (f"Could not connect to the Graphistry server at {url}. "
+               f"Check the server and protocol passed to graphistry.register(server=..., protocol=...), "
+               f"your network and proxy settings, and certificate_validation for self-signed certificates. "
+               f"Original error: {original_error}")
+        super().__init__(msg, request=original_error.request, response=original_error.response)
 
 
 class ArrowConversionError(Exception):

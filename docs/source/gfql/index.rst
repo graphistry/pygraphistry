@@ -26,6 +26,8 @@ Where to start
   one-keyword CPU speedup; :doc:`performance` covers GPU and remote GPU.
 - **Start from known nodes**: :doc:`indexing` makes
   lookups from known nodes cost O(degree) instead of O(E).
+- **Contributing**: :doc:`/CONTRIBUTING` covers public contributions,
+  licensing, and our testing and research collaboration approach.
 
 .. toctree::
    :maxdepth: 1

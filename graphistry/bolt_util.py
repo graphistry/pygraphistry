@@ -26,6 +26,24 @@ def to_bolt_driver(driver=None):
     except ImportError:
         raise BoltSupportModuleNotFound()
 
+def _keep_clashing_properties(properties: pd.DataFrame, reserved: pd.Index) -> pd.DataFrame:
+    """Rename properties that share a name with a column this module adds.
+
+    A Neo4j property called ``type`` keeps its values as ``type_property``, so ``type``
+    still holds the node labels or relationship type.
+    """
+    taken = set(properties.columns) | set(reserved)
+    renames = {}
+    for col in properties.columns:
+        if col in reserved:
+            name = f'{col}_property'
+            while name in taken:
+                name = f'{name}_'
+            taken.add(name)
+            renames[col] = name
+    return properties.rename(columns=renames) if renames else properties
+
+
 #TODO catch additional encodings
 def bolt_graph_to_edges_dataframe(graph):
 
@@ -62,7 +80,7 @@ def bolt_graph_to_edges_dataframe(graph):
         for relationship in graph.relationships
     ])
 
-    joined_df = map_dict_df.join(df)
+    joined_df = map_dict_df.join(_keep_clashing_properties(df, map_dict_df.columns))
 
     if len(joined_df) == 0:
         util.warn('Query returned no edges; may have surprising visual results or need to add missing columns for encodings')
@@ -108,7 +126,9 @@ def bolt_graph_to_nodes_dataframe(graph) -> pd.DataFrame:
         for node in graph.nodes
     ])
 
-    joined_df = map_dict_df.merge(df, how='outer', left_index=True, right_index=True)
+    joined_df = map_dict_df.merge(
+        _keep_clashing_properties(df, map_dict_df.columns),
+        how='outer', left_index=True, right_index=True)
 
     if len(joined_df) == 0:
         util.warn('Query returned no nodes')
@@ -123,14 +143,14 @@ def bolt_graph_to_nodes_dataframe(graph) -> pd.DataFrame:
 # Knowing a col is all-spatial, flatten into primitive cols
 def flatten_spatial_col(df : pd.DataFrame, col : str) -> pd.DataFrame:  # noqa: C901
 
-    out_df : pd.DataFrame = df.copy(deep=False)  # type: ignore
+    out_df : pd.DataFrame = df.copy(deep=False)
 
     ####
 
     for prop in ['x', 'y', 'z', 'srid', 'longtitude', 'latitude', 'height']:
         try:
             # v4.x + v5.x
-            s = df[col].apply(lambda v: getattr(v, prop, None))  # type: ignore
+            s = df[col].apply(lambda v: getattr(v, prop, None))
             if len(s.dropna()) > 0:
                 out_df[f'{col}_{prop}'] = s
         except:
@@ -220,22 +240,22 @@ def get_mod(v):
 def flatten_spatial(df : pd.DataFrame, col) -> pd.DataFrame:
 
     #4.x
-    any_spatial4 = (df[col].apply(get_mod) == 'neo4j.spatial').any()  # type: ignore
+    any_spatial4 = (df[col].apply(get_mod) == 'neo4j.spatial').any()
 
     #5.x
-    any_spatial5 = (df[col].apply(get_mod) == 'neo4j._spatial').any()  # type: ignore
+    any_spatial5 = (df[col].apply(get_mod) == 'neo4j._spatial').any()
     if not any_spatial4 and not any_spatial5:
         return df
 
-    with_vals : pd.Series = df[col].dropna()  # type: ignore
-    if len(with_vals) == 0:  # type: ignore
+    with_vals : pd.Series = df[col].dropna()
+    if len(with_vals) == 0:
         return df
 
-    out_df : pd.DataFrame = df.copy(deep=False)  # type: ignore
+    out_df : pd.DataFrame = df.copy(deep=False)
 
-    t0 = with_vals[0]  # type: ignore
+    t0 = with_vals.iloc[0]
     try:
-        all_t0 = (with_vals.apply(lambda s: s.__class__) == t0.__class__).all()  # type: ignore
+        all_t0 = (with_vals.apply(lambda s: s.__class__) == t0.__class__).all()
     except:
         all_t0 = False
 
@@ -248,7 +268,7 @@ def flatten_spatial(df : pd.DataFrame, col) -> pd.DataFrame:
 
 
 def neo_df_to_pd_df(df: pd.DataFrame) -> pd.DataFrame:
-    out_df : pd.DataFrame = df.copy(deep=False)  # type: ignore
+    out_df : pd.DataFrame = df.copy(deep=False)
     for col in df.columns:
         if df[col].dtype.name == 'object':
             out_df[col] = df[col].apply(neo_val_to_pd_val)

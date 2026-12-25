@@ -1,8 +1,15 @@
 import numpy as np
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.compute.device_order import (
+    attach_ordered_node_columns,
+    device_ordered_output,
+    ordered_vertex_ids,
+)
+from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 from graphistry.utils.json import JSONVal
@@ -55,6 +62,8 @@ def _safe_len(df: Any) -> int:
     Monitor: https://github.com/rapidsai/dask-cuda/issues and https://github.com/rapidsai/cudf/issues
     for fixes to groupby aggregation errors on empty DataFrames.
     """
+    if is_lazy(df):
+        return frame_row_count(df)
     type_module = type(df).__module__
     if 'dask_cudf' in type_module:
         try:
@@ -100,6 +109,17 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
             return 'polars' in type_mod
         return True
 
+    source_categorical_columns: Optional[Dict[str, FrozenSet[str]]] = None
+    if engine in POLARS_ENGINES:
+        from graphistry.compute.gfql.lazy.engine.polars.search import pandas_categorical_columns
+
+        source_categorical_columns = {
+            "nodes": g._gfql_search_any_categorical_columns["nodes"]
+            | pandas_categorical_columns(g._nodes),
+            "edges": g._gfql_search_any_categorical_columns["edges"]
+            | pandas_categorical_columns(g._edges),
+        }
+
     if g._edges is not None and not _is_already_correct(g._edges):
         g = g.edges(df_to_engine(g._edges, engine), g._source, g._destination)
     if g._nodes is not None and not _is_already_correct(g._nodes):
@@ -116,6 +136,11 @@ def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
             g = g.edges(_pl_nan_to_null(g._edges), g._source, g._destination)
         if g._nodes is not None and is_polars_df(g._nodes):
             g = g.nodes(_pl_nan_to_null(g._nodes), g._node)
+        # Restore source category names cleared by table rebinding.
+        if source_categorical_columns is not None:
+            result = g.bind()
+            result._gfql_search_any_categorical_columns = source_categorical_columns
+            return result
     return g
 
 
@@ -237,20 +262,23 @@ class ComputeMixin(Plottable):
             raise ValueError(
                 "Missing source/destination bindings; set via .bind() or .edges()"
             )
-        node_id = g._node if g._node is not None else "id"
-        if _safe_len(g._edges) == 0:
+        node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
+        edges = g._edges
+        if is_lazy(edges):
+            edges = collect_columns(edges, [g._source, g._destination])
+        if _safe_len(edges) == 0:
             if engine_concrete in POLARS_ENGINES:
-                empty_nodes_df = g._edges.select(g._source).rename({g._source: node_id})
+                empty_nodes_df = edges.select(g._source).rename({g._source: node_id})
             else:
                 empty_nodes_df = (
-                    g._edges[[g._source]]
+                    edges[[g._source]]
                     .rename(columns={g._source: node_id})
                     .reset_index(drop=True)
                 )
             return g.nodes(empty_nodes_df, node_id)
 
         concat_fn = df_concat(engine_concrete)
-        concat_df = concat_fn([g._edges[g._source], g._edges[g._destination]])
+        concat_df = concat_fn([edges[g._source], edges[g._destination]])
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
             # keep-first with maintain_order) + .to_frame(); .drop_duplicates()/.reset_index
@@ -365,7 +393,18 @@ class ComputeMixin(Plottable):
         deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
 
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
-        nodes_df = safe_merge(g_nodes._nodes[keep], deg, on=node_id, how="left")
+        nodes_base = g_nodes._nodes[keep]
+        nodes_df = None
+        if (
+            is_cudf_series(nodes_base[node_id])
+            and len(deg) == len(nodes_base)
+            and ordered_vertex_ids(nodes_base[node_id])
+        ):
+            ordered = device_ordered_output(deg, node_id)
+            if ordered is not None:
+                nodes_df = attach_ordered_node_columns(nodes_base, ordered, node_id)
+        if nodes_df is None:
+            nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
             degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
             degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
@@ -404,7 +443,7 @@ class ComputeMixin(Plottable):
         """
         Limit nodes and edges to those selected by parameter nodes
         For edges, both source and destination must be in nodes
-        Nodes can be a list or series of node IDs, or a dictionary
+        Nodes can be a list, set, tuple, index or series of node IDs, or a dictionary
         When a dictionary, each key corresponds to a node column, and nodes will be included when all match
         """
         g = self.materialize_nodes()
@@ -413,25 +452,28 @@ class ComputeMixin(Plottable):
             pass
         elif isinstance(nodes, np.ndarray) or isinstance(nodes, list):
             nodes = {g._node: nodes}
+        elif isinstance(nodes, (set, frozenset, tuple)):
+            nodes = {g._node: list(nodes)}
+        elif isinstance(nodes, (pd.Series, pd.Index)):
+            nodes = {g._node: nodes.to_numpy()}
         else:
-            if isinstance(nodes, pd.Series):
-                nodes = {g._node: nodes.to_numpy()}
-            else:
+            try:
                 import cudf
-                if isinstance(nodes, cudf.Series):
-                    nodes = {g._node: nodes.to_numpy()}
-                else:
-                    raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+                is_cudf_values = isinstance(nodes, (cudf.Series, cudf.Index))
+            except ImportError:
+                is_cudf_values = False
+            if not is_cudf_values:
+                raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+            nodes = {g._node: nodes.to_numpy()}
         nodes = {
             k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
             for k, v in nodes.items()
         }
 
         hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[g._node]
-        for c in hits.columns:
-            if c != g._node:
-                hits_s = hits_s & hits[c]
+        hits_s = hits[hits.columns[0]]
+        for c in hits.columns[1:]:
+            hits_s = hits_s & hits[c]
         new_nodes = g._nodes[hits_s]
         new_node_ids = new_nodes[g._node].to_numpy()
         new_edges_hits_df = (

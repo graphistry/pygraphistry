@@ -159,6 +159,35 @@ ORDER BY msgCount DESC, personId ASC LIMIT 20"""
     assert empty._nodes.height == 0 and empty._nodes.columns == ["personId", "msgCount"]
 
 
+@pytest.mark.route_engaged("cypher-fast")
+def test_three_hop_two_way_pair_e1_e3_reuse_declines_and_matches_fallback():
+    nodes = _nodes().filter(pl.col("id").is_in([1, 2]))
+    edges = pl.DataFrame(
+        {"src": [1, 2], "dst": [2, 1], "type": ["KNOWS", "HAS_CREATOR"], "active": [True, True]},
+        schema=_edges().schema,
+    )
+    g = _graph(nodes=nodes, edges=edges)
+    # e1 and e3 share :KNOWS, so a->b->a->b would traverse the same edge twice;
+    # a guard that only rejects e1 = e2 (the two-hop self-loop) would miss it.
+    reuse = """MATCH (a:Person {id: 1})-[:KNOWS]->(b:Person)-[:HAS_CREATOR]->(c:Person)-[:KNOWS]->(d:Person)
+RETURN d.id AS personId, count(*) AS msgCount ORDER BY msgCount DESC, personId ASC LIMIT 20"""
+    assert fast_path_decisions(g, reuse, engine="polars").get("seeded_multihop_grouped_aggregate") is False
+    empty = _parity(g, reuse)
+    assert empty._nodes.height == 0 and empty._nodes.columns == ["personId", "msgCount"]
+
+    distinct = reuse.replace("HAS_CREATOR]->(c:Person)-[:KNOWS", "HAS_CREATOR]->(c:Person)-[:IS_LOCATED_IN")
+    edges_distinct = pl.concat([
+        edges,
+        pl.DataFrame(
+            {"src": [1], "dst": [2], "type": ["IS_LOCATED_IN"], "active": [True]},
+            schema=edges.schema,
+        ),
+    ])
+    g_distinct = _graph(nodes=nodes, edges=edges_distinct)
+    assert fast_path_decisions(g_distinct, distinct, engine="polars").get("seeded_multihop_grouped_aggregate") is True
+    assert _parity(g_distinct, distinct)._nodes.to_dicts() == [{"personId": 2, "msgCount": 1}]
+
+
 def test_ic3_unsupported_shapes_decline():
     non_total = IC3_QUERY.replace("ORDER BY msgCount DESC, personId ASC LIMIT 20", "ORDER BY msgCount DESC LIMIT 20")
     shared = """MATCH (p:Person {id: 1})-[:KNOWS]->(f:Person)-[:KNOWS]->(m:Person)-[:KNOWS]->(co:Person)

@@ -54,14 +54,14 @@ def _array_module(s: SeriesT) -> ArrayNamespace:
     """numpy for pandas, cupy for cuDF: the index lives where the column lives."""
     if _is_cudf(s):
         import cupy
-        return cupy  # type: ignore[return-value]
+        return cupy
     import numpy
-    return numpy  # type: ignore[return-value]
+    return numpy  # type: ignore[return-value, unused-ignore]
 
 
 def _values(s: SeriesT) -> ArrayLike:
     """The column's array on its own device."""
-    return s.values if _is_cudf(s) else s.to_numpy()  # type: ignore[return-value]
+    return s.values if _is_cudf(s) else s.to_numpy()
 
 
 class DatetimeIndexCacheThrashWarning(RuntimeWarning):
@@ -85,7 +85,16 @@ class DatetimeSearchIndex:
             from graphistry.compute.gfql.wysiwyg import CudfTemporalTzUnsupported
             raise CudfTemporalTzUnsupported(tz)
         if on_gpu:
-            localized = s
+            from pandas import DatetimeTZDtype
+
+            if isinstance(s.dtype, DatetimeTZDtype):
+                from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
+
+                localized = s.dt.tz_convert(tz)
+                if uses_legacy_cudf_datetime_apis():
+                    localized = localized.dt.tz_localize(None)
+            else:
+                localized = s
         else:
             localized = (
                 s.dt.tz_localize("UTC").dt.tz_convert(tz) if s.dt.tz is None else s.dt.tz_convert(tz)
@@ -180,9 +189,9 @@ def _module_of(array: ArrayLike) -> ArrayNamespace:
     """The array module an existing array belongs to."""
     if type(array).__module__.startswith("cupy"):
         import cupy
-        return cupy  # type: ignore[return-value]
+        return cupy
     import numpy
-    return numpy  # type: ignore[return-value]
+    return numpy  # type: ignore[return-value, unused-ignore]
 
 
 def _zone_codes(localized: SeriesT) -> Tuple[ArrayLike, List[str]]:
@@ -191,7 +200,7 @@ def _zone_codes(localized: SeriesT) -> Tuple[ArrayLike, List[str]]:
     import pandas as pd
 
     if len(localized) == 0:
-        return np.zeros(0, dtype=np.int8), []
+        return np.zeros(0, dtype=np.int8), []  # type: ignore[return-value, unused-ignore]
     offset = localized.dt.tz_localize(None).astype("int64") - localized.astype("int64")
     codes, uniques = pd.factorize(offset)
     labels = []
@@ -250,10 +259,16 @@ def _cache_key(s: SeriesT, tz: str) -> Optional[_CacheKey]:
     try:
         if _is_cudf(s):
             # digested on a host copy; a device digest would need a table larger than the index
-            raw = np.ascontiguousarray(s.values.view("int64").get())
+            from graphistry.compute.gfql.cudf_compat import uses_legacy_cudf_datetime_apis
+
+            if uses_legacy_cudf_datetime_apis():
+                # Legacy cuDF datetime values lack a timezone-aware view, so extract int64 ticks.
+                raw = np.ascontiguousarray(s.astype("int64").values.get())
+            else:
+                raw = np.ascontiguousarray(s.values.view("int64").get())
         else:
             raw = np.ascontiguousarray(s.to_numpy()).view(np.int64)
-        digest = hashlib.sha256(memoryview(raw)).digest()[:16]
+        digest = hashlib.sha256(raw.data).digest()[:16]
     except (TypeError, ValueError, AttributeError):
         return None
     # same bytes on host and device are the same instants but not the same arrays
