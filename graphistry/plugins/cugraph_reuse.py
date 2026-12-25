@@ -1,7 +1,6 @@
 """Reuse of built cuGraph graphs inside a ``with cugraph_reuse():`` block. Nothing is kept outside it."""
 from __future__ import annotations
 
-import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,12 +17,12 @@ if TYPE_CHECKING:
     import cugraph
     from graphistry.compute.typing import DataFrameT, SeriesT
 
-# besides the frames a graph was built from, how many later ones each entry remembers
+# besides the columns a graph was built from, how many later sets each entry remembers
 _REMEMBERED = 8
 
 
 class GraphKey(NamedTuple):
-    """What a built graph depends on, apart from the frames' contents."""
+    """What a built graph depends on, apart from the values of its columns."""
 
     transposed_arcs: bool
     kind: str
@@ -34,38 +33,57 @@ class GraphKey(NamedTuple):
 
 
 class Column(NamedTuple):
-    """Where one column's values live. ``held`` keeps them allocated, so no other column can take the address."""
+    """One column a graph was built from, held as it was then."""
 
-    held: "np.ndarray | cupy.ndarray"
-    address: int
-    stride: int
-    length: int
-    dtype: str
+    series: "SeriesT"
+    # held with its address, so that the address cannot be given to another array
+    array: "Optional[np.ndarray | cupy.ndarray]"
+    address: Optional[Tuple[int, int]]
 
-    def same(self, other: "Column") -> bool:
-        return self[1:] == other[1:]
+    def same_memory(self, other: "Column") -> bool:
+        return (
+            self.address is not None and self.address == other.address
+            and len(self.series) == len(other.series) and self.series.dtype == other.series.dtype
+        )
+
+    def same_values(self, other: "Column") -> bool:
+        a, b = self.series, other.series
+        if len(a) != len(b) or a.dtype != b.dtype:
+            return False
+        return bool(a.reset_index(drop=True).equals(b.reset_index(drop=True)))
 
 
-def _column(series: "SeriesT") -> Optional[Column]:
-    """``None`` when the values have no address to compare, as for cuDF text or a column holding nulls."""
+def _column(series: "SeriesT") -> Column:
+    """The column with where its values live, unknown for cuDF text, nulls and extension types."""
     dtype = series.dtype
-    if not isinstance(dtype, np.dtype):
-        return None
-    if isinstance(series, pd.Series):
-        values = series.to_numpy()
-        address = values.__array_interface__["data"][0]
-    elif dtype.kind in "iuf" and series.null_count == 0:
-        values = series.values
-        address = values.data.ptr
-    else:
-        return None
-    return Column(values, address, values.strides[0], len(values), str(dtype))
+    if isinstance(dtype, np.dtype):
+        if isinstance(series, pd.Series):
+            array = series.to_numpy()
+            return Column(series, array, (array.__array_interface__["data"][0], array.strides[0]))
+        if dtype.kind in "iuf" and series.null_count == 0:
+            values = series.values
+            return Column(series, values, (values.data.ptr, values.strides[0]))
+    return Column(series, None, None)
 
 
-def _topology(g: Plottable) -> Optional[Tuple[Optional[Column], ...]]:
+class Topology(NamedTuple):
     """The columns a graph is built from: source, destination, weight and node id, ``None`` for an unbound one."""
+
+    columns: Tuple[Optional[Column], ...]
+    has_nodes: bool
+
+    def matches(self, other: "Topology", same: "Callable[[Column, Column], bool]") -> bool:
+        return self.has_nodes == other.has_nodes and all(
+            (a is None and b is None) or (a is not None and b is not None and same(a, b))
+            for a, b in zip(self.columns, other.columns)
+        )
+
+
+def _topology(g: Plottable) -> Optional[Topology]:
+    """``None`` for a graph that is not cached: no edges, a Dask frame or a bound column that is missing."""
     edges, nodes = g._edges, g._nodes
-    assert edges is not None
+    if edges is None or is_dask_cudf_df(edges) or (nodes is not None and is_dask_cudf_df(nodes)):
+        return None
     wanted = [
         (edges, g._source),
         (edges, g._destination),
@@ -76,60 +94,23 @@ def _topology(g: Plottable) -> Optional[Tuple[Optional[Column], ...]]:
     for frame, name in wanted:
         if frame is None or name is None:
             found.append(None)
-            continue
-        if name not in frame.columns:
+        elif name in frame.columns:
+            found.append(_column(frame[name]))
+        else:
             return None
-        column = _column(frame[name])
-        if column is None:
-            return None
-        found.append(column)
-    return tuple(found)
-
-
-class Frames(NamedTuple):
-    """One edges and nodes pair a built graph stands for: its frames, held weakly, and its topology columns."""
-
-    edges: "weakref.ReferenceType[DataFrameT]"
-    nodes: "Optional[weakref.ReferenceType[DataFrameT]]"
-    node: Optional[str]
-    topology: Optional[Tuple[Optional[Column], ...]]
-
-    def alive(self) -> bool:
-        if self.topology is not None:
-            return True
-        return self.edges() is not None and (self.nodes is None or self.nodes() is not None)
-
-    def are(self, g: Plottable, topology: Optional[Tuple[Optional[Column], ...]]) -> bool:
-        """The same columns, or where they cannot be compared, the same frame objects."""
-        if self.topology is not None and topology is not None:
-            return (g._nodes is None) == (self.nodes is None) and all(
-                (old is None and new is None) or (old is not None and new is not None and old.same(new))
-                for old, new in zip(self.topology, topology)
-            )
-        if self.edges() is None or self.edges() is not g._edges:
-            return False
-        if self.nodes is None:
-            return g._nodes is None
-        return g._nodes is not None and self.nodes() is g._nodes and self.node == g._node
-
-
-def _frames(g: Plottable) -> Optional[Frames]:
-    edges, nodes = g._edges, g._nodes
-    if edges is None or is_dask_cudf_df(edges) or (nodes is not None and is_dask_cudf_df(nodes)):
-        return None
-    try:
-        return Frames(weakref.ref(edges), None if nodes is None else weakref.ref(nodes), g._node, _topology(g))
-    except TypeError:  # a frame type without weak references is not reused
-        return None
+    return Topology(tuple(found), nodes is not None)
 
 
 class _Entry:
-    def __init__(self, graph: "cugraph.Graph", frames: Frames) -> None:
+    def __init__(self, graph: "cugraph.Graph", topology: Topology) -> None:
         self.graph = graph
-        self.frames: List[Frames] = [frames]
+        self.seen: List[Topology] = [topology]
 
-    def stands_for(self, g: Plottable, frames: Frames) -> bool:
-        return any(known.are(g, frames.topology) for known in self.frames)
+    def stands_for(self, wanted: Topology) -> bool:
+        """The same memory, else, where the columns were copied or have no address, the same values."""
+        return any(known.matches(wanted, Column.same_memory) for known in self.seen) or any(
+            known.matches(wanted, Column.same_values) for known in self.seen
+        )
 
 
 class CuGraphReuse:
@@ -139,19 +120,12 @@ class CuGraphReuse:
         self.max_graphs = max_graphs
         self._entries: "OrderedDict[GraphKey, _Entry]" = OrderedDict()
 
-    def _drop_dead(self) -> None:
-        for key, entry in list(self._entries.items()):
-            entry.frames = [known for known in entry.frames if known.alive()]
-            if not entry.frames:
-                del self._entries[key]
-
     def graph(self, key: GraphKey, g: Plottable, build: "Callable[[], cugraph.Graph]") -> "cugraph.Graph":
-        frames = _frames(g)
-        if frames is None:
+        wanted = _topology(g)
+        if wanted is None:
             return build()
-        self._drop_dead()
         entry = self._entries.get(key)
-        if entry is not None and entry.stands_for(g, frames):
+        if entry is not None and entry.stands_for(wanted):
             self._entries.move_to_end(key)
             return entry.graph
         # make room first, so the old graph's device memory is free while the new one is built
@@ -160,21 +134,20 @@ class CuGraphReuse:
         while len(self._entries) >= self.max_graphs:
             self._entries.popitem(last=False)
         built = build()
-        self._entries[key] = _Entry(built, frames)
+        self._entries[key] = _Entry(built, wanted)
         return built
 
     def carry(self, before: Plottable, after: Plottable, written: Iterable[str]) -> None:
         """``after`` is ``before`` with attribute columns added by the library, so ``before``'s graphs stand for it too."""
-        frames = _frames(after)
-        if frames is None or {before._source, before._destination, before._node, before._edge_weight} & set(written):
+        if {before._source, before._destination, before._node, before._edge_weight} & set(written):
             return
-        source = _frames(before)
-        if source is None:
+        old, new = _topology(before), _topology(after)
+        if old is None or new is None:
             return
         for entry in self._entries.values():
-            if entry.stands_for(before, source):
-                # the built pair stays; of the later ones only the newest, so their columns do not pile up
-                entry.frames = [entry.frames[0], *entry.frames[1:][-(_REMEMBERED - 1):], frames]
+            if entry.stands_for(old):
+                # the built one stays; of the later ones only the newest, so their columns do not pile up
+                entry.seen = [entry.seen[0], *entry.seen[1:][-(_REMEMBERED - 1):], new]
 
     def clear(self) -> None:
         self._entries.clear()
@@ -191,13 +164,12 @@ def active_reuse() -> Optional[CuGraphReuse]:
 def cugraph_reuse(max_graphs: int = 1) -> Iterator[None]:
     """Keep the cuGraph graphs that ``compute_cugraph`` and ``layout_cugraph`` build, for use inside this block.
 
-    A later call reuses a graph when the source, destination, weight and node id columns are still the ones it was built
-    from, and the bindings, ``kind`` and ``directed`` match. So a table that only gained or changed other columns, as
-    from ``edges.assign(score=...)``, or a later GFQL query over the same graph, reuses it, provided the dataframe
-    library shares the unchanged columns. Filtering, appending or replacing one of those four columns builds again, as
-    does a library that copies them. cuDF text columns cannot be compared this way: they reuse only when the tables are
-    the same objects, or ones the library made from them by adding result columns. A Polars graph is converted on each
-    call, so it builds every time.
+    A later call reuses a graph when the source, destination, weight and node id columns hold what it was built from, and
+    the bindings, ``kind`` and ``directed`` match. So a table that only gained or changed other columns, as from
+    ``edges.assign(score=...)``, or a later GFQL query over the same graph, reuses it. Filtering, appending or replacing
+    one of those four columns with other values builds again. Columns still in the same memory are recognised at once;
+    copied columns and text are compared value by value. A Polars graph is converted on each call, so it builds every
+    time.
 
     **Do not write into those columns in place inside the block (``edges.loc[0, 's'] = 3``): that may not be detected,
     and the old graph would be used.**
