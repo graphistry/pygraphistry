@@ -263,6 +263,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_shortest_path_backend_graph_context.py
     graphistry/tests/compute/gfql/test_polars_dtype_classifier_contracts.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_fused_polars.py
+    graphistry/tests/compute/gfql/cypher/test_seeded_two_hop_aggregate_fused_polars.py
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_lowcard_count.py
     # engine-parametrized (pandas/polars); the polars params only ever run here
     graphistry/tests/compute/gfql/cypher/test_grouped_aggregate_cross_alias.py
