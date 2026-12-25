@@ -29,6 +29,9 @@ QUERIES = [
     ("RETURN a AS x, r.w AS w ORDER BY w DESC LIMIT 2", {"x.id": [2, 1], "x.city": ["SF", "NY"], "x.age": [20, 10], "w": [7, 6]}),
     ("RETURN a, b.city AS id, b.age AS b, r.w AS w ORDER BY w", {**A, "id": ["SF", "LA", "LA"], "b": [20, 30, 30], **W}),
     ("RETURN a, a.city, r.w AS w ORDER BY w", {**A, **W}),
+    ("RETURN a.city, r.w AS w, a ORDER BY w", {**W, **A}),
+    ("RETURN a, a.nope, r.w AS w ORDER BY w", {**A, "a.nope": [None, None, None], **W}),
+    ("RETURN a, b.city AS `a.next`, r.w AS w ORDER BY w", {**A, "a.next": ["SF", "LA", "LA"], **W}),
     ("RETURN DISTINCT a ORDER BY a.id", {"a.id": [1, 2], "a.city": ["NY", "SF"], "a.age": [10, 20]}),
     ("RETURN DISTINCT b, b.age * 2 AS twice ORDER BY twice", {
         "b.id": [2, 3], "b.city": ["SF", "LA"], "b.age": [20, 30], "twice": [40, 60]}),
@@ -59,9 +62,10 @@ def test_whole_node_keeps_exactly_the_named_columns(returned: str, expected: Dic
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-def test_column_named_like_a_field_of_the_node_is_rejected(engine: str) -> None:
-    with pytest.raises(GFQLValidationError, match="a.id"):
-        _run("RETURN a, b.city AS `a.id`", engine)
+@pytest.mark.parametrize("returned", ["a, b.city AS `a.id`", "b.city AS `a.id`, a", "a AS x, a.city AS `x.id`"])
+def test_other_column_with_the_name_of_a_field_of_the_node_is_rejected(returned: str, engine: str) -> None:
+    with pytest.raises(GFQLValidationError, match="which the returned node already has"):
+        _run(f"RETURN {returned}", engine)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
