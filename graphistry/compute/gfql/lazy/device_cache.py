@@ -258,7 +258,7 @@ def install(scan_class: type) -> None:
                     return served
             return original(schema, df, projection, context=context)
 
-        setattr(scan_class, "do_evaluate", classmethod(do_evaluate))
+        scan_class.do_evaluate = classmethod(do_evaluate)
         _WRAPPED.add(scan_class)
 
 
