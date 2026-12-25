@@ -1229,7 +1229,9 @@ def _is_retryable_cugraph_call(self: Plottable) -> bool:
     """
     Whether can retry with Plottable cudf numeric graph indexes coerced to strings
     """
-    if self._edges is not None:
+    if self._edges is None:
+        return False
+    try:
         import cudf
         from cudf.api.types import is_numeric_dtype
         return (
@@ -1238,24 +1240,41 @@ def _is_retryable_cugraph_call(self: Plottable) -> bool:
             and (self._source in self._edges.columns)
             and is_numeric_dtype(self._edges[self._source])
         )
-    return False
+    except Exception:  # a missing, broken or mismatched cuDF holds no cuDF frames and must not raise from this check
+        return False
+
+
+def _edge_id_dtype(self: Plottable) -> Optional[np.dtype]:
+    """The dtype that holds the ids of both edge endpoint columns, or None when text node ids cannot be cast to one."""
+    source, destination = self._source, self._destination
+    if self._edges is None or source is None or destination is None or destination not in self._edges.columns:
+        return None
+    dtypes = [self._edges[source].dtype, self._edges[destination].dtype]
+    if any(pd.api.types.is_bool_dtype(d) or not pd.api.types.is_numeric_dtype(d) for d in dtypes):
+        return None
+    common = np.result_type(*dtypes)
+    if common.kind == 'f' and all(d.kind != 'f' for d in dtypes):
+        return None  # uint64 with int64 meets only in float64, which cannot tell large ids apart
+    return common
 
 def _node_ids_are_text_over_numeric_edges(self: Plottable) -> bool:
     """Numeric edge endpoints against a text node id column, so results cannot be merged onto the nodes as they are.
 
     Reads dtypes only; no column is scanned.
     """
-    if not _is_retryable_cugraph_call(self) or self._nodes is None or self._node not in self._nodes.columns:
+    # the node table is looked at first: nothing needs cuDF unless there are text node ids
+    if self._nodes is None or self._node is None or self._node not in self._nodes.columns:
         return False
     ids = self._nodes[self._node]
-    if ids.dtype.name == 'category':
-        return pd.api.types.is_string_dtype(ids.dtype.categories.dtype)
-    return pd.api.types.is_string_dtype(ids.dtype)  # object or a pandas string dtype
+    kept = ids.dtype.categories.dtype if ids.dtype.name == 'category' else ids.dtype
+    if not pd.api.types.is_string_dtype(kept):  # object or a pandas string dtype
+        return False
+    return _is_retryable_cugraph_call(self) and _edge_id_dtype(self) is not None
 
 
 # what a text node id may look like: a whole number, or a decimal spelling of one ("10.0", "1e1")
-_NUMBER_TEXT = r'^[+-]?((\d+(\.\d*)?)|(\.\d+))([eE][+-]?\d+)?$'
-_INTEGER_TEXT = r'^[+-]?\d+$'
+_NUMBER_TEXT = r'^[+-]?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))([eE][+-]?[0-9]+)?$'
+_INTEGER_TEXT = r'^[+-]?[0-9]+$'
 
 
 def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
@@ -1276,6 +1295,7 @@ def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
     require(text.str.match(_NUMBER_TEXT) & ~text.str.contains('\n', regex=False))  # '$' also matches before one
     if pd.api.types.is_float_dtype(dtype):
         numbers = text.astype(dtype)
+        require(~numbers.isin([np.inf, -np.inf]))  # text too large for the type turns into infinity
     else:
         written = text
         integral = written.str.match(_INTEGER_TEXT)
@@ -1293,14 +1313,20 @@ def _text_ids_as_numbers(ids: SeriesT, dtype: np.dtype, column: str) -> SeriesT:
         above = (size < len(highest)) | ((size == len(highest)) & (digits <= highest))
         require(below.where(negative, above))
         numbers = digits.where(~negative | (digits == '0'), '-' + digits).astype(dtype)
-    return numbers if present.all() else numbers.where(present, None)
+    if present.all():
+        return numbers
+    if isinstance(numbers, pd.Series) and numbers.dtype.kind in 'iu':
+        # pandas would turn int64 with a null into float64, which merges neighbouring ids above 2**53
+        nullable = numbers.dtype.name.replace('uint', 'UInt') if numbers.dtype.kind == 'u' else numbers.dtype.name.replace('int', 'Int')
+        return numbers.astype(nullable).where(present, pd.NA)
+    return numbers.where(present, None)
 
 
 def _with_node_ids_as_edge_ids(self: Plottable) -> Plottable:
     """``self`` with its text node ids cast to the edge id dtype; edges are left as they are."""
-    node, source = self._node, self._source
-    assert self._nodes is not None and self._edges is not None and node is not None and source is not None
-    ids = _text_ids_as_numbers(self._nodes[node], self._edges[source].dtype, node)
+    node, dtype = self._node, _edge_id_dtype(self)
+    assert self._nodes is not None and node is not None and dtype is not None
+    ids = _text_ids_as_numbers(self._nodes[node], dtype, node)
     return self.nodes(self._nodes.assign(**{node: ids}))
 
 
