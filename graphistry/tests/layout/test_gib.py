@@ -362,6 +362,21 @@ class Test_gib(NoAuthTestCase):
                 assert result["type"].tolist() == types
                 assert not result[["x", "y"]].isna().any().any()
 
+    def test_partitioned_layout_non_bulk_records_the_layout_as_type(self):
+        from graphistry.layout.gib.partitioned_layout import partitioned_layout
+        from graphistry.layout.gib.treemap import treemap
+
+        nodes = pd.DataFrame(MIXED_SIZES_NODES)
+        g = LGFull().nodes(nodes, "id").edges(pd.DataFrame(MIXED_SIZES_EDGES), "s", "d")
+        offsets = treemap(g, x=0, y=0, w=None, h=None, partition_key="partition", engine=Engine.PANDAS)
+        out = partitioned_layout(
+            g, partition_offsets=offsets, layout_alg=grid_layout, partition_key="partition", bulk_mode=False,
+            engine=Engine.PANDAS,
+        )
+        types = out._nodes.set_index("id")["type"]
+        assert types[0] == "custom"
+        assert types[5] == "singleton"
+
     def test_partitioned_layout_non_bulk_positions_edgeless_partitions_on_both_axes(self):
         from graphistry.layout.gib.partitioned_layout import partitioned_layout
         from graphistry.layout.gib.treemap import treemap
