@@ -22899,9 +22899,9 @@ def test_issue_1047_duplicate_seed_graph_now_works() -> None:
         "RETURN post.id AS id ORDER BY id"
     )
     ids = [r["id"] for r in result._nodes.to_dict(orient="records")]
-    # Two prefix rows × two matching posts each = 4 rows (bag semantics, no implicit DISTINCT).
-    # Row order within each fan-out iteration is preserved; iterations are concatenated in order.
-    assert ids == ["post1", "post2", "post1", "post2"]
+    # Two prefix rows × two matching posts each = 4 rows (bag semantics, no implicit DISTINCT),
+    # and ORDER BY sorts all four, not each prefix row's two.
+    assert ids == ["post1", "post1", "post2", "post2"]
 
 
 def test_issue_1047_multi_row_scalar_prefix_on_cudf() -> None:
