@@ -285,7 +285,14 @@ def hop_polars(
     import polars as pl
     from graphistry.Engine import Engine, df_to_engine
 
-    if direction not in ("forward", "reverse", "undirected"):
+    checked_direction: Direction
+    if direction == "forward":
+        checked_direction = "forward"
+    elif direction == "reverse":
+        checked_direction = "reverse"
+    elif direction == "undirected":
+        checked_direction = "undirected"
+    else:
         raise ValueError(
             f'Invalid direction: "{direction}", must be one of: '
             '"forward" (default), "reverse", "undirected"'
@@ -378,7 +385,7 @@ def hop_polars(
             and _single_pass_can_pay(all_nodes.height, edges_idx.height)
             and source_node_match is None and destination_node_match is None and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
-            g, edges_idx, nodes, all_nodes, direction, node_dtype, EID if synth_eid else None,
+            g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
             return_as_wave_front)
         if narrow is not None:
             return narrow
