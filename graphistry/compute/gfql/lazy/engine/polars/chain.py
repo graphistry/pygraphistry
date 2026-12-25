@@ -715,12 +715,12 @@ def _call_needs_edges(op: ASTCall) -> bool:
 _ROW_SUBSET_OPS = frozenset({"where_rows", "order_by", "skip", "limit", "distinct"})
 
 
-def _rows_are_distinct_relationships(calls: Sequence[ASTCall], index: int, base_graph: Plottable) -> bool:
+def _rows_are_distinct_relationships(calls: Sequence[ASTObject], index: int, base_graph: Plottable) -> bool:
     """A whole-row ``distinct`` over one alias's edge table: without an edge id, equal rows are still different relationships."""
     op = calls[index]
-    if op.function != "distinct" or (op.params or {}).get("subset") or base_graph._edge is not None:
+    if not isinstance(op, ASTCall) or op.function != "distinct" or (op.params or {}).get("subset") or base_graph._edge is not None:
         return False
-    previous = next((call for call in reversed(calls[:index]) if call.function not in _ROW_SUBSET_OPS), None)
+    previous = next((c for c in reversed(calls[:index]) if isinstance(c, ASTCall) and c.function not in _ROW_SUBSET_OPS), None)
     return (
         previous is not None and previous.function == "rows" and previous.params.get("table") == "edges"
         and previous.params.get("source") is not None and previous.params.get("binding_ops") is None
@@ -781,7 +781,7 @@ def _name_middle_rows(middle: List[ASTObject], calls: List[ASTObject], base_grap
             alias_prefilters=prev_params.get("alias_prefilters"),
             attach_prop_aliases=prev_params.get("attach_prop_aliases"),
             attach_prop_columns=attach_prop_columns,
-            identity_aliases=middle_identity_aliases(calls[0]),
+            identity_aliases=middle_identity_aliases(rows_call),
         )] + list(calls[1:])
 
     # Per-op NATIVE-OR-DEFER. Ops that don't lower:
@@ -838,6 +838,8 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
                 f"query (no silent fallback; parity-or-error by design)"
             )
         if _rows_are_distinct_relationships(calls, index, base_graph):
+            if hooked:  # nothing to compute, but the call still has its hooks
+                g_cur = call_with_policy_hooks(g_cur, op.function, op.params or {}, lambda: g_cur, lambda g: g)
             continue
         try:
             next_op = calls[index + 1] if index + 1 < len(calls) else None
