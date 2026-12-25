@@ -363,10 +363,11 @@ def from_cugraph(self,
                 raise ValueError('Unsupported edge data type, expected pd/cudf.DataFrame, got: %s', type(g._edges))
 
         #TODO handle case where where 3 attrs and third is _edge        
+        from graphistry.compute.lazy_frames import frame_row_count
         if len(g_indexed_df.columns) == 2 and (len(g_indexed_df) == len(edges_gdf)):
             #opt: skip merge: no old columns
             1
-        elif ((len(edges_gdf.columns) == 2) or len(edges_gdf.columns) == 0) and (len(g._edges) == len(edges_gdf)):
+        elif ((len(edges_gdf.columns) == 2) or len(edges_gdf.columns) == 0) and (frame_row_count(g._edges) == len(edges_gdf)):
             #opt: skip merge: no new columns
             edges_gdf = df_to_gdf(g._edges)
         else:

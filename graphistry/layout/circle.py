@@ -9,6 +9,7 @@ from graphistry.Engine import (
     series_to_pylist
 )
 from graphistry.Plottable import Plottable
+from graphistry.compute.lazy_frames import frame_row_count, with_eager_frame
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
 
@@ -148,7 +149,8 @@ def circle_layout(
     cons = df_cons(engine_concrete)
 
     g = self.materialize_nodes()
-    num_nodes = len(g._nodes)
+    g = g.nodes(with_eager_frame(g._nodes))
+    num_nodes = frame_row_count(g._nodes)
     if num_nodes == 0:
         return self
 

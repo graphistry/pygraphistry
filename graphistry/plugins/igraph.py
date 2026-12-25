@@ -183,7 +183,8 @@ def from_igraph(self,
         if g._nodes is not None and merge_if_existing:
             if g._node is None:
                 raise ValueError('Non-None g._nodes and merge_if_existing=True, yet no g._node is defined')
-            if len(g._nodes) != len(nodes_df):
+            from graphistry.compute.lazy_frames import frame_row_count
+            if frame_row_count(g._nodes) != len(nodes_df):
                 logger.warning('node tables do not match in length; switch merge_if_existing to False or load_nodes to False or add missing nodes')
 
             g_nodes_trimmed = g._nodes[[x for x in g._nodes if x not in nodes_df or x == g._node]]
@@ -332,14 +333,15 @@ def from_igraph(self,
                 logger.warning('edge index g._edge %s missing as attribute in ig; using ig edge order for IDs', g_indexed._edge)
                 edges_df = edges_df.reset_index().rename(columns={edges_df.index.name or 'index': g_indexed._edge})
 
-            if len(g_indexed._edges.columns) == 3 and (len(g_indexed._edges) == len(edges_df)):
+            from graphistry.compute.lazy_frames import frame_columns, frame_row_count
+            if len(frame_columns(g_indexed._edges)) == 3 and (frame_row_count(g_indexed._edges) == len(edges_df)):
                 #opt: skip merge: no old columns
                 pass
-            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (len(g._edges) == len(edges_df)):
+            elif ((len(edges_df.columns) == 3) or len(edges_df.columns) == 0) and (frame_row_count(g._edges) == len(edges_df)):
                 #opt: skip merge: no new columns
                 edges_df = g._edges
             else:
-                if len(g._edges) != len(edges_df):
+                if frame_row_count(g._edges) != len(edges_df):
                     logger.warning('edge tables do not match in length; switch merge_if_existing to False or load_edges to False or add missing edges')
                 g_edges_trimmed = g_indexed._edges[[x for x in g_indexed._edges if x not in edges_df or x == g_indexed._edge]]
                 edges_df = edges_df.merge(ensure_pandas(g_edges_trimmed), how='left', on=g_indexed._edge)
