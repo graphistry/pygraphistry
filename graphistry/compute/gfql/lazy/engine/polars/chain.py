@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .row_pipeline import RowFinishFusion
     from .dtypes import PolarsFrame, PolarsT
 from .hop_eager import ensure_nodes_polars
-from .dtypes import is_lazy, colnames, endpoint_ids
+from .dtypes import is_int, is_lazy, colnames, endpoint_ids
 from .degrees import get_degrees_polars, get_indegrees_polars, get_outdegrees_polars
 from .predicates import filter_by_dict_polars
 from .reserved_columns import CHAIN_NODE_HOP
@@ -70,6 +70,14 @@ def _semi(df: "PolarsT", ids_df: "PolarsT", df_col: str, id_col: str) -> "Polars
     return df.join(ids_df.select(id_col), left_on=df_col, right_on=id_col, how="semi")
 
 
+def _as_node_id(frame: "pl.DataFrame", col: str, node_dtype: "pl.DataType") -> "pl.Expr":
+    """``col`` cast to the node-id dtype. An integer that dtype cannot hold is no node's id, so it
+    becomes null, which joins to nothing; any other value that does not fit still raises."""
+    import polars as pl
+    both_int = is_int(frame.schema[col]) and is_int(node_dtype)
+    return pl.col(col).cast(node_dtype, strict=not both_int)
+
+
 def _align_seed_dtype(seed, node_col, ref_nodes):
     """Cast the seed's node-id column to the node table's id dtype. start_nodes can arrive with a
     divergent dtype (e.g. empty crossfilter selection defaults float64 vs int64 ids); polars won't
@@ -90,12 +98,11 @@ def _align_edge_endpoints(g, node_col, src, dst):
     Casts endpoint columns to the node-id dtype so the endpoint<->node-id joins match. Returns
     ``(aligned_g, restore)``: restore = original (src_dtype, dst_dtype) to put back on the OUTPUT
     edges (matching pandas' dtype), or None when already matched (common case — no table copy)."""
-    import polars as pl
     ndt = g._nodes.schema[node_col]
     sdt, ddt = g._edges.schema[src], g._edges.schema[dst]
     if sdt == ndt and ddt == ndt:
         return g, None
-    aligned = g.edges(g._edges.with_columns([pl.col(src).cast(ndt), pl.col(dst).cast(ndt)]), src, dst)
+    aligned = g.edges(g._edges.with_columns([_as_node_id(g._edges, c, ndt) for c in (src, dst)]), src, dst)
     return aligned, (sdt, ddt)
 
 
@@ -1561,11 +1568,13 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
     g = ensure_nodes_polars(self)
     if g._node is None or g._source is None or g._destination is None:
         raise ValueError("Must set node id, source and destination bindings; set via .bind(), .nodes() or .edges()")
-    start_nodes = _align_seed_dtype(start_nodes, g._node, g._nodes)
     if len(ops) == 1 and isinstance(ops[0], ASTNode):
         # A node selection retains source rows, including duplicate and null IDs.
         # Traversal's endpoint combine applies set semantics only when edges exist.
-        return _exec(ops[0], g, start_nodes, None)
+        return _exec(ops[0], g, _align_seed_dtype(start_nodes, g._node, g._nodes), None)
+    if start_nodes is not None and g._node in start_nodes.columns:
+        # A traversal only joins on these ids. A node selection returns the rows, so it raises instead.
+        start_nodes = start_nodes.with_columns(_as_node_id(start_nodes, g._node, g._nodes.schema[g._node]))
     g, _endpoint_restore = _align_edge_endpoints(g, g._node, g._source, g._destination)
     if g._edge is None:
         EID = "__gfql_edge_index__"
@@ -1700,7 +1709,7 @@ def _chain_traversal_polars(self: Plottable, ops, start_nodes: Optional[Any] = N
         col for col in (start_nodes.columns if start_nodes is not None else [])
         if isinstance(col, str) and col.startswith("__cypher_reentry_")
     ]
-    if seed_carry_cols:
+    if start_nodes is not None and seed_carry_cols:
         from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
 
         carry_map = start_nodes.select([node_col, *seed_carry_cols])
