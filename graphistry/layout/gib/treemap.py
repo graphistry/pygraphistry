@@ -32,7 +32,7 @@ def treemap(
 
     partitions_sorted_df = (
         self._nodes
-            .groupby(partition_key).agg({self._node: 'count'})
+            .groupby(partition_key, dropna=False).agg({self._node: 'count'})
             .sort_values(by=self._node, ascending=False)
     ).reset_index()
 
@@ -42,7 +42,8 @@ def treemap(
     rects: List[dict] = squarify_rects(normalized, x, y, w, h)
 
     props = ['x', 'y', 'dx', 'dy']
-    partition_ids = partitions_sorted_df[partition_key].to_numpy()
+    # one object per id, so a NaN id is the same key in every prop dict
+    partition_ids = partitions_sorted_df[partition_key].to_numpy().tolist()
     propname_to_partition_to_prop = {
         prop: {p: rects[i][prop] for i, p in enumerate(partition_ids)}
         for prop in props

@@ -53,13 +53,16 @@ def partitioned_layout(
     # | partition , id_count, degree_max |
     node_splits_info = (
         g_degrees._nodes[[self._node, 'degree', partition_key]]
-        .groupby(partition_key).agg({
+        .groupby(partition_key, dropna=False).agg({
             g_degrees._node: 'count',
             'degree': 'max'
         })
         .rename(columns={g_degrees._node: 'id_count', 'degree': 'degree_max'})
         .reset_index()
     )
+    # keys that are all missing come back from groupby as floats
+    key_dtype = g_degrees._nodes[partition_key].dtype
+    node_splits_info[partition_key] = node_splits_info[partition_key].astype(key_dtype)
 
     singleton_nodes = (
         node_splits_info[node_splits_info['id_count'] == 1][[partition_key]]
@@ -170,7 +173,7 @@ def partitioned_layout(
             })[axis]
             combined_nodes[axis] = combined_nodes[axis].fillna(fill)
 
-    node_stats = combined_nodes.groupby(partition_key).agg({
+    node_stats = combined_nodes.groupby(partition_key, dropna=False).agg({
         'x': ['max', 'min'],
         'y': ['max', 'min']
     })
@@ -183,6 +186,8 @@ def partitioned_layout(
         'dy': node_stats['y_max'] - node_stats['y_min'],
         'min': 1
     }).max(axis=1)
+
+    node_stats.index = node_stats.index.astype(key_dtype)
 
     # Stats stay in-engine: cudf's merge rejects a pandas right operand.
     combined_with_stats = combined_nodes.merge(
@@ -201,6 +206,7 @@ def partitioned_layout(
     offsets_df = df_cons(engine)(partition_offsets)  # index=partition_id, cols: x y dx dy
     offsets_df = offsets_df.rename(columns={'x': 'ox', 'y': 'oy', 'dx': 'odx', 'dy': 'ody'})
     local_nodes = g_locally_positioned._nodes
+    offsets_df.index = offsets_df.index.astype(key_dtype)
     local_with_offsets = local_nodes.merge(
         offsets_df[['ox', 'oy', 'odx', 'ody']],
         left_on=partition_key,
