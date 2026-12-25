@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) now raises `ValueError` when its value differs, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names to load them with their NetworkX ids. A node that is itself named `n` no longer raises.
 
 ### Documentation
