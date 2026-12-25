@@ -23,6 +23,7 @@ from graphistry.plugins_types.cugraph_types import CuGraphKind
 from graphistry.util import setup_logger
 
 if TYPE_CHECKING:
+    from pandas.api.extensions import ExtensionArray
     import cugraph
 
 logger = setup_logger(__name__)
@@ -529,6 +530,16 @@ def _type_holds(column: SeriesT, value: int) -> bool:
     return bool(limits.min <= value <= limits.max)
 
 
+def _one_value(column: SeriesT, value: int) -> "Union[np.ndarray, ExtensionArray]":
+    """``value`` as the column's type, so nothing widens; only a signed id type too narrow for it is left to widen."""
+    dtype = column.dtype
+    if dtype.kind in "iu" and not _type_holds(column, value):
+        return np.array([value])
+    if isinstance(dtype, np.dtype):
+        return np.array([value], dtype=dtype)
+    return pd.array([value], dtype=dtype)
+
+
 def _a_row_can_hold(column: SeriesT, value: int) -> bool:
     """Whether a row with ``value`` can join the column with every id intact: it fits, or a signed type widens."""
     signed = np.iinfo(np.int64)
@@ -544,8 +555,12 @@ def _bfs_seed_values(params: CuGraphParams) -> List[CuGraphParam]:
     return []
 
 
-def _any_equals(series: SeriesT, value: NodeId) -> bool:
-    return bool((series == value).any())
+def _any_equals(series: SeriesT, value: int) -> bool:
+    dtype = series.dtype
+    if not (isinstance(dtype, np.dtype) and dtype.kind in "iu"):
+        return bool((series == value).any())
+    # compared as the column's type: cuDF overflows on a Python int past int64
+    return _type_holds(series, value) and bool((series == dtype.type(value)).any())
 
 
 def _bfs_seed_adjustment(self: Plottable, params: CuGraphParams) -> Tuple[str, Optional[int]]:
@@ -688,21 +703,15 @@ def _to_cugraph_build(self: Plottable,
         destination = self._destination
         if source is None or destination is None:
             raise ValueError('Missing source/destination bindings')
-        loop_data: Dict[str, List[NodeId]] = {
-            source: [extra_self_loop],
-            destination: [extra_self_loop],
-        }
+        values: Dict[str, int] = {source: extra_self_loop, destination: extra_self_loop}
         if self._edge_weight is not None:
-            loop_data[self._edge_weight] = [0]
-        # untyped, the row would widen columns (unsigned ids to float); only a too-narrow signed id may widen
-        types = {
-            column: edges_df[column].dtype for column in loop_data
-            if column not in (source, destination) or _type_holds(edges_df[column], extra_self_loop)
-        }
+            values[self._edge_weight] = 0
+        # each value is typed first: an untyped row widens columns, and cuDF cannot build one from an int past int64
+        row = {column: _one_value(edges_df[column], value) for column, value in values.items()}
         if isinstance(edges_df, cudf.DataFrame):
-            edges_df = cudf.concat([edges_df, cudf.DataFrame(loop_data).astype(types)], ignore_index=True)
+            edges_df = cudf.concat([edges_df, cudf.DataFrame(row)], ignore_index=True)
         elif isinstance(edges_df, pd.DataFrame):
-            edges_df = pd.concat([edges_df, pd.DataFrame(loop_data).astype(types)], ignore_index=True)
+            edges_df = pd.concat([edges_df, pd.DataFrame(row)], ignore_index=True)
     if isinstance(edges_df, cudf.DataFrame):
         _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
     elif isinstance(edges_df, pd.DataFrame):

@@ -604,3 +604,26 @@ def test_a_cudf_without_a_dataframe_type_holds_no_frames(monkeypatch: pytest.Mon
     monkeypatch.setitem(sys.modules, "cudf", types.ModuleType("cudf"))  # as a stray namespace package imports
 
     assert CG._is_cudf_or_pandas_frame(object()) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("dtype, value, typed", [
+    (np.uint64, 2**63 + 5, "uint64"),  # past int64: cuDF builds no column from such a Python int
+    (np.int32, 7, "int32"),
+    (np.int32, 2**40, "int64"),  # too narrow a signed type is left to widen
+    (np.float32, 0, "float32"),  # a weight
+])
+def test_each_value_of_the_added_row_is_typed_before_the_frame_is_built(dtype: Any, value: int, typed: str) -> None:
+    out = CG._one_value(_FakeCudfSeries(np.asarray([1], dtype=dtype)), value)
+
+    assert isinstance(out, np.ndarray) and str(out.dtype) == typed and out[0] == value
+
+
+def test_an_extension_type_column_keeps_its_type() -> None:
+    out = CG._one_value(_FakeCudfSeries(pd.array([1], dtype="UInt64")), 2**63 + 5)
+
+    assert str(out.dtype) == "UInt64" and out[0] == 2**63 + 5
+
+
+@pytest.mark.parametrize("dtype, value", [(np.int32, 2**40), (np.uint64, -1), (np.int64, 2**63)])
+def test_a_value_the_column_cannot_hold_is_not_compared(dtype: Any, value: int) -> None:
+    assert CG._any_equals(_FakeCudfSeries(np.asarray([0, 1], dtype=dtype)), value) is False
