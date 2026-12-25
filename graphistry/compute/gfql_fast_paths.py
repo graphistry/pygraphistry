@@ -3429,7 +3429,7 @@ def _execute_two_hop_count_fast_path(
     if reentry_start_nodes is not None and unique_seeds is None:
         # same seed-blindness as the grouped-aggregate path above
         return None
-    requested_engine = resolve_engine(cast(Any, engine), base_graph)
+    requested_engine = resolve_engine(engine, base_graph)  # type: ignore[arg-type]  # str engines resolve at runtime
     if unique_seeds is None:
         seeded_distinct = _seeded_two_hop_distinct_count_polars(
             base_graph, chain, requested_engine=requested_engine,
