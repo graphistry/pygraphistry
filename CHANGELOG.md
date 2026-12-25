@@ -40,6 +40,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Bounded CPU Parquet hop on Polars `>=1.41.0,<2.2.0` can use a typed list literal for a small relationship return. This allows the native reader to prune disjoint row groups without an additional footer read.
 - Integer index construction such as `g.gfql_index_edges("forward", "polars")` skips sorting grouped numeric keys and can use Polars for large unordered integer inputs. Pandas builds stay on NumPy.
 
+- **cuGraph connected components label readout**: `g.compute_cugraph("connected_components")` and `"strongly_connected_components"` now compute the highest existing component label with a reduction on the column to choose the next singleton label for isolate nodes. The label column is no longer copied to the host. Results (values, dtypes, row order and index) are unchanged.
+
 ### Added
 
 - `graphistry.api_version()` returns the API version configured on the default client (#156).
