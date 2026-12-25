@@ -4,6 +4,8 @@ from graphistry.compute.ast import ASTEdge, ASTNode
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
 from graphistry.compute.gfql.identifiers import WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.merge import gfql_merge_preserve_integer_payloads
+from graphistry.compute.gfql.index.api import record_fast_path_decision
 from graphistry.compute.gfql.same_path_types import (
     ComparisonOp,
     EQ_NEQ_WHERE_OPS,
@@ -161,7 +163,7 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 node_attrs.add((binding.step_index, ref.column))
     edge_positions = {edge_idx: pos for pos, edge_idx in enumerate(edge_indices)}
 
-    def _merge_edges_with_pairs(edges_df: DataFrameT, sem: EdgeSemantics, pairs_df: DataFrameT, left_label: str, right_label: str, *, value_label: Optional[str] = None, value_col: Optional[str] = None) -> DataFrameT:
+    def _merge_edges_with_pairs(edges_df: DataFrameT, sem: EdgeSemantics, pairs_df: DataFrameT, left_label: str, right_label: str, *, value_label: Optional[str] = None, value_col: Optional[str] = None, value_cols: Sequence[str] = ()) -> DataFrameT:
         edge_id_col = "__edge_row__"
         while edge_id_col in edges_df.columns:
             edge_id_col += "_x"
@@ -171,13 +173,23 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
         rename_map = {left_label: WALK_FROM_COL, right_label: WALK_TO_COL}
         if value_label is not None and value_col is not None:
             rename_map[value_label] = value_col
-            on_cols = [WALK_FROM_COL, WALK_TO_COL, value_col]
+            on_cols = [WALK_FROM_COL, WALK_TO_COL, value_col, *value_cols]
         else:
-            on_cols = [WALK_FROM_COL, WALK_TO_COL]
+            on_cols = [WALK_FROM_COL, WALK_TO_COL, *value_cols]
         merged = oriented.merge(pairs_df.rename(columns=rename_map), on=on_cols, how="inner")
         edge_ids = merged[edge_id_col].drop_duplicates()
         edges_out = edges_with_id[edges_with_id[edge_id_col].isin(edge_ids)].copy()
         return edges_out.drop(columns=[edge_id_col])
+
+    def _state_with_pruned_edges() -> PathState:
+        # alias frames read allowed_edges, so it must follow the pruned edges when an edge id is bound
+        allowed_edges: Dict[int, DomainT] = dict(state.allowed_edges)
+        edge_id_col = executor._edge_column
+        if edge_id_col:
+            allowed_edges.update(
+                {idx: series_values(df[edge_id_col]) for idx, df in pruned_edges.items() if edge_id_col in df.columns}
+            )
+        return PathState.from_mutable(local_allowed_nodes, allowed_edges, pruned_edges)
 
     def _edges_for_step(edge_idx: int) -> Optional[DataFrameT]:
         return pruned_edges.get(edge_idx, executor.edges_df_for_step(edge_idx, state))
@@ -199,16 +211,18 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 continue
 
             op: ComparisonOp = clause.op
+            left_value_col, right_value_col = clause.left.column, clause.right.column
             if left_pos > right_pos:
+                # Reorder by step; each property stays with its own step.
                 left_edge_idx, right_edge_idx = right_edge_idx, left_edge_idx
                 left_pos, right_pos = right_pos, left_pos
+                left_value_col, right_value_col = right_value_col, left_value_col
                 op = OP_FLIP.get(op, op)
 
             if op not in SUPPORTED_WHERE_OPS:
                 continue
 
             left_node_idx, mid_node_idx, right_node_idx = node_indices[left_pos], node_indices[left_pos + 1], node_indices[left_pos + 2]
-            left_value_col, right_value_col = clause.left.column, clause.right.column
 
             left_edges = _edges_for_step(left_edge_idx)
             right_edges = _edges_for_step(right_edge_idx)
@@ -263,7 +277,17 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
             if not (edge_semijoin_enabled or (edge_semijoin_auto and (edge_semijoin_pair_max is None or pair_est_value > edge_semijoin_pair_max))):
                 continue
 
-            left_eval, right_eval, mid_values = semijoin_eval_pairs(left_pairs, right_pairs, op, left_value="__left_val__", right_value="__right_val__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__left__", "__mid__", "__left_val__"], right_keep=["__mid__", "__right__", "__right_val__"])
+            semijoin_result = semijoin_eval_pairs(left_pairs, right_pairs, op, left_value="__left_val__", right_value="__right_val__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__left__", "__mid__", "__left_val__"], right_keep=["__mid__", "__right__", "__right_val__"])
+            if semijoin_result is None:
+                continue
+            left_eval, right_eval, mid_values = semijoin_result
+            if left_eval is not None or right_eval is not None or mid_values is not None:
+                record_fast_path_decision(
+                    path="edge_where_semijoin",
+                    served=True,
+                    reason="selected",
+                    engine=executor.inputs.engine,
+                )
             if left_eval is None or right_eval is None:
                 if mid_values is not None:
                     _set_empty_nodes(left_node_idx, right_node_idx)
@@ -310,11 +334,7 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
                 if any(domain_is_empty(local_allowed_nodes.get(idx)) for idx in node_indices):
                     _set_empty_nodes(*node_indices)
                     return PathState.from_mutable(local_allowed_nodes, {})
-                left_pairs = left_pairs[["__left__", "__mid__"]].drop_duplicates()
-                right_pairs = right_pairs[["__mid__", "__right__"]].drop_duplicates()
-                pruned_edges[left_edge_idx] = _merge_edges_with_pairs(left_edges, sem_left, left_pairs, "__left__", "__mid__")
-                pruned_edges[right_edge_idx] = _merge_edges_with_pairs(right_edges, sem_right, right_pairs, "__mid__", "__right__")
-                return PathState.from_mutable(local_allowed_nodes, {}, pruned_edges)
+                return _state_with_pruned_edges()
     paths_df = domain_to_frame(nodes_df_template, seed_nodes, f"n{node_indices[0]}")
     for edge_idx, left_node_idx, right_node_idx in zip(edge_indices, node_indices, node_indices[1:]):
         edges_df_step = _edges_for_step(edge_idx)
@@ -347,7 +367,9 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
             if col_name in paths_df.columns or col not in nodes_df.columns:
                 continue
             node_attr = nodes_df[[node_id_col, col]].rename(columns={node_id_col: f"n{step_idx}", col: col_name})
-            paths_df = paths_df.merge(node_attr, on=f"n{step_idx}", how="left")
+            paths_df = gfql_merge_preserve_integer_payloads(
+                paths_df, node_attr, on=f"n{step_idx}", how="left"
+            )
     mask = paths_df.iloc[:, 0].notna() | True
     for clause, left_binding, right_binding in edge_clauses:
         left_col_name = f"e{left_binding.step_index}_{clause.left.column}" if left_binding.kind == "edge" else f"n{left_binding.step_index}" + ("" if clause.left.column in {node_id_col, "id"} else f"_{clause.left.column}")
@@ -364,14 +386,19 @@ def apply_edge_where_post_prune(executor: "DFSamePathExecutor", state: PathState
         left_col = f"n{left_node_idx}"
         right_col = f"n{right_node_idx}"
         if left_col in valid_paths.columns and right_col in valid_paths.columns:
-            valid_pairs = valid_paths[[left_col, right_col]].drop_duplicates()
+            value_cols = sorted(col for col in edge_cols_by_step.get(edge_idx, set()) if f"e{edge_idx}_{col}" in valid_paths.columns)
+            valid_pairs = (
+                valid_paths[[left_col, right_col] + [f"e{edge_idx}_{col}" for col in value_cols]]
+                .drop_duplicates()
+                .rename(columns={f"e{edge_idx}_{col}": col for col in value_cols})
+            )
             edges_df_step = executor.edges_df_for_step(edge_idx, state)
             if edges_df_step is not None:
                 edge_op = executor.inputs.chain[edge_idx]
                 if not isinstance(edge_op, ASTEdge):
                     continue
                 sem = EdgeSemantics.from_edge(edge_op)
-                edges_df_step = _merge_edges_with_pairs(edges_df_step, sem, valid_pairs, left_col, right_col)
+                edges_df_step = _merge_edges_with_pairs(edges_df_step, sem, valid_pairs, left_col, right_col, value_cols=value_cols)
                 pruned_edges[edge_idx] = edges_df_step
 
-    return PathState.from_mutable(local_allowed_nodes, {}, pruned_edges)
+    return _state_with_pruned_edges()

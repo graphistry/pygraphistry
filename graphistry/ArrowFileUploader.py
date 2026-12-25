@@ -4,7 +4,7 @@ import pyarrow as pa
 import pyarrow.ipc as pa_ipc
 import requests
 
-from graphistry.utils.requests import log_requests_error
+from graphistry.utils.requests import explain_connection_error, log_requests_error
 from graphistry.otel import inject_trace_headers
 from .util import setup_logger
 
@@ -70,15 +70,17 @@ class ArrowFileUploader():
         json_extended = {
             'file_type': 'arrow',
             'agent_name': 'pygraphistry',
-            'agent_version': sys.modules['graphistry'].__version__,  # type: ignore
+            'agent_version': sys.modules['graphistry'].__version__,
             **file_opts
         }
 
-        res = requests.post(
-            self.uploader.server_base_path + '/api/v2/files/',
-            verify=self.uploader.certificate_validation,
-            headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
-            json=json_extended)
+        url = self.uploader.server_base_path + '/api/v2/files/'
+        with explain_connection_error(url):
+            res = requests.post(
+                url,
+                verify=self.uploader.certificate_validation,
+                headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
+                json=json_extended)
         log_requests_error(res)
 
         try:

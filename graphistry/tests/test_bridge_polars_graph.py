@@ -6,9 +6,19 @@ import pytest
 
 import graphistry
 from graphistry.Engine import Engine
-from graphistry.graph_bridge import _restore_binding_dtypes, bridge_polars_graph
+from graphistry.graph_bridge import _NATIVE_POLARS_METHODS, _restore_binding_dtypes, bridge_polars_graph
 
 pl = pytest.importorskip("polars")
+_NATIVE_POLARS_METHODS_BASELINE = dict(_NATIVE_POLARS_METHODS)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_test_native_method_registrations():
+    _NATIVE_POLARS_METHODS.clear()
+    _NATIVE_POLARS_METHODS.update(_NATIVE_POLARS_METHODS_BASELINE)
+    yield
+    _NATIVE_POLARS_METHODS.clear()
+    _NATIVE_POLARS_METHODS.update(_NATIVE_POLARS_METHODS_BASELINE)
 
 NODES = pd.DataFrame({"id": [0, 1, 2], "v": [1.0, 2.0, 3.0]})
 EDGES = pd.DataFrame({"s": [0, 1], "d": [1, 2]})
@@ -140,3 +150,23 @@ def test_other_engines_are_left_to_the_analytic() -> None:
 
     with pytest.raises(ValueError, match="unsupported engine dask"):
         bridge_polars_graph(Engine.PANDAS)(analytic)(_polars_graph(), engine="dask")
+
+
+def test_conflicting_native_method_registration_is_rejected() -> None:
+    method_name = "native_registry_conflict_test"
+
+    def first(graph: Any) -> Any:
+        return graph
+
+    first.__name__ = method_name
+    try:
+        bridge_polars_graph(native_polars=True)(first)
+
+        def second(graph: Any) -> Any:
+            return graph
+
+        second.__name__ = method_name
+        with pytest.raises(ValueError, match="Conflicting native Polars method registration"):
+            bridge_polars_graph(native_polars=True)(second)
+    finally:
+        _NATIVE_POLARS_METHODS.pop(method_name, None)

@@ -8,7 +8,7 @@ from typing import Any, Optional
 import numbers
 import pandas as pd
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, resolve_engine, df_to_engine
+from graphistry.Engine import Engine, EngineAbstract, resolve_engine, df_to_engine, ensure_eager_df
 from graphistry.util import setup_logger
 
 logger = setup_logger(__name__)
@@ -53,7 +53,7 @@ def _pandas_row_table_has_lossy_object_values(df: Any) -> bool:
 
 def _attach_to_pandas_shim(df: pd.DataFrame) -> pd.DataFrame:
     if not hasattr(df, "to_pandas"):
-        df.to_pandas = lambda df=df: df  # type: ignore[attr-defined]
+        df.to_pandas = lambda df=df: df
     return df
 
 
@@ -209,6 +209,7 @@ def ensure_pandas(df: Any) -> pd.DataFrame:
     """
     if isinstance(df, pd.DataFrame):
         return df
+    df = ensure_eager_df(df)
     try:
         return df.to_pandas(nullable=True)
     except (TypeError, NotImplementedError) as e:

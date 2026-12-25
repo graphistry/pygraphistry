@@ -1,6 +1,7 @@
 """#1949: Cypher parameter values follow the same temporal routing as literals."""
 
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -140,7 +141,7 @@ def test_optional_match_parameter_has_independent_rows():
 
 
 @pytest.mark.skipif(
-    cudf is None or os.environ.get("TEST_CUDF") != "1",
+    cudf is None or not CUDF_LANE,
     reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)",
 )
 def test_cudf_public_route_literal_parameter_and_controls():

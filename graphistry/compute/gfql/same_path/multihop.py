@@ -4,6 +4,7 @@ from graphistry.compute.ast import ASTEdge
 from graphistry.compute.dataframe import project_node_attrs, semijoin_eval_pairs
 from graphistry.compute.typing import DataFrameT, DomainT
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL, WALK_FROM_COL, WALK_TO_COL
+from graphistry.compute.gfql.index.api import record_fast_path_decision
 from graphistry.compute.gfql.same_path_types import (
     EQ_NEQ_WHERE_OPS,
     INEQ_WHERE_OPS,
@@ -364,7 +365,17 @@ def apply_non_adjacent_where_post_prune(executor: "DFSamePathExecutor", state: P
                             left_pairs, right_pairs = _pairs_from_endpoints(pairs_left, pairs_right, start_val_df, end_val_df, ["__value__"], ["__value__"])
                             if _empty_pair(left_pairs, right_pairs, start_idx, end_idx):
                                 continue
-                            left_eval, right_eval, mid_values = semijoin_eval_pairs(left_pairs, right_pairs, clause.op, left_value="__value__", right_value="__value__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__start__"], right_keep=[WALK_CURRENT_COL])
+                            semijoin_result = semijoin_eval_pairs(left_pairs, right_pairs, clause.op, left_value="__value__", right_value="__value__", left_unique_col="__left_unique__", right_unique_col="__right_unique__", left_only_col="__left_only__", right_only_col="__right_only__", left_keep=["__start__"], right_keep=[WALK_CURRENT_COL])
+                            if semijoin_result is None:
+                                continue
+                            left_eval, right_eval, mid_values = semijoin_result
+                            if left_eval is not None or right_eval is not None or mid_values is not None:
+                                record_fast_path_decision(
+                                    path="edge_where_semijoin",
+                                    served=True,
+                                    reason="selected",
+                                    engine=executor.inputs.engine,
+                                )
                             if mid_values is not None:
                                 if left_eval is None or right_eval is None:
                                     _set_empty_nodes(start_idx, end_idx)

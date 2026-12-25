@@ -1,4 +1,5 @@
 """AUTO resolves same-path WHERE execution from the cuDF graph, like explicit cuDF."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -11,7 +12,7 @@ from graphistry.compute import e_forward, n
 from graphistry.compute.gfql.same_path_types import col, compare
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="requires TEST_CUDF=1")
+@pytest.mark.skipif(not CUDF_LANE, reason="requires TEST_CUDF=1")
 @pytest.mark.parametrize("engine", [None, "auto", EngineAbstract.AUTO, "cudf"])
 @pytest.mark.parametrize("query_form", ["cypher", "chain"])
 @pytest.mark.parametrize("matched", [True, False])

@@ -68,7 +68,10 @@ def _directed_varlen_reachable_polars(
     reachable: List["pl.LazyFrame"] = [state.select(state_cols)] if min_hops == 0 else []
     current = state
     for hop in range(1, max_hops + 1):
-        current = current.join(pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
+        # left_right pins pandas' merge order (frontier order, then edge order); the default is unspecified.
+        current = current.join(
+            pairs, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner", maintain_order="left_right"
+        )
         if trail:
             for used_col in outer_trail + segment_trail_cols:
                 current = current.filter(
@@ -113,10 +116,10 @@ def _directed_fixed_point_binding_rows_polars(
     twin now serves those via trail tracking; this decline is the #1903 residual.
     """
     import polars as pl
-    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.lazy import CpuCollectSite, collect as _lazy_collect
     from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
 
-    pairs_df = _lazy_collect(pairs)
+    pairs_df = _lazy_collect(pairs, site=CpuCollectSite.VARIABLE_LENGTH)
     pairs_lf = pairs_df.lazy()
     pairs_step = pairs_lf.select([WALK_FROM_COL, WALK_TO_COL])
 
@@ -128,7 +131,10 @@ def _directed_fixed_point_binding_rows_polars(
     # ``hop + 1`` exceeds ``seen.height`` some node has repeated, and a repeat on a walk IS
     # a reachable cycle. An acyclic reachable subgraph empties the frontier before the
     # bound; a reachable cycle keeps it non-empty past it.
-    frontier = _lazy_collect(state.select(pl.col(WALK_CURRENT_COL)).unique())
+    frontier = _lazy_collect(
+        state.select(pl.col(WALK_CURRENT_COL)).unique(),
+        site=CpuCollectSite.VARIABLE_LENGTH,
+    )
     seen = frontier
     frontier_lf = frontier.lazy()
     depth = 0
@@ -140,7 +146,8 @@ def _directed_fixed_point_binding_rows_polars(
         frontier = _lazy_collect(
             frontier_lf.join(pairs_step, left_on=WALK_CURRENT_COL, right_on=WALK_FROM_COL, how="inner")
             .select(pl.col(WALK_TO_COL).alias(WALK_CURRENT_COL))
-            .unique()
+            .unique(),
+            site=CpuCollectSite.VARIABLE_LENGTH,
         )
         if frontier.height == 0:
             exhausted = True

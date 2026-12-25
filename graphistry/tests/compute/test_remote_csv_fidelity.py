@@ -1,4 +1,5 @@
 """Remote result decoding must preserve server-side values or decline loudly."""
+from graphistry.tests.gpu_lanes import CUDF_LANE
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 import os
@@ -12,7 +13,7 @@ from graphistry.compute.ast import n
 
 
 skip_gpu = pytest.mark.skipif(
-    not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+    not (CUDF_LANE),
     reason="cudf tests need TEST_CUDF=1"
 )
 
@@ -86,6 +87,34 @@ def norm(df: pd.DataFrame):
 
 class TestGfqlRemoteCsvFidelity:
 
+    @pytest.mark.parametrize("use_cudf", [False, pytest.param(True, marks=skip_gpu)])
+    @pytest.mark.parametrize("fmt", ["json", "csv", "parquet"])
+    @patch('graphistry.compute.chain_remote.requests.post')
+    def test_remote_shape_always_returns_pandas(self, mock_post, fmt, use_cudf):
+        g = bound_graph()
+        if use_cudf:
+            import cudf
+            g = graphistry.edges(cudf.from_pandas(EDGES), 's', 'd').nodes(cudf.from_pandas(NODES), 'id')
+            g._dataset_id = 'ds_test'
+        shape = pd.DataFrame({'kind': ['nodes', 'edges'], 'rows': [3, 1], 'cols': [3, 2]})
+        data = BytesIO()
+        if fmt == 'json':
+            data.write(shape.to_json(orient='records').encode())
+        elif fmt == 'csv':
+            shape.to_csv(data, index=False)
+        else:
+            shape.to_parquet(data, index=False)
+        mock_post.return_value = mock_response(data.getvalue())
+        mock_post.return_value.json.return_value = shape.to_dict(orient='records')
+
+        if fmt == 'csv':
+            with pytest.warns(UserWarning, match='df_import_args'):
+                out = g.gfql_remote_shape([n()], format=fmt, api_token='t')
+        else:
+            out = g.gfql_remote_shape([n()], format=fmt, api_token='t')
+        mock_post.assert_called_once()
+        pd.testing.assert_frame_equal(out, shape, check_dtype=False)
+
     @patch('graphistry.compute.chain_remote.requests.post')
     def test_gfql_remote_csv_warns_and_serves_when_no_import_args(self, mock_post):
         mock_post.return_value = mock_response(build_zip('csv'))
@@ -112,6 +141,39 @@ class TestGfqlRemoteCsvFidelity:
             out = bound_graph().gfql_remote_shape([n()], format='csv', api_token='t')
         assert mock_post.called
         assert out is not None
+
+    @pytest.mark.parametrize('method', ['gfql_remote_shape', 'chain_remote_shape'])
+    @pytest.mark.parametrize('args', [{'iterator': True}, {'chunksize': 1}, {'chunksize': 0}, {'chunksize': False}])
+    @patch('graphistry.compute.chain_remote.requests.post')
+    def test_gfql_remote_shape_csv_rejects_iterator_import_args(self, mock_post, method, args):
+        from graphistry.compute.exceptions import ErrorCode, GFQLRemoteError
+
+        mock_post.return_value = mock_response(build_table('csv'))
+        g = bound_graph()
+        g._dataset_id = None
+        with patch.object(g._pygraphistry, "refresh") as refresh, patch.object(g, "upload") as upload, \
+                pytest.raises(GFQLRemoteError) as excinfo:
+            getattr(g, method)(
+                [n()], format='csv', df_import_args={**FAITHFUL_ARGS, **args}
+            )
+        assert excinfo.value.code == ErrorCode.E403
+        assert next(iter(args)) in str(excinfo.value)
+        refresh.assert_not_called()
+        upload.assert_not_called()
+        mock_post.assert_not_called()
+
+    @pytest.mark.parametrize('method', ['gfql_remote_shape', 'chain_remote_shape'])
+    @patch('graphistry.compute.chain_remote.requests.post')
+    @pytest.mark.parametrize("disabled", [False, 0])
+    def test_gfql_remote_shape_csv_serves_with_iterator_disabled(self, mock_post, method, disabled):
+        mock_post.return_value = mock_response(build_table('csv'))
+        out = getattr(bound_graph(), method)(
+            [n()], format='csv', api_token='t',
+            df_import_args={**FAITHFUL_ARGS, 'iterator': disabled, 'chunksize': None},
+        )
+        assert mock_post.call_count == 1
+        assert isinstance(out, pd.DataFrame)
+        assert list(out['id']) == ['007', '08', 'NA']
 
     @patch('graphistry.compute.chain_remote.requests.post')
     def test_gfql_remote_csv_warns_and_serves_when_import_args_govern_nothing(self, mock_post):

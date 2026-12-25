@@ -1,5 +1,5 @@
 {
- "contract_version": 4,
+ "contract_version": 5,
  "title": "pyg-bench published docs numbers",
  "summary": [
   "The boundary between this repository and the pygraphistry docs. pyg-bench MEASURES and",
@@ -59,12 +59,20 @@
  "cell_unit": [
   "ms",
   "s",
-  "x"
+  "x",
+  "fraction"
  ],
  "key_pattern": "^[a-z0-9][a-z0-9_]*(\\.[a-z0-9][a-z0-9_]*)+$",
  "date_pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
  "remeasure_issue_pattern": "^https://github\\.com/graphistry/pyg-bench/issues/[1-9][0-9]*$",
  "max_decimals": 4,
+ "gfql_pagerank_key_pattern": "^pagerank\\.(twitter|gplus)\\.gfql_[a-z0-9_]+(?:_vs_[a-z0-9_]+)?$",
+ "gfql_measurement_contract_required": [
+  "degree_quantile",
+  "pagerank_quantile",
+  "directed",
+  "source_sha"
+ ],
  "invariants": [
   {
    "id": "cell_names_a_known_run",
@@ -100,6 +108,11 @@
    "id": "engine_is_named",
    "rule": "cell.engine is a non-empty string",
    "why": "pandas and polars are not interchangeable and the reader must be told which one ran"
+  },
+  {
+   "id": "gfql_pagerank_workload_is_pinned",
+   "rule": "Twitter and GPlus GFQL PageRank cells carry degree_quantile, pagerank_quantile, directed, and source_sha",
+   "why": "a PageRank timing is comparable only when its dataset selection and code source are explicit"
   },
   {
    "id": "measurement_is_dated",
