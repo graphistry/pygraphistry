@@ -208,3 +208,90 @@ def test_node_id_survives_later_clauses(engine, tail, expected, ids):
 def test_return_star_shows_the_node_and_no_internal_column(engine):
     table = _lone_node_graph(engine, "id").gfql("MATCH (a) WITH a, count(*) AS c RETURN *", engine=engine)._nodes
     assert list(table.columns) == ["a", "c"]
+
+
+NODE_P1, NODE_P2 = "({p: 1})", "({p: 2})"
+
+
+@pytest.mark.parametrize("id_column", ["id", "nid"])
+@pytest.mark.parametrize("tail, columns, expected", [
+    ("WITH a, count(*) AS c RETURN a, sum(c) AS s",
+     ["a", "s"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c RETURN a, sum(c) + 1 AS s",
+     ["a", "s"], [(NODE_P1, 2), (NODE_P1, 2), (NODE_P2, 2)]),
+    ("WITH a AS b, count(*) AS c RETURN b, sum(c) AS s",
+     ["b", "s"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c RETURN DISTINCT a",
+     ["a"], [(NODE_P1,), (NODE_P1,), (NODE_P2,)]),
+    ("WITH a, count(*) AS c RETURN DISTINCT a AS x, c",
+     ["x", "c"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, a AS b, count(*) AS c RETURN DISTINCT a, b",
+     ["a", "b"], [(NODE_P1, NODE_P1), (NODE_P1, NODE_P1), (NODE_P2, NODE_P2)]),
+    ("WITH a, count(*) AS c RETURN count(DISTINCT a) AS v",
+     ["v"], [(3,)]),
+    ("WITH a, count(*) AS c RETURN c, count(DISTINCT a) AS v",
+     ["c", "v"], [(1, 3)]),
+    ("WITH a, count(*) AS c RETURN a, count(DISTINCT a) AS v",
+     ["a", "v"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c RETURN count(DISTINCT a) AS v, count(DISTINCT a) AS w",
+     ["v", "w"], [(3, 3)]),
+    ("WITH a, count(*) AS c WITH a, count(DISTINCT a) AS v RETURN a, v",
+     ["a", "v"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c RETURN a AS b, count(DISTINCT a) AS v",
+     ["b", "v"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c WITH a, sum(c) AS s RETURN DISTINCT a",
+     ["a"], [(NODE_P1,), (NODE_P1,), (NODE_P2,)]),
+    ("WITH a, count(*) AS c WITH a AS b, sum(c) AS s RETURN b, sum(s) AS t",
+     ["b", "t"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c WHERE c > 0 RETURN a, sum(c) AS s ORDER BY s",
+     ["a", "s"], [(NODE_P1, 1), (NODE_P1, 1), (NODE_P2, 1)]),
+    ("WITH a, count(*) AS c ORDER BY c RETURN DISTINCT a",
+     ["a"], [(NODE_P1,), (NODE_P1,), (NODE_P2,)]),
+], ids=[
+    "regroup", "expression-over-aggregate", "rename", "distinct", "distinct-scalar",
+    "two-nodes", "count-distinct", "grouped-count-distinct",
+    "node-and-count-distinct", "count-distinct-twice", "with-node-and-count-distinct",
+    "renamed-node-and-count-distinct", "chain-distinct",
+    "chain-regroup", "where-order", "order-distinct",
+])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_equal_property_nodes_stay_apart_after_grouped_with(engine, tail, columns, expected, id_column):
+    graph = _lone_node_graph(engine, id_column)
+    table = graph.gfql("MATCH (a) " + tail, engine=engine)._nodes
+    table = table.to_pandas() if hasattr(table, "to_pandas") else table
+    assert list(table.columns) == columns
+    assert sorted(table.itertuples(index=False, name=None)) == expected
+
+
+@pytest.mark.parametrize("tail, column, expected", [
+    ("RETURN a, sum(c) AS s", "s", [1, 1, 1]),
+    ("RETURN DISTINCT a", "a", ["()", "()", "()"]),
+    ("RETURN count(DISTINCT a) AS v", "v", [3]),
+], ids=["regroup", "distinct", "count-distinct"])
+@pytest.mark.parametrize("engine", ENGINES)
+def test_nodes_with_only_an_id_stay_apart_after_grouped_with(engine, tail, column, expected):
+    nodes, edges = pd.DataFrame({"id": [1, 2, 3]}), pd.DataFrame({"s": [1], "d": [2]})
+    if engine in {"polars", "polars-gpu"}:
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    elif engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    table = g.gfql("MATCH (a) WITH a, count(*) AS c " + tail, engine=engine)._nodes
+    table = table.to_pandas() if hasattr(table, "to_pandas") else table
+    assert table[column].tolist() == expected
+
+
+@pytest.mark.parametrize("engine", DATAFRAME_ENGINES)
+def test_two_node_relationship_match_regroups_by_identity(engine):
+    nodes = pd.DataFrame({"id": [1, 2, 3], "p": [1, 1, 2]})
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [2, 3, 1]})
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf")
+        nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = "MATCH (a)-[r]->(b) WITH a, b, count(*) AS c RETURN count(DISTINCT a) AS x, count(DISTINCT b) AS y"
+    table = g.gfql(query, engine=engine)._nodes
+    table = table.to_pandas() if hasattr(table, "to_pandas") else table
+    assert table.to_dict(orient="records") == [{"x": 3, "y": 3}]
