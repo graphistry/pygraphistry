@@ -769,16 +769,26 @@ def chain_polars(self: Plottable, ops, start_nodes: Optional[Any] = None) -> Plo
     from graphistry.compute.ast import ASTCall
     from graphistry.compute.chain import Chain, _get_boundary_calls
 
+    if isinstance(ops, Chain):
+        ops = ops.chain
+    ops = list(ops)
+
+    if (
+        self._edges is not None
+        and ops
+        and all(
+            isinstance(op, ASTCall) and op.function in ("get_degrees", "get_indegrees", "get_outdegrees")
+            for op in ops
+        )
+    ):
+        return _run_calls_polars(self, ops, start_nodes, base_graph=self, middle=[])
+
     # Normalize input eagerness ONCE: polars joins do not mix eagerness, and the
     # traversal joins user frames against eager wavefronts throughout.
     if self._nodes is not None and is_lazy(self._nodes):
         self = self.nodes(self._nodes.collect(), self._node)
     if self._edges is not None and is_lazy(self._edges):
         self = self.edges(self._edges.collect(), self._source, self._destination)
-
-    if isinstance(ops, Chain):
-        ops = ops.chain
-    ops = list(ops)
 
     if len(ops) == 0:
         return self

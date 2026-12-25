@@ -9,9 +9,11 @@ polars.DataFrame and polars.LazyFrame should work everywhere pd.DataFrame works 
   - materialize_nodes() / get_degrees() / get_indegrees() / get_outdegrees()
   - hypergraph()
 """
+import math
 import pandas as pd
 import pyarrow as pa
 import unittest
+from unittest import mock
 
 try:
     import polars as pl
@@ -115,7 +117,8 @@ class TestPolarsCompute(NoAuthTestCase):
 
     def test_get_degrees_polars(self):
         g = CGFull().edges(EDGES_PL, "src", "dst").get_degrees()
-        self.assertIsInstance(g._nodes, pd.DataFrame)
+        self.assertIsInstance(g._nodes, pl.DataFrame)
+        self.assertIsInstance(g._edges, pl.DataFrame)
         self.assertIn("degree", g._nodes.columns)
         self.assertIn("degree_in", g._nodes.columns)
         self.assertIn("degree_out", g._nodes.columns)
@@ -125,12 +128,14 @@ class TestPolarsCompute(NoAuthTestCase):
 
     def test_get_indegrees_polars(self):
         g = CGFull().edges(EDGES_PL, "src", "dst").get_indegrees()
-        self.assertIsInstance(g._nodes, pd.DataFrame)
+        self.assertIsInstance(g._nodes, pl.DataFrame)
+        self.assertIsInstance(g._edges, pl.DataFrame)
         self.assertIn("degree_in", g._nodes.columns)
 
     def test_get_outdegrees_polars(self):
         g = CGFull().edges(EDGES_PL, "src", "dst").get_outdegrees()
-        self.assertIsInstance(g._nodes, pd.DataFrame)
+        self.assertIsInstance(g._nodes, pl.DataFrame)
+        self.assertIsInstance(g._edges, pl.DataFrame)
         self.assertIn("degree_out", g._nodes.columns)
 
 
@@ -184,6 +189,165 @@ class TestPolarsHopChain(NoAuthTestCase):
         result = g.to_pandas()
         self.assertIsInstance(result._edges, pd.DataFrame)
         self.assertIsInstance(result._nodes, pd.DataFrame)
+
+
+# ------------------------------------------------------------------
+# Native Polars degree methods
+# ------------------------------------------------------------------
+
+def _degree_sig(df, cols):
+    if isinstance(df, pl.LazyFrame):
+        df = df.collect()
+    rows = []
+    for row in df.select(cols).iter_rows():
+        rows.append(tuple(
+            None if value is None or (isinstance(value, float) and math.isnan(value)) else value
+            for value in row
+        ))
+    return sorted(rows, key=lambda row: tuple(str(value) for value in row))
+
+
+@unittest.skipUnless(HAS_POLARS, "polars not installed")
+class TestPolarsNativeDegrees(NoAuthTestCase):
+
+    def _graph(self, edges, nodes=None):
+        g = CGFull().edges(edges, "src", "dst")
+        return g if nodes is None else g.nodes(nodes, "id")
+
+    def test_get_degrees_stays_native_without_pandas_bridge(self):
+        g = self._graph(EDGES_PL)
+        with mock.patch(
+            "graphistry.compute.ComputeMixin.df_to_engine",
+            side_effect=AssertionError("pandas bridge used"),
+        ):
+            out = g.get_degrees()
+        self.assertIsInstance(out._nodes, pl.DataFrame)
+        self.assertIsInstance(out._edges, pl.DataFrame)
+
+    def test_degrees_match_pandas_oracle(self):
+        nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4], "kind": list("abcde")})
+        edges = pl.DataFrame({
+            "src": [0, 1, 1, 2, 2, None],
+            "dst": [1, 1, 2, 0, 0, 1],
+        })
+        oracle_g = self._graph(edges.to_pandas(), nodes.to_pandas())
+        native_g = self._graph(edges, nodes)
+        lazy_g = self._graph(edges.lazy(), nodes.lazy())
+        for fn, cols in [
+            ("get_degrees", ["id", "degree_in", "degree_out", "degree", "kind"]),
+            ("get_indegrees", ["id", "degree_in", "kind"]),
+            ("get_outdegrees", ["id", "degree_out", "kind"]),
+        ]:
+            oracle = getattr(oracle_g, fn)()._nodes
+            eager = getattr(native_g, fn)()._nodes
+            lazy = getattr(lazy_g, fn)()._nodes
+            self.assertIsInstance(eager, pl.DataFrame)
+            self.assertIsInstance(lazy, pl.LazyFrame)
+            expected = _degree_sig(pl.from_pandas(oracle).select(cols), cols)
+            self.assertEqual(_degree_sig(eager, cols), expected)
+            self.assertEqual(_degree_sig(lazy, cols), expected)
+
+    def test_degree_calls_keep_lazy_frames_lazy(self):
+        g = self._graph(EDGES_LAZY, NODES_LAZY)
+        for fn in ("get_degrees", "get_indegrees", "get_outdegrees"):
+            out = getattr(g, fn)()
+            self.assertIsInstance(out._nodes, pl.LazyFrame)
+            self.assertIsInstance(out._edges, pl.LazyFrame)
+            eager = getattr(self._graph(EDGES_PL, NODES_PL), fn)()
+            self.assertEqual(
+                _degree_sig(out._nodes, out._nodes.collect_schema().names()),
+                _degree_sig(eager._nodes, eager._nodes.columns),
+            )
+
+    def test_mixed_eager_lazy_degrees_still_join(self):
+        nodes = pl.DataFrame({"id": [0, 1, 2]})
+        edges = pl.DataFrame({"src": [0, 1], "dst": [1, 2]})
+        cases = [
+            self._graph(edges.lazy(), nodes),
+            self._graph(edges, nodes.lazy()),
+        ]
+        for g in cases:
+            out = g.get_degrees()
+            self.assertIsInstance(out._nodes, pl.LazyFrame)
+            self.assertIsInstance(out._edges, pl.LazyFrame)
+            self.assertEqual(
+                _degree_sig(out._nodes.collect(), ["id", "degree_in", "degree_out", "degree"]),
+                [(0, 0, 1, 1), (1, 1, 1, 2), (2, 1, 0, 1)],
+            )
+
+    def test_gfql_degree_calls_keep_lazy_frames_lazy(self):
+        from graphistry.compute.ast import call
+        g = self._graph(EDGES_LAZY)
+        out = g.gfql([call("get_degrees")], engine="polars")
+        self.assertIsInstance(out._nodes, pl.LazyFrame)
+        self.assertIsInstance(out._edges, pl.LazyFrame)
+        oracle = self._graph(EDGES_PL).get_degrees()._nodes
+        self.assertEqual(
+            _degree_sig(out._nodes, ["id", "degree_in", "degree_out", "degree"]),
+            _degree_sig(oracle, ["id", "degree_in", "degree_out", "degree"]),
+        )
+
+    def test_degree_custom_columns_overwrite_prior_values(self):
+        nodes = pl.DataFrame({
+            "id": ["a", "b", "c"],
+            "total": [99, 99, 99],
+            "in_deg": [98, 98, 98],
+            "out_deg": [97, 97, 97],
+        })
+        edges = pl.DataFrame({"src": ["a", "a"], "dst": ["b", "b"]})
+        out = self._graph(edges, nodes).get_degrees(
+            col="total", degree_in="in_deg", degree_out="out_deg"
+        )
+        self.assertEqual(
+            _degree_sig(out._nodes, ["id", "in_deg", "out_deg", "total"]),
+            [("a", 0, 2, 2), ("b", 2, 0, 2), ("c", 0, 0, 0)],
+        )
+        self.assertEqual(list(out._nodes.columns), ["id", "in_deg", "out_deg", "total"])
+
+    def test_mixed_numeric_dtypes_do_not_truncate_onto_node_ids(self):
+        cases = [
+            (
+                pl.DataFrame({"id": pl.Series([0, 1, 2], dtype=pl.Int64)}),
+                pl.DataFrame({
+                    "src": pl.Series([0.5, 1.9, 2.0], dtype=pl.Float64),
+                    "dst": pl.Series([1.0, 2.2, 0.0], dtype=pl.Float64),
+                }),
+            ),
+            (
+                pl.DataFrame({"id": pl.Series([0, 1, 2], dtype=pl.Int64)}),
+                pl.DataFrame({
+                    "src": pl.Series([0, 1, 2], dtype=pl.UInt64),
+                    "dst": pl.Series([1, 2, 0], dtype=pl.UInt64),
+                }),
+            ),
+            (
+                pl.DataFrame({"id": pl.Series([0, 1, 2], dtype=pl.Int32)}),
+                pl.DataFrame({
+                    "src": pl.Series([0, 2**40, 1], dtype=pl.Int64),
+                    "dst": pl.Series([1, 2, 0], dtype=pl.Int64),
+                }),
+            ),
+        ]
+        for nodes, edges in cases:
+            oracle = self._graph(edges.to_pandas(), nodes.to_pandas()).get_degrees()._nodes
+            out = self._graph(edges, nodes).get_degrees()._nodes
+            cols = ["id", "degree_in", "degree_out", "degree"]
+            expected = _degree_sig(pl.from_pandas(oracle), cols)
+            self.assertEqual(_degree_sig(out, cols), expected)
+
+    def test_empty_edges_match_pandas_oracle(self):
+        empty = pl.DataFrame({
+            "src": pl.Series([], dtype=pl.Int64),
+            "dst": pl.Series([], dtype=pl.Int64),
+        })
+        nodes = pl.DataFrame({"id": pl.Series([0, 1], dtype=pl.Int64)})
+        oracle = self._graph(empty.to_pandas(), nodes.to_pandas()).get_degrees()._nodes
+        out = self._graph(empty, nodes).get_degrees()._nodes
+        cols = ["id", "degree_in", "degree_out", "degree"]
+        self.assertEqual(
+            _degree_sig(out, cols),
+            _degree_sig(pl.from_pandas(oracle), cols),
+        )
 
 
 # ------------------------------------------------------------------

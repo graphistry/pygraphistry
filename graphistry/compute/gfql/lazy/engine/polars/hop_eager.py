@@ -57,7 +57,10 @@ def ensure_nodes_polars(g: Plottable) -> Plottable:
     src, dst = g._source, g._destination
     assert src is not None and dst is not None and g._edges is not None
     node_id = g._node if g._node is not None else "id"
-    ids = endpoint_ids(g._edges, src, dst, node_id).unique()
+    ids = pl.concat([
+        g._edges.select(pl.col(src).unique().alias(node_id)),
+        g._edges.select(pl.col(dst).unique().alias(node_id)),
+    ], how="vertical_relaxed").unique()
     return g.nodes(ids, node_id)
 
 

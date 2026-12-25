@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Performance
+
+- **Native Polars degree methods**: `get_degrees`, `get_indegrees`, and `get_outdegrees` on Polars graphs now run on the native Polars engine instead of coercing frames to pandas, preserve `LazyFrame` inputs through pure degree `gfql()` call chains, and use the resident degree index when present. Mixed node/edge id dtypes are aligned exactly, without truncating fractional or out-of-range edge ids onto real node ids (#3009).
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs
