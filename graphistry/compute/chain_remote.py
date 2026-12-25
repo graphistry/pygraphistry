@@ -14,7 +14,7 @@ from graphistry.Plottable import Plottable
 from graphistry.client_session import DatasetInfo
 from graphistry.compute.ast import ASTLet, ASTObject
 from graphistry.compute.chain import Chain
-from graphistry.compute.gfql.cypher.lowering import compile_cypher_query
+from graphistry.compute.gfql.cypher.lowering import CompiledCypherQuery, compile_cypher_query
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.strictness import (
     DEFAULT_STRICT_LEVEL, StrictInput, resolve_strict_level, schema_declared_names, strictness_scope)
@@ -109,6 +109,32 @@ def _step_to_json(
     if use_ref is not None:
         return {"type": "Ref", "ref": use_ref, "chain": val.get('chain', [val])}
     return val
+
+
+def _reject_unsent_match_plans(compiled: CompiledQueryLike) -> None:
+    """Decline a query whose MATCH work is planned outside ``chain``, the only part that is sent."""
+    if not isinstance(compiled, CompiledCypherQuery):
+        return
+    extras = compiled.execution_extras
+    if (
+        (extras is not None and extras.connected_optional_match is not None)
+        or compiled.optional_null_fill is not None
+        or compiled.optional_projection_row_guard is not None
+    ):
+        field, clause = "optional_match", "OPTIONAL MATCH"
+    elif extras is not None and extras.connected_match_join is not None:
+        field, clause = "match", "this comma-separated MATCH pattern"
+    elif compiled.start_nodes_query is not None:
+        field, clause = "with", "MATCH after WITH"
+    else:
+        return
+    raise GFQLValidationError(
+        ErrorCode.E108,
+        f"The remote wire format cannot represent {clause}",
+        field=field,
+        suggestion="Execute this query locally with g.gfql().",
+        language="cypher",
+    )
 
 
 def _compiled_to_let_json(compiled: CompiledQueryLike) -> Dict[str, Any]:
@@ -235,6 +261,7 @@ def chain_remote_generic(
             )
         if not _is_compiled_query_shape(compiled):
             raise TypeError(f"Unexpected compiled Cypher type: {type(compiled)}")
+        _reject_unsent_match_plans(compiled)
         if compiled.graph_bindings or compiled.use_ref:
             chain_json = _compiled_to_let_json(compiled)
             is_let = True

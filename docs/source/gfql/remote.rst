@@ -53,7 +53,9 @@ Method :meth:`chain_remote <graphistry.compute.ComputeMixin.ComputeMixin.chain_r
 
 The following programs were identified as unsupported in remote mode:
 Cypher procedures (``CALL``), residual ``GRAPH`` predicates such as property
-``OR`` expressions, and cross-alias ``WHERE`` inside ``GRAPH``/``Let`` bindings.
+``OR`` expressions, cross-alias ``WHERE`` inside ``GRAPH``/``Let`` bindings,
+``OPTIONAL MATCH`` after a ``MATCH``, comma-separated ``MATCH`` patterns that need
+a join (such as three relationships from one node), and ``MATCH`` after ``WITH``.
 They now raise ``GFQLValidationError`` before upload or HTTP because the
 existing wire/executor contract cannot preserve their semantics.
 Execute supported local forms with ``g.gfql()``;
