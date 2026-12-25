@@ -557,7 +557,8 @@ def collapse_by(
         logger.info("*" * 100)
     t = time()
     
-    collapse_algo(g, parent, start_node, attribute, column, seen)
+    # node ids are now strings, so the start node must be one too or its edges are never found
+    collapse_algo(g, str(parent), str(start_node), attribute, column, seen)
     
     t2 = time()
     delta_mins = (t2 - t) / 60
