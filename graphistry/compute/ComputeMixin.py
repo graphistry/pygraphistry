@@ -437,7 +437,7 @@ class ComputeMixin(Plottable):
         """
         Limit nodes and edges to those selected by parameter nodes
         For edges, both source and destination must be in nodes
-        Nodes can be a list or series of node IDs, or a dictionary
+        Nodes can be a list, set, tuple, index or series of node IDs, or a dictionary
         When a dictionary, each key corresponds to a node column, and nodes will be included when all match
         """
         g = self.materialize_nodes()
@@ -446,15 +446,19 @@ class ComputeMixin(Plottable):
             pass
         elif isinstance(nodes, np.ndarray) or isinstance(nodes, list):
             nodes = {g._node: nodes}
+        elif isinstance(nodes, (set, frozenset, tuple)):
+            nodes = {g._node: list(nodes)}
+        elif isinstance(nodes, (pd.Series, pd.Index)):
+            nodes = {g._node: nodes.to_numpy()}
         else:
-            if isinstance(nodes, pd.Series):
-                nodes = {g._node: nodes.to_numpy()}
-            else:
+            try:
                 import cudf
-                if isinstance(nodes, cudf.Series):
-                    nodes = {g._node: nodes.to_numpy()}
-                else:
-                    raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+                is_cudf_values = isinstance(nodes, (cudf.Series, cudf.Index))
+            except ImportError:
+                is_cudf_values = False
+            if not is_cudf_values:
+                raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
+            nodes = {g._node: nodes.to_numpy()}
         nodes = {
             k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
             for k, v in nodes.items()
