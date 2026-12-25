@@ -118,6 +118,8 @@ def cugraph_reuse(max_graphs: int = 1) -> Iterator[None]:
     A later call reuses a graph when its edges and nodes are the frames the graph was built from, or what the library
     made from them by adding result columns, and the bindings, ``kind`` and ``directed`` match. Rebinding, or a new
     edges or node table, builds again. A Polars graph is converted on each call, so it builds every time.
+    Calls in one GFQL query share a graph, but separate ``g.gfql([call(...)])`` queries each receive a fresh edge
+    table and build again.
 
     **Do not modify the frames in place inside the block: that is not detected, and the old graph would be used.**
 

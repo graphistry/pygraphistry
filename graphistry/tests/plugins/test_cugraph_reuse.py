@@ -13,7 +13,9 @@ from typing import Any, List
 import pytest
 
 import graphistry
+from graphistry.compute.ast import call
 from graphistry.plugins import cugraph as plugin
+from graphistry.plugins.cugraph_reuse import active_reuse
 from graphistry.tests.plugins import test_cugraph_prebuilt_graph as stand_in
 from graphistry.tests.plugins.test_cugraph_prebuilt_graph import EDGES, _Frame, _column, _graph
 
@@ -182,3 +184,110 @@ def test_a_block_that_keeps_nothing_is_refused() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         with graphistry.cugraph_reuse(max_graphs=0):
             pass
+
+
+def _more_algorithms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Weak components, Louvain and a layout on the stand-in."""
+    cugraph = sys.modules["cugraph"]
+
+    def vertices(graph: Any) -> List[int]:
+        return sorted(set(graph.src) | set(graph.dst) | set(graph.nodes))
+
+    for name, column in (("connected_components", "labels"), ("louvain", "partition")):
+        def labels(graph: Any, _column: str = column, **kwargs: Any) -> Any:
+            return _Frame({"vertex": vertices(graph), _column: [0] * len(vertices(graph))})
+        monkeypatch.setattr(cugraph, name, labels, raising=False)
+    monkeypatch.setattr(cugraph, "force_atlas2", lambda graph, **kwargs: _Frame(
+        {"vertex": vertices(graph), "x": [1.0] * len(vertices(graph)), "y": [2.0] * len(vertices(graph))}), raising=False)
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_pagerank_components_and_louvain_build_two_graphs(builds: List[int], monkeypatch: pytest.MonkeyPatch, slots: int) -> None:
+    _more_algorithms(monkeypatch)
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse(max_graphs=slots):
+        out = g.compute_cugraph("pagerank")
+        out = out.compute_cugraph("connected_components", directed=False)
+        out = out.compute_cugraph("louvain", directed=False)
+    assert len(builds) == 2  # PageRank's own, and one undirected graph shared by the other two
+    assert {"pagerank", "connected_components", "louvain"} <= set(out._nodes.columns)
+
+
+def test_a_layout_shares_the_graph_and_passes_it_on(builds: List[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    _more_algorithms(monkeypatch)
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        placed = _chain(g, "betweenness_centrality").layout_cugraph("force_atlas2")
+        _chain(placed, "betweenness_centrality")
+    assert len(builds) == 1
+
+
+def test_calls_in_one_gfql_query_share_a_graph(builds: List[int]) -> None:
+    g = _graph(EDGES)
+    query = [call("compute_cugraph", {"alg": "betweenness_centrality", "out_col": name}) for name in ("a", "b")]
+    with graphistry.cugraph_reuse():
+        out = g.gfql(query)
+    assert len(builds) == 1 and _column(out, "a") == _column(out, "b")
+
+
+def test_a_cypher_call_result_fed_to_the_next_query_shares_it(builds: List[int]) -> None:
+    query = "CALL graphistry.cugraph.betweenness_centrality.write()"
+    with graphistry.cugraph_reuse():
+        _graph(EDGES).gfql(query).gfql(query)
+    assert len(builds) == 1
+
+
+def test_separate_call_queries_on_one_graph_build_again(builds: List[int]) -> None:
+    """A known limit: each query hands ``compute_cugraph`` a fresh edge table."""
+    g = _graph(EDGES)
+    query = [call("compute_cugraph", {"alg": "betweenness_centrality"})]
+    with graphistry.cugraph_reuse():
+        g.gfql(query)
+        g.gfql(query)
+    assert len(builds) == 2
+
+
+def test_a_nested_block_keeps_its_own_graphs_and_hands_back_the_outer_ones(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = _record_graphs(monkeypatch)
+    g = _graph(EDGES)
+    with graphistry.cugraph_reuse():
+        _chain(g, "betweenness_centrality")
+        with graphistry.cugraph_reuse():
+            _chain(g, "betweenness_centrality", "betweenness_centrality")
+        gc.collect()
+        assert made[0]() is not None and made[1]() is None
+        _chain(g, "betweenness_centrality")
+    assert len(builds) == 2
+
+
+def test_an_error_in_the_block_releases_the_graphs_and_leaves_no_block(
+    builds: List[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = _record_graphs(monkeypatch)
+    g = _graph(EDGES)
+    with pytest.raises(RuntimeError, match="stop"):
+        with graphistry.cugraph_reuse():
+            _chain(g, "betweenness_centrality")
+            raise RuntimeError("stop")
+    gc.collect()
+    assert made[0]() is None and active_reuse() is None
+    _chain(g, "betweenness_centrality")
+    assert len(builds) == 2
+
+
+def test_a_build_that_fails_keeps_nothing(builds: List[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    real = plugin.to_cugraph
+    g = _graph(EDGES)
+
+    def out_of_memory(*args: Any, **kwargs: Any) -> Any:
+        raise MemoryError("out of memory")
+
+    with graphistry.cugraph_reuse():
+        monkeypatch.setattr(plugin, "to_cugraph", out_of_memory)
+        with pytest.raises(MemoryError):
+            _chain(g, "betweenness_centrality")
+        monkeypatch.setattr(plugin, "to_cugraph", real)
+        _chain(g, "betweenness_centrality", "betweenness_centrality")
+    assert len(builds) == 1
