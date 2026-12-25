@@ -211,6 +211,8 @@ def execute_seeded_lazy_single_hop(
         elif prop not in node_schema:
             return None
 
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+    nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)  # NaN is missing: it must not pass n.v > 0
     used = set(node_schema.names()) | set(edge_schema.names())
     order_key = _fresh_temp_name(used, "__gfql_seeded_lazy_order__")
     from_key = _fresh_temp_name(used, "__gfql_seeded_lazy_from__")
@@ -358,6 +360,8 @@ def execute_seeded_lazy_two_hop(
         if side != "dst" or prop not in node_schema:
             return None
 
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+    nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)  # as in the one-hop route
     from_key = "__gfql_seeded_lazy_two_hop_from__"
     to_key = "__gfql_seeded_lazy_two_hop_to__"
     while from_key in node_schema.names() or from_key in edge_schema.names():
