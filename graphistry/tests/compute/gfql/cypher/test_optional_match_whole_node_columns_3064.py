@@ -8,7 +8,9 @@ import pandas as pd
 import pytest
 
 import graphistry
+from graphistry.Plottable import Plottable
 from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.compute.gfql.cypher.result_postprocess import render_entity_text
 
 ENGINES = ["pandas", "polars", "cudf", "polars-gpu"]
 
@@ -45,11 +47,15 @@ def _frame(df: pd.DataFrame, engine: str) -> Any:
     return pytest.importorskip("cudf").from_pandas(df) if engine == "cudf" else df
 
 
-def _run(returned: str, engine: str, start: str = "(a)") -> pd.DataFrame:
+def _query(returned: str, engine: str, start: str = "(a)") -> Plottable:
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
     graph = graphistry.nodes(_frame(NODES, engine), "id").edges(_frame(EDGES, engine), "s", "d")
-    result = graph.gfql(f"MATCH {start}-[r]->(b) OPTIONAL MATCH (b)-[t]->(c) {returned}", engine=engine)._nodes
+    return graph.gfql(f"MATCH {start}-[r]->(b) OPTIONAL MATCH (b)-[t]->(c) {returned}", engine=engine)
+
+
+def _run(returned: str, engine: str, start: str = "(a)") -> pd.DataFrame:
+    result: Any = _query(returned, engine, start)._nodes
     return result if isinstance(result, pd.DataFrame) else result.to_pandas()
 
 
@@ -71,3 +77,9 @@ def test_other_column_with_the_name_of_a_field_of_the_node_is_rejected(returned:
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_match_without_rows_returns_no_rows(engine: str) -> None:
     assert len(_run("RETURN a, b.city AS bcity", engine, start="(a {city: 'none'})")) == 0
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_text_of_an_unmatched_node_is_null(engine: str) -> None:
+    text: Any = render_entity_text(_query("RETURN a, c, r.w AS w ORDER BY w", engine), "c")
+    assert (text.to_pandas() if engine == "cudf" else text).to_list() == ["({id: 3, city: 'LA', age: 30})", None, None]
