@@ -1269,17 +1269,19 @@ def _rewrite_alias_properties_to_outputs(
 
     def _rewrite(node_in: ExprNode, shadowed_aliases: AbstractSet[str]) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
-            alias_name, prop = _projection._qualified_ref_from_node(
+            qualified_ref = _projection._qualified_ref_from_node(
                 node_in,
                 field=field,
                 value=expr_text,
                 line=line,
                 column=column,
             )
-            if alias_name not in shadowed_aliases and alias_name == source_alias and prop is not None:
-                output_name = property_outputs.get(prop)
-                if output_name is not None:
-                    return Identifier(output_name)
+            if qualified_ref is not None:
+                alias_name, prop = qualified_ref
+                if alias_name not in shadowed_aliases and alias_name == source_alias and prop is not None:
+                    output_name = property_outputs.get(prop)
+                    if output_name is not None:
+                        return Identifier(output_name)
             return PropertyAccessExpr(
                 _rewrite(node_in.value, shadowed_aliases), node_in.property
             )

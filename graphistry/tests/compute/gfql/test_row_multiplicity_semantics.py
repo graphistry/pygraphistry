@@ -124,6 +124,18 @@ def test_projection_expression_order_by_keeps_multiplicity(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+def test_projection_is_null_keeps_multiplicity(engine):
+    df = _run("MATCH (a)-->(b) RETURN b.age IS NULL AS x", engine)
+    assert _bag(df, "x") == [False, False, False, True]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_projection_arithmetic_order_by_keeps_multiplicity(engine):
+    df = _run("MATCH (a)-->(b) RETURN a.id AS x ORDER BY a.id * -1", engine)
+    assert [_scalar(v) for v in df["x"]] == [3, 2, 1, 1]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_single_endpoint_order_by_keeps_multiplicity(engine):
     """ORDER BY over the multiplicity bag: ordered compare."""
     df = _run("MATCH (a)-->(b) RETURN a.id AS id ORDER BY id", engine)
