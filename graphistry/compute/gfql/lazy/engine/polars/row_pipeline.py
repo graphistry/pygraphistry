@@ -92,6 +92,7 @@ from .row_finish_suffix import RowFinishAggregate
 # shared cypher-lowering constant, NOT a local literal.
 from .lowering_context import (
     SCHEMA as _SCHEMA,
+    SCHEMA_PROBE as _SCHEMA_PROBE,
     ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
@@ -647,11 +648,21 @@ def _expr_output_dtype(expr: pl.Expr) -> Optional[pl.DataType]:
     """Output dtype of a lowered expr under the active schema (None if unresolvable). Schema-only
     (empty LazyFrame, no data); catches what AST inference misses — int/int → Float (NaN-capable),
     function results (abs/coalesce), Categorical/Enum. Drives the NaN + cross-type guards."""
-    import polars as pl
     try:
-        return pl.LazyFrame(schema=_SCHEMA.get()).select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
+        return _schema_probe_frame().select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
     except Exception:
         return None
+
+
+def _schema_probe_frame() -> "pl.LazyFrame":
+    """The empty frame of the active schema, built once while that schema dict stays active."""
+    import polars as pl
+    schema = _SCHEMA.get()
+    held = _SCHEMA_PROBE.get()
+    if held is None or held[0] is not schema:
+        held = (schema, pl.LazyFrame(schema=schema))
+        _SCHEMA_PROBE.set(held)
+    return held[1]
 
 
 def _is_cross_type(ldt: Optional[pl.DataType], rdt: Optional[pl.DataType]) -> bool:
@@ -1428,11 +1439,13 @@ def _lower_single_alias_predicate_uncached(
     if bare is None:
         return None
     schema_token = _SCHEMA.set(dict(schema))
+    probe_token = _SCHEMA_PROBE.set(None)
     node_id_token = _NODE_ID.set(None)
     nan_free_token = _COLUMNS_NAN_FREE.set(columns_nan_free)
     try:
         return lower_expr(bare, list(schema))
     finally:
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
         _COLUMNS_NAN_FREE.reset(nan_free_token)
@@ -1883,7 +1896,7 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
     try:
         return _lower_with_schema_map(
-            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
+            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
         _VALUE_COLUMNS.reset(value_token)
@@ -1925,10 +1938,13 @@ def _is_reserved_row_column(name: str) -> bool:
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
                            node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
-                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None,
+                           source: "Optional[pl.DataFrame]" = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
+    # an empty slice of the table being lowered is the same probe, without building it column by column
+    probe_token = _SCHEMA_PROBE.set(None if source is None else (_SCHEMA.get(), source.clear().lazy()))
     node_id_token = _NODE_ID.set(node_id)
     node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
     frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)
@@ -1937,6 +1953,7 @@ def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[],
     finally:
         _ALIAS_FRAME_COLUMNS.reset(frame_columns_token)
         _NODE_ALIASES.reset(node_aliases_token)
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
 
