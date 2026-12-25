@@ -878,18 +878,20 @@ def compute_cugraph_core(
     **Example: Build the cuGraph graph once for several algorithms**
         Without ``G`` every call builds its own graph. ``G`` is used as given: nothing checks that it was built from
         ``g``, and it holds device memory until you drop it. Build it from the same ``g``, with ``directed=False`` for
-        algorithms that need an undirected graph. PageRank without ``G`` builds its own graph, where repeated edges are
-        summed into a weight and a node on no edge gets a self-loop. Given a ``G`` from ``to_cugraph`` it solves that
-        graph as is, so its values can differ when edges repeat or a node has no edge.
+        algorithms that need an undirected graph.
+
+        **PageRank given such a** ``G`` **does not compute what PageRank without it does.** Without ``G`` it builds its
+        own graph, where repeated edges are summed into a weight and a node on no edge gets a self-loop. A ``G`` from
+        ``to_cugraph`` has neither: values differ when edges repeat, and a node on no edge gets no value.
         ::
 
             edges = pd.DataFrame({'s': ['a','b','c','d'], 'd': ['c','c','e','e']})
             g = graphistry.edges(edges, 's', 'd')
             G = g.to_cugraph()
             g2 = (g.compute_cugraph('betweenness_centrality', G=G)
-                   .compute_cugraph('pagerank', G=G))
+                   .compute_cugraph('katz_centrality', G=G))
             del G
-            assert {'betweenness_centrality', 'pagerank'} <= set(g2._nodes.columns)
+            assert {'betweenness_centrality', 'katz_centrality'} <= set(g2._nodes.columns)
 
     """
 
