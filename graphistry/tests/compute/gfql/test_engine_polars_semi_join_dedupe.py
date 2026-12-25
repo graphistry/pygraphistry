@@ -199,7 +199,7 @@ def test_label_probe_with_colliding_ids_narrows_as_pandas_does(variant, off):
 @pytest.mark.route_engaged("polars-seed-first")
 def test_the_seed_first_branch_case_really_restricts(seed_first_at_any_size):
     from graphistry.compute.gfql.index.api import index_trace
-    with index_trace() as steps:
+    with routes_off(["cypher-fast"]), index_trace() as steps:
         _branch_graph("dangling", "polars").gfql(BRANCHES["seed-first"][0], engine="polars")
     assert any(s.get("seam") == "seed_first_edge_restriction" and s.get("served") for s in steps)
 
