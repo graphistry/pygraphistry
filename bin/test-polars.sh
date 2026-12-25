@@ -105,6 +105,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_match_clause_relationship_reuse.py
     graphistry/tests/compute/gfql/test_polars_constant_order_by.py
     graphistry/tests/compute/gfql/test_polars_constant_in.py
+    graphistry/tests/compute/gfql/test_polars_seeded_three_hop.py
     graphistry/tests/compute/gfql/test_polars_converging_row_order.py
     graphistry/tests/compute/gfql/test_polars_literal_admissibility.py
     # #1985 size()/quantifier/comprehension declines: every case is parametrized pandas AND
