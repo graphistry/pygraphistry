@@ -1573,6 +1573,21 @@ def _execute_compiled_query(
     )
 
 
+def _read_returned_nan_as_null(result: Plottable) -> Plottable:
+    """Fast routes read the bound frames as stored; the general Polars path reads ``NaN`` as missing."""
+    rows = result._nodes
+    if rows is None or not is_polars_df(rows):
+        return result
+    from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
+
+    cleaned = _pl_nan_to_null(rows)
+    if cleaned is rows:
+        return result
+    out = result.bind()
+    out._nodes = cleaned
+    return out
+
+
 def _execute_compiled_query_non_union(
     base_graph: Plottable,
     *,
@@ -1836,14 +1851,14 @@ def _execute_compiled_query_via_physical_plan(
                 base_graph, compiled_query, physical_plan,
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_hop is not None:
-            return fast_hop
+            return _read_returned_nan_as_null(fast_hop)
         fast_lookup = _try_fast(
             "seeded_node_lookup",
             lambda: _execute_seeded_node_lookup_fast_path(
                 base_graph, compiled_query, physical_plan,
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_lookup is not None:
-            return fast_lookup
+            return _read_returned_nan_as_null(fast_lookup)
         from graphistry.compute.gfql.index.or_bindings import prepare_indexed_or_bindings
         indexed_dispatch = None
         if policy is None and start_nodes is None and compiled_query.empty_result_row is None:
