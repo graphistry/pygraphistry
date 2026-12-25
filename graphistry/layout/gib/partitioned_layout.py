@@ -198,23 +198,12 @@ def partitioned_layout(
     normalized_nodes['y'] = (combined_nodes['y'] - y_min) / dy
     g_locally_positioned = self.nodes(normalized_nodes)
 
-    offset_columns = {partition_key}
-    offset_names = {
-        col: _reserve_column(offset_columns, f'o{col}')
-        for col in ('x', 'y', 'dx', 'dy')
-    }
-    offsets_df = df_cons(engine)(partition_offsets)  # index=partition_id, cols: x y dx dy
-    offsets_df = offsets_df.rename(columns=offset_names)
+    offsets_df = df_cons(engine)(partition_offsets)
     local_nodes = g_locally_positioned._nodes
-    local_with_offsets = local_nodes[[partition_key]].merge(
-        offsets_df[list(offset_names.values())],
-        left_on=partition_key,
-        right_index=True,
-        how='left',
-    )
+    partitions = local_nodes[partition_key]
     global_nodes = local_nodes.copy()
-    global_nodes['x'] = local_nodes['x'] * local_with_offsets[offset_names['dx']] + local_with_offsets[offset_names['x']]
-    global_nodes['y'] = local_nodes['y'] * local_with_offsets[offset_names['dy']] + local_with_offsets[offset_names['y']]
+    global_nodes['x'] = local_nodes['x'] * partitions.map(offsets_df['dx']) + partitions.map(offsets_df['x'])
+    global_nodes['y'] = local_nodes['y'] * partitions.map(offsets_df['dy']) + partitions.map(offsets_df['y'])
     global_nodes['y'] = -global_nodes['y']
     temporary_degrees = [
         name for name, default in ((degree, 'degree'), (degree_in, 'degree_in'), (degree_out, 'degree_out'))
