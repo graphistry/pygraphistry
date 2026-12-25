@@ -420,11 +420,11 @@ def apply_result_projection(
                 if entity_id_column is not None and alias_sources is not None
                 else None
             )
-            if entity_id_column is not None and str(entity_id_column) in rows_df.columns:
-                marker_source = str(entity_id_column)
-                marker_frame = rows_df[[marker_source]]
-            elif identity_source is not None and identity_source in rows_df.columns:
+            if identity_source is not None and identity_source in rows_df.columns:
                 marker_source = identity_source
+                marker_frame = rows_df[[marker_source]]
+            elif entity_id_column is not None and str(entity_id_column) in rows_df.columns:
+                marker_source = str(entity_id_column)
                 marker_frame = rows_df[[marker_source]]
             else:
                 if source_alias in rows_df.columns:
