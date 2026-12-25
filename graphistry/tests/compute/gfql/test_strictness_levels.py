@@ -265,6 +265,48 @@ def test_row_expression_validator_and_executor_agree(query: str, level: str) -> 
     assert _validator_verdict(g, query, level) == _executor_verdict(g, query, level)
 
 
+ABSENT_ARITHMETIC = [
+    "-n.nope_col",
+    "-n.nope_col + 1",
+    "n.nope_col ^ 2",
+    "2 ^ n.nope_col",
+    "n.nope_col ^ n.nope_col",
+    "n.id ^ n.nope_col",
+    "-n.nope_col ^ 2",
+    "-null",
+]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("level", ["warn", "quiet"])
+@pytest.mark.parametrize("expr", ABSENT_ARITHMETIC)
+def test_arithmetic_over_an_absent_property_is_null(expr: str, level: str, engine: str) -> None:
+    result = _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict=level)
+    assert [_norm(row["v"]) for row in _rows(result)] == [None, None, None]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("expr", [e for e in ABSENT_ARITHMETIC if "nope_col" in e])
+def test_arithmetic_over_an_absent_property_raises_under_strict(expr: str, engine: str) -> None:
+    with pytest.raises(GFQLSchemaError):
+        _graph(engine).gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="strict")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("expr,expected", [("-n.p", [-2.0, None, -3.0]), ("n.p ^ 2", [4.0, None, 9.0])])
+def test_arithmetic_over_a_present_nullable_property_is_unchanged(
+    expr: str, expected: List[Optional[float]], engine: str
+) -> None:
+    nodes = pd.DataFrame({"id": [1, 2, 3], "p": [2.0, None, 3.0]})
+    if engine == "polars":
+        nodes = pytest.importorskip("polars").from_pandas(nodes)
+    elif engine == "cudf":
+        nodes = pytest.importorskip("cudf").from_pandas(nodes)
+    g = _graph(engine).nodes(nodes, "id")
+    result = g.gfql(f"MATCH (n) RETURN {expr} AS v", engine=engine, strict="warn")
+    assert [_norm(row["v"]) for row in _rows(result)] == expected
+
+
 def test_present_column_absent_value_is_unchanged() -> None:
     # scope discipline: only ABSENT names change; a present column keeps its semantics
     assert _rows(_graph().gfql("MATCH (n) WHERE n.t = 'zzz' RETURN n.id AS id", strict="warn")) == []

@@ -1675,6 +1675,10 @@ class RowPipelineMixin:
             if node.op == "+":
                 return True, operand
             if node.op == "-":
+                if operand is None:
+                    return True, None
+                if is_series_like(operand) and operand.dtype == object and bool(operand.isna().all()):
+                    return True, self._gfql_broadcast_scalar(table_df, float("nan"))
                 # floats negate directly (keeps -0.0); `0 - x` keeps boolean operands arithmetic
                 is_float = (
                     pd.api.types.is_float_dtype(operand.dtype)
@@ -1847,6 +1851,10 @@ class RowPipelineMixin:
                     return True, None
                 left_is_series = is_series_like(left)
                 right_is_series = is_series_like(right)
+                if left_is_series and left.dtype == object and bool(left.isna().all()):
+                    left = self._gfql_broadcast_scalar(table_df, float("nan"))
+                if right_is_series and right.dtype == object and bool(right.isna().all()):
+                    right = self._gfql_broadcast_scalar(table_df, float("nan"))
                 if (left_is_series and RowPipelineMixin._gfql_series_bool_like(left)) or (
                     right_is_series and RowPipelineMixin._gfql_series_bool_like(right)
                 ):
@@ -5869,7 +5877,10 @@ class RowPipelineMixin:
         for alias in node_aliases:
             alias = str(alias)
             if alias not in bindings.columns:
-                bindings[alias] = self._gfql_broadcast_scalar(bindings, None)
+                # pandas will not merge an empty object column with a float id column, so keep the id dtype.
+                bindings[alias] = (
+                    empty_lookup_source[node_id] if len(bindings) == 0
+                    else self._gfql_broadcast_scalar(bindings, None))
             if attach_set is not None and alias not in attach_set:
                 continue  # properties unreferenced — keep only the bare id column
             lookup_source = alias_frames.get(alias)
