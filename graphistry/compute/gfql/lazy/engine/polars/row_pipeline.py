@@ -1246,7 +1246,7 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if node.op == "+":
             return operand
         if node.op == "-":
-            return -operand
+            return operand if _expr_output_dtype(operand) == pl.Null else -operand
         if node.op == "not":
             # Cast to Boolean so NOT null (Null-dtype lit) yields null (Cypher 3VL: NOT null =
             # null) instead of raising `dtype Null not supported in 'not' operation`; no-op
