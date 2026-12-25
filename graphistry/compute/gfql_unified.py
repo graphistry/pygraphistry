@@ -1744,12 +1744,20 @@ def _execute_compiled_query_via_physical_plan(
         )
 
     if connected_optional_match is not None:
-        return _apply_connected_optional_match(
+        joined_result = _apply_connected_optional_match(
             base_graph,
             connected_optional_match,
             engine=engine,
             policy=policy,
             context=context,
+        )
+        if compiled_query.result_projection is None or len(joined_result._nodes.columns) == 0:
+            return joined_result
+        return apply_result_projection(
+            joined_result,
+            compiled_query.result_projection,
+            source_node_id=base_graph._node,
+            edge_endpoint_columns=graph_edge_endpoint_columns(base_graph),
         )
 
     if physical_plan.route in ("same_path", "row_pipeline"):

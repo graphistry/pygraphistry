@@ -772,6 +772,72 @@ def _whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
     )
 
 
+def _joined_rows_return(
+    query: CypherQuery,
+    *,
+    plan: _ProjectionPlan,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- user query parameters
+) -> Tuple[List[ASTObject], Optional[ResultProjectionPlan]]:
+    """RETURN over the joined rows of a connected OPTIONAL MATCH, and how to read its result.
+
+    A whole node is read from the joined rows after the row steps ran, so its other columns
+    wait under temporary names that no joined column has.
+    """
+    row_steps: List[ASTObject] = []
+    projection: Optional[ResultProjectionPlan] = None
+    if plan.whole_row_output_names:
+        temporary = {
+            name: temporary_name
+            for (name, _), temporary_name in zip(plan.projection_items, _whole_node_distinct_temporary_names(plan))
+        }
+        if temporary:
+            row_steps.append(with_(_whole_node_distinct_temporary_items(plan), extend=True))
+        if query.return_.distinct:
+            row_steps.append(distinct(subset=_whole_node_distinct_keys(plan)))
+        projection = _result_projection_plan(plan, alias_targets=alias_targets)
+        columns = [column for column in projection.columns if column.kind == "whole_row"] + [
+            ResultProjectionColumn(output_name=name, kind="expr", source_name=temporary_name)
+            for name, temporary_name in temporary.items()
+            if not _is_field_of_a_returned_node(query, plan=plan, name=name)
+        ]
+        entity_alias = plan.whole_row_sources[plan.whole_row_output_names[0]]
+        projection = replace(
+            projection,
+            alias=entity_alias,
+            table="nodes" if isinstance(alias_targets[entity_alias], ASTNode) else "edges",
+            columns=tuple(written_return_order(query.return_, columns, name=lambda column: column.output_name)),
+        )
+        plan = replace(plan, output_to_source_property=temporary, output_to_expr_source={})
+    else:
+        row_steps.append(return_(plan.projection_items))
+        if query.return_.distinct:
+            row_steps.append(distinct())
+    if query.order_by is not None:
+        row_steps.append(
+            _lowering._lower_order_by_clause(query.order_by, plan=plan, alias_targets=alias_targets, params=params)
+        )
+    _lowering._append_page_ops(row_steps, query=query, params=params)
+    return row_steps, projection
+
+
+def _is_field_of_a_returned_node(query: CypherQuery, *, plan: _ProjectionPlan, name: str) -> bool:
+    """Whether column ``name`` is ``a.x`` next to the whole node ``a``, which returns that field itself."""
+    output_name = next((output for output in plan.whole_row_output_names if name.startswith(f"{output}.")), None)
+    if output_name is None:
+        return False
+    item = next(item for item in query.return_.items if (item.alias or item.expression.text) == name)
+    if item.expression.text != plan.whole_row_sources.get(output_name, plan.source_alias) + name[len(output_name):]:
+        raise _unsupported(
+            f"Cypher RETURN cannot name another column {name!r} next to the whole node {output_name!r}",
+            field=query.return_.kind,
+            value=name,
+            line=item.span.line,
+            column=item.span.column,
+        )
+    return True
+
+
 def _plan_with_visible_projected_columns(
     plan: _ProjectionPlan,
     projected_columns: Mapping[str, _StageColumnBinding],

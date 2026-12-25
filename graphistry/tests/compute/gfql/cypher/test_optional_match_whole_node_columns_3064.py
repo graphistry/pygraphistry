@@ -42,11 +42,11 @@ def _frame(df: pd.DataFrame, engine: str) -> Any:
     return pytest.importorskip("cudf").from_pandas(df) if engine == "cudf" else df
 
 
-def _run(returned: str, engine: str) -> pd.DataFrame:
+def _run(returned: str, engine: str, start: str = "(a)") -> pd.DataFrame:
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
     graph = graphistry.nodes(_frame(NODES, engine), "id").edges(_frame(EDGES, engine), "s", "d")
-    result = graph.gfql(f"MATCH (a)-[r]->(b) OPTIONAL MATCH (b)-[t]->(c) {returned}", engine=engine)._nodes
+    result = graph.gfql(f"MATCH {start}-[r]->(b) OPTIONAL MATCH (b)-[t]->(c) {returned}", engine=engine)._nodes
     return result if isinstance(result, pd.DataFrame) else result.to_pandas()
 
 
@@ -62,3 +62,8 @@ def test_whole_node_keeps_exactly_the_named_columns(returned: str, expected: Dic
 def test_column_named_like_a_field_of_the_node_is_rejected(engine: str) -> None:
     with pytest.raises(GFQLValidationError, match="a.id"):
         _run("RETURN a, b.city AS `a.id`", engine)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_match_without_rows_returns_no_rows(engine: str) -> None:
+    assert len(_run("RETURN a, b.city AS bcity", engine, start="(a {city: 'none'})")) == 0

@@ -9239,6 +9239,7 @@ def _compile_connected_optional_match(
             final_stage=True,
             semantic_entity_kinds=semantic_entity_kinds,
         )
+        result_projection: Optional[ResultProjectionPlan] = None
     else:
         plan = _projection._build_projection_plan(
             query.return_,
@@ -9255,21 +9256,8 @@ def _compile_connected_optional_match(
         if served_by_general_optional_null_fill:
             return None
 
-        post_join_ops = []
-        if not plan.whole_row_output_names:
-            post_join_ops.append(return_(plan.projection_items))
-        if query.return_.distinct:
-            post_join_ops.append(distinct())
-        if query.order_by is not None:
-            post_join_ops.append(
-                _lower_order_by_clause(
-                    query.order_by,
-                    plan=plan,
-                    alias_targets=combined_alias_targets,
-                    params=params,
-                )
-            )
-        _append_page_ops(post_join_ops, query=query, params=params)
+        post_join_ops, result_projection = _projection._joined_rows_return(
+            query, plan=plan, alias_targets=combined_alias_targets, params=params)
     if post_join_row_filter is not None:
         post_join_ops = [
             where_rows(
@@ -9298,6 +9286,7 @@ def _compile_connected_optional_match(
     return CompiledCypherQuery(
         chain=base_chain,
         seed_rows=False,
+        post_processing=_normalize_post_processing(CompiledCypherPostProcessing(result_projection=result_projection)),
         execution_extras=_normalize_execution_extras(
             CompiledCypherExecutionExtras(
                 connected_optional_match=ConnectedOptionalMatchPlan(
