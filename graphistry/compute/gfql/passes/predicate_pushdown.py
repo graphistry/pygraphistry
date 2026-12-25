@@ -38,12 +38,18 @@ class PredicatePushdownPass(LogicalPass):
         )
 
 
+# the words that decide whether a top-level AND splits the expression; not a property, label or longer name
+_PRECEDENCE_WORD = re.compile(r"(?<![\w.$:`])(CASE|END|XOR|OR)(?![\w.`:])", re.IGNORECASE)
+
+
 def split_top_level_and_conjuncts(expr: str) -> Tuple[str, ...]:
     """Split *expr* on whitespace-bounded top-level ``AND``.
 
     This routine is quote-aware (single, double, backtick), tracks
     bracket depth for ``()`` / ``[]`` / ``{}``, and preserves nested
-    boolean groups as opaque text.  Returns ``()`` for malformed chains
+    boolean groups and ``CASE ... END`` as opaque text.  AND binds tighter
+    than OR and XOR, so with either at top level the whole expression is
+    the one term.  Returns ``()`` for malformed chains
     (leading/trailing/consecutive AND) so callers can conservatively
     skip splitting.
 
@@ -55,6 +61,7 @@ def split_top_level_and_conjuncts(expr: str) -> Tuple[str, ...]:
     paren_depth = 0
     bracket_depth = 0
     brace_depth = 0
+    case_depth = 0
     string_quote: Optional[str] = None
     in_backtick = False
     i = 0
@@ -106,10 +113,21 @@ def split_top_level_and_conjuncts(expr: str) -> Tuple[str, ...]:
             brace_depth = max(0, brace_depth - 1)
             i += 1
             continue
+        top_level = paren_depth == 0 and bracket_depth == 0 and brace_depth == 0
+        word = _PRECEDENCE_WORD.match(expr, i) if top_level else None
+        if word is not None:
+            keyword = word.group(1).upper()
+            if keyword == "CASE":
+                case_depth += 1
+            elif keyword == "END":
+                case_depth = max(0, case_depth - 1)
+            elif case_depth == 0:
+                return (expr.strip(),)
+            i = word.end()
+            continue
         if (
-            paren_depth == 0
-            and bracket_depth == 0
-            and brace_depth == 0
+            top_level
+            and case_depth == 0
             and expr[i:i + 3].upper() == "AND"
             and (i == 0 or expr[i - 1].isspace())
             and (i + 3 == n or expr[i + 3].isspace())
@@ -124,6 +142,8 @@ def split_top_level_and_conjuncts(expr: str) -> Tuple[str, ...]:
             term_start = i
             continue
         i += 1
+    if case_depth:
+        return (expr.strip(),)
     tail = expr[term_start:].strip()
     if tail == "":
         return ()

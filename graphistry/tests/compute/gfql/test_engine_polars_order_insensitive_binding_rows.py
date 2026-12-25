@@ -367,6 +367,22 @@ def test_row_finish_plain_column_rejects_non_columns(value):
     assert plain_column(value) is None
 
 
+def test_row_finish_suffix_accepts_a_reorder_after_the_final_order_by():
+    reorder = _select(["c", "c"], ["month", "month"])
+    parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER, reorder), 0)
+    assert isinstance(parsed, RowFinishAggregate)
+    assert parsed == parse_row_finish_suffix(_suffix(_GROUP, reorder, _ORDER), 0)
+
+
+@pytest.mark.parametrize("ops", [
+    (_GROUP, _ORDER, _select(["c", "month"], ["month", "c"])),
+    (_GROUP, _ORDER, _select(["month", "month"])),
+    (_GROUP, _ORDER, _select(["c", "c"], ["month", "month"]), ("limit", {"value": 1})),
+])
+def test_row_finish_suffix_declines_other_ops_after_the_final_order_by(ops):
+    assert parse_row_finish_suffix(_suffix(*ops), 0) == RowFinishSuffixDecline("ops after the final ORDER BY")
+
+
 def test_row_finish_suffix_without_projection_keeps_the_key_name():
     parsed = parse_row_finish_suffix(_suffix(_GROUP, _ORDER), 0)
     assert isinstance(parsed, RowFinishAggregate)

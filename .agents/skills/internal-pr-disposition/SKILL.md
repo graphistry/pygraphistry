@@ -1,0 +1,77 @@
+---
+name: internal-pr-disposition
+description: |
+  Produce a self-contained, priority-ordered per-PR disposition report for internal
+  (maintainer / lane) pull requests on top of `.agents/skills/review/SKILL.md`.
+  Focuses on cross-lane ownership, branch stacking, explicit measured performance test
+  status (no "low risk" hand-waving), `tck-gfql` companion branches & xfail flips,
+  `pyg-bench` regression pins, Wave 1-3 convergence, and merge/closeout readiness.
+---
+
+# Internal PR Disposition (`pygraphistry`)
+
+Use this skill when preparing decision-ready dispositions for **internal (maintainer / lane)
+PRs**. For external (fork) contributor PRs, use
+[external-pr-disposition](../external-pr-disposition/SKILL.md), which adds mandatory
+`screen-untrusted` LLM screening, fork CI approval, and public contributor response drafts.
+
+## Prerequisites
+
+1. **Re-verify live GitHub state before writing.** Query `gh pr list` and `gh pr checks`
+   for exact current heads, draft flags, stack bases, and mergeability.
+2. **Verify cross-lane ownership and stack order.** Record the owning lane, any upstream
+   prerequisite PRs, and any companion `tck-gfql` or `pyg-bench` branches.
+3. **Reproduce claims before reporting.** Do not report unverified worker/subagent claims
+   as passing gates.
+
+## Output Rules (Strict)
+
+- **One self-contained section per PR.** Do NOT collapse PRs into summary tables or
+  cross-references.
+- **Bare actionable URL on its own line, unwrapped.** Put
+  `https://github.com/graphistry/pygraphistry/pull/<N>` on its own line with no markdown
+  link wrapper, no angle brackets, and no trailing prose.
+- **Strict priority order when `>15` PRs.** Order top-down:
+  1. Ready to merge (CI green, converged, perf verified, commercial-sensitive first)
+  2. Blocked on priority benchmarks / GPU verification / upstream stack PR
+  3. Active review / Wave 2-3 repairs in progress
+  4. Parked / superseded / ready to close
+- **Plain-English engineering context (no checkbox soup).** Explain the user-visible change,
+  how the code works (files, design, choke-point/single-pass check), red-before-green
+  verification, sister-engine / lazy-Parquet gaps, and real risks/limits.
+- **Explicit Performance Test Status — never hand-wave "low risk".** Every PR touching GFQL,
+  compute, layout, or engine paths MUST report measured before/after performance on target
+  workloads (Airlines, Bluesky, or purpose-built triggering queries + nearby-query regression
+  checks) vs `develop`. Mark untested cells `NOT RUN (perf test required)` or
+  `N/A (pure docs/test/non-compute)`.
+- **Surface follow-on issues up front.** List any follow-on `help wanted` / `good first issue` /
+  `ai-friendly` issues or companion `tck-gfql` / `pyg-bench` PRs required.
+
+## Per-PR Required Template
+
+```markdown
+### PR #<number> — <title>
+https://github.com/graphistry/pygraphistry/pull/<number>
+
+- **ACTION:** `<MERGE | SELF-MERGE (preauthorized) | HOLD / PERF-GATED | FINISH WAVE <N> | CLOSE>` — <1-line decision>
+- **Owner / Head / Base / State:** `<lane/@login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
+- **Stack / cross-lane deps:** `<none | depends on #N | blocks #M>`
+- **Why it did not land last time:** <concrete blocker>
+- **Engineering context (plain English):**
+  - *User-visible change:* <what changes>
+  - *How the code works & tradeoffs:* <files, mechanism, choke-point/single-pass check>
+  - *Red-before-green:* <exact failing count/symptom on develop vs passing on PR>
+  - *Precision & dtype check:* <`float64 > 2**53`, mixed `int64`/`uint64`, `NaN` vs `null`, `LazyFrame` safety, signed zero, timestamp units — verified or N/A>
+  - *Risks / edge cases / sister-engine gaps:* <real limits + follow-on issues>
+- **Review-skill acceptance map (`.agents/skills/review/SKILL.md`):**
+  - Review convergence: `SATISFIED | LIMITED | UNSATISFIED` (`<W>/3 waves, <B>B/<I>I/<S>S, <tokens>k/<1000>k`)
+  - Correctness & tests / CHANGELOG / CI: `SATISFIED | LIMITED | UNSATISFIED`
+- **Coverage matrix:**
+  - *Engines:* pandas (`...`), Polars CPU (`...`), cuDF (`...`), Polars-GPU (`...`)
+  - *Versions:* Python (`...`), pandas (`...`), Polars (`...`), RAPIDS (`...`)
+  - *Platforms:* CPU (`...`), GPU (`...`)
+  - *Data & tasks (commercial-sensitive):* Airlines (`...`), Bluesky (`...`), Cypher vs algos (`...`)
+  - *Performance test status:* `<PASS (exact ratios/ms vs develop) | REGRESSION/FLAGGED | BLOCKED/QUEUED | NOT RUN (perf test required) | N/A (reason)>`
+  - *`tck-gfql` vs `pyg-bench`:* `tck-gfql` (`<0 flips | N flips + companion branch>`), `pyg-bench` (`<pin/threshold status>`)
+- **Follow-on issues / companion PRs:** `<list or none>`
+```
