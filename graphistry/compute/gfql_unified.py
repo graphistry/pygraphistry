@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequen
 from graphistry.Plottable import Plottable
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
-from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall
+from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, distinct, group_by, limit, select, with_
 from .chain import Chain, chain as chain_impl
 from .gfql.query_types import GFQLQuery
 from .chain import reject_alias_named_like_binding
@@ -38,6 +38,7 @@ from graphistry.compute.gfql.same_path_types import (
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
+from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
@@ -2073,21 +2074,59 @@ def _execute_compiled_query_with_reentry(
             base_graph, compiled_query=compiled_query, engine=engine, policy=policy, context=context)
 
 
-def _split_deferred_group_suffix(
+def _sum_per_row_counts(count_op: ASTCall) -> List[ASTObject]:
+    """Add up the one-row ``count_table`` results of a per-carried-row run."""
+    alias = count_op.params.get("alias", "count(*)")
+    key = "__gfql_reentry_count_key__"
+    return [with_([(key, 1)], extend=True), group_by([key], [(alias, "sum", alias)]), select([(alias, alias)])]
+
+
+def _per_row_reduction(suffix: Sequence[ASTObject]) -> List[ASTCall]:
+    """Calls that may also run inside each carried row's run; they drop only rows the combined run drops anyway."""
+    calls, kept = [op for op in suffix if isinstance(op, ASTCall)], []
+    if calls and calls[0].function == "distinct":
+        kept.append(calls.pop(0))
+    order = calls.pop(0) if calls and calls[0].function == "order_by" else None
+    offset = calls.pop(0).params["value"] if calls and calls[0].function == "skip" else 0
+    if calls and calls[0].function == "limit":
+        kept.extend([order] if order is not None else [])
+        kept.append(limit(calls[0].params["value"] + offset))
+    return kept
+
+
+def _distinct_ignoring_hidden_carries(
+    ops: Sequence[ASTObject], rows: Plottable, compiled_query: CompiledCypherQuery,
+) -> List[ASTObject]:
+    """Whole rows that differ only in a hidden carry column the query never reads are equal rows."""
+    out, table = list(ops), rows._nodes
+    if table is None or not out or not isinstance(out[0], ASTCall) or out[0].function != "distinct" or out[0].params:
+        return out
+    projection = compiled_query.result_projection
+    read = str([op.params for op in out[1:] if isinstance(op, ASTCall)])
+    read += str([column.source_name for column in projection.columns] if projection is not None else [])
+    visible = [
+        name for name in map(str, table.columns)
+        if not name.startswith(REENTRY_HIDDEN_COLUMN_PREFIX) or name in read
+    ]
+    if len(visible) < len(table.columns):
+        out[0] = distinct(visible)
+    return out
+
+
+def _split_reentry_cross_row_suffix(
     chain_ops: Sequence[ASTObject],
 ) -> Optional[Tuple[List[ASTObject], List[ASTObject]]]:
-    """Split before a suffix-level group so scalar reentry partitions stay unaggregated."""
-    group_index = next(
-        (
-            index
-            for index, operation in enumerate(chain_ops)
-            if isinstance(operation, ASTCall) and operation.function == "group_by"
-        ),
-        None,
-    )
-    if group_index is None:
-        return None
-    return list(chain_ops[:group_index]), list(chain_ops[group_index:])
+    """``(per_row_ops, combined_ops)`` when the suffix reads across the rows of a per-carried-row run."""
+    for index, operation in enumerate(chain_ops):
+        if not isinstance(operation, ASTCall):
+            continue
+        if operation.function == "count_table":
+            return list(chain_ops[:index + 1]), _sum_per_row_counts(operation) + list(chain_ops[index + 1:])
+        if operation.function in ("group_by", "distinct", "order_by", "skip", "limit"):
+            combined = list(chain_ops[index:])
+            reduction: List[ASTObject] = list(_per_row_reduction(combined))
+            return list(chain_ops[:index]) + reduction, combined
+    return None
 
 
 def _execute_compiled_query_with_reentry_impl(
@@ -2138,7 +2177,7 @@ def _execute_compiled_query_with_reentry_impl(
                         field="optional_reentry",
                     )
                 row_results = []
-                deferred_group = _split_deferred_group_suffix(compiled_query.chain.chain)
+                deferred = _split_reentry_cross_row_suffix(compiled_query.chain.chain)
                 for i in range(prefix_row_count):
                     row_graph, row_start = _compiled_query_scalar_reentry_state(
                         base_graph,
@@ -2149,10 +2188,10 @@ def _execute_compiled_query_with_reentry_impl(
                     row_compiled = (
                         replace(
                             compiled_query,
-                            chain=Chain(deferred_group[0]),
+                            chain=Chain(deferred[0]),
                             post_processing=None,
                         )
-                        if deferred_group is not None
+                        if deferred is not None
                         else compiled_query
                     )
                     row_result = _execute_compiled_query(
@@ -2165,10 +2204,10 @@ def _execute_compiled_query_with_reentry_impl(
                     )
                     row_results.append(row_result)
                 result = _union_scalar_reentry_results(row_results, base_graph=base_graph, engine=engine)
-                if deferred_group is not None:
+                if deferred is not None:
                     suffix_compiled = replace(
                         compiled_query,
-                        chain=Chain(deferred_group[1]),
+                        chain=Chain(_distinct_ignoring_hidden_carries(deferred[1], result, compiled_query)),
                     )
                     result = _execute_compiled_query(
                         result,
@@ -2231,6 +2270,9 @@ def _execute_compiled_query_with_reentry_impl(
                     )
                 match_ops = chain_ops[:first_call_index + 1]
                 suffix_ops = chain_ops[first_call_index + 1:]
+                first_call = chain_ops[first_call_index]
+                if isinstance(first_call, ASTCall) and first_call.function == "count_table":
+                    suffix_ops = _sum_per_row_counts(first_call) + suffix_ops
                 for i in range(prefix_row_count_freeform):
                     row_graph = _freeform_broadcast_row_to_nodes(
                         base_graph,
@@ -2253,7 +2295,7 @@ def _execute_compiled_query_with_reentry_impl(
                 if suffix_ops:
                     combined_result = _chain_dispatch(
                         combined_result,
-                        Chain(suffix_ops),
+                        Chain(_distinct_ignoring_hidden_carries(suffix_ops, combined_result, compiled_query)),
                         engine,
                         policy,
                         context,
