@@ -245,9 +245,9 @@ _UNREACHED_SHAPES: List[Tuple[str, str]] = [
     ("two_hop",
      "MATCH (p {kind:'P'})-[{rel:'L'}]->(c {kind:'C'})-[{rel:'L'}]->(x) RETURN x.city AS city, "
      "count(*) AS n ORDER BY n DESC, city ASC"),
-    ("named_edge",
+    ("named_edge_without_a_total_order",
      "MATCH (p {kind:'P'})-[r {rel:'L'}]->(c {kind:'C'}) RETURN c.city AS city, count(*) AS n "
-     "ORDER BY n DESC, city ASC"),
+     "ORDER BY n DESC"),
     ("no_aggregate",
      "MATCH (p {kind:'P'})-[{rel:'L'}]->(c {kind:'C'}) RETURN c.city AS city ORDER BY city ASC"),
     ("aggregate_without_group_key",
