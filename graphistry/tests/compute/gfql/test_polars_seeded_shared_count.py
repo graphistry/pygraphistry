@@ -209,7 +209,7 @@ def test_shared_count_orders_and_projects_as_written(monkeypatch):
     assert query != one_clause
     counts = dict(_expected("count", "T", "T", "all"))
     out, served = _served(_graph(), query)
-    assert served and out.columns == ["key", "n"]  # GFQL puts group keys first on every path
+    assert served and out.columns == ["n", "key"]  # the order RETURN writes them (#2968)
     assert out.select("n", "key").rows() == sorted(((n, key) for key, n in counts.items()), key=lambda row: (row[0], -row[1]))
     monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
     assert out.equals(_served(_graph(), query)[0])

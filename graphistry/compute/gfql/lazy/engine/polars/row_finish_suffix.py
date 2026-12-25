@@ -109,6 +109,25 @@ def _unread_param(call: "ASTObject") -> Optional[str]:
     return None
 
 
+def _is_call(op: "ASTObject", function: str) -> bool:
+    from graphistry.compute.ast import ASTCall
+
+    return isinstance(op, ASTCall) and op.function == function
+
+
+def _only_reorders(op: "ASTObject", group_op: "ASTObject") -> bool:
+    """True for a projection that returns every ``group_op`` output under its own name."""
+    from graphistry.compute.ast import ASTCall
+
+    if not (isinstance(op, ASTCall) and op.function == "select" and isinstance(group_op, ASTCall) and group_op.function == "group_by"):
+        return False
+    items = op.params.get("items") or []
+    if not all(isinstance(item, (list, tuple)) and len(item) == 2 and item[0] == item[1] for item in items):
+        return False
+    outputs = [*(group_op.params.get("keys") or []), *(spec[0] for spec in group_op.params.get("aggregations") or [] if spec)]
+    return sorted(str(item[0]) for item in items) == sorted(map(str, outputs))
+
+
 def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFinishSuffix:
     """Parse ``calls[index + 1:]`` as a covering single-key count aggregation.
 
@@ -116,7 +135,8 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
     expression, an optional extending ``with_`` of plain column aliases, a
     single-key ``group_by`` whose aggregations are all ``count``, an optional
     plain-column projection, and a final ``order_by`` that names only projected
-    columns and covers the group key.
+    columns and covers the group key. A projection that only reorders columns
+    may also follow that ``order_by``.
     """
     suffix = list(calls[index + 1:])
     if not suffix:
@@ -125,6 +145,9 @@ def parse_row_finish_suffix(calls: "Sequence[ASTObject]", index: int) -> RowFini
         unread = _unread_param(call)
         if unread is not None:
             return _decline(unread)
+    if len(suffix) > 2 and _is_call(suffix[-2], "order_by") and _only_reorders(suffix[-1], suffix[-3]):
+        # Reordering columns after the sort equals reordering them before it.
+        suffix[-2:] = [suffix[-1], suffix[-2]]
 
     i = 0
     filters: List[str] = []
