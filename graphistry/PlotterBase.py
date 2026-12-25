@@ -2775,41 +2775,88 @@ class PlotterBase(Plottable):
         destination column, is returned as ``<name>_property`` when it differs from the id it is named after.
         """
 
+        src, dst = self._source, self._destination
         node_clash = edge_clash = False
+        node_stash: Optional[List[object]] = None
+        node_orig: List[Tuple[int, object]] = []
+        src_stash: Optional[List[object]] = None
+        src_orig: List[Tuple[int, object]] = []
+        dst_stash: Optional[List[object]] = None
+        dst_orig: List[Tuple[int, object]] = []
 
-        def get_nodelist(renames: Dict[str, str]) -> Iterable[Dict[Hashable, Hashable]]:
-            nonlocal node_clash
-            for n, data in G.nodes(data=True):
-                if renames:
-                    data = {renames.get(k, k): v for k, v in data.items()}
-                elif not node_clash and self._node in data and self._networkx_node_clashes(n, data):
-                    node_clash = True
-                yield dict({self._node: n}, **data)
+        def get_nodelist() -> Iterable[Dict[Hashable, object]]:
+            nonlocal node_clash, node_stash
+            node_col = self._node
+            for row_idx, (n, data) in enumerate(G.nodes(data=True)):
+                if node_col in data:
+                    if not node_clash and self._networkx_node_clashes(n, data):
+                        node_clash = True
+                    if node_stash is None:
+                        node_stash = [np.nan] * row_idx
+                    node_stash.append(data[node_col])
+                    node_orig.append((row_idx, n))
+                elif node_stash is not None:
+                    node_stash.append(np.nan)
+                yield dict({node_col: n}, **data)
 
-        def get_edgelist(renames: Dict[str, str]) -> Iterable[Dict[Hashable, Hashable]]:
-            nonlocal edge_clash
+        def get_edgelist() -> Iterable[Dict[Hashable, object]]:
+            nonlocal edge_clash, src_stash, dst_stash
             directed = G.is_directed()
-            for u, v, data in G.edges(data=True):
-                if renames:
-                    data = {renames.get(k, k): val for k, val in data.items()}
-                elif not edge_clash and (self._source in data or self._destination in data) and self._networkx_edge_clashes(u, v, data, directed):
-                    edge_clash = True
-                yield dict({self._source: u, self._destination: v}, **data)
+            for row_idx, (u, v, data) in enumerate(G.edges(data=True)):
+                has_src = src in data
+                has_dst = dst != src and dst in data
+                if has_src or has_dst:
+                    if not edge_clash and self._networkx_edge_clashes(u, v, data, directed):
+                        edge_clash = True
+                    if has_src:
+                        if src_stash is None:
+                            src_stash = [np.nan] * row_idx
+                        src_stash.append(data[src])
+                        src_orig.append((row_idx, u))
+                    elif src_stash is not None:
+                        src_stash.append(np.nan)
+                    if has_dst:
+                        if dst_stash is None:
+                            dst_stash = [np.nan] * row_idx
+                        dst_stash.append(data[dst])
+                        dst_orig.append((row_idx, v))
+                    elif dst_stash is not None:
+                        dst_stash.append(np.nan)
+                else:
+                    if src_stash is not None:
+                        src_stash.append(np.nan)
+                    if dst_stash is not None:
+                        dst_stash.append(np.nan)
+                yield dict({src: u, dst: v}, **data)
 
         self._check_mandatory_bindings(False)
-        
-        self._node = self._node or PlotterBase._defaultNodeId
-        nodes = pd.DataFrame(get_nodelist({}))
-        edges = pd.DataFrame(get_edgelist({}))
 
-        # A clash renames the attribute on every row, so these rare graphs have their tables built again
-        if node_clash:
-            attributes = (k for _, data in G.nodes(data=True) for k in data)
-            nodes = pd.DataFrame(get_nodelist(_property_names([self._node], attributes, [])))
-        src, dst = self._source, self._destination
+        self._node = self._node or PlotterBase._defaultNodeId
+        nodes = pd.DataFrame(get_nodelist())
+        edges = pd.DataFrame(get_edgelist())
+
+        if node_clash and node_stash is not None:
+            prop_name = _property_names([self._node], [str(c) for c in nodes.columns], [])[self._node]
+            restored_nodes = nodes[self._node].tolist()
+            for row_idx, val in node_orig:
+                restored_nodes[row_idx] = val
+            nodes[self._node] = pd.Series(restored_nodes, index=nodes.index)
+            nodes[prop_name] = pd.Series(node_stash, index=nodes.index)
         if edge_clash and src is not None and dst is not None:
-            attributes = (k for _, _, data in G.edges(data=True) for k in data)
-            edges = pd.DataFrame(get_edgelist(_property_names([src, dst], attributes, [src, dst])))
+            clash_cols = [c for c, stash in ((src, src_stash), (dst, dst_stash)) if stash is not None]
+            renames = _property_names(clash_cols, [str(c) for c in edges.columns], [src, dst])
+            if src_stash is not None:
+                restored_src = edges[src].tolist()
+                for row_idx, val in src_orig:
+                    restored_src[row_idx] = val
+                edges[src] = pd.Series(restored_src, index=edges.index)
+                edges[renames[src]] = pd.Series(src_stash, index=edges.index)
+            if dst_stash is not None:
+                restored_dst = edges[dst].tolist()
+                for row_idx, val in dst_orig:
+                    restored_dst[row_idx] = val
+                edges[dst] = pd.Series(restored_dst, index=edges.index)
+                edges[renames[dst]] = pd.Series(dst_stash, index=edges.index)
         return (edges, nodes)
 
     def from_networkx(self, G) -> Plottable:
