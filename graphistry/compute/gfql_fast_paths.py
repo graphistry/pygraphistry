@@ -967,7 +967,7 @@ def _connected_join_two_star_fast_grouped_count(
     residual_map, rest_chain = split
 
     post_ops = [op for op in rest_chain.chain if isinstance(op, ASTCall)]
-    if len(post_ops) not in (2, 3, 4):
+    if len(post_ops) not in (2, 3, 4, 5):
         return None
     if post_ops[0].function != "with_" or post_ops[1].function != "group_by":
         return None
@@ -2312,6 +2312,17 @@ def _rows_without_null(
     return frame
 
 
+def _reordered_outputs(op: ASTObject, outputs: Sequence[str]) -> Optional[List[str]]:
+    """The column order of a projection that only reorders ``outputs``; None for any other op."""
+    if not isinstance(op, ASTCall) or op.function != "select":
+        return None
+    items = op.params.get("items", [])
+    if any(name != source for name, source in items):
+        return None
+    names = [name for name, _ in items]
+    return names if sorted(names) == sorted(outputs) else None
+
+
 def _filtered_columns_of_lazy(
     frame: DataFrameT, match: Optional[FilterDict], project: Sequence[str], *, engine: Engine,
 ) -> DataFrameT:
@@ -2355,7 +2366,7 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         # seed comes from filter_dicts alone; engaging would widen a carried WITH..MATCH seed
         return None
     ops = list(chain.chain)
-    if len(ops) not in (3, 4, 5) or not all(isinstance(op, ASTCall) for op in ops):
+    if len(ops) not in (3, 4, 5, 6) or not all(isinstance(op, ASTCall) for op in ops):
         return None
     rows_call = cast(ASTCall, ops[0])
     with_call = cast(ASTCall, ops[1])
@@ -2368,11 +2379,14 @@ def _execute_single_hop_grouped_aggregate_fast_path(
 
     order_call: Optional[ASTCall] = None
     limit_call: Optional[ASTCall] = None
+    select_call: Optional[ASTCall] = None
     for op in suffix:
-        if op.function == "order_by" and order_call is None and limit_call is None:
+        if select_call is None and op.function == "order_by" and order_call is None and limit_call is None:
             order_call = op
-        elif op.function == "limit" and limit_call is None:
+        elif select_call is None and op.function == "limit" and limit_call is None:
             limit_call = op
+        elif select_call is None and op.function == "select":
+            select_call = op
         else:
             return None
 
@@ -2461,6 +2475,12 @@ def _execute_single_hop_grouped_aggregate_fast_path(
         if expr_alias is not None and with_items[expr_alias][1] is None and func != "count":
             return None
         aggregations.append((alias, func, cast(Optional[str], expr_alias)))
+
+    returned_order: Optional[List[str]] = None
+    if select_call is not None:
+        returned_order = _reordered_outputs(select_call, group_keys + [alias for alias, _, _ in aggregations])
+        if returned_order is None:
+            return None
 
     order_keys: List[Tuple[str, bool]] = []
     if order_call is not None:
@@ -2806,6 +2826,8 @@ def _execute_single_hop_grouped_aggregate_fast_path(
             out_df = cast(DataFrameT, out_df.head(limit_value))
         out_df = df_to_engine(out_df.reset_index(drop=True), requested_engine)
 
+    if returned_order is not None:
+        out_df = out_df[returned_order]
     out = base_graph.bind()
     out._nodes = out_df
     out._edges = df_cons(requested_engine)()
