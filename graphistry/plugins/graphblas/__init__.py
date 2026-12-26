@@ -40,20 +40,19 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
     n = adjacency.nrows
     if n == 0:
         return np.asarray([], dtype=np.float64)
-    rows, columns, values = adjacency.to_coo(values=True)
-    if (rows.size and int(rows.max()) >= n) or (columns.size and int(columns.max()) >= n):
-        raise ValueError("GraphBLAS PageRank COO indices exceed the adjacency shape.")
-    rows = np.asarray(rows, dtype=np.intp)
-    _columns = np.asarray(columns, dtype=np.intp)
-    if not np.isfinite(values).all() or (values < 0).any():
-        raise ValueError(
-            "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."
-        )
-    out_degree = np.bincount(rows, weights=values, minlength=n)
-    active = np.flatnonzero(out_degree)
-    dangling = np.flatnonzero(out_degree == 0)
-    dangling_mask = gb.Vector.from_coo(dangling, np.ones(len(dangling)), size=n, dtype=gb.dtypes.FP64)
-    inverse = gb.Vector.from_coo(active, 1.0 / out_degree[active], size=n, dtype=gb.dtypes.FP64)
+    if adjacency.nvals:
+        low = adjacency.reduce_scalar(gb.monoid.min).value
+        total = adjacency.reduce_scalar(gb.monoid.plus).value
+        # a finite sum proves every weight finite; only a non-finite sum needs the entries themselves
+        if low < 0 or (not np.isfinite(total) and not np.isfinite(adjacency.to_coo(values=True)[2]).all()):
+            raise ValueError(
+                "GraphBLAS PageRank weights must be finite and non-negative; correct the values or pass weights=None for unweighted PageRank."
+            )
+    out_degree = adjacency.reduce_rowwise(gb.monoid.plus).new()
+    active = out_degree.dup(mask=out_degree.V)  # a node whose weights sum to zero is dangling too
+    dangling_mask = gb.Vector(gb.dtypes.FP64, n)
+    dangling_mask(~active.S).update(1.0)
+    inverse = active.apply(gb.unary.minv).new()
     ids = np.arange(n)
     rank = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
     uniform = gb.Vector.from_coo(ids, np.full(n, 1.0 / n), size=n, dtype=gb.dtypes.FP64)
@@ -63,7 +62,7 @@ def _pagerank(adjacency: gb.Matrix, damping: float, max_iter: int, tol: float, d
     delta_vec = gb.Vector(gb.dtypes.FP64, n)
     for _ in range(max_iter):
         dangling_mass = 0.0
-        if len(dangling):
+        if dangling_mask.nvals:
             dangling_sum = rank.ewise_mult(dangling_mask, gb.binary.times).reduce(gb.monoid.plus)
             dangling_mass = float(dangling_sum.value or 0.0)
         weighted.clear()
