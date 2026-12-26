@@ -1417,6 +1417,8 @@ def test_former_direct_collect_stays_cpu_under_gpu_target(monkeypatch):
     from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
     from graphistry.compute.gfql.lazy.engine.polars.hop import _with_every_lazy_input_collected
 
+    if (lazy._polars_major_minor() or (0, 0)) < (1, 29):
+        pytest.skip('collect(engine="streaming") needs the declared Polars floor, polars>=1.29')
     gpu_engine = object()
     captured = []
     monkeypatch.setattr(lazy, "_engine_for", lambda target: gpu_engine)
