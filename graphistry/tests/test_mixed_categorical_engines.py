@@ -183,6 +183,18 @@ def test_lazy_scan_parquet_mixed_and_mismatched_dictionaries_to_arrow(
     )
     lf = pl.scan_parquet(paths)
     plotter = graphistry.bind()
+    expected_cat = ["1", "x"] if kind == "mixed_dict_types" else ["alpha", "beta"]
+
+    if (
+        kind == "mismatched_enums"
+        and pl.scan_parquet(paths[0]).collect_schema()["cat"]
+        == pl.scan_parquet(paths[1]).collect_schema()["cat"]
+    ):
+        arr = plotter.to_arrow(lf, validate="strict")
+        assert arr is not None
+        assert arr.column("cat").to_pylist() == expected_cat
+        assert len(RealArrowUploader().arrow_to_buffer(arr)) > 0
+        return
 
     with pytest.raises(ArrowConversionError, match="cat"):
         plotter.to_arrow(lf, validate="strict")
@@ -190,7 +202,6 @@ def test_lazy_scan_parquet_mixed_and_mismatched_dictionaries_to_arrow(
     with pytest.warns(RuntimeWarning, match="cat"):
         arr = plotter.to_arrow(lf, validate="autofix")
     assert arr is not None
-    expected_cat = ["1", "x"] if kind == "mixed_dict_types" else ["alpha", "beta"]
     assert arr.column("cat").to_pylist() == expected_cat
     assert pa.types.is_dictionary(arr.schema.field("ok").type)
 
@@ -397,6 +408,22 @@ def test_unify_arrow_table_dictionaries_preserves_other_columns_and_int16_overfl
     # Already-unified single-chunk dictionary returns unchanged
     single_tbl = pa.table({"cat": c0})
     assert _unify_arrow_table_dictionaries(single_tbl) is single_tbl
+
+    # PyArrow <=21 (e.g. py3.9) raises ArrowNotImplementedError unifying string_view dictionaries
+    if hasattr(pa, "string_view"):
+        sv0 = pa.DictionaryArray.from_arrays(
+            pa.array([0], type=pa.uint32()),
+            pa.array(["alpha"], type=pa.string_view()),
+        )
+        sv1 = pa.DictionaryArray.from_arrays(
+            pa.array([0], type=pa.uint32()),
+            pa.array(["beta"], type=pa.string_view()),
+        )
+        sv_tbl = pa.Table.from_arrays([pa.chunked_array([sv0, sv1])], names=["cat"])
+        sv_unified = _unify_arrow_table_dictionaries(sv_tbl)
+        assert pa.types.is_dictionary(sv_unified.schema.field("cat").type)
+        assert sv_unified.column("cat").to_pylist() == ["alpha", "beta"]
+        assert len(RealArrowUploader().arrow_to_buffer(sv_unified)) > 0
 
 
 def test_polars_object_columns_and_memoization_edge_cases() -> None:

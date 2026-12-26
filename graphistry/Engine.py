@@ -579,33 +579,57 @@ def _unify_arrow_table_dictionaries(table: pa.Table) -> pa.Table:
         return table
     try:
         return table.unify_dictionaries()
-    except pa.lib.ArrowInvalid:
-        widened_cols: List[pa.ChunkedArray] = []
+    except (pa.lib.ArrowInvalid, pa.lib.ArrowNotImplementedError):
+        narrow_idx_types = (pa.int8(), pa.int16(), pa.uint8(), pa.uint16())
+        rebuilt_cols: List[pa.ChunkedArray] = []
         for i, field in enumerate(table.schema):
             col = table.column(i)
             field_type = field.type
-            if (
-                isinstance(field_type, pa.DictionaryType)
-                and col.num_chunks > 1
-                and field_type.index_type != pa.int64()
-            ):
-                w_type = pa.dictionary(pa.int32(), field_type.value_type, ordered=field_type.ordered)
+            if isinstance(field_type, pa.DictionaryType) and col.num_chunks > 1:
+                idx_type = (
+                    pa.int32()
+                    if field_type.index_type in narrow_idx_types
+                    else field_type.index_type
+                )
+                val_type_str = str(field_type.value_type)
+                val_type = (
+                    pa.large_string()
+                    if val_type_str == "string_view"
+                    else pa.large_binary()
+                    if val_type_str == "binary_view"
+                    else field_type.value_type
+                )
+                target_type = pa.dictionary(idx_type, val_type, ordered=field_type.ordered)
                 chunks = [
                     pa.DictionaryArray.from_arrays(
-                        chunk.indices.cast(pa.int32()),
-                        chunk.dictionary,
+                        chunk.indices.cast(idx_type) if idx_type != field_type.index_type else chunk.indices,
+                        chunk.dictionary.cast(val_type) if val_type != field_type.value_type else chunk.dictionary,
                         ordered=field_type.ordered,
                     )
                     for chunk in col.chunks
                     if isinstance(chunk, pa.DictionaryArray)
                 ]
-                widened_cols.append(pa.chunked_array(chunks, type=w_type))
+                rebuilt_cols.append(pa.chunked_array(chunks, type=target_type))
             else:
-                widened_cols.append(col)
-        return pa.Table.from_arrays(widened_cols, names=table.column_names).unify_dictionaries()
+                rebuilt_cols.append(col)
+        return pa.Table.from_arrays(rebuilt_cols, names=table.column_names).unify_dictionaries()
 
 
 _JsonVal = Union[str, int, float, bool, None, Dict[str, "_JsonVal"], List["_JsonVal"]]
+
+
+def _extract_scan_path_str(item: _JsonVal) -> str:
+    if isinstance(item, str):
+        return item
+    if isinstance(item, Mapping):
+        for key in ("inner", "Local", "Cloud", "path", "uri"):
+            if key in item:
+                found = _extract_scan_path_str(item[key])
+                if found:
+                    return found
+        if len(item) == 1:
+            return _extract_scan_path_str(next(iter(item.values())))
+    return ""
 
 
 def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str]:
@@ -621,23 +645,17 @@ def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str
     raw_paths = (
         sources.get("Paths")
         if isinstance(sources, Mapping)
+        else sources
+        if isinstance(sources, list)
         else scan_dict.get("paths")
     )
     if not isinstance(raw_paths, list):
         return []
-    usa = scan_dict.get("unified_scan_args")
+    usa = scan_dict.get("unified_scan_args") or scan_dict.get("file_options")
     expand_globs = not (isinstance(usa, Mapping) and usa.get("glob") is False)
     resolved: List[str] = []
     for item in raw_paths:
-        p_str = ""
-        if isinstance(item, str):
-            p_str = item
-        elif isinstance(item, Mapping):
-            for key in ("inner", "Local", "path"):
-                val = item.get(key)
-                if isinstance(val, str):
-                    p_str = val
-                    break
+        p_str = _extract_scan_path_str(item)
         if not p_str:
             continue
         if expand_globs and _glob.has_magic(p_str):
@@ -709,7 +727,7 @@ def _rewrite_parquet_scans_in_lazyframe(
         for col_name in scan_bad:
             if col_name not in all_bad:
                 all_bad.append(col_name)
-        usa = scan_sub.get("unified_scan_args")
+        usa = scan_sub.get("unified_scan_args") or scan_sub.get("file_options")
         inc_fp: Optional[str] = None
         row_idx_name: Optional[str] = None
         row_idx_offset = 0
@@ -761,9 +779,13 @@ def _rewrite_parquet_scans_in_lazyframe(
     new_tree = _walk(tree)
     if not rewritten_any or not all_bad:
         return None, all_bad
+    payload = json.dumps(new_tree)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        rebuilt = pl.LazyFrame.deserialize(io.StringIO(json.dumps(new_tree)), format="json")
+        try:
+            rebuilt = pl.LazyFrame.deserialize(io.StringIO(payload), format="json")
+        except (TypeError, ValueError, pl.exceptions.PolarsError):
+            rebuilt = pl.LazyFrame.deserialize(io.BytesIO(payload.encode("utf-8")), format="json")
     return rebuilt, all_bad
 
 
@@ -992,7 +1014,7 @@ def _pl_concat(frames, *, ignore_index: bool = True, sort: bool = False, **_kw):
             )
             if all_string_like:
                 all_string_cat_cols.add(col)
-            else:
+            elif not any(dt.is_nested() for dt in present):
                 cat_to_string_cols.add(col)
         if not all_string_cat_cols and not cat_to_string_cols:
             raise
@@ -1003,9 +1025,7 @@ def _pl_concat(frames, *, ignore_index: bool = True, sort: bool = False, **_kw):
                 dt = sc[col]
                 if col in all_string_cat_cols:
                     exprs.append(pl.col(col).cast(pl.Categorical))
-                elif col in cat_to_string_cols and (
-                    dt == pl.Categorical or isinstance(dt, (pl.Categorical, pl.Enum))
-                ):
+                elif col in cat_to_string_cols and dt != pl.String:
                     exprs.append(pl.col(col).cast(pl.String))
             aligned.append(fr.with_columns(exprs) if exprs else fr)
         return pl.concat(aligned, how="vertical_relaxed")
