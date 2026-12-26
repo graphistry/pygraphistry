@@ -3,15 +3,129 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+import re
+from typing import AbstractSet, Mapping, Optional, Sequence, Set, Tuple
 
-from graphistry.compute.ast import ASTNode, ASTObject
+from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
+from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher import lowering as _lowering
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import CypherQuery, OrderByClause, ReturnItem
 from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    GFQLExprParseError,
+    Identifier,
+    PropertyAccessExpr,
+    iter_expr_children,
+)
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
 globals().update(vars(_lowering))
+
+def _node_property_expr_aliases(
+    expr_text: str,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, object]],
+    line: int,
+    column: int,
+) -> Optional[Set[str]]:
+    """Node aliases read as ``alias.prop`` in a scalar expression over node properties.
+
+    Returns ``None`` for anything else: bare alias refs, edge aliases, nested
+    property chains, or expressions that do not parse here. Those keep the
+    conservative source-table path.
+    """
+    try:
+        node = _lowering._parse_row_expr(
+            expr_text,
+            params=params,
+            alias_targets=alias_targets,
+            allow_missing_params=True,
+            field="RETURN",
+            line=line,
+            column=column,
+        )
+    except (GFQLValidationError, GFQLExprParseError, ImportError):
+        return None
+    aliases: Set[str] = set()
+    valid = True
+
+    def _visit(current: ExprNode) -> None:
+        nonlocal valid
+        if not valid:
+            return
+        if isinstance(current, PropertyAccessExpr):
+            if (
+                isinstance(current.value, Identifier)
+                and current.value.name in alias_targets
+                and isinstance(alias_targets[current.value.name], ASTNode)
+            ):
+                aliases.add(current.value.name)
+                return
+            valid = False
+            return
+        if isinstance(current, Identifier):
+            if current.name in alias_targets:
+                valid = False
+            return
+        for child in iter_expr_children(current):
+            _visit(child)
+
+    _visit(node)
+    return aliases if valid else None
+
+
+def _projection_reads_node_properties(
+    items: Sequence[ReturnItem],
+    order_by: Optional[OrderByClause],
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    relationship_count: int,
+    params: Optional[Mapping[str, object]],
+    bag_preserving_whole_row_aliases: AbstractSet[str],
+) -> bool:
+    """Check projection and ordering expressions for binding-row eligibility."""
+    texts = [(item.expression.text, item.span.line, item.span.column) for item in items]
+    if order_by is not None:
+        texts.extend(
+            (order_item.expression.text, order_item.span.line, order_item.span.column)
+            for order_item in order_by.items
+        )
+    saw_node_prop_ref = False
+    for text, line, column in texts:
+        stripped = text.strip()
+        if stripped in bag_preserving_whole_row_aliases and isinstance(alias_targets.get(stripped), ASTNode):
+            saw_node_prop_ref = True
+            continue
+        if stripped == "*" or stripped in alias_targets:
+            return False
+        tokens = {
+            tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stripped)
+            if tok in alias_targets
+        }
+        if not tokens:
+            continue
+        bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
+        if bare is not None and bare.group(1) in alias_targets:
+            if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
+                return False
+            if not isinstance(alias_targets[bare.group(1)], (ASTNode, ASTEdge)):
+                return False
+            saw_node_prop_ref = True
+            continue
+        prop_aliases = _node_property_expr_aliases(
+            stripped,
+            alias_targets=alias_targets,
+            params=params,
+            line=line,
+            column=column,
+        )
+        if not prop_aliases:
+            return False
+        saw_node_prop_ref = True
+    return saw_node_prop_ref
+
 
 def _split_qualified_name(expr: str, *, line: int, column: int) -> Tuple[str, Optional[str]]:
     parts = expr.split(".")
