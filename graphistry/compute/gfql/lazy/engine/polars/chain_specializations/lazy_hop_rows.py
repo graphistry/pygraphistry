@@ -1,7 +1,7 @@
 """A lazy one-hop ``MATCH`` with ``RETURN``, ``ORDER BY`` and ``LIMIT``: read the matching edges and their endpoints only."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional, Sequence, Set, Tuple, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from graphistry.Plottable import Plottable
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode
@@ -165,7 +165,7 @@ def try_execute_lazy_hop_rows(
     ends = pl.concat([pairs.get_column(from_a), pairs.get_column(from_b)]).unique()
     found = _pl_nan_to_null(_collect(_filter_ids(nodes, node, ends).select(wanted)))
 
-    def side(alias: str, match: "dict", key: str) -> Optional["pl.DataFrame"]:
+    def side(alias: str, match: Dict[str, object], key: str) -> Optional["pl.DataFrame"]:
         rows = filter_by_dict_polars(found, match).join(
             pairs.select(pl.col(key).alias(node)).unique(), on=node, how="semi")
         if rows.get_column(node).n_unique() != rows.height:

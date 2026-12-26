@@ -208,3 +208,40 @@ def test_parallel_edges_count_each_before_the_skip():
     out, served = _run(_graph(edges), SKIPPED)
     assert served
     assert out.rows() == [(0, 1), (0, 1), (2, 3)]
+
+
+PAIRS = "MATCH (a)-[e {edge_type: 'T'}]->(b) RETURN a.id AS x, b.id AS y ORDER BY x, y LIMIT 3"
+
+
+def _typed(nodes, src, dst):
+    edges = pl.DataFrame({"src": src, "dst": dst}).with_columns(pl.lit("T").alias("edge_type"))
+    return graphistry.nodes(pl.DataFrame({"id": nodes}).lazy(), "id").edges(edges.lazy(), "src", "dst")
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_node_ids_above_the_float_integer_range_stay_exact():
+    low = 2 ** 53
+    out, served = _run(_typed([low, low + 1, low + 2], [low + 1, low + 2], [low, low + 1]), PAIRS)
+    assert served
+    assert out.rows() == [(low + 1, low), (low + 2, low + 1)]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_nan_node_ids_match_the_general_path(monkeypatch):
+    nan = float("nan")
+    g = _typed([0.0, 1.0, nan], [0.0, 0.0, nan], [1.0, nan, 1.0])
+    on, served = _run(g, PAIRS)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert served and on.height >= 1
+    assert on.equals(_run(g, PAIRS)[0])
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_more_matched_nodes_than_the_predicate_limit():
+    from graphistry.compute.gfql.lazy.engine.polars.hop_parquet import _MAX_PREDICATE_IDS
+
+    count = _MAX_PREDICATE_IDS + 2
+    g = _typed(list(range(2 * count)), list(range(count)), list(range(count, 2 * count)))
+    out, served = _run(g, PAIRS)
+    assert served
+    assert out.rows() == [(0, count), (1, count + 1), (2, count + 2)]
