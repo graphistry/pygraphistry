@@ -95,11 +95,16 @@ PARAMETERS = {
     "reciprocity": {
         "mask": _param("mask", (object,), constraint="unsupported"),
     },
+    "node_connected_component": {"n": _param("n", (object,), required=True)},
+    "efficiency": {"u": _param("u", (object,), required=True), "v": _param("v", (object,), required=True)},
+    "ancestors": {"source": _param("source", (object,), required=True)},
+    "descendants": {"source": _param("source", (object,), required=True)},
     "descendants_at_distance": {
         "distance": _param(
             "distance", (int,), required=True, constraint="non-negative-int",
             validation_phase="post-node-ids",
         ),
+        "source": _param("source", (object,), required=True),
     },
     "single_source_shortest_path_length": {
         "source": _param("source", (object,), required=True, required_error_message="GraphBLAS single_source_shortest_path_length requires params.source.", validation_phase="post-node-ids"),
@@ -319,6 +324,8 @@ GRAPH_CONSTRAINTS = {
     "square_clustering": ("directed-false", "weights-none"),
     "total_triangles": ("directed-false", "weights-none"),
     "lowest_common_ancestor": ("weights-none", "directed-true", "dag"),
+    "reciprocity": ("directed-true",),
+    "overall_reciprocity": ("directed-true",),
     "single_source_shortest_path_length": ("weights-none",),
     "single_target_shortest_path_length": ("weights-none",),
     "descendants_at_distance": ("weights-none",),
