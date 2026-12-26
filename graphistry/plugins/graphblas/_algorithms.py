@@ -183,6 +183,27 @@ def _core_numbers(data: DenseGraphInput) -> np.ndarray:
     return values
 
 
+def _component_labels(adjacency: GraphBLASValue, node_count: int) -> np.ndarray:
+    """Label components 0, 1, ... in the order of each component's first node.
+
+    FastSV on a symmetric adjacency: GraphBLAS finds the lowest grandparent next to each node, then every tree hooks onto it.
+    """
+    gb = _graphblas()
+    nodes = np.arange(node_count)
+    parent, grand = nodes.copy(), nodes.copy()
+    lowest_neighbor = gb.semiring.min_second[gb.dtypes.INT64]
+    while True:
+        around = gb.Vector.from_coo(nodes, grand, dtype=gb.dtypes.INT64, size=node_count)
+        ids, lowest = adjacency.mxv(around, lowest_neighbor).new().to_coo()
+        np.minimum.at(parent, parent[ids], lowest)  # the tree root first, so whole trees merge at once
+        parent[ids] = np.minimum(parent[ids], lowest)
+        np.minimum(parent, grand, out=parent)
+        jumped = parent[parent]
+        if np.array_equal(jumped, grand):
+            return np.unique(parent, return_inverse=True)[1].astype(np.int64, copy=False)
+        grand = jumped
+
+
 def _betweenness_centrality(
     adjacency: GraphBLASValue,
     node_count: int,
@@ -442,15 +463,7 @@ def run_graphblas_algorithm(
                     directed=directed,
                     weights=weights,
                 )
-                values = np.full(len(data.row_vids), -1, dtype=np.int64)
-                label = 0
-                for seed in range(len(data.row_vids)):
-                    if values[seed] >= 0:
-                        continue
-                    members = ga.node_connected_component(graph, seed)
-                    member_indices, _member_values = members.to_coo()
-                    values[np.asarray(member_indices, dtype=np.intp)] = label
-                    label += 1
+                values = _component_labels(adjacency, len(data.row_vids))
             elif alg == "bellman_ford_path":
                 path = _run_algorithm(algorithm, graph, **options)
                 values = np.full(len(data.row_vids), -1, dtype=np.int64)
