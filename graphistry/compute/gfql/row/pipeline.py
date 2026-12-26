@@ -6387,7 +6387,10 @@ class RowPipelineMixin:
         table_df = self._gfql_get_active_table()
         projected = self._gfql_project_items(table_df, items, op_name="with_")
         out_df = table_df.assign(**projected)
-        return self._gfql_row_table(out_df)
+        out = self._gfql_row_table(out_df)
+        out._gfql_rows_node_aliases = self._gfql_rows_node_aliases
+        out._gfql_rows_edge_aliases = self._gfql_rows_edge_aliases
+        return out
 
     def where_rows(
         self,

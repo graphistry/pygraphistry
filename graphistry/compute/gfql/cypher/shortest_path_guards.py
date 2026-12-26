@@ -291,3 +291,105 @@ def reject_shortest_path_alias_references_after_follow_on_match(
                 line=order_item.span.line,
                 column=order_item.span.column,
             )
+
+
+def optional_shortest_path_where_hop_columns(
+    query: CypherQuery,
+    clause_aliases: Callable[[MatchClause], Set[str]],
+    shortest_path_specs: Callable[[CypherQuery], Dict[str, _ShortestPathAliasSpec]],
+) -> Tuple[str, ...]:
+    """Hop columns to null-extend instead of filtering rows when an OPTIONAL MATCH
+    shortestPath carries a WHERE over already-bound required endpoints."""
+    required = [clause for clause in query.matches if not clause.optional]
+    if not required or any(clause.where is not None for clause in required):
+        return ()
+    optional_sp_with_where = [
+        clause
+        for clause in query.matches
+        if clause.optional
+        and clause.where is not None
+        and "shortestPath" in clause.resolved_pattern_alias_kinds
+    ]
+    if len(optional_sp_with_where) != 1:
+        return ()
+    opt_clause = optional_sp_with_where[0]
+    if any(kind != "shortestPath" for kind in opt_clause.resolved_pattern_alias_kinds):
+        return ()
+    required_aliases = required_match_aliases(query, clause_aliases)
+    specs = shortest_path_specs(query)
+    opt_aliases = {
+        alias
+        for alias, kind in zip(
+            opt_clause.pattern_aliases or tuple(None for _ in opt_clause.patterns),
+            opt_clause.resolved_pattern_alias_kinds,
+        )
+        if alias is not None and kind == "shortestPath"
+    }
+    cols: List[str] = []
+    for alias in sorted(opt_aliases):
+        spec = specs.get(alias)
+        if (
+            spec is None
+            or spec.start_alias is None
+            or spec.end_alias is None
+            or spec.start_alias not in required_aliases
+            or spec.end_alias not in required_aliases
+        ):
+            return ()
+        cols.append(f"{spec.end_alias}.{spec.hop_column}")
+    return tuple(cols)
+
+
+def append_shortest_path_where_step(
+    row_steps: List[ASTObject],
+    *,
+    expr: ExpressionText,
+    optional_sp_hop_columns: Tuple[str, ...],
+    render_expr: Callable[[ExpressionText], object],
+    with_fn: Callable[..., ASTObject],
+    where_rows_fn: Callable[..., ASTObject],
+) -> None:
+    """Append either a null-extending with_() step for OPTIONAL shortestPath WHERE or where_rows()."""
+    if optional_sp_hop_columns:
+        row_steps.append(
+            with_fn(
+                [
+                    (
+                        col,
+                        render_expr(
+                            ExpressionText(
+                                text=f"CASE WHEN ({expr.text}) THEN {col} ELSE NULL END",
+                                span=expr.span,
+                            )
+                        ),
+                    )
+                    for col in optional_sp_hop_columns
+                ],
+                extend=True,
+            )
+        )
+        return
+    row_steps.append(where_rows_fn(expr=render_expr(expr)))
+
+
+def append_shortest_path_plain_match_filter(
+    row_steps: List[ASTObject],
+    *,
+    query: CypherQuery,
+    binding_rows_active: bool,
+    has_shortest_path: Callable[[CypherQuery], bool],
+    shortest_path_specs: Callable[[CypherQuery], Dict[str, _ShortestPathAliasSpec]],
+    render_expr: Callable[[ExpressionText], object],
+    where_rows_fn: Callable[..., ASTObject],
+) -> None:
+    """openCypher: a PLAIN-MATCH shortestPath with no path drops the row; only
+    OPTIONAL MATCH null-extends."""
+    if not binding_rows_active or not has_shortest_path(query):
+        return
+    if any(clause.optional for clause in query.matches):
+        return
+    for spec in shortest_path_specs(query).values():
+        if spec.end_alias is None:
+            continue
+        expr_text = f"{spec.end_alias}.{spec.hop_column} IS NOT NULL"
+        row_steps.append(where_rows_fn(expr=render_expr(ExpressionText(text=expr_text, span=query.return_.span))))
