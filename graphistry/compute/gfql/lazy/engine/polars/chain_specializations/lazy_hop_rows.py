@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 
 _PAGES = (["order_by", "limit"], ["order_by", "skip", "limit"])  # each optionally after ["distinct"]
 _ROWS_PARAMS = {"table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns"}
+#: Served only while the matching relationships number at most this many per node row. Far above it their endpoints are
+#: most of the node table, so reading only those saves nothing and the extra joins cost time and memory.
+LAZY_HOP_MAX_MATCHES_PER_NODE = 4
 
 
 def _referenced(expression: str, aliases: Tuple[str, str]) -> Optional[Set[Tuple[str, str]]]:
@@ -47,6 +50,21 @@ def _referenced(expression: str, aliases: Tuple[str, str]) -> Optional[Set[Tuple
     return found if sorted(names) == sorted(accessed) else None
 
 
+def _matches_are_few(nodes: "pl.LazyFrame", edges: "pl.LazyFrame", edge_match: Dict[str, object]) -> bool:
+    """Judged from row counts, which a Parquet scan holds in its metadata; a filter is read only when that is not enough."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
+
+    def rows(plan: "pl.LazyFrame") -> int:
+        return int(collect(plan.select(pl.len())).item())
+
+    limit = rows(nodes) * LAZY_HOP_MAX_MATCHES_PER_NODE
+    if rows(edges) <= limit:
+        return True
+    return bool(edge_match) and rows(filter_by_dict_polars(edges, edge_match)) <= limit
+
+
 def try_execute_lazy_hop_rows(
     base_graph: Plottable,
     compiled_query: "CompiledCypherQuery",
@@ -61,7 +79,8 @@ def try_execute_lazy_hop_rows(
 
     Served: ``RETURN [DISTINCT]`` expressions over node properties, no ``WHERE`` clause, ``ORDER BY`` naming
     every returned column (so which of equal rows survive cannot matter), then ``[SKIP] LIMIT``. The row table is
-    built here and the query's own projection, sort and cut run on it."""
+    built here and the query's own projection, sort and cut run on it. Declines dense matches, see
+    ``LAZY_HOP_MAX_MATCHES_PER_NODE``."""
     import polars as pl
     from graphistry.Engine import Engine, EngineAbstract, resolve_engine
     from graphistry.compute.ast import from_json
@@ -153,6 +172,9 @@ def try_execute_lazy_hop_rows(
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
 
+    # counted on the scans as given, before any rewrite, so a plain scan answers from its metadata
+    if not _matches_are_few(nodes, edges, e_match):
+        return None
     # The general path reads NaN as null on entry: in ids, and in every value a filter compares.
     nodes, edges = _pl_nan_to_null(nodes), _pl_nan_to_null(edges)
     taken = set(node_schema.names()) | set(edge_schema.names())

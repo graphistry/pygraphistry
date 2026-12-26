@@ -245,3 +245,50 @@ def test_more_matched_nodes_than_the_predicate_limit():
     out, served = _run(g, PAIRS)
     assert served
     assert out.rows() == [(0, count), (1, count + 1), (2, count + 2)]
+
+
+ALL_TOP = "MATCH (a)-[e]->(b) RETURN a.id AS x ORDER BY x DESC LIMIT 4"
+
+
+def _dense(typed, other=0):
+    """``typed`` T relationships and ``other`` S ones among the eight nodes; the limit is 32."""
+    return [(i % 8, (i + 1) % 8, "T") for i in range(typed)] + [(i % 8, (i + 3) % 8, "S") for i in range(other)]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("query, edges", [
+    (ALL_TOP, _dense(32)),
+    (TOP, _dense(32)),
+    (TOP, _dense(32, other=100)),
+    (TOP, _dense(3, other=100)),
+], ids=["unfiltered_at_limit", "typed_at_limit", "typed_at_limit_in_a_dense_graph", "typed_selective"])
+def test_few_matches_per_node_are_served(query, edges):
+    out, served = _run(_graph(edges), query)
+    assert served and out.height == min(4, sum(1 for e in edges if query == ALL_TOP or e[2] == "T"))
+
+
+@pytest.mark.parametrize("query, edges", [
+    (ALL_TOP, _dense(33)),
+    (ALL_TOP, _dense(3, other=30)),
+    (TOP, _dense(33)),
+    (TOP, _dense(33, other=100)),
+], ids=["unfiltered_over_limit", "unfiltered_counts_every_type", "typed_over_limit", "typed_over_limit_in_a_dense_graph"])
+def test_many_matches_per_node_keep_the_general_path(monkeypatch, query, edges):
+    kind, rows = _declines_like_the_general_path(_graph(edges), query, monkeypatch)
+    assert kind == "rows" and len(rows) == 4
+
+
+def test_a_dense_match_is_declined_before_any_edge_or_node_is_read(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import lazy_hop_rows as route
+
+    read, real = [], route._collect
+
+    def record(plan, stream=True):
+        out = real(plan, stream)
+        read.append((out.width, out.height))
+        return out
+
+    monkeypatch.setattr(route, "_collect", record)
+    out, served = _run(_graph(_dense(33)), ALL_TOP)
+    assert not served and out.height == 4
+    assert read == [], read
