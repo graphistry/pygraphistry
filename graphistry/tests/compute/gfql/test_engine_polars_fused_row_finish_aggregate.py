@@ -267,12 +267,35 @@ def test_cudf_null_group_key_kind_matches_pandas():
 
 
 @pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1 and cudf-polars")
-def test_gpu_target_declines_the_route_and_matches_pandas():
-    """The fused late-aggregate route is CPU-only: the GPU target keeps per-op lowering."""
+def test_gpu_target_serves_the_fused_route_and_matches_pandas():
     g = _graph_for("polars-gpu")
-    assert_fast_path(g, Q1, SEAM, served=False, engine="polars-gpu")
-    assert "GPU target" in _fusion_reason(Q1, engine="polars-gpu")
+    assert_fast_path(g, Q1, SEAM, served=True, engine="polars-gpu")
     assert _rows_for("polars-gpu", Q1) == _rows_for("pandas", Q1)
+
+
+@pytest.mark.skipif(not POLARS_GPU_LANE, reason="requires TEST_POLARS_GPU=1")
+def test_gpu_declined_fused_collect_retries_per_operator(monkeypatch):
+    engine = "polars-gpu"
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.index.api import index_trace
+
+    original = lazy.collect
+    attempts = []
+
+    def decline_first(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH:
+            attempts.append(plan)
+            if len(attempts) == 1:
+                raise NotImplementedError("declined fused count")
+        return original(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", decline_first)
+
+    with index_trace() as steps:
+        actual = _rows_for(engine, Q1)
+    assert len(attempts) >= 2
+    assert actual == _rows_for("pandas", Q1)
+    assert any(step.get("seam") == SEAM and step.get("served") is False for step in steps)
 
 
 def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
