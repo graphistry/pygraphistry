@@ -26,6 +26,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- **GFQL Polars lazy one-hop top-N rows (`lazy_hop_rows`)**: on CPU with LazyFrame inputs, an unseeded one-hop `MATCH (a)-[e]->(b) RETURN ... ORDER BY ... LIMIT ...` with a relationship filter reads only the matching edges and their endpoint nodes instead of collecting both full tables first. Results are unchanged; eager frames, policies, non-edge `WHERE` clauses, whole-alias returns, and `polars-gpu` keep the general path. `gfql_explain` reports the route as `lazy_hop_rows`.
 - **GFQL Polars open-endpoint one-hop coverage**: extends the #2887 open-endpoint fast path to undirected one-open-endpoint chains (`[n({"id": 0}), e_undirected(), n()]`), both-open chains with a selective `edge_match` (`[n(), e_forward({"type": "RARE"}), n()]`), and directed chains with a broad opposite-endpoint filter (`[n({"id": 0, "label": "Person"}), e_forward(), n({"label": "Person"})]`), all gated by the same 1/16 edge-share check.
 - **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
