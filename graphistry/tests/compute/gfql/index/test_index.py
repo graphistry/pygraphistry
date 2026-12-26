@@ -1530,7 +1530,10 @@ def test_auto_engine_gfql_serves_polars_index_1767_cliff():
     for order in ("`destination`", "destination + 0"):
         ordered = gi.gfql(q.replace("ORDER BY destination", f"ORDER BY {order}"))
         assert ordered._nodes["destination"].to_list() == [101, 101, 102]
-    distinct = gi.gfql(q.replace("RETURN ", "RETURN DISTINCT "))
+    distinct = gi.gfql(
+        "MATCH (source {public:100})-[:A]->(destination) "
+        "RETURN DISTINCT destination.public AS destination ORDER BY destination"
+    )
     assert distinct._nodes["destination"].to_list() == [101, 102]
 
 
