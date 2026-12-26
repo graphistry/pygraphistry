@@ -360,6 +360,7 @@ def test_open_endpoint_route_is_not_served_under_the_gpu_target():
     assert not [s for s in steps if s.get("seam") == "hop_open_endpoint" and s.get("served")]
 
 
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
 def test_followup_gaps123_parity_dangling_aliases():
     from graphistry.compute import e_undirected
 
@@ -392,6 +393,7 @@ def test_followup_gaps123_parity_dangling_aliases():
         assert _signature(actual) == _signature(ref), name
 
 
+@pytest.mark.route_engaged("polars-plain", "polars-open-endpoint")
 def test_followup_empty_graph_and_empty_edge_match_parity():
     empty_nodes_pd = pd.DataFrame({"id": pd.Series([], dtype="int64"), "label": pd.Series([], dtype="object")})
     empty_edges_pd = pd.DataFrame({

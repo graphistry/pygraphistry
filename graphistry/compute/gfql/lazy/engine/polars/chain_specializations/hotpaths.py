@@ -94,7 +94,7 @@ def _sample_is_crowded(keys: "pl.Series", ids: "pl.Series") -> bool:
 
 
 def _open_endpoint_column(
-    from_frame: DataFrameT, to_frame: DataFrameT, node_table: DataFrameT, from_col: str, to_col: str,
+    from_frame: Optional[DataFrameT], to_frame: Optional[DataFrameT], node_table: DataFrameT, from_col: str, to_col: str,
 ) -> Optional[str]:
     """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered."""
     if (from_frame is node_table) == (to_frame is node_table):
@@ -162,12 +162,13 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
     from_frame: Optional[DataFrameT] = None
     to_frame: Optional[DataFrameT] = None
     crowded = False
+    open_enabled = _open_endpoint_column(None, gf._nodes, gf._nodes, scol, dcol) is not None
 
-    if not from_has and not to_has and e1.edge_match and edges.height * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH <= raw_edge_rows:
+    if open_enabled and not from_has and not to_has and e1.edge_match and edges.height * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH <= raw_edge_rows:
         open_reason = "selective edge match"
         check_cols = (scol, dcol) if scol != dcol else (scol,)
     elif e1.direction == "undirected":
-        if from_has != to_has:
+        if open_enabled and from_has != to_has:
             bound_is_from = from_has
             bound_frame = _apply_node_filters(
                 gf._nodes, n_from if bound_is_from else n_to,
@@ -211,7 +212,9 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                 e1.source_node_match if from_has else e1.destination_node_match,
             )
             bound_ids = _node_ids(bound_frame)
-            if _sample_is_crowded(edges.get_column(bound_col), bound_ids):
+            if not open_enabled:
+                edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+            elif _sample_is_crowded(edges.get_column(bound_col), bound_ids):
                 edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
                 crowded = True
             else:
@@ -225,27 +228,28 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
                     check_cols = (open_col,)
         elif from_has and to_has:
             # Try filtering edges on a selective side first so broad destination/source labels run only on matched nodes.
-            for side_col, other_col, side_op, side_extra, other_op, other_extra, is_from_side in (
-                (from_col, to_col, n_from, e1.source_node_match, n_to, e1.destination_node_match, True),
-                (to_col, from_col, n_to, e1.destination_node_match, n_from, e1.source_node_match, False),
-            ):
-                cand_frame = _apply_node_filters(gf._nodes, side_op, side_extra)
-                if is_from_side:
-                    from_frame = cand_frame
-                else:
-                    to_frame = cand_frame
-                cand_ids = _node_ids(cand_frame)
-                if _sample_is_crowded(edges.get_column(side_col), cand_ids):
-                    crowded = True
-                    continue
-                matched = edges.select(is_in_ids(pl.col(side_col), cand_ids).alias("matched")).to_series()
-                if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
-                    crowded = True
-                    continue
-                edges = edges.filter(matched)
-                open_reason = "deferred opposite endpoint filter"
-                deferred_other = (other_col, other_op, other_extra)
-                break
+            if open_enabled:
+                for side_col, other_col, side_op, side_extra, other_op, other_extra, is_from_side in (
+                    (from_col, to_col, n_from, e1.source_node_match, n_to, e1.destination_node_match, True),
+                    (to_col, from_col, n_to, e1.destination_node_match, n_from, e1.source_node_match, False),
+                ):
+                    cand_frame = _apply_node_filters(gf._nodes, side_op, side_extra)
+                    if is_from_side:
+                        from_frame = cand_frame
+                    else:
+                        to_frame = cand_frame
+                    cand_ids = _node_ids(cand_frame)
+                    if _sample_is_crowded(edges.get_column(side_col), cand_ids):
+                        crowded = True
+                        continue
+                    matched = edges.select(is_in_ids(pl.col(side_col), cand_ids).alias("matched")).to_series()
+                    if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                        crowded = True
+                        continue
+                    edges = edges.filter(matched)
+                    open_reason = "deferred opposite endpoint filter"
+                    deferred_other = (other_col, other_op, other_extra)
+                    break
             if open_reason is None:
                 if from_frame is None:
                     from_frame = _apply_node_filters(gf._nodes, n_from, e1.source_node_match)
