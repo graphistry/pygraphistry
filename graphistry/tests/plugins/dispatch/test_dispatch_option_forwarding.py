@@ -11,6 +11,8 @@ from graphistry.plugins import backends as backend_module
 EDGES = pd.DataFrame({"s": [0, 0, 0, 1, 1, 2, 3, 3, 4, 5, 6, 6], "d": [1, 2, 3, 2, 4, 5, 5, 6, 6, 6, 0, 1],
                       "w": [9.0, 1.0, 1.0, 7.0, 2.0, 8.0, 1.0, 6.0, 5.0, 1.0, 3.0, 2.0]})
 NODES = pd.DataFrame({"id": range(7)})
+# tests/plugins has folders named graphblas, networkit and scipy, which satisfy `import x` when x is not installed
+REAL_MODULE = {"graphblas": "graphblas.semiring", "networkit": "networkit.centrality", "scipy": "scipy.sparse"}
 
 
 def graph() -> Any:
@@ -36,7 +38,7 @@ def values(out: Any, column: str) -> np.ndarray:
     ("eigenvector_centrality", {"directed": False}, {"tol": 0.5}),
 ])
 def test_networkit_honors_options_given_in_params(alg: str, kwargs: Dict[str, Any], option: Dict[str, Any]) -> None:
-    pytest.importorskip("networkit")
+    pytest.importorskip(REAL_MODULE["networkit"])
     params = dict(kwargs.get("params", {}))
     rest = {key: value for key, value in kwargs.items() if key != "params"}
 
@@ -50,7 +52,7 @@ def test_networkit_honors_options_given_in_params(alg: str, kwargs: Dict[str, An
 
 @pytest.mark.parametrize("alg", ["louvain", "parallel_leiden"])
 def test_networkit_communities_read_weights_from_params(monkeypatch: Any, alg: str) -> None:
-    pytest.importorskip("networkit")
+    pytest.importorskip(REAL_MODULE["networkit"])
     from graphistry.plugins.networkit import _api
 
     seen = []
@@ -69,7 +71,7 @@ def test_networkit_communities_read_weights_from_params(monkeypatch: Any, alg: s
 
 @pytest.mark.parametrize("alg", ["top_closeness", "top_harmonic_closeness", "group_degree", "group_closeness"])
 def test_networkit_k_keyword_is_the_group_size(alg: str) -> None:
-    pytest.importorskip("networkit")
+    pytest.importorskip(REAL_MODULE["networkit"])
 
     def size(**options: Any) -> int:
         # group size only: NetworKit breaks ties between equally good groups differently from run to run
@@ -87,7 +89,7 @@ def test_networkit_k_keyword_is_the_group_size(alg: str) -> None:
 @pytest.mark.parametrize("kwargs", [{"damping": 0.3}, {"weights": "w"}, {"weights": EDGES["w"].to_numpy()}],
                          ids=["damping", "weight-column", "weight-array"])
 def test_every_backend_computes_the_same_pagerank(frames: str, backend: str, module: str, kwargs: Dict[str, Any]) -> None:
-    pytest.importorskip(module)
+    pytest.importorskip(REAL_MODULE.get(module, module))
     nodes, edges = NODES, EDGES
     if frames != "pandas":
         pl = pytest.importorskip("polars")
