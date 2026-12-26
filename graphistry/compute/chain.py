@@ -1253,6 +1253,20 @@ def _calls_only_on_node_rows(ops: List[ASTObject]) -> bool:
     return True
 
 
+def _calls_only_compute_node_columns(ops: List[ASTObject]) -> bool:
+    """Whether every operation is a cuGraph node algorithm: it reads the endpoint columns and returns the edges as given."""
+    algs = []
+    for op in ops:
+        if not isinstance(op, ASTCall) or op.function != "compute_cugraph":
+            return False
+        algs.append(op.params.get("alg"))
+    if not algs:
+        return False
+    from graphistry.plugins.cugraph import node_compute_algs_to_attr
+
+    return all(isinstance(alg, str) and alg in node_compute_algs_to_attr for alg in algs)
+
+
 def _fire_prechain(g: Plottable, ops: List[ASTObject], policy: Optional[Dict[str, PolicyFunction]],
                    context: 'ExecutionContext') -> None:
     if policy and 'prechain' in policy:
@@ -1543,7 +1557,7 @@ def _chain_impl(
                 suggestion='Bind edges via g.edges(df, source, destination), or use a node-only pattern'
             )
 
-        if g._edges is None or _calls_only_on_node_rows(ops):
+        if g._edges is None or _calls_only_on_node_rows(ops) or _calls_only_compute_node_columns(ops):
             added_edge_index = False
         elif g._edge is None:
             GFQL_EDGE_INDEX = generate_safe_column_name('edge_index', g._edges, prefix='__gfql_', suffix='__')
