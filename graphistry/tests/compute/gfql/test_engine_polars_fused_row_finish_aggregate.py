@@ -572,6 +572,45 @@ def test_reentry_carried_value_column_in_the_residual_where_matches_the_per_op_p
     assert _outcome(query) == _outcome(query, off=True)
 
 
+
+# Endpoints-only edge table, anonymous ends: the binding table may have nothing to carry but the walk position.
+_ENDPOINTS_BY_END = "MATCH ()-[]->(b) WITH b.id AS k, count(*) AS n RETURN k, n ORDER BY k"
+_ENDPOINTS_TWO_HOP = "MATCH (a)-[]->()-[]->() WITH a.id AS k, count(*) AS n RETURN k, n ORDER BY k"
+_ENDPOINTS_CONSTANT_KEY = "MATCH ()-[r]->() WITH 1 AS k, count(*) AS n RETURN k, n ORDER BY k"
+
+
+def _endpoints_only(engine, edges):
+    frame = pd.DataFrame({"s": pd.Series([0, 1, 2, 3][:edges], dtype="int64"), "d": pd.Series([1, 2, 3, 4][:edges], dtype="int64")})
+    nodes = pd.DataFrame({"id": [0, 1, 2, 3, 4]})
+    if engine == "polars":
+        import polars as pl
+        nodes, frame = pl.from_pandas(nodes), pl.from_pandas(frame)
+    return graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+
+
+@pytest.mark.parametrize("edges,query,expected", [
+    (4, _ENDPOINTS_BY_END, [(1, 1), (2, 1), (3, 1), (4, 1)]),
+    (4, _ENDPOINTS_TWO_HOP, [(0, 1), (1, 1), (2, 1)]),
+    (4, _ENDPOINTS_CONSTANT_KEY, [(1, 4)]),
+    (0, _ENDPOINTS_BY_END, []),
+    (0, _ENDPOINTS_CONSTANT_KEY, []),
+])
+def test_endpoints_only_edges_count_every_match(edges, query, expected):
+    for engine in ("pandas", "polars"):
+        table = _endpoints_only(engine, edges).gfql(query, engine=engine)._nodes
+        records = table.to_dicts() if engine == "polars" else table.to_dict("records")
+        assert [(int(r["k"]), int(r["n"])) for r in records] == expected, engine
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_endpoints_only_count_fuses_only_with_a_key_column():
+    """The fused plan groups by a binding column, so its table is never empty of columns."""
+    graph = _endpoints_only("polars", 4)
+    for query in (_ENDPOINTS_BY_END, _ENDPOINTS_TWO_HOP):
+        assert_fast_path(graph, query, SEAM, served=True, engine="polars")
+    assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
+
+
 FLIGHT_FILTER = (
     'WHERE (r1.FlightDate = date("2023-07-04")) AND (r1.FlightDate = r2.FlightDate) AND (r1.Tail_Number = r2.Tail_Number) '
     'AND (r1.Tail_Number IS NOT NULL) AND (r1.Tail_Number <> "") AND (r1.CRSArrTime < r2.CRSDepTime) '
