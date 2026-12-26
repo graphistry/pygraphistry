@@ -18,6 +18,7 @@ from graphistry.plugins.graphblas._validation import (
     validate_graphblas_graph_constraints,
 )
 from graphistry.plugins.graphblas._registry import (
+    DISTANCE_WEIGHT_ALGORITHMS,
     GRAPHBLAS_ALGORITHM_SPECS,
     GRAPH_ALGORITHMS,
     NODE_OUTPUTS,
@@ -326,6 +327,7 @@ def run_graphblas_algorithm(
             "ego_graph",
         },
         weight_context=f"GraphBLAS {alg}",
+        lightest_parallel_edge=alg in DISTANCE_WEIGHT_ALGORITHMS,
     )
     graph_type = ga.DiGraph if directed else ga.Graph
     graph = graph_type(adjacency)

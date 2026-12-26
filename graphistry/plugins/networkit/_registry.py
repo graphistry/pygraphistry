@@ -105,6 +105,14 @@ NETWORKIT_SIMPLE_ALGORITHMS = frozenset({
     "spectral_partitioner",
 })
 
+# Without weights, these measure path lengths in edges, so repeating an edge must not change them.
+NETWORKIT_DISTANCE_ALGORITHMS = frozenset({
+    "betweenness",
+    "closeness",
+    "dijkstra",
+    "harmonic_closeness",
+})
+
 NETWORKIT_PARAM_ALLOWLISTS = {
     name: set(spec.params)
     for name, spec in NETWORKIT_ALGORITHM_SPECS.items()

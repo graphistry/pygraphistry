@@ -458,6 +458,104 @@ def test_graphblas_rejects_negative_raw_weights_before_duplicate_aggregation():
         graph.compute_graphblas("pagerank", weights=[-1.0, 1.0, 1.0])
 
 
+def _parallel_edge_graphs(directed):
+    """Two a->b edges (2 and 3) beside the detour a->d->b (2 + 2)."""
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame(
+        {
+            "src": ["a", "a", "a", "d", "b"],
+            "dst": ["b", "b", "d", "b", "c"],
+            "weight": [2.0, 3.0, 2.0, 2.0, 1.0],
+        }
+    )
+    reference = nx.from_pandas_edgelist(
+        edges, "src", "dst", "weight", create_using=nx.MultiDiGraph if directed else nx.MultiGraph
+    )
+    return graphistry.edges(edges, "src", "dst").materialize_nodes(), reference
+
+
+@pytest.mark.parametrize("weights", [None, "weight"])
+@pytest.mark.parametrize("directed", [True, False])
+def test_graphblas_distances_use_the_lightest_parallel_edge(directed, weights):
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    nx = pytest.importorskip("networkx")
+    graph, reference = _parallel_edge_graphs(directed)
+    expected = {
+        (source, target): float(distance)
+        for source, row in nx.all_pairs_bellman_ford_path_length(reference, weight=weights or "absent")
+        for target, distance in row.items()
+    }
+
+    single_source = graph.compute_graphblas(
+        "single_source_bellman_ford_path_length", directed=directed, weights=weights, params={"source": "a"}
+    )._nodes.set_index("id")["single_source_bellman_ford_path_length"]
+    assert single_source.to_dict() == {target: expected[("a", target)] for target in "abcd"}
+
+    length = graph.compute_graphblas(
+        "bellman_ford_path_length", directed=directed, weights=weights, params={"source": "a", "target": "c"}
+    )._nodes.loc[0, "bellman_ford_path_length"]
+    assert length == expected[("a", "c")]
+
+    for algorithm, column in [
+        ("all_pairs_bellman_ford_path_length", "all_pairs_bellman_ford_path_length"),
+        ("floyd_warshall", "floyd_warshall"),
+        ("floyd_warshall_predecessor_and_distance", "distance"),
+    ]:
+        pairs = graph.compute_graphblas(algorithm, directed=directed, weights=weights)._edges
+        assert {
+            (source, target): distance
+            for source, target, distance in zip(pairs["src"], pairs["dst"], pairs[column])
+            if np.isfinite(distance)
+        } == expected, algorithm
+
+
+@pytest.mark.parametrize("directed", [True, False])
+def test_graphblas_shortest_paths_take_the_lightest_parallel_edge(directed):
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    nx = pytest.importorskip("networkx")
+    graph, reference = _parallel_edge_graphs(directed)
+
+    path = graph.compute_graphblas(
+        "bellman_ford_path", directed=directed, weights="weight", params={"source": "a", "target": "c"}
+    )._nodes.set_index("id")["bellman_ford_path"]
+    assert path[path >= 0].sort_values().index.tolist() == ["a", "b", "c"]
+
+    betweenness = graph.compute_graphblas(
+        "betweenness_centrality", directed=directed, weights="weight"
+    )._nodes.set_index("id")["betweenness_centrality"]
+    assert betweenness.to_dict() == pytest.approx(nx.betweenness_centrality(reference, weight="weight"))
+
+    ego = graph.compute_graphblas(
+        "ego_graph", directed=directed, weights="weight", params={"n": "a", "radius": 2}
+    )
+    assert set(ego._nodes["id"]) == set(nx.ego_graph(reference, "a", radius=2, distance="weight"))
+
+
+def test_graphblas_negative_edge_cycle_checks_the_lightest_parallel_edge():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b"], "dst": ["b", "b", "a"], "weight": [4.0, -1.0, 0.5]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    result = graph.compute_graphblas("negative_edge_cycle", weights="weight")
+    assert bool(result._nodes.loc[0, "negative_edge_cycle"])
+
+
+def test_graphblas_strength_weights_still_sum_parallel_edges():
+    pytest.importorskip("graphblas")
+    pytest.importorskip("graphblas_algorithms")
+    graph, _reference = _parallel_edge_graphs(True)
+
+    matrix = graph.compute_graphblas("adjacency_matrix", directed=True, weights="weight")._edges
+    entries = matrix.set_index(["src", "dst"])["adjacency_matrix"]
+    assert entries[("a", "b")] == 5.0
+
+
 @pytest.mark.parametrize("algorithm", ["eigenvector_centrality", "katz_centrality"])
 def test_graphblas_centralities_reject_negative_raw_parallel_weights(algorithm):
     pytest.importorskip("graphblas")

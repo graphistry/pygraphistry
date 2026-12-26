@@ -444,6 +444,29 @@ def test_networkit_undirected_raw_betweenness_matches_igraph(fixture_name, pairs
     np.testing.assert_allclose(actual_values, oracle_values, rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize("directed", [True, False])
+def test_networkit_unweighted_distances_ignore_edge_multiplicity(directed):
+    _require_networkit()
+    nx = pytest.importorskip("networkx")
+    import graphistry
+
+    edges = pd.DataFrame({"src": ["a", "a", "b", "c"], "dst": ["b", "b", "c", "d"]})
+    graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
+    reference = nx.from_pandas_edgelist(edges, "src", "dst", create_using=nx.DiGraph if directed else nx.Graph)
+
+    distances = graph.compute_networkit("dijkstra", directed=directed, params={"source": "a"})
+    assert distances._nodes.set_index("id")["dijkstra"].to_dict() == {"a": 0.0, "b": 1.0, "c": 2.0, "d": 3.0}
+
+    # NetworKit scores the distances from a node, NetworkX the distances to it.
+    outgoing = reference.reverse() if directed else reference
+    for algorithm, expected in [
+        ("harmonic_closeness", nx.harmonic_centrality(outgoing)),
+        ("closeness", nx.closeness_centrality(outgoing)),
+    ]:
+        scores = graph.compute_networkit(algorithm, directed=directed)._nodes.set_index("id")[algorithm]
+        assert scores.to_dict() == pytest.approx(expected), algorithm
+
+
 def test_networkit_unweighted_betweenness_matches_igraph_with_parallel_edges():
     _require_networkit()
     pytest.importorskip("igraph")

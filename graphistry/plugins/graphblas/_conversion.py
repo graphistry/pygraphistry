@@ -50,7 +50,9 @@ def _to_graphblas_with_data(
     validate_nonnegative_finite: bool = False,
     validate_finite_weights: bool = False,
     weight_context: str = "algorithm",
+    lightest_parallel_edge: bool = False,
 ) -> Tuple["gb.Matrix", DenseGraphInput]:
+    """Build the adjacency matrix, summing parallel edges or keeping the lightest one."""
     if not isinstance(directed, bool):
         raise ValueError("GraphBLAS directed must be a bool; pass True or False.")
     gb = _graphblas()
@@ -77,6 +79,6 @@ def _to_graphblas_with_data(
         nrows=len(data.row_vids),
         ncols=len(data.row_vids),
         dtype=gb.dtypes.FP64,
-        dup_op=gb.binary.plus,
+        dup_op=gb.binary.min if lightest_parallel_edge else gb.binary.plus,
     )
     return matrix, data

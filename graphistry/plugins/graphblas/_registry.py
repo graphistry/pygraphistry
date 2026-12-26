@@ -475,6 +475,18 @@ CUSTOM_ADAPTERS = frozenset({
     "betweenness_centrality",
     "all_pairs_bellman_ford_path_length",
 })
+# These read weights as distances, so only the lightest of parallel edges counts. Others sum them.
+DISTANCE_WEIGHT_ALGORITHMS = frozenset({
+    "all_pairs_bellman_ford_path_length",
+    "bellman_ford_path",
+    "bellman_ford_path_length",
+    "betweenness_centrality",
+    "ego_graph",
+    "floyd_warshall",
+    "floyd_warshall_predecessor_and_distance",
+    "negative_edge_cycle",
+    "single_source_bellman_ford_path_length",
+})
 
 _ROWS = (
     ('pagerank', 'node', 'algorithm', ('pagerank',), ('float64',), 'edge-weight', 'directed-default'),
