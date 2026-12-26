@@ -127,6 +127,7 @@ def try_execute_seeded_three_hop(
         where_expr, tail = expr, tail[1:]
     counted = _distinct_counted(tail)
     if counted is not None:
+        raw_items: object = [(text, text) for text in dict.fromkeys(counted)]  # one column each
         suffix = tail  # counting distinct values is indifferent to how many paths reach a target
     else:
         if compiled_query.empty_result_row is not None or len(tail) < 2:
@@ -139,6 +140,7 @@ def try_execute_seeded_three_hop(
         first_suffix = suffix[0]
         if not (isinstance(first_suffix, ASTCall) and first_suffix.function == "distinct"):
             return None
+        raw_items = raw_select.params.get("items")
     rows_params = raw_rows.params
     if (
         rows_params.get("table") != "nodes"
@@ -196,11 +198,6 @@ def try_execute_seeded_three_hop(
             return None
         matches.append(combined)
 
-    raw_items = (
-        raw_select.params.get("items")
-        if counted is None and isinstance(raw_select, ASTCall)
-        else ([(text, text) for text in dict.fromkeys(counted)] if counted is not None else None)  # one column each
-    )
     target = str(node_ops[3]._name) + "."
     if not isinstance(raw_items, (list, tuple)):
         return None
