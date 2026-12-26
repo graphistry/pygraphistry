@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import List
 
 import pandas as pd
@@ -9,10 +12,12 @@ import pytest
 
 import graphistry
 from graphistry.compute.ast import e_forward, n
-from graphistry.compute.gfql.index.explain import (
+from graphistry.compute.gfql import lazy
+from graphistry.compute.gfql.lazy._plan_trace import (
     _extract_lazyframe_plan,
     _polars_plan_trace,
-    _resolve_collect_engine,
+    _engine_name,
+    _RECORDER,
 )
 
 
@@ -54,6 +59,18 @@ def test_default_gfql_explain_unchanged_polars() -> None:
     assert "collect_ms" not in report
     assert pl.LazyFrame.collect is orig_collect
     assert pl.collect_all is orig_collect_all
+
+
+def test_disabled_recorder_does_not_request_plans() -> None:
+    from unittest.mock import patch
+
+    pl = pytest.importorskip("polars")
+    lf = pl.LazyFrame({"x": [1]})
+    with patch("graphistry.compute.gfql.lazy._plan_trace._extract_lazyframe_plan") as explain:
+        assert lazy.collect(lf).shape == (1, 1)
+        assert lazy.collect_cpu(lf).shape == (1, 1)
+        assert lazy.collect_all([lf])[0].shape == (1, 1)
+    explain.assert_not_called()
 
 
 def test_polars_lazyframe_include_engine_plans() -> None:
@@ -128,7 +145,7 @@ def test_polars_eager_captures_collect_and_collect_all() -> None:
     assert report_2hop["total_ms"] >= report_2hop["collect_ms"] >= 0.0
 
 
-def test_hooks_restored_on_query_exception() -> None:
+def test_recorder_reset_on_query_exception() -> None:
     pl = pytest.importorskip("polars")
     edges_pd, nodes_pd = _sample_frames()
     g = graphistry.edges(pl.from_pandas(edges_pd), "s", "d").nodes(
@@ -148,50 +165,92 @@ def test_hooks_restored_on_query_exception() -> None:
     assert report["total_ms"] >= 0.0
     assert report["collect_ms"] >= 0.0
 
+    assert _RECORDER.get() is None
     with pytest.raises(RuntimeError, match="boom"):
         with _polars_plan_trace():
             raise RuntimeError("boom")
-    assert pl.LazyFrame.collect is orig_collect
-    assert pl.collect_all is orig_collect_all
+    assert _RECORDER.get() is None
 
 
-def test_collect_all_generator_and_nested_thread_isolation() -> None:
+def test_nested_trace_only_records_internal_calls() -> None:
     pl = pytest.importorskip("polars")
-    orig_collect = pl.LazyFrame.collect
-    orig_collect_all = pl.collect_all
+    original = pl.LazyFrame.collect, pl.collect_all
+    a = pl.LazyFrame({"outer": [1, 2]})
+    b = pl.LazyFrame({"inner": [3]})
+    with _polars_plan_trace() as outer:
+        assert (pl.LazyFrame.collect, pl.collect_all) == original
+        a.collect()
+        pl.collect_all([b])
+        assert outer == []
+        lazy.collect_all([a, a])
+        with _polars_plan_trace() as inner:
+            assert (pl.LazyFrame.collect, pl.collect_all) == original
+            lazy.collect(b)
+        lazy.collect_cpu(a)
+    assert [p["op"] for p in outer] == ["collect_all", "collect"]
+    assert outer[0]["output_shape"] == [(2, 1), (2, 1)]
+    assert outer[1]["output_shape"] == (2, 1)
+    assert len(inner) == 1 and inner[0]["output_shape"] == (1, 1)
+    assert _RECORDER.get() is None
 
-    lf1 = pl.LazyFrame({"x": [1, 2, 3]}).filter(pl.col("x") > 1)
-    lf2 = pl.LazyFrame({"y": [10, 20]})
 
-    with _polars_plan_trace() as outer_plans:
-        results = pl.collect_all(frame for frame in (lf1, lf2))
-        assert len(results) == 2
-        assert results[0].shape == (2, 1)
-        assert results[1].shape == (2, 1)
+def test_expired_context_cannot_append_to_returned_report() -> None:
+    pl = pytest.importorskip("polars")
+    with _polars_plan_trace() as plans:
+        saved = copy_context()
+    result = saved.run(lazy.collect, pl.LazyFrame({"later": [1]}))
+    assert result.shape == (1, 1)
+    assert plans == []
 
-        with _polars_plan_trace() as inner_plans:
-            other_shapes: List[tuple[int, int]] = []
 
-            def _worker() -> None:
-                df = pl.LazyFrame({"z": [1, 2, 3, 4]}).collect()
-                other_shapes.append((df.height, df.width))
+def test_concurrent_traces_are_isolated() -> None:
+    pl = pytest.importorskip("polars")
+    barrier = threading.Barrier(2, timeout=10)
+    original = pl.LazyFrame.collect, pl.collect_all
 
-            t = threading.Thread(target=_worker)
-            t.start()
-            t.join()
-            assert other_shapes == [(4, 1)]
-            _ = lf1.collect()
+    def worker(name: str) -> List[str]:
+        with _polars_plan_trace() as plans:
+            barrier.wait()
+            assert (pl.LazyFrame.collect, pl.collect_all) == original
+            lazy.collect(pl.LazyFrame({name: [1]}))
+            barrier.wait()
+        return [entry["plan"] for entry in plans]
 
-        assert len(inner_plans) == 1
-        assert inner_plans[0]["op"] == "collect"
-        assert inner_plans[0]["output_shape"] == (2, 1)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(worker, ["tenant_a", "tenant_b"])
+    assert len(first) == len(second) == 1
+    assert "tenant_a" in first[0] and "tenant_b" not in first[0]
+    assert "tenant_b" in second[0] and "tenant_a" not in second[0]
 
-    assert len(outer_plans) == 1
-    assert outer_plans[0]["op"] == "collect_all"
-    assert outer_plans[0]["output_shape"] == [(2, 1), (2, 1)]
-    assert len(outer_plans[0]["plan"]) > 0
-    assert pl.LazyFrame.collect is orig_collect
-    assert pl.collect_all is orig_collect_all
+
+def test_child_tasks_and_copied_thread_context_do_not_write_parent_trace() -> None:
+    pl = pytest.importorskip("polars")
+
+    async def child() -> None:
+        lazy.collect(pl.LazyFrame({"unrelated": [2]}))
+        with _polars_plan_trace() as own:
+            lazy.collect(pl.LazyFrame({"child": [3]}))
+        assert len(own) == 1
+
+    async def run() -> None:
+        with _polars_plan_trace() as parent:
+            await asyncio.create_task(child())
+            await asyncio.to_thread(lazy.collect, pl.LazyFrame({"worker": [4]}))
+            lazy.collect(pl.LazyFrame({"parent": [1]}))
+        assert len(parent) == 1 and "parent" in parent[0]["plan"]
+
+    asyncio.run(run())
+
+
+def test_failed_collect_records_attempt_and_restores_outer() -> None:
+    pl = pytest.importorskip("polars")
+    with _polars_plan_trace() as outer:
+        with pytest.raises(pl.exceptions.ColumnNotFoundError):
+            with _polars_plan_trace() as inner:
+                lazy.collect(pl.LazyFrame({"x": [1]}).select("missing"))
+        lazy.collect(pl.LazyFrame({"x": [2]}))
+    assert len(inner) == 1 and inner[0]["output_shape"] is None
+    assert len(outer) == 1 and outer[0]["output_shape"] == (1, 1)
 
 
 def test_explain_plan_version_fallback_and_engine_label() -> None:
@@ -213,10 +272,9 @@ def test_explain_plan_version_fallback_and_engine_label() -> None:
         _extract_lazyframe_plan(_NoKwargsLazyFrame(), "in-memory", prefer_gpu=False)
         == "bare_plan"
     )
-    assert _resolve_collect_engine({}) == "in-memory"
-    assert _resolve_collect_engine({"streaming": True}) == "streaming"
-    assert _resolve_collect_engine({"engine": "streaming"}) == "streaming"
-    assert _resolve_collect_engine({"engine": pl.GPUEngine()}) == "gpu"
+    assert _engine_name(None) == "in-memory"
+    assert _engine_name("streaming") == "streaming"
+    assert _engine_name(pl.GPUEngine()) == "gpu"
 
 
 def test_pandas_engine_include_engine_plans_clean() -> None:
@@ -253,43 +311,3 @@ def test_polars_gpu_include_engine_plans_optional() -> None:
         assert entry["elapsed_ms"] >= 0.0
         assert isinstance(entry["plan"], str) and len(entry["plan"]) > 0
     assert report["total_ms"] >= report["collect_ms"] >= 0.0
-
-
-def test_restore_keeps_originals_for_in_flight_thread() -> None:
-    pl = pytest.importorskip("polars")
-    orig_collect = pl.LazyFrame.collect
-    orig_collect_all = pl.collect_all
-
-    captured = threading.Event()
-    restored = threading.Event()
-    worker_errors: List[BaseException] = []
-    worker_shapes: List[tuple[int, int]] = []
-
-    def _worker() -> None:
-        try:
-            traced_collect = pl.LazyFrame.collect
-            traced_collect_all = pl.collect_all
-            captured.set()
-            assert restored.wait(timeout=5.0)
-
-            lf1 = pl.LazyFrame({"x": [1, 2, 3]})
-            lf2 = pl.LazyFrame({"y": [4, 5]})
-            df = traced_collect(lf1)
-            dfs = traced_collect_all([lf1, lf2])
-            worker_shapes.append(df.shape)
-            worker_shapes.extend(item.shape for item in dfs)
-        except BaseException as exc:
-            worker_errors.append(exc)
-
-    t = threading.Thread(target=_worker)
-    with _polars_plan_trace():
-        t.start()
-        assert captured.wait(timeout=5.0)
-    restored.set()
-    t.join(timeout=5.0)
-
-    assert not t.is_alive()
-    assert worker_errors == []
-    assert worker_shapes == [(3, 1), (3, 1), (2, 1)]
-    assert pl.LazyFrame.collect is orig_collect
-    assert pl.collect_all is orig_collect_all

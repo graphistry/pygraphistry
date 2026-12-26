@@ -26,6 +26,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Set, Tuple, Type, Union
 from typing_extensions import Literal
 
+from graphistry.compute.gfql.lazy._plan_trace import _RECORDER
 from graphistry.compute.gfql.polars_compat import named_collect_engines_supported_here
 from graphistry.compute.gfql.cache_registry import (
     register_exempt as _register_exempt,
@@ -360,6 +361,7 @@ def _collect_engine(
     CPU streaming and site policies affect CPU-target collects only; GPU keeps its existing
     executor and fallback behavior.
     """
+    resolved: Optional[Union[PolarsCollectEngine, "pl.GPUEngine"]]
     if target == ExecutionTarget.CPU:
         if known_rows is None or shape_key is None:
             resolved = _cpu_collect_engine(site, engine)
@@ -575,16 +577,17 @@ def collect(
     """Collect on the active target using the centralized policy."""
     target = active_target()
     eng = _accepted_engine(target, _collect_engine(target, site, engine, known_rows=known_rows, shape_key=shape_key))
-    if target == ExecutionTarget.CPU:
+    recorder = _RECORDER.get()
+    try:
+        if recorder is not None and recorder.owns_context():
+            return recorder.collect(lf, eng)
         return lf.collect(engine=eng) if eng is not None else lf.collect()
-    if eng is not None:
-        try:
-            return lf.collect(engine=eng)  # pragma: no cover  # GPU-target collect (no GPU in CI)
-        except NotImplementedError:
-            raise
-        except Exception as ex:  # pragma: no cover  # GPU-target collect (no GPU in CI)
+    except NotImplementedError:
+        raise
+    except Exception as ex:
+        if target == ExecutionTarget.GPU and eng is not None:
             raise _gpu_raise(ex) from ex
-    return lf.collect()
+        raise
 
 
 def collect_active(
@@ -610,8 +613,11 @@ def collect_cpu(
     """
     eng = _cpu_collect_engine(site, engine)
     _log_collect_choice(site, eng)
-    eng = _accepted_engine(ExecutionTarget.CPU, eng)
-    return lf.collect(engine=eng) if eng is not None else lf.collect()
+    accepted = _accepted_engine(ExecutionTarget.CPU, eng)
+    recorder = _RECORDER.get()
+    if recorder is not None and recorder.owns_context():
+        return recorder.collect(lf, accepted)
+    return lf.collect(engine=accepted) if accepted is not None else lf.collect()
 
 
 def collect_all(
@@ -628,7 +634,13 @@ def collect_all(
     if target == ExecutionTarget.GPU and eng is not None:
         # Keep GPU engine per frame; collect_all is rejected on cuDF-Polars (#2523). # guard-ok: issue-rationale -- owner request
         return [collect(lf, site=site, engine=engine) for lf in lfs]
+    recorder = _RECORDER.get()
     try:
+        if recorder is not None and recorder.owns_context():
+            with recorder.measure("collect_all", lfs, eng) as entry:
+                results = pl.collect_all(lfs, engine=eng) if eng is not None else pl.collect_all(lfs)
+                entry["output_shape"] = [df.shape for df in results]
+                return results
         if eng is not None:
             return pl.collect_all(lfs, engine=eng)
         return pl.collect_all(lfs)
