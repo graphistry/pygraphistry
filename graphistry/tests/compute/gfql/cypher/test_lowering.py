@@ -16944,7 +16944,7 @@ def test_connected_join_does_not_push_null_equality() -> None:
     query = _t1_nullable_query("p.nick = $v")
 
     result = _mk_graph_benchmark_t1_nullable_shape_graph().gfql(query, params={"v": None})
-    assert result._nodes.to_dict(orient="records") == []
+    assert result._nodes.to_dict(orient="records") == [{"n": 0}]
 
     compiled = cast(CompiledCypherQuery, compile_cypher(query, params={"v": None}))
     plan = _compiled_execution_extras(compiled).connected_match_join
@@ -16998,7 +16998,7 @@ def test_connected_join_does_not_push_non_scalar_param(value: Any) -> None:
     query = _t1_nullable_query("p.age = $v")
 
     result = _real_t1_nullable_graph().gfql(query, params={"v": value})
-    assert result._nodes.to_dict(orient="records") == []
+    assert result._nodes.to_dict(orient="records") == [{"n": 0}]
 
 
 @pytest.mark.parametrize(
@@ -17027,10 +17027,10 @@ def test_connected_join_pushes_string_predicates(predicate: str, expected: int) 
     [
         # string literal vs numeric column, and numeric literal vs string column: the
         # residual answers these leniently, so pushing them must not turn them into errors
-        ("p.age = 'foo'", []),
-        ("p.age = date('2020-01-01')", []),
-        ("p.nick >= 26", []),
-        ("p.nick < 26", []),
+        ("p.age = 'foo'", [{"n": 0}]),
+        ("p.age = date('2020-01-01')", [{"n": 0}]),
+        ("p.nick >= 26", [{"n": 0}]),
+        ("p.nick < 26", [{"n": 0}]),
         ("p.nick <> 26", [{"n": 3}]),
     ],
 )
@@ -17058,10 +17058,10 @@ def _real_bool_shape_graph() -> Plottable:
         # column must stay residual rather than push into a type error.
         # #1905 TRAIL: the fixture is a 4-cycle, out-degree 1 per node, so the two arms
         # can only bind ONE relationship twice -- 0 bindings for every predicate (the old
-        # n=2/n=3 counted (r, r)); 0 rows is this lane's empty-aggregate convention.
-        ("p.flag = 'yes'", []),
-        ("p.flag = true", []),
-        ("p.age >= 26", []),
+        # n=2/n=3 counted (r, r)), so the count is 0.
+        ("p.flag = 'yes'", [{"n": 0}]),
+        ("p.flag = true", [{"n": 0}]),
+        ("p.age >= 26", [{"n": 0}]),
     ],
 )
 def test_connected_join_bool_column_matches_validator(predicate: str, expected: Any) -> None:
@@ -17092,7 +17092,7 @@ def test_connected_join_out_of_range_int_still_reports_range_error(predicate: st
     "predicate,expected",
     # #1905 TRAIL: p1 and p2 each have out-degree 2, so each contributes 2*1 = 2
     # ordered pairs of DISTINCT relationships, not 2*2 = 4 -- n = 4, not 8.
-    [("p.iv > 1", []), ("p.iv >= 1", []), ("p.iv <> 1", [{"n": 4}]), ("p.iv = 1", [])],
+    [("p.iv > 1", [{"n": 0}]), ("p.iv >= 1", [{"n": 0}]), ("p.iv <> 1", [{"n": 4}]), ("p.iv = 1", [{"n": 0}])],
 )
 def test_connected_join_interval_column_matches_master(predicate: str, expected: Any) -> None:
     # `interval[int64, right]` contains "int": classified numeric, a comparison pushed onto
@@ -17125,12 +17125,12 @@ def _real_labelled_inline_graph() -> Plottable:
         # #1905 TRAIL: `person` is pinned to p1, so its arm binds edge p1->c1; every
         # predicate below also selects p1 as `friend`, whose arm would bind that SAME
         # relationship -- illegal, so 0 bindings (the old n=1 counted it).
-        ("{nick:'aa'}", "friend.nick = 'aa'", []),
-        ("{nick:'aa'}", "friend.nick = 'bb'", []),
+        ("{nick:'aa'}", "friend.nick = 'aa'", [{"n": 0}]),
+        ("{nick:'aa'}", "friend.nick = 'bb'", [{"n": 0}]),
         # A different property never merges, and a numeric inline value rehydrates fine.
-        ("{nick:'aa'}", "friend.age > 20", []),
-        ("{age:30}", "friend.age > 20", []),
-        ("{}", "friend.nick = 'aa'", []),
+        ("{nick:'aa'}", "friend.age > 20", [{"n": 0}]),
+        ("{age:30}", "friend.age > 20", [{"n": 0}]),
+        ("{}", "friend.nick = 'aa'", [{"n": 0}]),
     ],
 )
 def test_connected_join_inline_string_property_merge_matches_master(
@@ -17198,11 +17198,9 @@ def _real_pandas_bool_graph() -> Plottable:
         # openCypher (#1900): ORDERING a boolean against a number is an
         # incomparable cross-type comparison -> null, so `flag > 0` /
         # `flag >= 1` match NO rows (the old n=2 pinned the bool-as-int
-        # coercion bug); equality forms stay served. The empty frame (vs the
-        # openCypher identity row n=0) is the connected-join lane's known
-        # empty-aggregate synthesis gap (BUG-4 family), pinned as-is.
-        ("p.flag > 0", []),
-        ("p.flag >= 1", []),
+        # coercion bug) and the count is 0; equality forms stay served.
+        ("p.flag > 0", [{"n": 0}]),
+        ("p.flag >= 1", [{"n": 0}]),
         ("p.flag <> 0", [{"n": 2}]),
         ("p.flag = 1", [{"n": 2}]),
         ("p.flag = true", [{"n": 2}]),
@@ -17287,8 +17285,7 @@ def _real_edge_alias_graph() -> Plottable:
 def test_connected_join_empty_pattern_keeps_edge_alias_aggregate(predicate: str, ret: str) -> None:
     query = f"MATCH (p)-[e1]->(q), (p)-[e2]->(r) WHERE {predicate} RETURN {ret}"
     result = _real_edge_alias_graph().gfql(query)._nodes
-    assert list(result.columns) == ["n"]
-    assert len(result) == 0
+    assert result.to_dict(orient="records") == [{"n": 0}]
 
 
 @pytest.mark.parametrize(
@@ -17302,7 +17299,8 @@ def test_connected_join_empty_pattern_keeps_edge_alias_aggregate(predicate: str,
     ],
 )
 def test_connected_join_empty_edge_aggregate_keeps_numeric_dtype(ret: str, dtype: str) -> None:
-    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.i_col > 99999 RETURN {ret}"
+    # SKIP 1 drops the one aggregate row, which leaves the typed 0-row frame.
+    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.i_col > 99999 RETURN {ret} SKIP 1"
     result = _real_edge_alias_graph().gfql(query)._nodes
     assert len(result) == 0
     assert str(result["c"].dtype) == dtype
@@ -17327,7 +17325,8 @@ def test_connected_join_empty_node_aggregate_matches_nonempty_dtype(ret: str, dt
     })
     edges = pd.DataFrame({"s": ["n1", "n2", "n3"], "d": ["n2", "n3", "n4"]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.iv = 999 RETURN {ret}"
+    # SKIP 1 drops the one aggregate row, which leaves the typed 0-row frame.
+    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.iv = 999 RETURN {ret} SKIP 1"
     result = g.gfql(query)._nodes
     assert len(result) == 0
     assert str(result["c"].dtype) == dtype
@@ -17354,7 +17353,8 @@ def test_connected_join_empty_node_aggregate_keeps_nullable_int(ret: str, dtype:
     })
     edges = pd.DataFrame({"s": ["n1", "n2", "n3"], "d": ["n2", "n3", "n4"]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.iv = 999 RETURN {ret}"
+    # SKIP 1 drops the one aggregate row, which leaves the typed 0-row frame.
+    query = f"MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.iv = 999 RETURN {ret} SKIP 1"
     empty = g.gfql(query)._nodes
     assert len(empty) == 0
     assert str(empty["c"].dtype) == dtype
@@ -17383,7 +17383,8 @@ def test_connected_join_empty_node_bool_aggregate_matches_nonempty(bv_dtype: str
     })
     edges = pd.DataFrame({"s": ["n1", "n2", "n3"], "d": ["n2", "n3", "n4"]})
     g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    empty = g.gfql("MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.id = 'zzz' RETURN max(b.bv) AS c")._nodes
+    # SKIP 1 drops the one aggregate row, which leaves the typed 0-row frame.
+    empty = g.gfql("MATCH (a)-[e1]->(b), (b)-[e2]->(c) WHERE a.id = 'zzz' RETURN max(b.bv) AS c SKIP 1")._nodes
     assert len(empty) == 0
     assert str(empty["c"].dtype) == expected
     full = g.gfql("MATCH (a)-[e1]->(b), (b)-[e2]->(c) RETURN max(b.bv) AS c")._nodes
@@ -17428,11 +17429,11 @@ def _real_all_null_object_graph() -> Plottable:
 )
 def test_connected_join_empty_object_column_still_answers(predicate: str) -> None:
     # `empty` (an all-null object column) is subset-closed and `.str` handles it, so it must keep
-    # pushing: 3VL says NULL CONTAINS 'a' is NULL, hence no rows. Dropping `empty` from the
+    # pushing: 3VL says NULL CONTAINS 'a' is NULL, hence no match. Dropping `empty` from the
     # keep-set silently reverts these to master's unsupported error, and nothing else catches it.
     query = f"MATCH (i)-->(p), (p)-->(c) WHERE {predicate} RETURN count(p) AS n"
 
-    assert _real_all_null_object_graph().gfql(query)._nodes.to_dict(orient="records") == []
+    assert _real_all_null_object_graph().gfql(query)._nodes.to_dict(orient="records") == [{"n": 0}]
 
 
 def test_connected_join_mixed_column_stays_typed() -> None:
@@ -17495,7 +17496,7 @@ def test_connected_join_string_op_on_non_string_object_column_stays_typed() -> N
     [
         # Real string columns are object too, and must keep pushing -- master cannot render these.
         ("p.name CONTAINS 'o'", [{"n": 1}]),
-        ("p.name STARTS WITH 'a'", []),
+        ("p.name STARTS WITH 'a'", [{"n": 0}]),
 
         ("p.num >= 2", [{"n": 3}]),
     ],
@@ -17603,13 +17604,11 @@ def test_node_dtypes_for_pushdown_on_polars_matches_the_full_conversion() -> Non
 
 @pytest.mark.parametrize(
     "predicate,expected",
-    # #1900: bool-vs-number ordering is incomparable -> null (0 rows); the old
-    # n=4 for `p.flag > 0` pinned the coercion bug (empty frame vs identity row
-    # n=0 = the lane's known empty-aggregate gap, BUG-4 family). Equality/
-    # numeric unchanged.
+    # #1900: bool-vs-number ordering is incomparable -> null (no match, n=0); the
+    # old n=4 for `p.flag > 0` pinned the coercion bug. Equality/numeric unchanged.
     # #1905 TRAIL: `a` and `b` each have out-degree 2 -> 2*1 = 2 ordered pairs of
     # DISTINCT relationships (was 2*2 = 4, which counted (r, r)).
-    [("p.flag > 0", []), ("p.flag = true", [{"n": 2}]), ("p.age >= 2", [{"n": 2}])],
+    [("p.flag > 0", [{"n": 0}]), ("p.flag = true", [{"n": 2}]), ("p.age >= 2", [{"n": 2}])],
 )
 def test_connected_join_polars_nullable_columns_match_master(predicate: str, expected: Any) -> None:
     pl = pytest.importorskip("polars")
@@ -17658,7 +17657,7 @@ def test_arrow_table_nodes_match_master_results() -> None:
 
     # #1905 TRAIL: `a` and `b` each have out-degree 2 -> 2*1 = 2 ordered pairs of
     # DISTINCT relationships per matching node (was 2*2 = 4).
-    assert run("p.name = 5") == []
+    assert run("p.name = 5") == [{"n": 0}]
     assert run("p.name = 'ann'") == [{"n": 2}]
     assert run("p.age >= 40") == [{"n": 2}]
 
@@ -17803,7 +17802,7 @@ def test_connected_join_polars_decimal_matches_master(predicate: str, expected: 
 
 def test_connected_join_polars_backed_graph_matches_pandas_results() -> None:
     # The whole dtype gate was inert on polars-typed nodes: `p.age = 'foo'` pushed and
-    # raised where a pandas-backed graph correctly answers [].
+    # raised where a pandas-backed graph correctly answers 0.
     pl = pytest.importorskip("polars")
 
     nodes = pd.DataFrame({"id": ["p1", "p2", "p3", "x1", "y1"], "age": [25, 26, 30, 1, 2]})
@@ -17813,7 +17812,7 @@ def test_connected_join_polars_backed_graph_matches_pandas_results() -> None:
     g_polars = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
     result = g_polars.gfql(query)._nodes
     records = result.to_dicts() if hasattr(result, "to_dicts") else result.to_dict(orient="records")
-    assert records == []
+    assert records == [{"n": 0}]
 
 
 def test_node_dtypes_for_pushdown_reads_columns_not_items() -> None:
@@ -18007,7 +18006,7 @@ def test_t1_connected_comma_retains_reversed_uppercase_plain_literal_residual() 
     )
 
     result = _mk_graph_benchmark_t1_shape_graph().gfql(query)
-    assert result._nodes.to_dict(orient="records") == []
+    assert result._nodes.to_dict(orient="records") == [{"numPersons": 0}]
 
     plan = _compiled_connected_join_plan(query)
     assert "where_rows" in _post_join_functions(query)

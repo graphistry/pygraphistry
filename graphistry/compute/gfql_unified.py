@@ -1732,7 +1732,7 @@ def _execute_compiled_query_via_physical_plan(
     connected_optional_match = None if compiled_extras is None else compiled_extras.connected_optional_match
 
     if connected_match_join is not None:
-        return _apply_connected_match_join(
+        joined = _apply_connected_match_join(
             base_graph,
             connected_match_join,
             engine=engine,
@@ -1744,6 +1744,9 @@ def _execute_compiled_query_via_physical_plan(
                 else compiled_query.reentry_plan.reentry_alias_name
             ),
         )
+        if compiled_query.empty_result_row is None:
+            return joined
+        return _apply_empty_result_row(joined, engine=engine, empty_result_row=compiled_query.empty_result_row)
 
     if connected_optional_match is not None:
         return _apply_connected_optional_match(
@@ -2146,6 +2149,27 @@ def _split_reentry_cross_row_suffix(
     return None
 
 
+def _without_connected_join_identity(compiled_query: CompiledCypherQuery) -> CompiledCypherQuery:
+    """``compiled_query`` with no identity row for its comma-pattern join, if it has one.
+
+    For the loop that runs the suffix once per scalar prefix row and unions the results:
+    the identity row belongs to the whole stream, so a prefix row without a match must
+    not add one beside the other rows' results.
+    """
+    extras, post_processing = compiled_query.execution_extras, compiled_query.post_processing
+    if extras is None or extras.connected_match_join is None:
+        return compiled_query
+    join = extras.connected_match_join
+    steps = [op for op in join.post_join_chain.chain if not (isinstance(op, ASTCall) and op.function == "fill_empty_row")]
+    return replace(
+        compiled_query,
+        post_processing=None if post_processing is None else replace(post_processing, empty_result_row=None),
+        execution_extras=replace(
+            extras, connected_match_join=replace(join, post_join_chain=Chain(steps, where=join.post_join_chain.where))
+        ),
+    )
+
+
 _ROW_SET_CALLS = ("distinct", "order_by", "skip", "limit")
 
 
@@ -2247,7 +2271,7 @@ def _execute_compiled_query_with_reentry_impl(
                             post_processing=None,
                         )
                         if deferred is not None
-                        else compiled_query
+                        else _without_connected_join_identity(compiled_query)
                     )
                     row_result = _execute_compiled_query(
                         row_graph,

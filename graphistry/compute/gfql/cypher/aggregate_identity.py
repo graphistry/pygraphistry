@@ -12,11 +12,14 @@ steps, because its outcome depends on the runtime aggregate value.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 import pandas as pd
 
 from graphistry.compute.ast import ASTCall, ASTObject
+
+if TYPE_CHECKING:
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherPostProcessing
 
 
 def aggregate_identity_value(func: str) -> Any:  # hygiene-ok: explicit-any -- heterogeneous Cypher identity values (0 / [] / None)
@@ -267,3 +270,12 @@ def apply_ungrouped_aggregate_identity(
     return None
 
 
+def identity_post_processing(row_steps: List[ASTObject]) -> Optional["CompiledCypherPostProcessing"]:
+    """``apply_ungrouped_aggregate_identity`` for a query whose only post-processing is that row.
+
+    May insert steps into ``row_steps``: call it before building the ``Chain``.
+    """
+    from graphistry.compute.gfql.cypher.lowering import CompiledCypherPostProcessing
+
+    row = apply_ungrouped_aggregate_identity(row_steps)
+    return None if row is None else CompiledCypherPostProcessing(empty_result_row=row)

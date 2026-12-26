@@ -76,7 +76,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import (
-    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
+    aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_post_processing, identity_row_after_paging,
 )
 from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
@@ -5697,16 +5697,12 @@ def _lower_row_only_sequence_with_scope(
         stage_steps, scope = _lower_row_column_stage(item, scope=scope, params=params)
         row_steps.extend(stage_steps)
 
-    empty_result_row = apply_ungrouped_aggregate_identity(row_steps)
+    post_processing = identity_post_processing(row_steps)
     return CompiledCypherQuery(
         Chain(row_steps),
         seed_rows=seed_rows,
         procedure_call=procedure_call,
-        post_processing=_normalize_post_processing(
-            CompiledCypherPostProcessing(
-                empty_result_row=empty_result_row,
-            )
-        ),
+        post_processing=post_processing,
     )
 
 
@@ -8906,6 +8902,7 @@ def _compile_connected_match_join(
     )
     final_steps, _ = _lower_row_column_stage(final_stage, scope=scope, params=params)
     row_steps.extend(final_steps)
+    post_processing = None if clause.optional else identity_post_processing(row_steps)
     query_graph = QueryGraph(
         components=[
             _connected_component_from_pattern(
@@ -8922,6 +8919,7 @@ def _compile_connected_match_join(
     return CompiledCypherQuery(
         chain=Chain([]),
         seed_rows=False,
+        post_processing=post_processing,
         execution_extras=_normalize_execution_extras(
             CompiledCypherExecutionExtras(
                 connected_match_join=ConnectedMatchJoinPlan(
