@@ -8,9 +8,10 @@ import pytest
 import graphistry
 import graphistry.compute.gfql_unified as gfql_unified
 from graphistry.Engine import Engine
-from graphistry.compute.ast import ASTNode
+from graphistry.compute.ast import ASTCall, ASTNode
 from graphistry.compute.chain import Chain
 from graphistry.compute.gfql.cypher.api import compile_cypher
+from graphistry.compute.gfql.lazy import ExecutionTarget, target_mode
 from graphistry.compute.gfql_fast_paths import (
     _seeded_two_hop_distinct_count_polars,
     _seeded_two_hop_grouped_aggregate_polars,
@@ -73,7 +74,6 @@ def _assert_parity(graph, query):
 QUERIES = [
     Q_L1, Q_L2,
     'MATCH (a {id: "a"})<-[]-(b)<-[]-(c) RETURN count(DISTINCT c.id) AS reached',
-    'MATCH (a {id: "a"})<-[]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached',
     'MATCH (a {id: "a"})-[{active: true}]->(b)-[{type: "R"}]->(c) RETURN count(DISTINCT c.id) AS reached',
     'MATCH (a {id: "a"})-[]->(b {kind: "Company"})-[]->(c {active: true}) RETURN count(DISTINCT c.id) AS reached',
     'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.score) AS reached',
@@ -97,6 +97,134 @@ def test_non_polars_engines_decline(engine, query, path):
 @pytest.mark.parametrize("query", QUERIES)
 def test_fast_matches_full_pipeline(kwargs, query):
     _assert_parity(_graph("polars", **kwargs), query)
+
+
+def _simple_graph(nodes, edges):
+    pl = pytest.importorskip("polars")
+    return graphistry.nodes(pl.DataFrame(nodes), "id").edges(pl.DataFrame(edges), "src", "dst")
+
+
+TRAIL_CASES = [
+    ("reverse_first_single_edge",
+     {"id": ["a", "b"]}, {"src": ["b"], "dst": ["a"]},
+     'MATCH (a {id: "a"})<-[]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached', 0),
+    ("forward_first_single_edge",
+     {"id": ["a", "b"]}, {"src": ["a"], "dst": ["b"]},
+     'MATCH (a {id: "a"})-[]->(b)<-[]-(c) RETURN count(DISTINCT c.id) AS reached', 0),
+    ("single_self_loop",
+     {"id": ["a"]}, {"src": ["a"], "dst": ["a"]},
+     'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached', 0),
+    ("parallel_self_loops",
+     {"id": ["a"]}, {"src": ["a", "a"], "dst": ["a", "a"]},
+     'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached', 1),
+]
+
+
+@pytest.mark.parametrize("name,nodes,edges,query,expected", TRAIL_CASES)
+def test_distinct_plan_enforces_trail_uniqueness(name, nodes, edges, query, expected):
+    graph = _simple_graph(nodes, edges)
+    out = _seeded_two_hop_distinct_count_polars(
+        graph, Chain(_compiled_ops(query), validate=False), requested_engine=Engine.POLARS)
+    assert out is not None
+    assert out._nodes.to_dicts() == [{"reached": expected}]
+
+
+@pytest.mark.parametrize("name,nodes,edges,query,expected", TRAIL_CASES)
+@pytest.mark.route_engaged("cypher-fast")
+def test_gfql_returns_trail_correct_counts(name, nodes, edges, query, expected):
+    graph = _simple_graph(nodes, edges)
+    assert graph.gfql(query, engine="polars")._nodes.to_dicts() == [{"reached": expected}]
+
+
+def test_distinct_plan_reports_fixture_reverse_count():
+    graph = _graph("polars")
+    query = 'MATCH (a {id: "a"})<-[]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
+    out = _seeded_two_hop_distinct_count_polars(
+        graph, Chain(_compiled_ops(query), validate=False), requested_engine=Engine.POLARS)
+    assert out is not None and out._nodes.to_dicts() == [{"reached": 3}]
+
+
+def test_distinct_plan_allows_edge_reuse_across_relationship_scopes():
+    graph = _simple_graph({"id": ["a", "b"]}, {"src": ["b"], "dst": ["a"]})
+    query = 'MATCH (a {id: "a"})<-[]-(b)-[]->(c) RETURN count(DISTINCT c.id) AS reached'
+    ops = _compiled_ops(query)
+    ops[3].relationship_scope = 1
+    out = _seeded_two_hop_distinct_count_polars(
+        graph, Chain(ops, validate=False), requested_engine=Engine.POLARS)
+    assert out is not None and out._nodes.to_dicts() == [{"reached": 1}]
+
+
+@pytest.mark.parametrize("nan_target,expected", [(True, 0), (False, 1)])
+def test_distinct_plan_excludes_nan_float64_values(nan_target, expected):
+    score_e = float("nan") if nan_target else 2.0
+    nodes = {"id": ["a", "b", "c", "d", "e"], "score": [0.0, 0.0, 0.0, float("nan"), score_e]}
+    edges = {"src": ["a", "a", "b", "c"], "dst": ["b", "c", "d", "e"]}
+    graph = _simple_graph(nodes, edges)
+    query = 'MATCH (a {id: "a"})-[]->(b)-[]->(c) RETURN count(DISTINCT c.score) AS reached'
+    out = _seeded_two_hop_distinct_count_polars(
+        graph, Chain(_compiled_ops(query), validate=False), requested_engine=Engine.POLARS)
+    assert out is not None and out._nodes.to_dicts() == [{"reached": expected}]
+    assert _canon(out).equals(_canon(_run_full(graph, query)))
+
+
+def _has_duplicate_frames(duplicate):
+    pl = pytest.importorskip("polars")
+    nodes = pl.DataFrame({
+        "id": ["a", "b", "b", "c", "c"] if duplicate else ["a", "b", "c"],
+        "label__Company": [False, True, False, True, False] if duplicate else [False, True, True],
+        "kind": ["P", "C1", "C2", "D1", "D2"] if duplicate else ["P", "C1", "D1"],
+        "active": [True] * (5 if duplicate else 3),
+    })
+    edges = pl.DataFrame({
+        "src": ["a", "a", "b", "b", "b", "b"] if duplicate else ["a", "b"],
+        "dst": ["b", "b", "c", "c", "c", "c"] if duplicate else ["b", "c"],
+        "type": ["HAS_Company"] * (6 if duplicate else 2),
+        "active": [True] * (6 if duplicate else 2),
+    })
+    return graphistry.nodes(nodes, "id").edges(edges, "src", "dst")
+
+
+def test_distinct_plan_declines_has_label_with_duplicate_node_ids():
+    query = ('MATCH (a {id: "a"})-[r1 {type: "HAS_Company"}]->(b)-[r2 {type: "HAS_Company"}]->(c) '
+             'RETURN count(DISTINCT c.kind) AS reached')
+    ops = _compiled_ops(query)
+    dup_graph = _has_duplicate_frames(True)
+    assert _seeded_two_hop_distinct_count_polars(
+        dup_graph, Chain(ops, validate=False), requested_engine=Engine.POLARS) is None
+    unique_graph = _has_duplicate_frames(False)
+    out = _seeded_two_hop_distinct_count_polars(
+        unique_graph, Chain(ops, validate=False), requested_engine=Engine.POLARS)
+    assert out is not None and out._nodes.to_dicts() == [{"reached": 1}]
+
+
+def test_grouped_plan_declines_has_label_with_duplicate_node_ids():
+    query = ('MATCH (p {id: "a"})-[r1 {active: true}]->(c1)-[r2 {active: true}]->(c2) '
+             'WHERE r1.type = "HAS_Company" AND r2.type = "HAS_Company" '
+             'RETURN c2.id AS target, count(*) AS paths ORDER BY paths DESC, target ASC LIMIT 20')
+    ops = _compiled_ops(query)
+    dup_graph = _has_duplicate_frames(True)
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        dup_graph, ops, requested_engine=Engine.POLARS) is None
+    assert dup_graph.gfql(query, engine="polars")._nodes.to_dicts() == [{"target": "c", "paths": 8}]
+    unique_graph = _has_duplicate_frames(False)
+    out = _seeded_two_hop_grouped_aggregate_polars(
+        unique_graph, ops, requested_engine=Engine.POLARS)
+    assert out is not None and out._nodes.to_dicts() == [{"target": "c", "paths": 1}]
+
+
+def test_both_helpers_decline_gpu_engine_and_gpu_target():
+    ops = _compiled_ops(Q_L2)
+    graph = _graph("polars")
+    chain = Chain(_compiled_ops(Q_L1), validate=False)
+    assert _seeded_two_hop_distinct_count_polars(
+        graph, chain, requested_engine=Engine.POLARS_GPU) is None
+    assert _seeded_two_hop_grouped_aggregate_polars(
+        graph, ops, requested_engine=Engine.POLARS_GPU) is None
+    with target_mode(ExecutionTarget.GPU):
+        assert _seeded_two_hop_distinct_count_polars(
+            graph, chain, requested_engine=Engine.POLARS) is None
+        assert _seeded_two_hop_grouped_aggregate_polars(
+            graph, ops, requested_engine=Engine.POLARS) is None
 
 
 def test_base_results_match_independent_counts():
@@ -202,6 +330,33 @@ DISTINCT_SHAPE_DECLINES = [
         aggregations=[("reached", "count", "__cypher_agg__")])),
     ("final_items_wrong_len", lambda ops: ops[8].params.update(items=[])),
     ("final_projection_mismatch", lambda ops: ops[8].params.update(items=[("reached", "other")])),
+    ("rows_alias_prefilters", lambda ops: ops[5].params.update(alias_prefilters={"a": []})),
+    ("rows_attach_prop_columns", lambda ops: ops[5].params.update(attach_prop_columns={"c": ["kind"]})),
+    ("rows_attach_prop_aliases", lambda ops: ops[5].params.update(attach_prop_aliases=["c"])),
+    ("rows_extra_param", lambda ops: ops[5].params.update(binding_ops=[])),
+    ("empty_node_alias", lambda ops: setattr(ops[0], "_name", "")),
+    ("non_string_node_alias", lambda ops: setattr(ops[0], "_name", 1)),
+    ("non_node_end_op", lambda ops: ops.__setitem__(4, ASTCall("rows", {}))),
+    ("wrong_group_function", lambda ops: setattr(ops[7], "function", "filter")),
+    ("wrong_final_function", lambda ops: setattr(ops[8], "function", "with_")),
+    ("agg_expr_alias_mismatch", lambda ops: ops[7].params.update(
+        aggregations=[("reached", "count_distinct", "other")])),
+    ("empty_agg_alias", lambda ops: ops[7].params.update(
+        aggregations=[("", "count_distinct", "__cypher_agg__")])),
+    ("select_extra_param", lambda ops: ops[6].params.update(extend=True)),
+    ("group_extra_param", lambda ops: ops[7].params.update(key_prefixes={})),
+    ("final_extra_param", lambda ops: ops[8].params.update(extend=True)),
+    ("seed_node_query", lambda ops: setattr(ops[0], "query", "id == 'a'")),
+    ("middle_node_query", lambda ops: setattr(ops[2], "query", "id != 'z'")),
+    ("edge_source_match", lambda ops: setattr(ops[1], "source_node_match", {"kind": "Company"})),
+    ("edge_destination_match", lambda ops: setattr(ops[3], "destination_node_match", {"kind": "Company"})),
+    ("edge_source_query", lambda ops: setattr(ops[1], "source_node_query", "id != 'z'")),
+    ("edge_destination_query", lambda ops: setattr(ops[3], "destination_node_query", "id != 'z'")),
+    ("edge_query", lambda ops: setattr(ops[1], "edge_query", "active == true")),
+    ("edge_prune_endpoints", lambda ops: setattr(ops[1], "prune_to_endpoints", True)),
+    ("edge_zero_hop_seed", lambda ops: setattr(ops[1], "include_zero_hop_seed", True)),
+    ("repeated_edge_alias", lambda ops: (
+        setattr(ops[1], "_name", "r"), setattr(ops[3], "_name", "r"))),
 ]
 
 
@@ -291,6 +446,42 @@ GROUPED_SHAPE_DECLINES = [
     ("bad_order_direction", lambda ops: ops[3].params.update(keys=[("paths", "sideways")])),
     ("negative_limit", lambda ops: ops[4].params.update(value=-1)),
     ("unsupported_suffix_call", lambda ops: setattr(ops[4], "function", "tail")),
+    ("rows_alias_prefilters", lambda ops: ops[0].params.update(alias_prefilters={"p": []})),
+    ("rows_attach_prop_aliases", lambda ops: ops[0].params.update(attach_prop_aliases=["c2"])),
+    ("rows_attach_columns_uncovered", lambda ops: ops[0].params.update(
+        attach_prop_columns={"r1": ["kind"]})),
+    ("rows_attach_columns_unknown_alias", lambda ops: ops[0].params.update(
+        attach_prop_columns={"zz": ["type"]})),
+    ("rows_attach_columns_malformed", lambda ops: ops[0].params.update(
+        attach_prop_columns=["r1"])),
+    ("rows_attach_columns_empty", lambda ops: ops[0].params.update(
+        attach_prop_columns={})),
+    ("rows_attach_columns_none", lambda ops: ops[0].params.update(
+        attach_prop_columns=None)),
+    ("rows_attach_columns_non_list_cols", lambda ops: ops[0].params.update(
+        attach_prop_columns={"r1": "type"})),
+    ("rows_extra_param", lambda ops: ops[0].params.update(alias_endpoints={"p": "src"})),
+    ("non_string_group_key", lambda ops: ops[2].params.update(keys=[1])),
+    ("empty_group_key_list", lambda ops: ops[2].params.update(keys=[])),
+    ("select_extra_param", lambda ops: ops[1].params.update(drop=["x"])),
+    ("group_extra_param", lambda ops: ops[2].params.update(key_prefixes={})),
+    ("order_extra_param", lambda ops: ops[3].params.update(limit=1)),
+    ("duplicate_order_key", lambda ops: ops[3].params.update(
+        keys=[("paths", "desc"), ("paths", "asc")])),
+    ("non_string_order_key", lambda ops: ops[3].params.update(keys=[(1, "asc")])),
+    ("malformed_order_nonpair", lambda ops: ops[3].params.update(keys=[("paths",)])),
+    ("bool_limit", lambda ops: ops[4].params.update(value=True)),
+    ("limit_extra_param", lambda ops: ops[4].params.update(offset=1)),
+    ("seed_node_query", lambda ops: _add_column(ops, 0, "query", "id == 'a'")),
+    ("middle_node_query", lambda ops: _add_column(ops, 2, "query", "id != 'z'")),
+    ("edge_source_match", lambda ops: _add_column(ops, 1, "source_node_match", {"kind": "Company"})),
+    ("edge_destination_match", lambda ops: _add_column(ops, 3, "destination_node_match", {"kind": "Company"})),
+    ("edge_source_query", lambda ops: _add_column(ops, 1, "source_node_query", "id != 'z'")),
+    ("edge_destination_query", lambda ops: _add_column(ops, 3, "destination_node_query", "id != 'z'")),
+    ("edge_query", lambda ops: _add_column(ops, 1, "edge_query", "active == true")),
+    ("edge_zero_hop_seed", lambda ops: _add_column(ops, 1, "include_zero_hop_seed", True)),
+    ("repeated_edge_alias", lambda ops: (
+        _add_column(ops, 1, "name", "r"), _add_column(ops, 3, "name", "r"))),
 ]
 
 
