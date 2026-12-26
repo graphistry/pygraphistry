@@ -215,6 +215,10 @@ def validate_graphblas_call_spec(
 ) -> tuple[bool, bool, GraphBLASRuntimeValue, dict[str, GraphBLASRuntimeValue], GraphBLASRuntimeValue, GraphBLASRuntimeValue, GraphBLASRuntimeValue]:
     """Validate top-level dispatch and PageRank options from the selected spec."""
     alg = spec.name
+    if params is not None and not isinstance(params, Mapping):
+        raise ValueError(f"GraphBLAS {alg} params must be a mapping of names to values, or None.")
+    if weights is not None and not isinstance(weights, str) and np.isscalar(weights):
+        raise ValueError(f"GraphBLAS {alg} weights must be a column name or one value per edge.")
     if weights is not None and params is not None and "weights" in params:
         raise ValueError("GraphBLAS weights cannot be specified both at top level and in params.")
     if directed is None:
