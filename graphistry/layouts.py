@@ -1,5 +1,6 @@
 from typing import Callable, cast, List, Optional, Union
 import math
+import numpy as np
 import pandas as pd
 from functools import wraps
 from .Engine import Engine, is_polars_df
@@ -17,6 +18,7 @@ from .layout import (
     time_ring as time_ring_base
 )
 from .layout.graph import Graph
+from .layout.layered import has_cycle, layered_layout
 from .util import deprecated, setup_logger
 logger = setup_logger(__name__)
 
@@ -87,9 +89,13 @@ class LayoutsMixin(Plottable):
                     *args,
                     **kwargs):
         """
-            Improved tree layout based on the Sugiyama algorithm.
-            With nonempty edges, all nodes must belong to a single connected component.
+            Layered layout based on the Sugiyama algorithm, for trees, DAGs and cyclic graphs.
+            Disconnected components and isolated nodes are placed side by side.
+            Equal inputs give equal positions.
 
+            * level_col: node column that receives the level, 0 at the top
+            * allow_cycles: when False, raise ValueError if the graph has a cycle
+            * root: node to put alone at the top of its component
             * rotate: rotates the layout by the given angle (in degrees)
         """
         g: Plottable = self
@@ -123,40 +129,34 @@ class LayoutsMixin(Plottable):
         g2 = g.materialize_nodes()
         if not isinstance(g2._edges, pd.DataFrame):
             raise TypeError
-        graph = SugiyamaLayout.graph_from_pandas(g2._edges, g2._source, g2._destination)
-        if not graph.connected():
-            raise ValueError("tree_layout() requires a single connected component")
-        if not allow_cycles and SugiyamaLayout.has_cycles(graph):
-            raise ValueError
-
-        triples = SugiyamaLayout.arrange(graph, topological_coordinates=True, include_levels=True, root=root)
-        # Isolated nodes in an explicit node table have no entry in the edge-based layout.
-        node_ids = g2._nodes[g2._node]
-        try:
-            levels = [triples[node_id][2] for node_id in node_ids]
-        except KeyError as exc:
-            raise ValueError("tree_layout() requires a single connected component without isolated nodes") from exc
+        codes, ids = pd.factorize(pd.concat(
+            [g2._nodes[g2._node], g2._edges[g2._source], g2._edges[g2._destination]], ignore_index=True))
+        node_codes, src, dst = np.split(codes, [len(g2._nodes), len(g2._nodes) + len(g2._edges)])
+        linked = (src >= 0) & (dst >= 0)
+        src, dst = src[linked], dst[linked]
+        if not allow_cycles and has_cycle(src, dst, len(ids)):
+            raise ValueError("tree_layout() found a cycle and allow_cycles is False")
+        root_codes = np.flatnonzero(ids == root) if root is not None else np.array([], dtype=int)
+        # The extra last node holds rows whose id is null (code -1).
+        layout = layered_layout(src, dst, len(ids) + 1, int(root_codes[0]) if len(root_codes) else None)
+        level, x = layout.level[node_codes], layout.x[node_codes]
+        spread = np.ptp(x)
+        x = (x - x.min()) / spread if spread > 0 else np.zeros(len(x))
 
         # One assign, one copy: writing through g2._nodes mutates the CALLER's
         # bound frame (materialize_nodes returns self when nodes exist).
         g2 = g2.nodes(g2._nodes.assign(**{
-            level_col: levels,
-            y_col: [triples[node_id][1] * height for node_id in node_ids],
+            level_col: level,
+            y_col: (layout.level.max() - level) * height,
+            x_col: x * width,
         }))
-        
+
         if (g2._nodes is None) or (len(g2._nodes) == 0):
             return g2
-        # ============================================================
-        #  y-values
-        # ============================================================
         if level_sort_values_by is not None:
             g2 = g2.nodes(g2._nodes.sort_values(
                 by = level_sort_values_by,
                 ascending = level_sort_values_by_ascending))
-
-        g2 = g2.nodes(g2._nodes.assign(**{
-            x_col: [triples[id][0] * width for id in g2._nodes[g2._node]],
-        }))
 
         if rotate is not None:
             g2 = cast(LayoutsMixin, g2).rotate(rotate)

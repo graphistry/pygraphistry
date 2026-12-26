@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Changed
+
+- **`tree_layout()` uses a vectorized layered layout** (#2462): levels and positions are computed on NumPy arrays instead of one Python object per node, with fewer edge crossings and equal output across runs and `PYTHONHASHSEED` values. Levels are unchanged for graphs without cycles; `x` positions differ from earlier releases, and levels can differ on graphs with cycles or an explicit `root`. Disconnected graphs and isolated nodes are now placed side by side instead of raising `ValueError`, and a self-loop on the first node no longer leaves every node at one point with no level. Computation stays on pandas/NumPy, and `SugiyamaLayout` is still available.
+
 ### Fixed
 
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
