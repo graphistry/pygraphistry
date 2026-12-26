@@ -1738,6 +1738,15 @@ def _polars_scalar_int(frame: "pl.DataFrame") -> int:
     return 0 if frame.height == 0 else int(frame.item() or 0)
 
 
+def _polars_two_hop_degree_sum() -> "pl.Expr":
+    """Widen degree counts before multiplication and summation to preserve Int64 totals."""
+    import polars as pl
+
+    in_degree = pl.col(_TWO_HOP_IN_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    out_degree = pl.col(_TWO_HOP_OUT_COUNT_COL).cast(pl.Int64)  # hygiene-ok: explicit-cast -- Polars dtype conversion
+    return (in_degree * out_degree).sum().fill_null(0)
+
+
 def _two_hop_count_fused_polars(
     start_nodes: DataFrameT,
     middle_nodes: DataFrameT,
@@ -1767,7 +1776,7 @@ def _two_hop_count_fused_polars(
     which the dispatch records as a decline and the chain route answers.
 
     Algebra is character-identical to the eager twin -- the same semi-joins, the same
-    ``group_by().len()``, the same ``(in*out).sum().fill_null(0).cast(Int64)`` -- so the
+    ``group_by().len()``, the same widened degree-product sum -- so the
     value is identical, including openCypher's count-over-no-rows 0 on an empty match.
     Returns None to DECLINE (non-eager polars input, reserved count-column collision)
     so the caller falls through to the eager twin rather than answering differently.
@@ -1841,8 +1850,7 @@ def _two_hop_count_fused_polars(
         product_lf = (
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
-            .select((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))
-                    .sum().fill_null(0).alias(_TWO_HOP_SCALAR_COL))
+            .select(_polars_two_hop_degree_sum().alias(_TWO_HOP_SCALAR_COL))
         )
         product_df, loops_df = _lazy_collect_all([product_lf, self_loops_in_all_domains_lf])
         total = _polars_scalar_int(product_df) - _polars_scalar_int(loops_df)
@@ -1856,8 +1864,7 @@ def _two_hop_count_fused_polars(
             # `.cast(pl.Int64)` below is `pl.Expr.cast` -- a polars RUNTIME dtype conversion,
             # not `typing.cast`. The hygiene guard matches any call named `cast`, so the
             # suppression rides the line the guard reports (the head of the chained call).
-            ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL))  # hygiene-ok: explicit-cast -- polars dtype cast
-             .sum().fill_null(0) - illegal_pairs)
+            (_polars_two_hop_degree_sum() - illegal_pairs)  # hygiene-ok: explicit-cast -- polars dtype cast
             .cast(pl.Int64).alias(alias)
         )
     )
@@ -3523,7 +3530,7 @@ def _execute_two_hop_count_fast_path(
             in_counts
             .join(out_counts, left_on=dst_col, right_on=src_col, how="inner")
             .select(
-                ((pl.col(_TWO_HOP_IN_COUNT_COL) * pl.col(_TWO_HOP_OUT_COUNT_COL)).sum().fill_null(0) - illegal_pairs)
+                (_polars_two_hop_degree_sum() - illegal_pairs)
                 .cast(pl.Int64).alias(alias)  # hygiene-ok: explicit-cast -- polars dtype cast
             )
         )
