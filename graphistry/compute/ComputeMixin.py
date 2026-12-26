@@ -8,6 +8,7 @@ from graphistry.compute.device_order import (
     device_ordered_output,
     ordered_vertex_ids,
 )
+from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -61,6 +62,8 @@ def _safe_len(df: Any) -> int:
     Monitor: https://github.com/rapidsai/dask-cuda/issues and https://github.com/rapidsai/cudf/issues
     for fixes to groupby aggregation errors on empty DataFrames.
     """
+    if is_lazy(df):
+        return frame_row_count(df)
     type_module = type(df).__module__
     if 'dask_cudf' in type_module:
         try:
@@ -260,19 +263,22 @@ class ComputeMixin(Plottable):
                 "Missing source/destination bindings; set via .bind() or .edges()"
             )
         node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
-        if _safe_len(g._edges) == 0:
+        edges = g._edges
+        if is_lazy(edges):
+            edges = collect_columns(edges, [g._source, g._destination])
+        if _safe_len(edges) == 0:
             if engine_concrete in POLARS_ENGINES:
-                empty_nodes_df = g._edges.select(g._source).rename({g._source: node_id})
+                empty_nodes_df = edges.select(g._source).rename({g._source: node_id})
             else:
                 empty_nodes_df = (
-                    g._edges[[g._source]]
+                    edges[[g._source]]
                     .rename(columns={g._source: node_id})
                     .reset_index(drop=True)
                 )
             return g.nodes(empty_nodes_df, node_id)
 
         concat_fn = df_concat(engine_concrete)
-        concat_df = concat_fn([g._edges[g._source], g._edges[g._destination]])
+        concat_df = concat_fn([edges[g._source], edges[g._destination]])
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
             # keep-first with maintain_order) + .to_frame(); .drop_duplicates()/.reset_index
