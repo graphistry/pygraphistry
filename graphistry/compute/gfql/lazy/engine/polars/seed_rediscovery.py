@@ -1,12 +1,13 @@
 """Polars twin of ``graphistry.compute.gfql.seed_rediscovery``: same rule, polars joins.
 
 See that module for the rule (a seed survives an undirected wavefront iff another seed
-shares its component, or it lies on a cycle: self-loops plus the multigraph 2-core).
+shares its component, or it lies on a cycle: self-loops plus the multigraph 2-core), and
+for how a bounded hop finds the length of the shortest walk back.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     import polars as pl
@@ -15,6 +16,11 @@ LABEL = "__seed_label__"
 ROOT = "__seed_root__"
 RANK = "__rank__"
 DEG = "__deg__"
+EDGE = "__edge__"
+BRANCH = "__branch__"
+DIST = "__dist__"
+FROM = "__from__"
+TO = "__to__"
 
 
 def _ids(frame: "pl.DataFrame", col: str, out: str) -> "pl.DataFrame":
@@ -87,9 +93,37 @@ def _cycle_node_ids(edges: "pl.DataFrame", src: str, dst: str, id_col: str) -> "
     return pl.concat([_ids(alive, src, id_col), _ids(alive, dst, id_col), loops]).unique()
 
 
-def rediscovered_seed_ids(edges: "pl.DataFrame", src: str, dst: str, seeds: "pl.DataFrame", id_col: str
-                          ) -> "pl.DataFrame":
-    """The seeds (one column ``id_col``) an undirected wavefront over ``edges`` re-encounters."""
+def _seeds_within(edges: "pl.DataFrame", src: str, dst: str, seeds: "pl.DataFrame", id_col: str,
+                  max_hops: int) -> "pl.DataFrame":
+    """Seeds at the end of an edge-disjoint walk of at most ``max_hops`` edges from a seed."""
+    import polars as pl
+
+    links = edges.select(pl.col(src).alias(FROM), pl.col(dst).alias(TO)).with_row_index(EDGE)
+    loops = _ids(links.filter(pl.col(FROM) == pl.col(TO)), FROM, id_col)
+    links = links.filter(pl.col(FROM) != pl.col(TO))
+    both_ways = pl.concat([links, links.select(EDGE, pl.col(TO).alias(FROM), pl.col(FROM).alias(TO))])
+    labeled = seeds.select(pl.col(id_col).alias(TO), pl.col(id_col).alias(LABEL),
+                           pl.lit(None, dtype=links.schema[EDGE]).alias(BRANCH), pl.lit(0).alias(DIST))
+    frontier = labeled
+    for dist in range(1, max_hops // 2 + 1):
+        frontier = (both_ways.join(frontier.rename({TO: FROM}), on=FROM)
+                    .join(labeled, on=TO, how="anti").unique(subset=[TO])
+                    .select(TO, LABEL, pl.coalesce(BRANCH, EDGE).alias(BRANCH), pl.lit(dist).alias(DIST)))
+        if frontier.height == 0:
+            break
+        labeled = pl.concat([labeled, frontier])
+    ends = links.join(labeled.rename({TO: FROM}), on=FROM).join(labeled, on=TO, suffix="_to")
+    closing = ends.filter(
+        (pl.col(DIST) + pl.col(DIST + "_to") < max_hops)
+        & ((pl.col(LABEL) != pl.col(LABEL + "_to"))
+           | (pl.coalesce(BRANCH, EDGE) != pl.coalesce(BRANCH + "_to", EDGE))))
+    return pl.concat([loops, _ids(closing, LABEL, id_col), _ids(closing, LABEL + "_to", id_col)])
+
+
+def rediscovered_seed_ids(edges: "pl.DataFrame", src: str, dst: str, seeds: "pl.DataFrame", id_col: str,
+                          max_hops: Optional[int] = None) -> "pl.DataFrame":
+    """The seeds (one column ``id_col``) an undirected wavefront over ``edges`` re-encounters,
+    on a walk of any length or of at most ``max_hops`` edges."""
     import polars as pl
 
     seed_ids = _ids(seeds, id_col, id_col)
@@ -99,6 +133,9 @@ def rediscovered_seed_ids(edges: "pl.DataFrame", src: str, dst: str, seeds: "pl.
         seed_ids = seed_ids.with_columns(pl.col(id_col).cast(edge_dtype))  # a narrower id column
     if seed_ids.height == 0 or edges.height == 0:
         return seed_ids.clear()
+    if max_hops is not None:
+        within = _seeds_within(edges, src, dst, seed_ids, id_col, max_hops)
+        return seed_ids.join(within, on=id_col, how="semi")
     kept = pl.concat([
         _seeds_sharing_a_component(edges, src, dst, seed_ids, id_col),
         _cycle_node_ids(edges, src, dst, id_col),

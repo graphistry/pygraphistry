@@ -159,7 +159,7 @@ def test_variable_length_whole_entity_projection_unchanged(engine: _GFQLEngine) 
     result_frame = graph.gfql("MATCH (a {id: 'p0'})-[*1..2]-(b) RETURN b", engine=engine)._nodes
     pandas_frame = to_pandas_any(result_frame)
     assert isinstance(pandas_frame, pd.DataFrame)
-    assert sorted(pandas_frame["b.id"].tolist()) == ["p1", "p2"]
+    assert sorted(pandas_frame["b.id"].tolist()) == ["p0", "p1", "p2"]
 
 
 @pytest.mark.parametrize("engine", _ENGINES)

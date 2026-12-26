@@ -668,7 +668,11 @@ def combine_steps(
                 if hop_col is not None and min_hop > 1:
                     label_mask = label_mask & out_df[hop_col].notna() & (out_df[hop_col] >= min_hop)
                 if hop_col is not None and max_hop is not None:
-                    label_mask = label_mask & out_df[hop_col].notna() & (out_df[hop_col] <= max_hop)
+                    in_window = out_df[hop_col].notna() & (out_df[hop_col] <= max_hop)
+                    if min_hop == 1 and prev_op.output_max_hops is None:
+                        # No distance: a start node, which an undirected hop returns only when reached again.
+                        in_window = in_window | out_df[hop_col].isna()
+                    label_mask = label_mask & in_window
                 out_df[op._name] = label_mask
 
     cols = list(out_df.columns)
