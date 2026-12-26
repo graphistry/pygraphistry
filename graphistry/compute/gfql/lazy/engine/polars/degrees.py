@@ -4,12 +4,16 @@ Extracted from chain.py (node-degree computation, not traversal orchestration). 
 ComputeMixin.get_degrees & friends; pure polars, no pandas bridge (plan.md NO-CHEATING).
 Reached via .get_degrees() etc. dispatch and the GFQL CALL executor.
 """
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Tuple, Type
 
 from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, resolve_engine
 from graphistry.Plottable import Plottable
 from .dtypes import is_lazy, colnames, col_dtype
 from .hop_eager import ensure_nodes_polars
+
+if TYPE_CHECKING:
+    import polars as pl
+    from graphistry.compute.typing import PolarsFrame
 
 
 def _index_engine(engine: Optional[EngineAbstractType] = None) -> Engine:
@@ -17,6 +21,18 @@ def _index_engine(engine: Optional[EngineAbstractType] = None) -> Engine:
         return resolve_engine(engine)
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     return Engine.POLARS_GPU if active_target() == ExecutionTarget.GPU else Engine.POLARS
+
+
+def _degree_dtypes(edges: "PolarsFrame") -> Tuple[Type["pl.DataType"], Type["pl.DataType"]]:
+    """(dtype to add in, dtype of the columns). Eager frames follow the pandas rule. A LazyFrame's height is unknown
+    without another scan, so it adds in Int64 and the strict cast back to Int32 raises instead of wrapping."""
+    import polars as pl
+    from graphistry.compute.ComputeMixin import _degree_output_dtype
+
+    if is_lazy(edges):
+        return pl.Int64, pl.Int32
+    out = pl.Int64 if _degree_output_dtype(edges.height) == "int64" else pl.Int32
+    return out, out
 
 
 def _endpoint_counts(edges, key_col: str, node_dt, node_col: str, alias: str):
@@ -70,12 +86,13 @@ def get_degrees_polars(
                 # Polars and Polars GPU resident indexes use host NumPy arrays.
                 if not (isinstance(_in, np.ndarray) and isinstance(_out, np.ndarray)):  # pragma: no cover - polars indexes are host NumPy
                     raise TypeError(f"polars degree index expected NumPy arrays, got {type(_in).__name__}/{type(_out).__name__}")
+                add_dtype, out_dtype = _degree_dtypes(edges)
                 drop0 = [c for c in colnames(nodes) if c in (degree_in, degree_out, col)]
                 base0 = nodes.drop(drop0) if drop0 else nodes
                 out0 = base0.with_columns(
-                    pl.Series(degree_in, _in).cast(pl.Int32),
-                    pl.Series(degree_out, _out).cast(pl.Int32),
-                ).with_columns((pl.col(degree_in) + pl.col(degree_out)).cast(pl.Int32).alias(col))
+                    pl.Series(degree_in, _in).cast(out_dtype),
+                    pl.Series(degree_out, _out).cast(out_dtype),
+                ).with_columns((pl.col(degree_in).cast(add_dtype) + pl.col(degree_out)).cast(out_dtype).alias(col))
                 return g.nodes(out0, node_col)
 
     node_dt = col_dtype(nodes, node_col)
@@ -87,15 +104,16 @@ def get_degrees_polars(
     drop_cols = [c for c in colnames(nodes) if c in (degree_in, degree_out, col)]
     base = nodes.drop(drop_cols) if drop_cols else nodes
 
+    add_dtype, out_dtype = _degree_dtypes(edges)
     out = (
         base.join(in_counts, on=node_col, how="left")
         .join(out_counts, on=node_col, how="left")
         .with_columns(
-            pl.col(degree_in).fill_null(0).cast(pl.Int32),
-            pl.col(degree_out).fill_null(0).cast(pl.Int32),
+            pl.col(degree_in).fill_null(0).cast(out_dtype),
+            pl.col(degree_out).fill_null(0).cast(out_dtype),
         )
         .with_columns(
-            (pl.col(degree_in) + pl.col(degree_out)).cast(pl.Int32).alias(col)
+            (pl.col(degree_in).cast(add_dtype) + pl.col(degree_out)).cast(out_dtype).alias(col)
         )
     )
     return g.nodes(out, node_col)
@@ -134,7 +152,7 @@ def _single_direction_degree_polars(g: Plottable, key_col: str, col: str) -> Plo
     # overwrites instead of a *_right join collision.
     base = nodes.drop(col) if col in colnames(nodes) else nodes
     out = base.join(counts, on=node_col, how="left").with_columns(
-        pl.col(col).fill_null(0).cast(pl.Int32)
+        pl.col(col).fill_null(0).cast(_degree_dtypes(edges)[1])
     )
     return g.nodes(out, node_col)
 

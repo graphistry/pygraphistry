@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 from graphistry.tests.gpu_lanes import CUDF_LANE
+import importlib
+import numpy as np
+import graphistry
 import os, pandas as pd, pytest, unittest
 
 from graphistry.compute import ComputeMixin
@@ -372,3 +375,59 @@ class TestComputeMixin(NoAuthTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_get_degrees_output_width_boundary():
+    from graphistry.compute.ComputeMixin import _degree_output_dtype
+
+    int32_max = 2**31 - 1
+    assert _degree_output_dtype(int32_max // 2) == "int32"
+    assert _degree_output_dtype(int32_max // 2 + 1) == "int64"
+
+
+@pytest.mark.parametrize("use_index", [False, True], ids=["groupby", "resident-index"])
+def test_get_degrees_total_overflow_widens_before_sum(monkeypatch, use_index):
+    compute_mixin = importlib.import_module("graphistry.compute.ComputeMixin")
+    indexed_degrees = importlib.import_module("graphistry.compute.gfql.index.degrees")
+    graph = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["a"]}), "s", "d").nodes(pd.DataFrame({"id": ["a"]}), "id")
+    if use_index:
+        graph = graph.create_index("edge_out_adj", engine="pandas").create_index("edge_in_adj", engine="pandas")
+
+    original_safe_len = compute_mixin._safe_len
+    monkeypatch.setattr(
+        compute_mixin, "_safe_len",
+        lambda df: 2**30 if list(df.columns) == ["s", "d"] else original_safe_len(df))
+    if use_index:
+        monkeypatch.setattr(
+            indexed_degrees, "degrees_from_index",
+            lambda *args: (np.asarray([2**30], dtype=np.int64), np.asarray([2**30], dtype=np.int64)))
+    else:
+        monkeypatch.setattr(
+            compute_mixin, "_degree_agg",
+            lambda edges, key_col, out_name, node_id: pd.DataFrame({node_id: ["a"], out_name: [2**30]}))
+
+    out = graph.get_degrees()._nodes
+    assert [str(out[c].dtype) for c in ("degree_in", "degree_out", "degree")] == ["int64"] * 3
+    assert out.loc[0, "degree"] == 2**31
+
+
+def test_get_degrees_pandas_path_never_outer_merges_the_counts(monkeypatch):
+    compute_mixin = importlib.import_module("graphistry.compute.ComputeMixin")
+    original_merge, joins = compute_mixin.safe_merge, []
+
+    def merge(left, right, **kwargs):
+        joins.append(kwargs.get("how"))
+        return original_merge(left, right, **kwargs)
+
+    monkeypatch.setattr(compute_mixin, "safe_merge", merge)
+    edges = pd.DataFrame({"s": ["a", "a", "b", "b"], "d": ["b", "b", "c", "b"]})
+    nodes = pd.DataFrame({"id": ["c", "isolate", "b", "a"], "w": [1, 2, 3, 4]}, index=[9, 8, 7, 6])
+    out = graphistry.edges(edges, "s", "d").nodes(nodes, "id").get_degrees()._nodes
+
+    assert joins == ["left", "left"]
+    pd.testing.assert_frame_equal(out, pd.DataFrame({
+        "id": ["c", "isolate", "b", "a"], "w": [1, 2, 3, 4],
+        "degree_in": np.array([1, 0, 3, 0], dtype="int32"),
+        "degree_out": np.array([0, 0, 2, 2], dtype="int32"),
+        "degree": np.array([1, 0, 5, 2], dtype="int32"),
+    }))

@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- `get_indegrees()` and `get_outdegrees()` use the same degree dtype rule as `get_degrees()`. GFQL `get_degrees` on Polars no longer wraps to negative numbers when a total exceeds the `int32` range: eager frames widen to `Int64`, and a LazyFrame raises.
+- `get_degrees()` no longer overflows `int32` on very large graphs: when `2 * edge count` exceeds the `int32` range, `degree_in`, `degree_out` and `degree` are computed and returned as `int64`; smaller graphs keep `int32`.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
 - **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
@@ -26,6 +28,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- pandas `materialize_nodes()` removes duplicate ids from each endpoint column before joining them, using less time and memory on dense graphs.
 - **GFQL Polars open-endpoint one-hop coverage**: extends the #2887 open-endpoint fast path to undirected one-open-endpoint chains (`[n({"id": 0}), e_undirected(), n()]`), both-open chains with a selective `edge_match` (`[n(), e_forward({"type": "RARE"}), n()]`), and directed chains with a broad opposite-endpoint filter (`[n({"id": 0, "label": "Person"}), e_forward(), n({"label": "Person"})]`), all gated by the same 1/16 edge-share check.
 - **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
