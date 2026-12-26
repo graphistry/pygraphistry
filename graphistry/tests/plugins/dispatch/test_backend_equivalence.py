@@ -207,13 +207,18 @@ RUNNERS: Dict[Tuple[str, str], Runner] = {
 }
 
 
+# What has to be importable, where the name of the backend is not enough: without the package,
+# the test folder of the same name next to this one can be imported instead.
+REQUIRED_MODULES: Dict[str, List[str]] = {
+    "graphblas": ["graphblas.core", "graphblas_algorithms"],
+    "networkit": ["networkit.graph"],
+    "scipy": ["scipy.sparse"],
+}
+
+
 def require_backend(backend: str) -> None:
-    module = pytest.importorskip(backend)
-    if getattr(module, "__file__", None) is None:
-        # Without the package, the test folder of the same name next to this one can be imported instead.
-        pytest.skip(f"{backend} is not installed")
-    if backend == "graphblas":
-        pytest.importorskip("graphblas_algorithms")
+    for module in REQUIRED_MODULES.get(backend, [backend]):
+        pytest.importorskip(module)
 
 
 def run_backend(algorithm: str, backend: str, case: Case) -> Values:
