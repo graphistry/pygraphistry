@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Polars fused grouped count `with_` validation** (#3111): adding `order_by` to a binding `rows()` + `with_` + `group_by` count query—such as `[rows(binding_ops=...), with_([("k", "r.s"), ("unused", "r.missing")], extend=True), group_by(["k"], [("n", "count")]), order_by([("k", "asc")])]` or `with_([("k", "r.s"), ("k", "r.d")], extend=True)`—no longer silently skips missing-property `GFQLSchemaError`/warnings or duplicate-alias `GFQLTypeError` checks.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
 - **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.

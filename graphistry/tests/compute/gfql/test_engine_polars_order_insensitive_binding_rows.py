@@ -334,6 +334,7 @@ def _order(*keys):
     ((_with(["month", "r1.Month"], extend=False),), "with_ is not an extending alias list"),
     ((_with(["month"]),), "with_ item is not an alias pair"),
     ((_with(["month", "r1.Month + 1"]),), "with_ aliases a non-column expression"),
+    ((_with(["month", "r1.Month"], ["month", "r1.Year"]),), "with_ reuses an output alias"),
     ((_ORDER,), "suffix does not reach a count-by-key group_by"),
     ((_group(keys=("month", "year")),), "group_by does not have exactly one key"),
     ((_group(keys=("month + 1",)),), "group_by key is not a plain column"),
