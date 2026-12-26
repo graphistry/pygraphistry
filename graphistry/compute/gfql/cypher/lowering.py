@@ -7627,10 +7627,8 @@ def _lower_general_row_projection(
         if post_aggregate_items or hidden_group_key_names:
             if bindings_row_path and whole_row_group_aliases:
                 if post_aggregate_items:
-                    row_steps.append(with_([
-                        (plan.output_name, _row_expr_arg(plan.expr, params=params, alias_targets={}, field=query.return_.kind))
-                        for plan in post_aggregate_items
-                    ], extend=True))
+                    post_aggregates = [(plan.output_name, _row_expr_arg(plan.expr, params=params, alias_targets={}, field=query.return_.kind)) for plan in post_aggregate_items]
+                    row_steps.append(with_(post_aggregates, extend=True))
                 row_steps.append(drop_cols(list(hidden_group_key_names)))
                 available_columns = {item.alias or item.expression.text for item in query.return_.items if item.expression.text not in alias_targets}
             else:
