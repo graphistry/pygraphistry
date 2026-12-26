@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import importlib
 import inspect
 import threading
 import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Type, Union
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
 
 from typing_extensions import Literal, Protocol
 
@@ -29,7 +30,6 @@ from graphistry.compute.gfql.cache_registry import register_exempt
 if TYPE_CHECKING:
     import polars as pl
     import pyarrow as pa
-    from cudf_polars.containers import DataFrame as CudfFrame
 
     from graphistry.Plottable import Plottable
 
@@ -45,10 +45,16 @@ class CudaStream(Protocol):
     def synchronize(self) -> None: ...
 
 
+class _DeviceColumn(Protocol):
+    def copy(self) -> "_DeviceColumn": ...
+    def rename(self, name: str) -> "_DeviceColumn": ...
+
+
 class DeviceFrame(Protocol):
     """Opaque device-resident frame returned by cudf-polars."""
 
     stream: CudaStream
+    columns: Sequence[_DeviceColumn]
 
 
 class MemoryResource(Protocol):
@@ -181,11 +187,11 @@ class Backend(NamedTuple):
 def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
     """The cudf-polars calls. Held columns are allocated from ``memory_resource``, else from the RMM resource that
     is current now (so a cap set on it applies); any other upload uses the query's own resource."""
-    import cudf_polars
     import polars as pl
     import rmm
-    from cudf_polars.containers import DataFrame
-    from cudf_polars.dsl.ir import DataFrameScan
+    cudf_polars = importlib.import_module("cudf_polars")
+    DataFrame = importlib.import_module("cudf_polars.containers").DataFrame
+    DataFrameScan = importlib.import_module("cudf_polars.dsl.ir").DataFrameScan
 
     resource = memory_resource if memory_resource is not None else rmm.mr.get_current_device_resource()
 
@@ -201,7 +207,7 @@ def cudf_backend(memory_resource: Optional[MemoryResource] = None) -> Backend:
         finally:
             rmm.mr.set_current_device_resource(previous)
 
-    def assemble(parts: List[Tuple[str, "CudfFrame"]], stream: CudaStream) -> DeviceFrame:
+    def assemble(parts: List[Tuple[str, DeviceFrame]], stream: CudaStream) -> DeviceFrame:
         return DataFrame([one.columns[0].copy().rename(name) for name, one in parts], stream=stream)
 
     return Backend(DataFrameScan, str(cudf_polars.__version__), upload, assemble)
@@ -284,7 +290,7 @@ def install(scan_class: Type[ScanClass]) -> None:
                     return served
             return original(schema, df, projection, context=context)
 
-        scan_class.do_evaluate = classmethod(do_evaluate)
+        type(scan_class).__setattr__(scan_class, "do_evaluate", classmethod(do_evaluate))
         _WRAPPED.add(scan_class)
 
 
