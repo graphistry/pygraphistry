@@ -126,6 +126,9 @@ CPU_SEED_FIRST_MIN_EDGE_ROWS: Dict[SeedFirstPrefilterState, int] = {
 }
 # Largest share of the nodes the seeds may be: above it the cut costs a pass over the edges and removes little.
 CPU_SEED_FIRST_MAX_SEED_SHARE = 0.1
+# The cut takes one destination id per this many edges, up to the largest id count measured.
+CPU_DESTINATION_FIRST_EDGES_PER_ID = 100
+CPU_DESTINATION_FIRST_MAX_IDS = 50_000
 _seed_first_min_edge_rows_override: Dict[SeedFirstPrefilterState, int] = {}
 register_exempt(
     "_seed_first_min_edge_rows_override",
@@ -2040,6 +2043,31 @@ def _seed_first_restrict(
     return edges_f.filter(is_in_ids(pl.col(from_col), seeds.get_column(WALK_CURRENT_COL)))
 
 
+def _destination_first_id_cap(edge_rows: int) -> int:
+    return min(CPU_DESTINATION_FIRST_MAX_IDS, edge_rows // CPU_DESTINATION_FIRST_EDGES_PER_ID)
+
+
+def _destination_first_restrict(
+    oriented: "pl.LazyFrame", next_nodes: "pl.LazyFrame", node_id: str, edge_rows: int,
+) -> "Optional[pl.LazyFrame]":
+    """Keep the edges ending on the filtered destination ids with a membership filter; None to decline.
+
+    Same rows as the semi join it replaces: a filter tests one column, where the join hashes every edge row."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect_cpu as _lazy_collect_cpu
+
+    if edge_rows < cpu_seed_first_min_edge_rows("no_prefilter"):
+        return None
+    if oriented.collect_schema().get(WALK_TO_COL) != next_nodes.collect_schema().get(node_id):
+        return None
+    # One id past the cap shows the filter is too broad; the filter itself still runs over every node.
+    cap = _destination_first_id_cap(edge_rows)
+    ids = _lazy_collect_cpu(next_nodes.select(node_id).head(cap + 1))
+    if ids.height > cap:
+        return None
+    return oriented.filter(is_in_ids(pl.col(WALK_TO_COL), ids.get_column(node_id).unique()))
+
+
 def _orient_alias_edges(
     edges_f: "PolarsFrameT",
     edge_alias: Optional[str],
@@ -3647,7 +3675,25 @@ def _binding_rows_polars_outcome(
                 # Filter endpoint candidates before joining from the current state.
                 # For graph-bench q5/q6/q7, pushed Interest/City predicates make
                 # this turn an all-edges scan into a small-domain edge semi-join.
-                oriented = oriented.join(
+                _destination_filtered = bool(next_op.filter_dict) or (
+                    isinstance(next_op._name, str) and alias_prefilters is not None and bool(alias_prefilters.get(next_op._name))
+                )
+                _cut = (
+                    _destination_first_restrict(oriented, next_nodes, node_id, known_edge_rows)
+                    if _destination_filtered and dis_label_col is None and known_edge_rows is not None
+                    and isinstance(nodes, pl.DataFrame) and active_target() is not ExecutionTarget.GPU
+                    else None
+                )
+                if _destination_filtered and active_target() is not ExecutionTarget.GPU:
+                    from graphistry.compute.gfql.index.api import record_fast_path_decision
+                    record_fast_path_decision(
+                        path="destination_first_edge_restriction",
+                        served=_cut is not None,
+                        reason=("cut edges to the destination ids" if _cut is not None
+                                else "edge-row threshold, id count or shape declined"),
+                        engine="polars",
+                    )
+                oriented = _cut if _cut is not None else oriented.join(
                     next_node_ids,
                     left_on=WALK_TO_COL,
                     right_on=node_id,

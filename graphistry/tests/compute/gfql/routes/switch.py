@@ -11,6 +11,7 @@ ROUTES = (
     "polars-row-finish-aggregate",
     "q2-scheduled-precollect",
     "polars-seed-first",
+    "polars-destination-first",
     "polars-open-endpoint",
 )
 
@@ -81,6 +82,9 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-seed-first" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
         out.append((row_pipeline, "_seed_first_restrict"))
+    if "polars-destination-first" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_destination_first_restrict"))
     if "polars-open-endpoint" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
         out.append((hotpaths, "_open_endpoint_column"))
