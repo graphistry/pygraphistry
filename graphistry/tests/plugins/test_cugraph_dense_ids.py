@@ -156,6 +156,7 @@ def test_dense_ids_skip_renumbering_and_answer_as_before(loads: List[bool], dtyp
 @pytest.mark.parametrize("graph, start", [
     (_graph, 3),  # on no edge
     (_graph, 4),  # source-only: keep renumbering for cuGraph 25.02
+    (_graph, 5),  # destination-only: the same
     (_graph, 99),  # no vertex
     (_graph, -1),
     (_graph, 2**40),  # past the edge columns' type
@@ -249,3 +250,30 @@ def test_no_unconnected_vertex_leaves_the_solver_columns_untouched(loads: List[b
     assert loads == [False]
     assert _values(out, "bfs") == [0, 1, 2, 3]
     assert out._nodes["bfs"].dtype.kind == "i" and out._nodes["predecessor"].dtype.kind == "i"
+
+
+def test_a_bipartite_graph_keeps_renumbering(loads: List[bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    cugraph = sys.modules["cugraph"]
+    monkeypatch.setattr(cugraph, "BiPartiteGraph", cugraph.Graph, raising=False)
+    _graph().compute_cugraph("bfs", params={"start": 0}, kind="BiPartiteGraph")
+
+    assert loads == [True]
+
+
+def test_pandas_frames_are_left_alone(loads: List[bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    cugraph = sys.modules["cugraph"]
+    monkeypatch.setattr(cugraph.Graph, "from_pandas_edgelist", cugraph.Graph.from_cudf_edgelist, raising=False)
+    monkeypatch.setattr(CG, "_null_unconnected", lambda *args: pytest.fail("restore ran on pandas frames"))
+    edges = pd.DataFrame({"s": np.asarray(SOURCES), "d": np.asarray(DESTINATIONS)})
+    graphistry.nodes(pd.DataFrame({"id": np.asarray(NODES)}), "id").edges(edges, "s", "d").compute_cugraph(
+        "bfs", params={"start": 0})
+
+    assert loads == [True]
+
+
+def test_another_algorithm_with_a_start_keeps_renumbering(loads: List[bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    cugraph = sys.modules["cugraph"]
+    monkeypatch.setattr(cugraph, "bfs_edges", cugraph.bfs, raising=False)
+    _graph().compute_cugraph("bfs_edges", params={"start": 0})
+
+    assert loads == [True]
