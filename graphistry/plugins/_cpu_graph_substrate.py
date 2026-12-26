@@ -252,12 +252,57 @@ def prepare_dense_graph_input(
     return DenseGraphInput(working, row_vids, node_values, pairs, weight_values)
 
 
+_MAX_KEY_WIDTH = 3_037_000_499  # isqrt(2**63 - 1): largest node count whose pair keys fit int64
+
+
+def _pair_keys(pairs: np.ndarray) -> Optional[Tuple[np.ndarray, int]]:
+    """One int64 per (source, target) row that sorts like the rows, or None when the ids do not fit."""
+    if len(pairs) == 0 or pairs.min() < 0:
+        return None
+    width = int(pairs.max()) + 1
+    if width > _MAX_KEY_WIDTH:
+        return None
+    return pairs[:, 0] * width + pairs[:, 1], width
+
+
+def _pairs_from_keys(keys: np.ndarray, width: int) -> np.ndarray:
+    pairs = np.empty((len(keys), 2), dtype=np.int64)
+    np.floor_divide(keys, width, out=pairs[:, 0])
+    np.remainder(keys, width, out=pairs[:, 1])
+    return pairs
+
+
+def unique_pairs(pairs: np.ndarray) -> np.ndarray:
+    """``np.unique(pairs, axis=0)``, sorting one integer key per row instead of two-column records."""
+    pairs = np.asarray(pairs, dtype=np.int64)
+    keyed = _pair_keys(pairs)
+    if keyed is None:
+        return np.ascontiguousarray(np.unique(pairs, axis=0))
+    return _pairs_from_keys(np.unique(keyed[0]), keyed[1])
+
+
+def unique_pairs_inverse(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Unique rows, and for each input row the position of its unique row."""
+    pairs = np.asarray(pairs, dtype=np.int64)
+    keyed = _pair_keys(pairs)
+    if keyed is None:
+        unique, inverse = np.unique(pairs, axis=0, return_inverse=True)
+        return np.ascontiguousarray(unique), inverse.reshape(-1)
+    keys, inverse = np.unique(keyed[0], return_inverse=True)
+    return _pairs_from_keys(keys, keyed[1]), inverse.reshape(-1)
+
+
 def edge_multiplicity(pairs: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Return unique directed edge pairs and their integer multiplicities."""
     if pairs.ndim != 2 or pairs.shape[1] != 2:
         raise ValueError("edge pairs must have shape (E, 2)")
-    unique, counts = np.unique(np.asarray(pairs, dtype=np.int64), axis=0, return_counts=True)
-    return np.ascontiguousarray(unique), counts.astype(np.int64, copy=False)
+    pairs = np.asarray(pairs, dtype=np.int64)
+    keyed = _pair_keys(pairs)
+    if keyed is None:
+        unique, counts = np.unique(pairs, axis=0, return_counts=True)
+        return np.ascontiguousarray(unique), counts.astype(np.int64, copy=False)
+    keys, counts = np.unique(keyed[0], return_counts=True)
+    return _pairs_from_keys(keys, keyed[1]), counts.astype(np.int64, copy=False)
 
 
 def simple_undirected_pairs(pairs: np.ndarray) -> np.ndarray:
@@ -266,4 +311,4 @@ def simple_undirected_pairs(pairs: np.ndarray) -> np.ndarray:
         raise ValueError("edge pairs must have shape (E, 2)")
     pairs = np.asarray(pairs, dtype=np.int64)
     canonical = np.column_stack((np.minimum(pairs[:, 0], pairs[:, 1]), np.maximum(pairs[:, 0], pairs[:, 1])))
-    return np.ascontiguousarray(np.unique(canonical, axis=0))
+    return unique_pairs(canonical)

@@ -10,7 +10,7 @@ import pandas as pd
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import assign_columns
 from graphistry.Plottable import Plottable
-from graphistry.plugins._cpu_graph_substrate import guard_output_columns, validate_nonnegative_finite_weights
+from graphistry.plugins._cpu_graph_substrate import guard_output_columns, unique_pairs, validate_nonnegative_finite_weights
 from ._conversion import WeightInput, _to_scipy_with_data
 
 if TYPE_CHECKING:
@@ -266,9 +266,9 @@ def run_degree_centrality(
 
         original_nodes, original_edges = self._nodes, self._edges
         _matrix, data = _to_scipy_with_data(self, directed, None)
-        pairs = np.unique(data.pairs, axis=0)
+        pairs = unique_pairs(data.pairs)
         if not directed and len(pairs):
-            pairs = np.unique(np.concatenate((pairs, pairs[:, ::-1]), axis=0), axis=0)
+            pairs = unique_pairs(np.concatenate((pairs, pairs[:, ::-1]), axis=0))
         matrix = csr_matrix(
             (np.ones(len(pairs), dtype=np.int64), (pairs[:, 0], pairs[:, 1])),
             shape=(len(data.row_vids), len(data.row_vids)),

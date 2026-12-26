@@ -15,6 +15,8 @@ from graphistry.plugins._cpu_graph_substrate import (
     edge_multiplicity,
     prepare_dense_graph_input,
     simple_undirected_pairs,
+    unique_pairs,
+    unique_pairs_inverse,
     validate_nonnegative_finite_weights,
 )
 
@@ -49,7 +51,7 @@ def _networkit_graph(
     pairs = data.pairs
     edge_weights = data.weight_values
     if simple:
-        pairs = np.unique(pairs, axis=0) if directed else simple_undirected_pairs(pairs)
+        pairs = unique_pairs(pairs) if directed else simple_undirected_pairs(pairs)
         pairs = pairs[pairs[:, 0] != pairs[:, 1]]
         edge_weights = None
     elif not directed:
@@ -57,8 +59,8 @@ def _networkit_graph(
 
     if edge_weights is None:
         if not unweighted_betweenness:
-            unique_pairs, multiplicity = edge_multiplicity(pairs)
-            pairs = unique_pairs
+            distinct, multiplicity = edge_multiplicity(pairs)
+            pairs = distinct
             if multiplicity.size and bool((multiplicity != 1).any()):
                 edge_weights = multiplicity.astype(np.float64)
     else:
@@ -69,10 +71,10 @@ def _networkit_graph(
         if not aggregate_parallel_edges:
             edge_weights = values
         else:
-            unique_pairs, inverse = np.unique(pairs, axis=0, return_inverse=True)
-            summed = np.zeros(len(unique_pairs), dtype=np.float64)
+            distinct, inverse = unique_pairs_inverse(pairs)
+            summed = np.zeros(len(distinct), dtype=np.float64)
             np.add.at(summed, inverse, values)
-            pairs, edge_weights = unique_pairs, summed
+            pairs, edge_weights = distinct, summed
 
     if pagerank:
         if not directed:
