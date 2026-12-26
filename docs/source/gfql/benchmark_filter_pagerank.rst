@@ -10,11 +10,11 @@ Real graph work is usually a pipeline, not one query: select a subgraph, run an
 algorithm over it, then select from the result. This case study times that shape,
 filter then PageRank then filter, against Neo4j + Graph Data Science.
 
-GFQL turns minutes into seconds, and seconds into subseconds. On GPlus (30M edges)
-the pipeline drops from :bench:`pagerank.gplus.neo4j_gds` on Neo4j + GDS to
-:bench:`pagerank.gplus.gfql_cpu` on CPU. On Twitter (2.4M edges) it drops from
-:bench:`pagerank.twitter.neo4j_gds` to :bench:`pagerank.twitter.gfql_cpu` on CPU, and
-to :bench:`pagerank.twitter.gfql_gpu` on GPU. Both systems select the same nodes.
+On Twitter (2.4M edges), GFQL runs the full pipeline in
+:bench:`pagerank.twitter.gfql_gpu` on GPU, a
+:bench:`pagerank.twitter.gfql_gpu_vs_gfql_cpu` speedup over GFQL on CPU.
+On GPlus (30M edges), the pipeline takes :bench:`pagerank.gplus.gfql_cpu`
+on GFQL CPU and :bench:`pagerank.gplus.neo4j_gds` on Neo4j + GDS.
 
 .. list-table::
    :header-rows: 1
@@ -78,15 +78,9 @@ block takes a graph in and passes a graph on.
 - ``GRAPH g2``: add PageRank scores to ``g1`` (igraph on CPU, cugraph on GPU).
 - Final ``GRAPH``: keep high-PageRank nodes and their neighbors.
 
-The query does not change between engines:
-
-- **CPU**: ``engine="pandas"``, ``backend="igraph"``
-- **GPU**: ``engine="cudf"``, ``backend="cugraph"``
-
-Intermediate graphs stay in Arrow, pandas, or cuDF memory in the same Python
-process. GFQL
-returns the same result on every engine or rejects the query before execution;
-see :doc:`engines`.
+GFQL keeps the intermediate graphs in memory between stages. The GPU
+example uses cuDF and cuGraph. For CPU, use ``engine="pandas"`` and
+``graphistry.igraph.pagerank.write()``. See :doc:`engines`.
 
 .. _neo4j-analog:
 
@@ -149,7 +143,7 @@ Method and limits
   Neo4j column is therefore a direct pipeline time, not an engine-primitive
   time. The page states which system finished first but publishes no
   GFQL-vs-Neo4j ratio.
-- **Comparable ratio**: the GPU-vs-CPU column compares the same GFQL query and
+- **Comparable ratio**: the GPU-vs-CPU column compares the same GFQL pipeline and
   the same profile, so that ratio is published.
 - **Scope**: for the four-engine CPU/GPU comparison and engine choice, see
   :doc:`engines`. For queries from known nodes, see :ref:`gfql-adjacency-index`. For the
