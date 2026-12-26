@@ -10,6 +10,7 @@ import pandas as pd
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, TYPE_CHECKING, TypeVar, Union, cast
 from graphistry.Plottable import Plottable
+from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Engine import Engine, EngineAbstract, POLARS_ENGINES, ShortestPathBackend, df_concat, df_cons, df_to_engine, df_unique, is_polars_df, is_series_like, resolve_engine, series_to_pylist
 from graphistry.util import setup_logger
 from .ast import ASTObject, ASTLet, ASTNode, ASTEdge, ASTCall, distinct, group_by, limit, select, with_
@@ -632,8 +633,7 @@ def _apply_connected_optional_match(
             seed_ids = seed_col.drop_nulls().unique().to_list()
         else:
             seed_ids = seed_col.dropna().drop_duplicates().tolist()
-        if not seed_ids:
-            return None
+        # seed_ids may be []: membership over [] binds no arm rows.
         pruned_first = ASTNode(
             filter_dict={**filter_dict, node_col: seed_ids},
             name=first_alias,
@@ -710,11 +710,8 @@ def _apply_connected_optional_match(
     base_rows_result = _chain_dispatch(base_graph, base_with_rows, engine, policy, context)
     joined = base_rows_result._nodes
 
-    if joined is None or len(joined) == 0:
-        out = base_graph.bind()
-        out._nodes = df_ctor()
-        out._edges = df_ctor()
-        return out
+    if joined is None:
+        joined = df_ctor()
 
     # Chained left-outer-join: one pass per OPTIONAL MATCH arm.
     for arm in plan.arms:
@@ -740,8 +737,31 @@ def _apply_connected_optional_match(
             list(opt_binding_chain) + [ASTCall("rows", {"binding_ops": opt_binding_ops})] + opt_post_ops,
             where=arm.chain.where,
         )
+        arm_graph = base_graph
+        shared_key_all_null = False
+        for alias in arm.shared_node_aliases:
+            key_col = f"{alias}.{node_col}"
+            if key_col in joined.columns and len(joined) > 0:
+                if is_polars_df(joined):
+                    shared_key_all_null = joined[key_col].null_count() == len(joined)
+                else:
+                    shared_key_all_null = bool(joined[key_col].isna().all())
+                if shared_key_all_null:
+                    break
+        if len(joined) == 0 or shared_key_all_null:
+            # No required row can match: zero-row frames yield the arm schema only.
+            arm_graph = base_graph.bind()
+            if arm_graph._edges is not None:
+                arm_graph._edges = arm_graph._edges[:0]
+            if arm_graph._nodes is not None:
+                arm_graph._nodes = arm_graph._nodes[:0]
+            elif arm_graph._edges is not None:
+                # Edges-only: typed empty id frame, else join keys mismatch.
+                arm_graph = arm_graph.materialize_nodes(
+                    engine=EngineAbstract(concrete_engine.value)
+                )
         opt_rows_result = _chain_dispatch(
-            base_graph,
+            arm_graph,
             opt_with_rows,
             engine,
             policy,
@@ -792,6 +812,11 @@ def _apply_connected_optional_match(
     joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
     joined_plottable._nodes = joined
     joined_plottable._edges = df_ctor()
+    if len(joined) == 0 and base_graph._edges is not None:
+        # Edges-only empty stream: keep edge schema + id binding for post-join.
+        joined_plottable._edges = base_graph._edges[:0]
+        if joined_plottable._node is None and DEFAULT_NODE_ID_COLUMN in joined.columns:
+            joined_plottable._node = DEFAULT_NODE_ID_COLUMN
     binding_ops = [*plan.base_chain.chain]
     for arm in plan.arms:
         binding_ops.extend(arm.chain.chain)
@@ -804,7 +829,12 @@ def _apply_connected_optional_match(
         if isinstance(op, ASTEdge) and isinstance(op._name, str)
     }
 
-    return clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    result = clear_row_exec_context(_chain_dispatch(joined_plottable, plan.post_join_chain, engine, policy, context))
+    if result._nodes is not None and len(result._nodes) == 0:  # empty-stream identity row (#2765)
+        identity_row = ungrouped_aggregate_identity_row(plan.post_join_chain.chain)
+        if identity_row is not None and set(identity_row) == set(result._nodes.columns):
+            result = _apply_empty_result_row(result, engine=engine, empty_result_row=identity_row)
+    return result
 
 
 

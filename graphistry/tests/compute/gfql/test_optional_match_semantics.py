@@ -806,3 +806,229 @@ def test_1896_orderby_property_decline_hints_output_alias():
     with pytest.raises(GFQLValidationError) as exc:
         _run_1896(q, "pandas")
     assert "output alias" in str(exc.value) or "AS sort_key" in str(exc.value)
+
+
+# ===========================================================================
+# #2765: empty base stream keeps aggregate identity + grouped schema
+# ===========================================================================
+def _run_2765(query: str, engine: str) -> pd.DataFrame:
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf", reason="cudf engine lane requires a GPU box")
+        nodes = cudf.from_pandas(pd.DataFrame({"id": [1, 2]}))
+        edges = cudf.from_pandas(pd.DataFrame({"s": [1], "d": [2]}))
+    elif engine == "polars-gpu":
+        pytest.importorskip("cudf", reason="polars-gpu lane requires a GPU box")
+        pytest.importorskip("cudf_polars", reason="polars-gpu lane requires cudf_polars")
+        nodes = pl.DataFrame({"id": [1, 2]})
+        edges = pl.DataFrame({"s": [1], "d": [2]})
+    elif engine == "polars":
+        if not HAS_POLARS:
+            pytest.skip("polars not installed")
+        nodes = pl.DataFrame({"id": [1, 2]})
+        edges = pl.DataFrame({"s": [1], "d": [2]})
+    else:
+        nodes = pd.DataFrame({"id": [1, 2]})
+        edges = pd.DataFrame({"s": [1], "d": [2]})
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine=engine)._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    return out.reset_index(drop=True)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_2765_empty_base_optional_match_aggregate_identity(engine):
+    """Graph is only 1 -> 2: base id 3 matches nothing, so the ungrouped
+    aggregate still yields its one identity row; grouping by a.id yields
+    zero rows with the declared columns. Matched (1) and dangling (2)
+    bases and the no-OPTIONAL control keep their values."""
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n", engine),
+        [{"n": 0}],
+    )
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN count(b) AS n", engine),
+        [{"n": 0}],
+    )
+    _assert_rows(
+        _run_2765(
+            "MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) "
+            "RETURN sum(b.id) AS s, collect(b.id) AS c, min(b.id) AS m",
+            engine,
+        ),
+        [{"s": 0, "c": [], "m": None}],
+    )
+    grouped = _run_2765(
+        "MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) RETURN a.id AS aid, count(b) AS n",
+        engine,
+    )
+    assert list(grouped.columns) == ["aid", "n"]
+    assert len(grouped) == 0
+    _assert_rows(
+        _run_2765("MATCH (a {id: 1}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n", engine),
+        [{"n": 1}],
+    )
+    _assert_rows(
+        _run_2765(
+            "MATCH (a {id: 2}) OPTIONAL MATCH (a)-->(b) RETURN count(*) AS n, count(b) AS nb",
+            engine,
+        ),
+        [{"n": 1, "nb": 0}],
+    )
+    _assert_rows(
+        _run_2765("MATCH (a {id: 3}) RETURN count(*) AS n", engine),
+        [{"n": 0}],
+    )
+
+
+def _run_2765_chain(query: str, engine: str) -> pd.DataFrame:
+    """Chain 1 -> 2 -> 3 (edge weights 5, 6) on the requested engine."""
+    nodes_pd = pd.DataFrame({"id": [1, 2, 3], "v": [10, 20, 30]})
+    edges_pd = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
+    if engine == "cudf":
+        cudf = pytest.importorskip("cudf", reason="cudf engine lane requires a GPU box")
+        nodes, edges = cudf.from_pandas(nodes_pd), cudf.from_pandas(edges_pd)
+    elif engine == "polars-gpu":
+        pytest.importorskip("cudf", reason="polars-gpu lane requires a GPU box")
+        pytest.importorskip("cudf_polars", reason="polars-gpu lane requires cudf_polars")
+        nodes, edges = pl.from_pandas(nodes_pd), pl.from_pandas(edges_pd)
+    elif engine == "polars":
+        if not HAS_POLARS:
+            pytest.skip("polars not installed")
+        nodes, edges = pl.from_pandas(nodes_pd), pl.from_pandas(edges_pd)
+    else:
+        nodes, edges = nodes_pd, edges_pd
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").gfql(query, engine=engine)._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    return out.reset_index(drop=True)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_2765_empty_base_does_not_expand_optional_arm_any_alias_order(engine, monkeypatch):
+    """Empty required input must not materialize the optional arm, whichever
+    side of the arm the shared alias sits on: every intermediate dispatch
+    (base, arm, projection) stays at zero rows, not just the final answer.
+    The nonempty control still expands the arm (2 candidate rows)."""
+    from graphistry.compute import gfql_unified
+
+    dispatch_rows = []
+    original_dispatch = gfql_unified._chain_dispatch
+
+    def recording_dispatch(*args, **kwargs):
+        result = original_dispatch(*args, **kwargs)
+        dispatch_rows.append(0 if result._nodes is None else len(result._nodes))
+        return result
+
+    monkeypatch.setattr(gfql_unified, "_chain_dispatch", recording_dispatch)
+
+    for query in [
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN count(*) AS n",
+        "MATCH (a {id: 99}) OPTIONAL MATCH (a)<--(b) RETURN count(*) AS n",
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) WHERE b.id > 0 RETURN count(*) AS n",
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b {id: 1})-->(a) RETURN count(b) AS n",
+    ]:
+        dispatch_rows.clear()
+        _assert_rows(_run_2765_chain(query, engine), [{"n": 0}])
+        assert dispatch_rows, "no dispatch observed; work assertion would be vacuous"
+        assert dispatch_rows == [0] * len(dispatch_rows), (query, dispatch_rows)
+
+    # Nonempty controls: matched, unmatched, and predicate-filtered bases.
+    dispatch_rows.clear()
+    _assert_rows(
+        _run_2765_chain("MATCH (a {id: 2}) OPTIONAL MATCH (b)-->(a) RETURN b.id AS bid", engine),
+        [{"bid": 1}],
+    )
+    assert max(dispatch_rows) == 2, dispatch_rows
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 1}) OPTIONAL MATCH (b)-->(a) RETURN count(*) AS n, count(b) AS nb",
+            engine,
+        ),
+        [{"n": 1, "nb": 0}],
+    )
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 2}) OPTIONAL MATCH (b)-->(a) WHERE b.id > 5 "
+            "RETURN count(*) AS n, count(b) AS nb",
+            engine,
+        ),
+        [{"n": 1, "nb": 0}],
+    )
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 2}) OPTIONAL MATCH (b)-->(a) WHERE b.id > 0 RETURN b.id AS bid",
+            engine,
+        ),
+        [{"bid": 1}],
+    )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars", "cudf", "polars-gpu"])
+def test_2765_empty_base_reverse_arm_identities_and_grouped_schema(engine):
+    """Reverse-order arm (shared alias last): ungrouped aggregate identities,
+    grouped zero-row schema, chained arms, and an all-null shared alias from
+    a prior unmatched arm all keep their declared output."""
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 99}) OPTIONAL MATCH (b)-[r]->(a) "
+            "RETURN count(r) AS n, sum(b.id) AS s, collect(b.id) AS c, "
+            "avg(b.id) AS m, min(b.id) AS lo",
+            engine,
+        ),
+        [{"n": 0, "s": 0, "c": [], "m": None, "lo": None}],
+    )
+    grouped = _run_2765_chain(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN b.id AS bid, count(*) AS n",
+        engine,
+    )
+    assert list(grouped.columns) == ["bid", "n"]
+    assert len(grouped) == 0
+    grouped = _run_2765_chain(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-[r]->(a) RETURN r.w AS w, count(*) AS n",
+        engine,
+    )
+    assert list(grouped.columns) == ["w", "n"]
+    assert len(grouped) == 0
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) OPTIONAL MATCH (c)-->(b) "
+            "RETURN count(*) AS n, count(c) AS nc",
+            engine,
+        ),
+        [{"n": 0, "nc": 0}],
+    )
+    # a=3 has no outgoing edge, so b is null-extended; the (c)-->(b) arm then
+    # has an all-null shared alias and cannot match, but the row is kept.
+    _assert_rows(
+        _run_2765_chain(
+            "MATCH (a {id: 3}) OPTIONAL MATCH (a)-->(b) OPTIONAL MATCH (c)-->(b) "
+            "RETURN count(*) AS n, count(c) AS nc",
+            engine,
+        ),
+        [{"n": 1, "nc": 0}],
+    )
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_2765_empty_base_edges_only_graph(engine):
+    """Edges-only graph (no nodes frame): the zero-row optional arm must
+    still return the identity row, not raise a join-key dtype merge error."""
+    if engine == "polars" and not HAS_POLARS:
+        pytest.skip("polars not installed")
+    edges = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [5, 6]})
+    g = graphistry.edges(edges, "s", "d")
+    out = g.gfql(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN count(*) AS n",
+        engine=engine,
+    )._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    _assert_rows(out.reset_index(drop=True), [{"n": 0}])
+    out = g.gfql(
+        "MATCH (a {id: 99}) OPTIONAL MATCH (b)-->(a) RETURN b.id AS bid",
+        engine=engine,
+    )._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    assert list(out.columns) == ["bid"]
+    assert len(out) == 0
