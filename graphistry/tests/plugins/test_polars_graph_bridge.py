@@ -55,6 +55,22 @@ def test_compute_igraph_on_polars_matches_pandas(lazy: bool, alg: str) -> None:
 
 @pytest.mark.skipif(not has_igraph, reason="Requires igraph")
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_from_igraph_merges_into_polars_graph(lazy: bool) -> None:
+    g_pd, g_pl = _graphs(lazy)
+
+    def enriched(g: Any) -> Any:
+        ig = g.to_igraph()
+        ig.vs["pr"] = ig.pagerank()
+        ig.es["ew"] = [w * 10 for w in ig.es["w"]]
+        return ig
+
+    out_pl, out_pd = g_pl.from_igraph(enriched(g_pl)), g_pd.from_igraph(enriched(g_pd))
+    _assert_matches_pandas(out_pl, out_pd)
+    assert {"kind", "pr"} <= set(out_pl._nodes.columns) and {"w", "ew"} <= set(out_pl._edges.columns)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
 def test_layout_igraph_on_polars_matches_pandas(lazy: bool, monkeypatch: Any) -> None:
     g_pd, g_pl = _graphs(lazy)
     from graphistry.Engine import Engine

@@ -148,9 +148,13 @@ def from_igraph(self: Plottable,
 
     """
 
+    from graphistry.compute.lazy_frames import with_eager_frames
+
     original_nodes = self._nodes
     original_edges = self._edges
-    g = self.bind()
+    # the merges below index and iterate the frames, which a Polars LazyFrame does not support
+    eager = with_eager_frames(self.bind())
+    g = eager
 
     #Compute nodes: need indexing for edges
 
@@ -168,7 +172,7 @@ def from_igraph(self: Plottable,
             if ('name' in nodes_df) and (renamed_name_attr in nodes_df):
                 nodes_df = nodes_df.rename(columns={'name': node_col})
                 # igraph widens int IDs and turns category IDs into strings
-                node_dtype = _pandas_dtype(self._nodes, node_col)
+                node_dtype = _pandas_dtype(eager._nodes, node_col)
                 if node_dtype is not None:
                     nodes_df[node_col] = nodes_df[node_col].astype(node_dtype)
             elif (
@@ -187,7 +191,7 @@ def from_igraph(self: Plottable,
 
         if renamed_name_attr in nodes_df and 'name' not in nodes_df:
             nodes_df = nodes_df.rename(columns={renamed_name_attr: 'name'})
-            name_dtype = _pandas_dtype(self._nodes, 'name')
+            name_dtype = _pandas_dtype(eager._nodes, 'name')
             if name_dtype is not None:
                 nodes_df['name'] = nodes_df['name'].astype(name_dtype)
 
@@ -326,7 +330,7 @@ def from_igraph(self: Plottable,
 
         if renamed_name_attr is not None:
             for ig_col, col in [('source', src_col), ('target', dst_col)]:
-                endpoint_dtype = _pandas_dtype(self._edges, col)
+                endpoint_dtype = _pandas_dtype(eager._edges, col)
                 if endpoint_dtype is not None:
                     edges_df[ig_col] = edges_df[ig_col].astype(endpoint_dtype)
 
