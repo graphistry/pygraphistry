@@ -23,6 +23,7 @@ from graphistry.plugins.networkit._spec import validate_spec_context
 
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
+    NETWORKIT_DISTANCE_ALGORITHMS,
     NETWORKIT_REGISTRY,
     NETWORKIT_SIMPLE_ALGORITHMS,
     NETWORKIT_UNWEIGHTED_ALGORITHMS,
@@ -124,7 +125,7 @@ def compute_networkit(
         weights,
         simple=alg in NETWORKIT_SIMPLE_ALGORITHMS,
         pagerank=alg == "pagerank",
-        unweighted_betweenness=alg == "betweenness" and weights is None,
+        unit_distances=weights is None and alg in NETWORKIT_DISTANCE_ALGORITHMS,
         aggregate_parallel_edges=not (
             weights is not None and ALGORITHM_WEIGHT_MEANINGS[alg] == "distance"
         ),
