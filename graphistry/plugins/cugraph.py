@@ -19,6 +19,7 @@ from graphistry.compute.typing import NodeId
 from graphistry.Engine import EngineAbstract, is_dask_cudf_df
 from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
+from graphistry.plugins.cugraph_reuse import GraphKey, active_reuse
 from graphistry.plugins_types.cugraph_types import CuGraphKind
 from graphistry.util import setup_logger
 
@@ -826,6 +827,26 @@ graph_compute_algs = [
 
 compute_algs: List[str] = list(node_compute_algs_to_attr.keys()) + list(edge_compute_algs_to_attr.keys()) + graph_compute_algs
 
+def _build_or_reuse(self: Plottable, transposed_arcs: bool, kind: CuGraphKind, directed: bool) -> 'cugraph.Graph':
+    def build() -> 'cugraph.Graph':
+        if transposed_arcs:
+            return to_cugraph_arc_graph(self, directed=directed, kind=kind)
+        return to_cugraph(self, kind=kind, directed=directed)
+
+    reuse = active_reuse()
+    if reuse is None:
+        return build()
+    key = GraphKey(transposed_arcs, kind, bool(directed), self._source, self._destination, self._edge_weight)
+    return reuse.graph(key, self, build)
+
+
+def _carried(before: Plottable, after: Plottable, written: Iterable[str]) -> Plottable:
+    reuse = active_reuse()
+    if reuse is not None:
+        reuse.carry(before, after, written)
+    return after
+
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
@@ -886,6 +907,25 @@ def compute_cugraph_core(
             g2 = g.compute_cugraph('katz_centrality', out_col='katz_centrality_renamed')
             assert 'katz_centrality_renamed' in g2._nodes.columns
 
+    **Example: Build the cuGraph graph once for several algorithms**
+        Without ``G`` every call builds its own graph. ``G`` is used as given: nothing checks that it was built from
+        ``g``, and it holds device memory until you drop it. Build it from the same ``g``, with ``directed=False`` for
+        algorithms that need an undirected graph.
+
+        **PageRank given such a** ``G`` **does not compute what PageRank without it does.** Without ``G`` it builds its
+        own graph, where repeated edges are summed into a weight and a node on no edge gets a self-loop. A ``G`` from
+        ``to_cugraph`` has neither: values differ when edges repeat, and a node on no edge gets no value. To build once and keep each
+        algorithm's own graph, use ``with graphistry.cugraph_reuse():``.
+        ::
+
+            edges = pd.DataFrame({'s': ['a','b','c','d'], 'd': ['c','c','e','e']})
+            g = graphistry.edges(edges, 's', 'd')
+            G = g.to_cugraph()
+            g2 = (g.compute_cugraph('betweenness_centrality', G=G)
+                   .compute_cugraph('katz_centrality', G=G))
+            del G
+            assert {'betweenness_centrality', 'katz_centrality'} <= set(g2._nodes.columns)
+
     """
 
     import cugraph
@@ -899,13 +939,7 @@ def compute_cugraph_core(
     params = dict(params)
 
     if G is None:
-        if (
-            alg in _TRANSPOSED_ARC_ALGS
-            and kind != 'BiPartiteGraph'
-        ):
-            G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
-        else:
-            G = to_cugraph(self, kind=kind, directed=directed)
+        G = _build_or_reuse(self, alg in _TRANSPOSED_ARC_ALGS and kind != 'BiPartiteGraph', kind, directed)
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
@@ -968,7 +1002,7 @@ def compute_cugraph_core(
                     nodes_gdf = attach_ordered_node_columns(nodes_base, ordered, node_col)
         if nodes_gdf is None:
             nodes_gdf = nodes_base.merge(out, how='left', on=node_col)
-        return g.nodes(nodes_gdf)
+        return _carried(self, g.nodes(nodes_gdf), [c for c in out.columns if c != node_col])
     elif alg in edge_compute_algs_to_attr:
         out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
@@ -991,7 +1025,10 @@ def compute_cugraph_core(
             ._edges[[x for x in g._edges if x not in out.columns or x in [g._source, g._destination]]]
             .merge(out, how='left', on=[g._source, g._destination])
         )
-        return g.edges(edges_gdf)
+        res = g.edges(edges_gdf)
+        if len(edges_gdf) != len(g._edges):  # repeated result rows multiplied edges: another graph
+            return res
+        return _carried(self, res, [c for c in out.columns if c not in (g._source, g._destination)])
     elif alg in graph_compute_algs:
         out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
@@ -1322,7 +1359,7 @@ def layout_cugraph_core(
         raise ValueError('Unsupported algorithm: %s', layout)
 
     if G is None:
-        G = to_cugraph(self, kind=kind, directed=directed)
+        G = _build_or_reuse(self, False, kind, directed)
 
     out = _call_cugraph(_cugraph_entrypoint(cugraph, layout), G, **params)
     if 'source' in out.columns:
@@ -1341,7 +1378,7 @@ def layout_cugraph_core(
         g2 = g2.bind(point_x=x_out_col, point_y=y_out_col)
     if play is not None:
         g2 = g2.layout_settings(play=play)
-    return g2
+    return _carried(self, g2, ['x', 'y', x_out_col, y_out_col])
 
 
 def layout_cugraph(

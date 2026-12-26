@@ -77,6 +77,8 @@ from graphistry.pygraphistry import (  # noqa: E402, F401
     from_cugraph
 )
 
+from graphistry.plugins.cugraph_reuse import cugraph_reuse
+
 from graphistry.collections import (
     collection_set,
     collection_intersection,
