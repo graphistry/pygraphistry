@@ -19,7 +19,7 @@ from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, NODE_IDENTITY_COLUMN
 
 if TYPE_CHECKING:
-    from graphistry.compute.gfql.cypher.ast import CypherQuery, ReturnClause, ReturnItem
+    from graphistry.compute.gfql.cypher.ast import CypherQuery, RelationshipPattern, ReturnClause, ReturnItem
     from graphistry.compute.gfql.cypher.lowering import _AggregateSpec
 
 
@@ -83,6 +83,13 @@ def _clause_spans_multiple_match_aliases(
     return False
 
 
+def relationships_may_share_an_edge(relationships: Sequence["RelationshipPattern"]) -> bool:
+    """True when two relationship patterns of one MATCH could bind the same edge, which openCypher forbids."""
+    return any(
+        not first.types or not second.types or bool(set(first.types) & set(second.types))
+        for index, first in enumerate(relationships) for second in relationships[index + 1:])
+
+
 def requires_aggregate_bindings(
     *,
     aggregate_specs: Sequence["_AggregateSpec"],
@@ -90,8 +97,12 @@ def requires_aggregate_bindings(
     clause: "ReturnClause",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- untyped Cypher query-params mapping
+    relationships_may_share: bool = False,
 ) -> bool:
     """True when this clause's aggregates must route to the binding-rows table."""
+    # a node-set traversal cannot enforce one binding per edge, so even count(DISTINCT), min and max need paths
+    if relationships_may_share and aggregate_specs:
+        return True
     if requires_relationship_multiplicity_bindings(
         aggregate_specs=aggregate_specs,
         relationship_count=relationship_count,

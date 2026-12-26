@@ -39,10 +39,40 @@ def _rows_call(ops: Sequence[ASTObject]) -> Optional[int]:
     return None
 
 
+def _distinct_counted(tail: Sequence[ASTObject]) -> Optional[List[str]]:
+    """The expressions counted when the calls are one ungrouped set of ``count(DISTINCT ...)``, else None."""
+    if len(tail) < 2 or any(not isinstance(op, ASTCall) for op in tail):
+        return None
+    calls = [op for op in tail if isinstance(op, ASTCall)]
+    if [call.function for call in calls[:2]] != ["with_", "group_by"] or any(c.function != "select" for c in calls[2:]):
+        return None
+    items, keys = calls[0].params.get("items"), calls[1].params.get("keys")
+    aggregations = calls[1].params.get("aggregations")
+    if not isinstance(items, list) or not isinstance(keys, list) or not isinstance(aggregations, list):
+        return None
+    sources = {str(name): expression for name, expression in items}
+    if len(keys) != 1 or sources.get(str(keys[0])) != 1 or not aggregations:
+        return None  # grouped: the key is a column, not the constant of a global aggregate
+    counted: List[str] = []
+    for aggregation in aggregations:
+        if len(aggregation) != 3 or aggregation[1] != "count_distinct":
+            return None
+        expression = sources.get(str(aggregation[2]))
+        if not isinstance(expression, str):
+            return None
+        counted.append(expression)
+    return counted
+
+
 def is_three_hop_distinct(compiled_query: "CompiledCypherQuery") -> bool:
     ops = list(compiled_query.chain.chain)
     index = _rows_call(ops)
-    return index is not None and any(isinstance(op, ASTCall) and op.function == "distinct" for op in ops[index + 1:])
+    if index is None:
+        return False
+    tail = ops[index + 1:]
+    if tail and isinstance(tail[0], ASTCall) and tail[0].function == "where_rows":
+        tail = tail[1:]
+    return _distinct_counted(tail) is not None or any(isinstance(op, ASTCall) and op.function == "distinct" for op in tail)
 
 
 def try_execute_seeded_three_hop(
@@ -61,7 +91,6 @@ def try_execute_seeded_three_hop(
     if (
         policy is not None
         or start_nodes is not None
-        or compiled_query.empty_result_row is not None
         or compiled_query.result_projection is not None
         or compiled_query.chain.where != []
         or resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph) != Engine.POLARS
@@ -96,17 +125,20 @@ def try_execute_seeded_three_hop(
         if set(params) != {"expr"} or not isinstance(expr, str):
             return None
         where_expr, tail = expr, tail[1:]
-    if len(tail) < 2:
-        return None
-    raw_select, suffix = tail[0], tail[1:]
-    if not (isinstance(raw_select, ASTCall) and raw_select.function == "select"):
-        return None
-    if any(not isinstance(op, ASTCall) or op.function not in ("distinct", "order_by", "skip", "limit") for op in suffix):
-        return None
-    first_suffix = suffix[0]
-    if not (isinstance(first_suffix, ASTCall) and first_suffix.function == "distinct"):
-        return None
-
+    counted = _distinct_counted(tail)
+    if counted is not None:
+        suffix = tail  # counting distinct values is indifferent to how many paths reach a target
+    else:
+        if compiled_query.empty_result_row is not None or len(tail) < 2:
+            return None
+        raw_select, suffix = tail[0], tail[1:]
+        if not (isinstance(raw_select, ASTCall) and raw_select.function == "select"):
+            return None
+        if any(not isinstance(op, ASTCall) or op.function not in ("distinct", "order_by", "skip", "limit") for op in suffix):
+            return None
+        first_suffix = suffix[0]
+        if not (isinstance(first_suffix, ASTCall) and first_suffix.function == "distinct"):
+            return None
     rows_params = raw_rows.params
     if (
         rows_params.get("table") != "nodes"
@@ -132,7 +164,10 @@ def try_execute_seeded_three_hop(
             return None
     node_schema, edge_schema = nodes.collect_schema(), edges.collect_schema()
     names = [op._name for op in (*node_ops, *edge_ops)]
-    if len(set(names)) != 7 or any(not isinstance(n, str) or n in node_schema or n in edge_schema for n in names):
+    named = [name for name in names if name is not None]
+    if node_ops[3]._name is None or len(set(named)) != len(named) or any(
+        not isinstance(name, str) or name in node_schema or name in edge_schema for name in named
+    ):
         return None
     seed_filter = node_ops[0].filter_dict
     if not (seed_filter and any(not str(key).startswith("label__") for key in seed_filter)):
@@ -144,7 +179,9 @@ def try_execute_seeded_three_hop(
     if node_schema[node] != edge_schema[source] or node_schema[node] != edge_schema[destination]:
         return None
 
-    aliases = tuple(str(edge._name) for edge in edge_ops)
+    # an unnamed relationship gets a placeholder that no WHERE equality can name
+    aliases = tuple(str(edge._name) if edge._name is not None else f"__gfql_unnamed_{position}__"
+                    for position, edge in enumerate(edge_ops))
     prefiltered = _edge_equality_matches(raw_rows, where_expr, aliases)
     if prefiltered is None:
         return None
@@ -159,7 +196,7 @@ def try_execute_seeded_three_hop(
             return None
         matches.append(combined)
 
-    raw_items = raw_select.params.get("items")
+    raw_items = raw_select.params.get("items") if counted is None else [(text, text) for text in counted]
     target = str(node_ops[3]._name) + "."
     if not isinstance(raw_items, (list, tuple)):
         return None
@@ -201,8 +238,8 @@ def try_execute_seeded_three_hop(
         set(node_schema.names()) | set(edge_schema.names()),
         one_plan=eager_up_to(_SMALL_FRAME_ROWS), stream=not eager_up_to(_IN_MEMORY_ROWS),
         returnable=(every_column if wide else nodes).lazy())
-    if output_frame is None:
-        return None
+    if output_frame is None or (counted is not None and not output_frame.height):
+        return None  # an empty count needs the zero row the general path adds
     from graphistry.compute.chain import chain as chain_impl
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker
 

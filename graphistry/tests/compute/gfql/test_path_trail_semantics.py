@@ -48,6 +48,10 @@ FIXTURES = {
         pd.DataFrame({"id": ["a", "b", "c"]}),
         pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "b", "c"], "type": ["KNOWS"] * 3}),
     ),
+    "BACK": (
+        pd.DataFrame({"id": ["a", "b"]}),
+        pd.DataFrame({"s": ["a", "b"], "d": ["b", "a"], "type": ["KNOWS"] * 2}),
+    ),
     "LINE": (
         pd.DataFrame({"id": ["p1", "p2", "p3", "p4", "q1"]}),
         pd.DataFrame({"s": ["p1", "p2", "p3"], "d": ["p2", "p3", "p4"], "type": ["KNOWS"] * 3}),
@@ -359,3 +363,23 @@ def test_polars_unbounded_cycle_residual():
     _assert_bag("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars", ["a", "b", "c"])
     df = _run("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars")
     assert sorted(df["y"]) == ["a", "b", "c"]
+
+
+# ===========================================================================
+# #3119: distinct, min and max aggregates must not count paths that reuse an edge
+# ===========================================================================
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("fixture,query,expected", [
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [0]),
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->()-[]->(y) RETURN count(DISTINCT y) AS y", [0]),
+    ("SELF", "MATCH (x {id:'s'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("SELF", "MATCH (x {id:'s'})-[]->()-[]->(y) RETURN min(y.id) AS y", ["t"]),
+    ("LINE", "MATCH (x {id:'p1'})-[]-()-[]-(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("PARA", "MATCH (x {id:'a'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+    ("BACK", "MATCH (x {id:'a'})-[]->()-[]->(y) RETURN count(DISTINCT y.id) AS y", [1]),
+], ids=["two_cycle", "two_cycle_bare_node", "self_loop", "self_loop_min", "undirected_backtrack",
+        "parallel_edges_control", "two_hop_cycle_control"])
+def test_aggregates_keep_one_binding_per_relationship(fixture, query, engine, expected):
+    _assert_bag(fixture, query, engine, expected)

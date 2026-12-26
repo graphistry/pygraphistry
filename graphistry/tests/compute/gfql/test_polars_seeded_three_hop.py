@@ -187,7 +187,6 @@ OTHER_SHAPES = {
     "alias_named_like_a_column": (
         "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(kind) WHERE a.id IN [0] RETURN DISTINCT kind.id AS id ORDER BY id"),
     "all_rows": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN d.id AS id ORDER BY id",
-    "counted": "MATCH (a)-[e1]->(b)-[e2]->(c)-[e3]->(d) WHERE a.id IN [0] RETURN count(DISTINCT d.id) AS id",
 }
 
 
@@ -332,3 +331,32 @@ def test_a_returned_nan_is_null_and_one_distinct_row(lazy):
     if isinstance(out, pl.LazyFrame):
         out = out.collect()
     assert out.rows() == [(None,)]
+
+
+ANONYMOUS = "MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] RETURN DISTINCT d.id AS id ORDER BY id"
+COUNTED = "MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] RETURN count(DISTINCT d.id) AS id"
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("case", sorted(LOOPS))
+def test_unnamed_patterns_and_distinct_counts_follow_trails(case):
+    pairs, want = LOOPS[case]
+    graph = _graph([(s, d, "R") for s, d in pairs], False)
+    got, served = _run(graph, ANONYMOUS)
+    assert served and got == want
+    got, served = _run(graph, COUNTED)
+    assert got == [len(want)]
+    assert served is bool(want)  # a zero count is left to the general path, which supplies the row
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_unnamed_patterns_and_distinct_counts_match_brute_force(lazy):
+    for trial in range(TRIALS):
+        edges = [(s, d, "R") for s, d, _ in _edges(trial, R3)]
+        want = _trails(edges, [0], R3)
+        graph = _graph(edges, lazy)
+        got, served = _run(graph, ANONYMOUS)
+        assert served and got == want, (trial, edges)
+        got, served = _run(graph, COUNTED)
+        assert served is bool(want) and got == [len(want)], (trial, edges)
