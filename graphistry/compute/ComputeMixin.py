@@ -9,6 +9,7 @@ from graphistry.compute.device_order import (
     ordered_vertex_ids,
 )
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
+from graphistry.compute.typing import SeriesT
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -467,8 +468,16 @@ class ComputeMixin(Plottable):
                 raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
             device_ids = nodes
             nodes = {g._node: nodes}
+        on_device = is_cudf_series(g._nodes[g._node])
+
+        def matchable(ids: SeriesT) -> SeriesT:
+            # cuDF isin matches null to null; numeric and bool nulls never matched when ids were compared on the host
+            return ids.dropna() if ids.dtype.kind in "iufb" else ids
+
         nodes = {
-            k: v if isinstance(v, (np.ndarray, list)) or v is device_ids or is_cudf_series(v) else v.to_numpy()
+            k: v if isinstance(v, (np.ndarray, list))
+            else matchable(v) if on_device and (v is device_ids or is_cudf_series(v))
+            else v.to_numpy()
             for k, v in nodes.items()
         }
 
@@ -481,6 +490,8 @@ class ComputeMixin(Plottable):
             hits_s = hits_s & g._nodes[c].isin(nodes[c])
         new_nodes = g._nodes[hits_s]
         new_node_ids = new_nodes[g._node]
+        if on_device:
+            new_node_ids = matchable(new_node_ids)
         new_edges = g._edges[
             g._edges[g._source].isin(new_node_ids) & g._edges[g._destination].isin(new_node_ids)
         ]
