@@ -8,8 +8,17 @@ from graphistry.compute.gfql.cypher.ast import (
     CypherQuery,
     ExpressionText,
     LimitClause,
+    NodePattern,
     ParameterRef,
     ProjectionStage,
+)
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    FunctionCall,
+    GFQLExprParseError,
+    Identifier,
+    parse_expr,
+    walk_expr_nodes,
 )
 from graphistry.compute.gfql.identifiers import is_bare_identifier
 
@@ -20,9 +29,96 @@ __all__ = [
     "_bounded_reentry_carry_columns",
     "_bounded_reentry_scalar_prefix_columns",
     "_bounded_reentry_prefix_order_is_safe",
+    "_bounded_reentry_carried_seed_unique",
     "_literal_limit_value",
     "_resolved_limit_value",
 ]
+
+_NONDETERMINISTIC_SCALAR_FUNCTIONS = frozenset({"rand", "random", "randomuuid", "timestamp", "uuid"})
+_NONDETERMINISTIC_ZERO_ARG_FUNCTIONS = frozenset({"date", "datetime", "time", "localdatetime", "localtime"})
+
+
+def _expr_has_nondeterministic_call(node: ExprNode) -> bool:
+    found = False
+
+    def visit(current: ExprNode) -> None:
+        nonlocal found
+        if isinstance(current, FunctionCall):
+            name = current.name.lower()
+            if name in _NONDETERMINISTIC_SCALAR_FUNCTIONS or (
+                not current.args and name in _NONDETERMINISTIC_ZERO_ARG_FUNCTIONS
+            ):
+                found = True
+
+    walk_expr_nodes(node, enter=visit)
+    return found
+
+
+def _prefix_is_unique_node_scan(query: CypherQuery, alias: str) -> bool:
+    if len(query.matches) != 1 or query.call is not None or query.use is not None or query.graph_bindings:
+        return False
+    clause = query.matches[0]
+    if clause.optional or len(clause.patterns) != 1:
+        return False
+    if any(path_alias is not None for path_alias in clause.pattern_aliases):
+        return False
+    pattern = clause.patterns[0]
+    return len(pattern) == 1 and isinstance(pattern[0], NodePattern) and pattern[0].variable == alias
+
+
+def _bounded_reentry_carried_seed_unique(
+    query: CypherQuery,
+    prefix_stage: ProjectionStage,
+    reentry_alias: Optional[str],
+) -> bool:
+    """Whether the prefix rows are provably unique on one carried node alias.
+
+    Accepts: a bare node scan carried unchanged (with optional scalar properties of
+    that node), ``WITH DISTINCT`` over one node alias plus values determined by it, or
+    a grouped ``WITH`` whose non-aggregate keys all depend only on that one node alias.
+    Multi-alias carries, other-alias references, mixes of aggregate and non-aggregate
+    expressions, and non-unique edge patterns decline.
+    """
+    if reentry_alias is None:
+        return False
+    if not (
+        len(query.with_stages) == 1
+        and len(query.reentry_matches) == 1
+        and not query.unwinds
+        and not query.reentry_unwinds
+    ):
+        return False
+    from graphistry.compute.gfql.cypher.aggregate_bindings import _aliases_outside_aggregates
+    from graphistry.compute.gfql.cypher.reentry.lowering_support import _all_match_node_aliases
+
+    match_node_aliases = _all_match_node_aliases(query)
+    if reentry_alias not in match_node_aliases:
+        return False
+    seed_item_seen = False
+    any_aggregate = False
+    for item in prefix_stage.clause.items:
+        try:
+            node = parse_expr(item.expression.text)
+        except (GFQLExprParseError, ImportError):
+            return False
+        if isinstance(node, Identifier) and node.name in match_node_aliases:
+            if node.name != reentry_alias or (item.alias is not None and item.alias != node.name):
+                return False
+            seed_item_seen = True
+            continue
+        has_aggregate, outside_aliases = _aliases_outside_aggregates(node, match_node_aliases)
+        if has_aggregate:
+            if outside_aliases:
+                return False
+            any_aggregate = True
+            continue
+        if not outside_aliases <= {reentry_alias} or _expr_has_nondeterministic_call(node):
+            return False
+    if not seed_item_seen:
+        return False
+    if any_aggregate or prefix_stage.clause.distinct:
+        return True
+    return _prefix_is_unique_node_scan(query, reentry_alias)
 
 
 def _bounded_reentry_carry_columns(

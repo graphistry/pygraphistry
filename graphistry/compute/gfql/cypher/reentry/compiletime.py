@@ -35,6 +35,7 @@ from graphistry.compute.gfql.cypher.lowering import (
     compile_cypher_query,
 )
 from graphistry.compute.gfql.cypher.reentry.carry import (
+    _bounded_reentry_carried_seed_unique,
     _bounded_reentry_carry_columns,
     _bounded_reentry_prefix_order_is_safe,
     _bounded_reentry_scalar_prefix_columns,
@@ -559,6 +560,9 @@ def _compile_bounded_reentry_query(
         )
     else:
         primary_alias_hint = reentry_first_alias
+    carried_seed_unique = _bounded_reentry_carried_seed_unique(
+        query, prefix_stage, primary_alias_hint,
+    )
     multi_alias_carries: Dict[str, Tuple[str, ...]] = {}
     if primary_alias_hint is not None:
         match_node_aliases = _all_match_node_aliases(query)
@@ -785,6 +789,7 @@ def _compile_bounded_reentry_query(
             free_form=free_form,
             row_token_enabled=row_token_enabled,
             seed_only_distinct=seed_only_distinct,
+            carried_seed_unique=carried_seed_unique,
         )
 
     def rewrite_expr(expr: ExpressionText, field: str) -> ExpressionText:
