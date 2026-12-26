@@ -83,6 +83,34 @@ def _zip_equal(
     return zip(left, right)
 
 
+def _compact_integer_rows(
+    node_array: Union[pa.Array, pa.ChunkedArray], endpoint_array: Union[pa.Array, pa.ChunkedArray]
+) -> Optional[np.ndarray]:
+    """Node rows for integer endpoints, by table lookup, when the node IDs span a compact range; otherwise None.
+
+    Both arrays must be null-free, and the node IDs unique.
+    """
+    for array in (node_array, endpoint_array):
+        if not pa.types.is_integer(array.type) or pa.types.is_uint64(array.type):  # uint64 may not fit int64
+            return None
+    if len(node_array) == 0:
+        return None
+    nodes = series_to_numpy(node_array).astype(np.int64, copy=False)
+    lowest, highest = int(nodes.min()), int(nodes.max())
+    if highest - lowest >= 2 * len(nodes) + 1024:
+        return None
+    rows = np.full(highest - lowest + 1, -1, dtype=np.int64)
+    rows[nodes - lowest] = np.arange(len(nodes))
+    endpoints = series_to_numpy(endpoint_array)
+    if len(endpoints) and (int(endpoints.min()) < lowest or int(endpoints.max()) > highest):
+        raise ValueError("unknown endpoint IDs")
+    # widen before subtracting, so a narrow type cannot wrap; IDs that start at zero index the table as they are
+    result = rows[endpoints.astype(np.int64, copy=False) - lowest if lowest else endpoints]
+    if len(result) and int(result.min()) < 0:
+        raise ValueError("unknown endpoint IDs")
+    return result
+
+
 def dense_endpoint_ids(
     node_series: "GraphSeries",
     endpoint_series: "GraphSeries",
@@ -103,6 +131,9 @@ def dense_endpoint_ids(
         endpoint_array = series_to_arrow(endpoint_series)
         if endpoint_array.null_count:
             raise ValueError(f"{plugin_name} cannot preserve null edge endpoint IDs")
+        compact = _compact_integer_rows(node_array, endpoint_array)
+        if compact is not None:
+            return compact
         indices = pc.index_in(endpoint_array, value_set=node_array)
         if indices.null_count:
             raise ValueError("unknown endpoint IDs")
@@ -233,11 +264,11 @@ def prepare_dense_graph_input(
         pairs = np.empty((len(src), 2), dtype=np.int64)
         pairs[:, 0], pairs[:, 1] = src, dst
     else:
-        src = dense_endpoint_ids(node_series, edges[working._source], node_array=node_array, plugin_name=plugin_name)
-        dst = dense_endpoint_ids(node_series, edges[working._destination], node_array=node_array, plugin_name=plugin_name)
         row_vids = np.arange(len(nodes), dtype=np.int64)
-        pairs = np.empty((len(src), 2), dtype=np.int64)
-        pairs[:, 0], pairs[:, 1] = src, dst
+        # fill the pair array one column at a time, so only one mapped column is held beside it
+        pairs = np.empty((len(edges), 2), dtype=np.int64)
+        for column, name in enumerate((working._source, working._destination)):
+            pairs[:, column] = dense_endpoint_ids(node_series, edges[name], node_array=node_array, plugin_name=plugin_name)
 
     weight_name = params.get("weights")
     weight_values = None
