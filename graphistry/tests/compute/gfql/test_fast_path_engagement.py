@@ -333,6 +333,81 @@ def test_two_hop_count_fused_lane_matches_oracle_on_equal_domains(name: str) -> 
 
 
 @pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("frame", ["pandas", "polars", "polars-lazy"])
+@pytest.mark.parametrize("distinct_domains", [False, True])
+@pytest.mark.parametrize("degree,hubs,self_loop", [
+    (65535, 1, False),
+    (65536, 1, False),
+    (50000, 2, False),
+    (70000, 1, True),
+])
+def test_two_hop_count_preserves_wide_degree_products(frame, distinct_domains, degree, hubs, self_loop):
+    """Sparse hubs exercise the degree reduction, not the dense-id shortcut."""
+    import numpy as np
+
+    width = 2 * degree + 1
+    ids = np.arange(hubs * width, dtype=np.int64) * 2
+    src_parts, dst_parts = [], []
+    start, end = np.zeros(len(ids), dtype=bool), np.zeros(len(ids), dtype=bool)
+    for i in range(hubs):
+        lo = i * width
+        hub = ids[lo + degree]
+        left = ids[lo:lo + degree]
+        right = ids[lo + degree + 1:lo + width]
+        src_parts.extend([left, np.full(degree, hub)])
+        dst_parts.extend([np.full(degree, hub), right])
+        start[lo:lo + degree + 1] = True
+        end[lo + degree:lo + width] = True
+        if self_loop:
+            src_parts.append(np.array([hub]))
+            dst_parts.append(np.array([hub]))
+
+    nodes = pd.DataFrame({"id": ids, "label__Person": True, "label__Start": start, "label__End": end})
+    edges = pd.DataFrame({"s": np.concatenate(src_parts), "d": np.concatenate(dst_parts), "type": "FOLLOWS"})
+    engine = "pandas" if frame == "pandas" else "polars"
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if frame == "polars-lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = (
+        "MATCH (a:Start)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:End) RETURN count(*) AS n"
+        if distinct_domains else
+        "MATCH (a:Person)-[:FOLLOWS]->(b:Person)-[:FOLLOWS]->(c:Person) RETURN count(*) AS n"
+    )
+    # A loop can be the first or second relationship, but cannot pair with itself.
+    expected = hubs * (degree + int(self_loop)) ** 2 - hubs * int(self_loop)
+    assert_fast_path(g, query, "two_hop_count", served=True, engine=engine)
+    result = g.gfql(query, engine=engine)._nodes
+    if engine == "polars":
+        assert result.schema == {"n": pl.Int64}
+        assert result["n"].to_list() == [expected]
+    else:
+        assert result["n"].tolist() == [expected]
+
+
+def test_two_hop_count_fused_mixed_relationships_preserves_wide_degree_products():
+    """Separate relationship domains use the fused lane with explicit correction."""
+    import numpy as np
+    pl = pytest.importorskip("polars")
+    from graphistry.compute.gfql_fast_paths import _two_hop_count_fused_polars
+
+    degree = 65536
+    ids = np.arange(2 * degree + 1, dtype=np.int64) * 2
+    hub = ids[degree]
+    nodes = pl.DataFrame({"id": ids})
+    first = pl.DataFrame({"s": ids[:degree], "d": np.full(degree, hub)})
+    second = pl.DataFrame({"s": np.full(degree, hub), "d": ids[degree + 1:]})
+    result = _two_hop_count_fused_polars(
+        nodes, nodes, nodes, first, second,
+        node_col="id", src_col="s", dst_col="d", alias="n", illegal_pairs=0)
+    assert isinstance(result, pl.DataFrame)
+    assert result.schema == {"n": pl.Int64}
+    assert result["n"].to_list() == [degree ** 2]
+
+
+@pytest.mark.route_engaged("cypher-fast")
 def test_two_hop_count_eager_arms_never_serve_polars_gpu(monkeypatch) -> None:
     """#2828: with the lazy lane unavailable, a polars-gpu request must not be answered by the
     eager two-hop count arms. Honest outcomes are a decline or the missing-GPU error."""
