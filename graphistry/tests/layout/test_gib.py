@@ -3,6 +3,8 @@ import logging, os, pandas as pd, pytest, warnings
 from contextlib import contextmanager
 from graphistry.compute import ComputeMixin
 from graphistry.Engine import Engine
+from graphistry.layout.gib.partitioned_layout import partitioned_layout
+from graphistry.layout.gib.treemap import treemap
 from graphistry.layouts import LayoutsMixin
 from graphistry.plotter import PlotterBase
 from graphistry.tests.common import NoAuthTestCase
@@ -494,3 +496,36 @@ class Test_gib(NoAuthTestCase):
         assert not g._nodes.y.isna().any(), "group_in_a_box_layout produced NaN y coordinates"
         # Should have 6 unique nodes
         assert len(g._nodes) == 6
+
+
+@pytest.mark.parametrize('keys', [
+    ['p', 'p', None, None, 'q', 'q'],
+    [1.0, 1.0, float('nan'), float('nan'), 2.0, 2.0],
+    ['p', 'p', 'p', None, 'q', 'q'],
+    [None] * 6,
+    pd.array([1, 1, None, None, 2, 2], dtype='Int64'),
+    pd.Categorical(['p', 'p', None, None, 'q', 'q']),
+], ids=['str', 'float', 'single_missing', 'all_missing', 'nullable_int', 'category'])
+def test_gib_places_nodes_with_a_missing_partition_key(keys):
+    pytest.importorskip('igraph')
+    nodes = pd.DataFrame({'id': list('abcdef'), 'k': keys})
+    edges = pd.DataFrame({'s': list('abcde'), 'd': list('bcdef')})
+    g = LGFull().nodes(nodes, 'id').edges(edges, 's', 'd')
+
+    out = g.group_in_a_box_layout(partition_key='k', engine='cpu')
+
+    assert sorted(out._nodes['id']) == list('abcdef')
+    assert out._nodes[['x', 'y']].notna().all().all()
+
+
+@pytest.mark.parametrize('bulk_mode', [True, False])
+def test_partitioned_layout_keeps_nodes_with_a_missing_partition_key(bulk_mode):
+    pytest.importorskip('igraph')
+    nodes = pd.DataFrame({'id': range(6), 'k': ['p', 'p', 'p', None, None, None]})
+    edges = pd.DataFrame({'s': [0, 1, 3, 4], 'd': [1, 2, 4, 5]})
+    g = LGFull().nodes(nodes, 'id').edges(edges, 's', 'd')
+
+    out = partitioned_layout(g, treemap(g, partition_key='k'), partition_key='k', bulk_mode=bulk_mode)
+
+    assert sorted(out._nodes['id']) == list(range(6))
+    assert out._nodes[['x', 'y']].notna().all().all()

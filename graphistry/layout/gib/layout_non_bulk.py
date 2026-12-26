@@ -47,7 +47,9 @@ def layout_non_bulk_mode(
     for partition in remaining[partition_key].to_numpy():
         start_i = timer()
 
-        node_ids = self._nodes[self._nodes[partition_key] == partition][self._node]
+        keys = self._nodes[partition_key]
+        in_partition = keys.isna() if pd.isna(partition) else keys == partition
+        node_ids = self._nodes[in_partition][self._node]
         subgraph_g = self_selfless.nodes(self._nodes).keep_nodes({self._node: node_ids})
         start_i_mid = timer()
         s_keep += start_i_mid - start_i
