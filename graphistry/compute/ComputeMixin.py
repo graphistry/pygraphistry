@@ -9,6 +9,7 @@ from graphistry.compute.device_order import (
     ordered_vertex_ids,
 )
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
+from graphistry.compute.typing import SeriesT
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -447,6 +448,7 @@ class ComputeMixin(Plottable):
         When a dictionary, each key corresponds to a node column, and nodes will be included when all match
         """
         g = self.materialize_nodes()
+        device_ids: object = None
 
         if isinstance(nodes, dict):
             pass
@@ -464,27 +466,34 @@ class ComputeMixin(Plottable):
                 is_cudf_values = False
             if not is_cudf_values:
                 raise ValueError('Unexpected nodes type: {}'.format(type(nodes)))
-            nodes = {g._node: nodes.to_numpy()}
+            device_ids = nodes
+            nodes = {g._node: nodes}
+        on_device = is_cudf_series(g._nodes[g._node])
+
+        def matchable(ids: SeriesT) -> SeriesT:
+            # cuDF isin matches null to null; numeric and bool nulls never matched when ids were compared on the host
+            return ids.dropna() if ids.dtype.kind in "iufb" else ids
+
         nodes = {
-            k: v if isinstance(v, np.ndarray) or isinstance(v, list) else v.to_numpy()
+            k: v if isinstance(v, (np.ndarray, list))
+            else matchable(v) if on_device and (v is device_ids or is_cudf_series(v))
+            else v.to_numpy()
             for k, v in nodes.items()
         }
 
-        hits = g._nodes[list(nodes.keys())].isin(nodes)
-        hits_s = hits[hits.columns[0]]
-        for c in hits.columns[1:]:
-            hits_s = hits_s & hits[c]
+        # per-column Series.isin keeps cuDF ids on the device
+        columns = list(nodes.keys())
+        if not columns:
+            raise ValueError("keep_nodes requires at least one column to match; pass a non-empty dictionary")
+        hits_s = g._nodes[columns[0]].isin(nodes[columns[0]])
+        for c in columns[1:]:
+            hits_s = hits_s & g._nodes[c].isin(nodes[c])
         new_nodes = g._nodes[hits_s]
-        new_node_ids = new_nodes[g._node].to_numpy()
-        new_edges_hits_df = (
-            g._edges[[g._source, g._destination]]
-            .isin({
-                g._source: new_node_ids,
-                g._destination: new_node_ids
-            })
-        )
+        new_node_ids = new_nodes[g._node]
+        if on_device:
+            new_node_ids = matchable(new_node_ids)
         new_edges = g._edges[
-            new_edges_hits_df[g._source] & new_edges_hits_df[g._destination]
+            g._edges[g._source].isin(new_node_ids) & g._edges[g._destination].isin(new_node_ids)
         ]
         return g.nodes(new_nodes).edges(new_edges)
 

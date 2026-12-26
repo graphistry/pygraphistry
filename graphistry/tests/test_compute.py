@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from graphistry.tests.gpu_lanes import CUDF_LANE
-import os, pandas as pd, pytest, unittest
+import os, pandas as pd, pytest, sys, types, unittest
+import graphistry
 
 from graphistry.compute import ComputeMixin
 from graphistry.plotter import PlotterBase
@@ -372,3 +373,151 @@ class TestComputeMixin(NoAuthTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _HostPullSeries(pd.Series):
+    """Stand-in cuDF Series: copying it to the host fails the test."""
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):
+        return _HostPullSeries
+
+    @property
+    def _constructor_expanddim(self):
+        return _HostPullFrame
+
+    def to_numpy(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+    def to_pandas(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+
+class _HostPullFrame(pd.DataFrame):
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):
+        return _HostPullFrame
+
+    @property
+    def _constructor_sliced(self):
+        return _HostPullSeries
+
+
+class _HostPullIds:
+    """A cuDF id selection; unlike the stand-in above it is not a pandas Series, as a real one is not."""
+    __module__ = "cudf"
+    dtype = pd.Series([0]).dtype
+
+    def __init__(self, values):
+        self.values_list = values
+
+    def dropna(self):
+        return self
+
+    def __iter__(self):
+        return iter(self.values_list)
+
+    def __len__(self):
+        return len(self.values_list)
+
+    def to_numpy(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+
+@pytest.mark.parametrize("selection", ["list", "series", "dict"])
+def test_keep_nodes_never_copies_cudf_columns_to_the_host(selection, monkeypatch):
+    cudf = types.ModuleType("cudf")
+    cudf.DataFrame, cudf.Series = _HostPullFrame, _HostPullSeries
+    cudf.Index = _HostPullIds
+    monkeypatch.setitem(sys.modules, "cudf", cudf)
+    nodes = _HostPullFrame({"id": [1, 2, 3, 4], "kind": ["x", "y", "x", "x"]})
+    edges = _HostPullFrame({"s": [1, 2, 3, 1], "d": [2, 3, 4, 3]})
+    wanted = {
+        "list": [1, 3, 4],
+        "series": _HostPullIds([1, 3, 4]),
+        "dict": {"id": _HostPullSeries([1, 2, 3, 4]), "kind": ["x"]},
+    }[selection]
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").keep_nodes(wanted)
+
+    assert list(out._nodes["id"]) == [1, 3, 4]
+    assert list(zip(out._edges["s"], out._edges["d"])) == [(3, 4), (1, 3)]
+
+
+def test_keep_nodes_rejects_an_empty_column_mapping():
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    with pytest.raises(ValueError, match="at least one column"):
+        graphistry.edges(edges, "s", "d").keep_nodes({})
+
+
+class _DeviceOnlyIds:
+    """A cuDF id selection as a host graph meets it: it converts, and like cuDF it cannot be iterated."""
+    __module__ = "cudf"
+
+    def __init__(self, values):
+        self.values_list = values
+
+    def __iter__(self):
+        raise TypeError("cuDF objects are not iterable")
+
+    def to_numpy(self):
+        return pd.Series(self.values_list).to_numpy()
+
+
+def test_keep_nodes_converts_a_cudf_selection_for_a_pandas_graph(monkeypatch):
+    cudf = types.ModuleType("cudf")
+    cudf.DataFrame, cudf.Series, cudf.Index = _HostPullFrame, _HostPullSeries, _DeviceOnlyIds
+    monkeypatch.setitem(sys.modules, "cudf", cudf)
+    edges = pd.DataFrame({"s": [1, 2, 3, 1], "d": [2, 3, 4, 3]})
+
+    out = graphistry.edges(edges, "s", "d").keep_nodes(_DeviceOnlyIds([1, 3, 4]))
+
+    assert list(zip(out._edges["s"], out._edges["d"])) == [(3, 4), (1, 3)]
+
+
+def test_keep_nodes_does_not_match_a_numeric_null_on_cudf(monkeypatch):
+    cudf = types.ModuleType("cudf")
+    cudf.DataFrame, cudf.Series, cudf.Index = _HostPullFrame, _HostPullSeries, _HostPullIds
+    monkeypatch.setitem(sys.modules, "cudf", cudf)
+    nodes = _HostPullFrame({"id": [1.0, 2.0, None]})
+    edges = _HostPullFrame({"s": [1.0, 1.0, None], "d": [2.0, None, 2.0]})
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").keep_nodes({"id": _HostPullSeries([1.0, 2.0, None])})
+
+    assert list(out._nodes["id"]) == [1.0, 2.0]
+    assert list(zip(out._edges["s"], out._edges["d"])) == [(1.0, 2.0)]
+
+
+@pytest.mark.skipif(not (CUDF_LANE), reason="cudf tests need TEST_CUDF=1")
+@pytest.mark.parametrize("dtype", ["Int64", "float64", "boolean", "str"])
+@pytest.mark.parametrize("form", ["series", "index", "dict"])
+def test_keep_nodes_null_matching_on_cudf(dtype, form):
+    import cudf
+
+    values = [True, False, None] if dtype == "boolean" else [1, 2, None]
+    if dtype == "str":
+        values = ["a", "b", None]
+    nodes = cudf.from_pandas(pd.DataFrame({"id": pd.Series(values, dtype=dtype)}))
+    edges = cudf.from_pandas(pd.DataFrame({"s": pd.Series(values, dtype=dtype), "d": pd.Series(values[::-1], dtype=dtype)}))
+    wanted = cudf.from_pandas(pd.Series(values, dtype=dtype))
+    selection = {"series": wanted, "index": cudf.Index(wanted), "dict": {"id": wanted}}[form]
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").keep_nodes(selection)
+
+    # a string null has always matched a string null; numeric and bool nulls never have
+    kept = (3, 3) if dtype == "str" else (2, 1)
+    assert (len(out._nodes), len(out._edges)) == kept
+
+
+@pytest.mark.skipif(not (CUDF_LANE), reason="cudf tests need TEST_CUDF=1")
+def test_keep_nodes_takes_a_cudf_selection_on_a_pandas_graph():
+    import cudf
+
+    edges = pd.DataFrame({"s": [1, 2, 3, 1], "d": [2, 3, 4, 3]})
+    for selection in (cudf.Series([1, 3, 4]), cudf.Index([1, 3, 4]), {"id": cudf.Series([1, 3, 4])}):
+        out = graphistry.edges(edges, "s", "d").keep_nodes(selection)
+        assert list(zip(out._edges["s"], out._edges["d"])) == [(3, 4), (1, 3)]
+
