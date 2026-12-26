@@ -4,7 +4,8 @@ Each PageRank row sets one option or a combination of them, as keywords and insi
 single-option rows: if they pass and a combination fails, the options interact. PageRank values come from a plain power
 iteration; group and community answers are the unique optimum on a graph built to have one.
 """
-from typing import Any, Dict, List
+import importlib
+from typing import Any, Dict, Iterator, List
 
 import numpy as np
 import pandas as pd
@@ -95,13 +96,25 @@ def test_networkit_k_picks_the_one_best_group(alg: str, k: int, members: List[in
         assert np.flatnonzero(picked).tolist() == members
 
 
+@pytest.fixture
+def one_thread() -> Iterator[None]:
+    # multi-threaded PLM can stop in another local optimum (about 1 call in 16 on the weighted rows)
+    pytest.importorskip(REAL_MODULE["networkit"])
+    networkit = importlib.import_module("networkit")
+    threads = networkit.getMaxNumberOfThreads()
+    networkit.setNumberOfThreads(1)
+    yield
+    networkit.setNumberOfThreads(threads)
+
+
 @pytest.mark.parametrize("alg", ["louvain", "parallel_leiden"])
 @pytest.mark.parametrize("options,groups", [
     ({}, [[0, 1, 2], [3, 4, 5]]),
     ({"weights": "w"}, [[0, 1], [2, 3], [4, 5]]),
     ({"params": {"weights": "w"}}, [[0, 1], [2, 3], [4, 5]]),
 ], ids=["unweighted", "weights", "params-weights"])
-def test_networkit_weights_change_the_communities(alg: str, options: Dict[str, Any], groups: List[List[int]]) -> None:
+def test_networkit_weights_change_the_communities(
+        alg: str, options: Dict[str, Any], groups: List[List[int]], one_thread: None) -> None:
     pytest.importorskip(REAL_MODULE["networkit"])
 
     nodes = graph(BRIDGE).compute_networkit(alg, directed=False, **options)._nodes
