@@ -3,12 +3,14 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+from dataclasses import replace
+from typing import Any, List, Mapping, Tuple
 
-from graphistry.compute.ast import ASTNode, ASTObject
+from graphistry.compute.ast import ASTNode, ASTObject, distinct, return_, with_
 from graphistry.compute.gfql.cypher import lowering as _lowering
 from graphistry.compute.gfql.cypher.ast import CypherQuery
-from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.cypher.lowering import ResultProjectionColumn, ResultProjectionPlan, _ProjectionPlan
+from graphistry.compute.gfql.cypher.return_order import written_return_order
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
 globals().update(vars(_lowering))
