@@ -404,6 +404,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_result_order_repeatability.py
     graphistry/tests/compute/gfql/test_cudf_varlen_order_amplification.py
     graphistry/tests/compute/gfql/test_single_node_grouped.py
+    graphistry/tests/compute/gfql/cypher/test_cypher_pattern_and_reentry_fixes.py
 )
 
 # PARALLELISM. The py3.12 cell of this lane is the coverage cell and has repeatedly run out

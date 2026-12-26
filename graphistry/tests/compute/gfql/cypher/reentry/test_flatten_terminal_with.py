@@ -29,7 +29,7 @@ def test_admits_pure_carry_with_where() -> None:
     q = _parse(BASE + "WITH a, b WHERE a.v <= 2 RETURN a.id AS aid, b.id AS bid")
     out = flatten_terminal_with_over_optional(q)
     assert out is not None
-    flattened, row_filter = out
+    flattened, row_filter, *_ = out
     assert flattened.with_stages == ()
     assert row_filter is not None
 
@@ -38,7 +38,7 @@ def test_admits_pure_carry_without_where() -> None:
     q = _parse(BASE + "WITH a, b RETURN a.id AS aid, b.id AS bid")
     out = flatten_terminal_with_over_optional(q)
     assert out is not None
-    _, row_filter = out
+    _, row_filter, *_ = out
     assert row_filter is None
 
 
@@ -46,7 +46,7 @@ def test_admits_terminal_aggregate_substitution() -> None:
     q = _parse(BASE + "WITH a.id AS aid, count(b) AS cnt RETURN aid, cnt")
     out = flatten_terminal_with_over_optional(q)
     assert out is not None
-    flattened, row_filter = out
+    flattened, row_filter, *_ = out
     assert flattened.with_stages == ()
     assert row_filter is None
     texts = [i.expression.text for i in flattened.return_.items]
@@ -183,7 +183,7 @@ def test_declines_pure_carry_when_order_by_references_an_uncarried_alias() -> No
 def test_admitted_query_never_retains_a_with_stage_so_recompiling_it_terminates(query: str) -> None:
     out = flatten_terminal_with_over_optional(_parse(query))
     assert out is not None
-    flattened, _ = out
+    flattened, *_ = out
     assert flattened.with_stages == ()
     assert flatten_terminal_with_over_optional(flattened) is None
 
@@ -205,7 +205,7 @@ def test_admits_a_path_alias_carry_when_the_stage_has_no_where() -> None:
     out = flatten_terminal_with_over_optional(
         _parse(PATH_BASE + "WITH path, a, b, c RETURN a.id AS aid, c.id AS cid"))
     assert out is not None
-    flattened, row_filter = out
+    flattened, row_filter, *_ = out
     assert flattened.with_stages == ()
     assert row_filter is None
 

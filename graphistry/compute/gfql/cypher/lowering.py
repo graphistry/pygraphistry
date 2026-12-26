@@ -151,6 +151,7 @@ from graphistry.compute.gfql.cypher.call_procedures import (
 from graphistry.compute.gfql.cypher.edge_property_columns import binding_edge_property_columns, binding_rows
 from graphistry.compute.gfql.cypher.pattern_where_properties import (
     expr_property_access_node_aliases as _expr_property_access_node_aliases,
+    reject_pattern_predicate_property_expressions,
     where_pattern_property_columns as _where_pattern_property_columns,
 )
 from graphistry.compute.gfql.cypher.ast_normalizer import ASTNormalizer
@@ -6558,6 +6559,7 @@ def _lower_pattern_predicate_to_row_marker(
     out_col: str,
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
+    reject_pattern_predicate_property_expressions(predicate)
     if len(predicate.pattern) < 3:
         raise _unsupported(
             "Cypher WHERE pattern predicates must include a relationship",
@@ -6705,6 +6707,7 @@ def _lower_negated_pattern_predicate_to_row_filter(
     params: Optional[Mapping[str, Any]],
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
+    reject_pattern_predicate_property_expressions(predicate)
     if len(predicate.pattern) < 3:
         raise _unsupported(
             "Cypher WHERE pattern predicates must include a relationship",
@@ -9599,12 +9602,12 @@ def compile_cypher_query(
             return compile_cypher_query(flattened_nonoptional, params=params)
     if query.with_stages and any(m.optional for m in query.matches):
         from graphistry.compute.gfql.cypher.reentry.flatten import (
-            flatten_terminal_with_over_optional,
+            drop_hidden_keys, flatten_terminal_with_over_optional,
         )
 
         flattened_terminal = flatten_terminal_with_over_optional(query)
         if flattened_terminal is not None:
-            flattened_query, stage_row_filter = flattened_terminal
+            flattened_query, stage_row_filter, hidden_keys, general_query = flattened_terminal
             if _is_connected_optional_match_query(flattened_query):
                 compiled_flattened = _compile_connected_optional_match(
                     flattened_query,
@@ -9613,9 +9616,9 @@ def compile_cypher_query(
                     post_join_row_filter=stage_row_filter,
                 )
                 if compiled_flattened is not None:
-                    return _attach_graph_context(compiled_flattened)
-            if stage_row_filter is None:
-                return compile_cypher_query(flattened_query, params=params)
+                    return _attach_graph_context(drop_hidden_keys(compiled_flattened, hidden_keys))
+            if stage_row_filter is None and general_query is not None:
+                return compile_cypher_query(general_query, params=params)
         raise _unsupported(
             "Cypher WITH pipelines after OPTIONAL MATCH are only supported for pure bare-alias carries (optionally with WHERE) or a terminal WITH passed through unchanged by RETURN; other stage shapes would drop or corrupt null-extended rows in the local compiler",
             field="with",
