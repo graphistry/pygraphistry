@@ -62,6 +62,26 @@ RUNTIME_CASES.extend(
 )
 
 
+# What each GraphBLAS algorithm needs beyond the graph, for the runtime cases below.
+_SET = {"S": ["a"]}
+_PAIR = {"source": "a", "target": "b"}
+_COMMUNITIES = {"partition": [["a", "b"], ["c"]]}
+GRAPHBLAS_REQUIRED_PARAMS = {
+    "ancestors": {"source": "a"}, "bellman_ford_path": _PAIR, "bellman_ford_path_length": _PAIR, "bfs_layers": {"sources": "a"},
+    "boundary_expansion": _SET, "common_neighbors": {"u": "a", "v": "b"}, "conductance": _SET, "cut_size": _SET,
+    "descendants": {"source": "a"}, "descendants_at_distance": {"source": "a", "distance": 1}, "edge_expansion": _SET,
+    "efficiency": {"u": "a", "v": "b"}, "has_path": _PAIR, "inter_community_edges": _COMMUNITIES,
+    "intra_community_edges": _COMMUNITIES, "is_dominating_set": {"nbunch": ["a"]}, "is_isolate": {"n": "a"},
+    "is_k_regular": {"k": 2}, "is_simple_path": {"nodes": ["a", "b"]}, "lowest_common_ancestor": {"node1": "b", "node2": "c"},
+    "mixing_expansion": _SET, "mutual_weight": {"u": "a", "v": "b"}, "node_boundary": {"nbunch1": ["a"]},
+    "node_connected_component": {"n": "a"}, "node_expansion": _SET, "normalized_cut_size": _SET,
+    "personalized_pagerank": {"personalization": {"a": 1.0}}, "single_source_bellman_ford_path_length": {"source": "a"},
+    "single_source_shortest_path_length": {"source": "a"}, "single_target_shortest_path_length": {"target": "a"},
+    "volume": _SET,
+}
+GRAPHBLAS_DIRECTED_ONLY = {"lowest_common_ancestor", "overall_reciprocity", "reciprocity"}
+
+
 @pytest.mark.parametrize("function,backend,algorithm,default_name", ALGORITHM_CASES)
 @pytest.mark.parametrize(
     "explicit_name,include_out_col",
@@ -140,23 +160,28 @@ def test_runtime_output_uses_same_default_or_explicit_name(backend, method, algo
     import graphistry
 
     edges = pd.DataFrame({"src": ["a", "b", "c"], "dst": ["b", "c", "a"]})
+    if algorithm == "lowest_common_ancestor":  # needs a DAG
+        edges = pd.DataFrame({"src": ["a", "a"], "dst": ["b", "c"]})
     graph = graphistry.edges(edges, "src", "dst").materialize_nodes()
     rejects_empty = backend in {"scipy", "graphblas", "networkit"} or (
         backend == "dispatch" and dependency in {"scipy", "graphblas", "networkit"}
     )
     output_args = {"out_col": out_col} if include_out_col else {}
+    directed = method == "compute_graphblas" and algorithm in GRAPHBLAS_DIRECTED_ONLY
+    needs = {"params": GRAPHBLAS_REQUIRED_PARAMS[algorithm]} if (
+        method == "compute_graphblas" and algorithm in GRAPHBLAS_REQUIRED_PARAMS) else {}
     if include_out_col and out_col == "" and rejects_empty:
         with pytest.raises(ValueError, match="out_col"):
             if backend == "dispatch":
                 graph.compute_pagerank(backend=dependency, **output_args)
             else:
-                getattr(graph, method)(algorithm, directed=False, **output_args)
+                getattr(graph, method)(algorithm, directed=directed, **needs, **output_args)
         return
 
     if backend == "dispatch":
         result = graph.compute_pagerank(backend=dependency, **output_args)
     else:
-        result = getattr(graph, method)(algorithm, directed=False, **output_args)
+        result = getattr(graph, method)(algorithm, directed=directed, **needs, **output_args)
 
     assert result._nodes is not None
     preserves_empty = backend == "igraph" or (backend == "dispatch" and dependency == "igraph")

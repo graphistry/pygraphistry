@@ -528,4 +528,11 @@ def validate_graphblas_algorithm_spec(
     if unsupported:
         raise ValueError(f"unsupported GraphBLAS {alg} parameters: {sorted(unsupported)}.")
 
+    # last, so checks above keep their wording; a name the runtime defaults (ego_graph center) is not required
+    mandatory = {
+        item.name for item in signature(algorithm).parameters.values() if item.default is item.empty
+    } if algorithm is not None else set()
+    for name, declaration in spec.params.items():
+        if declaration.required and name in mandatory and name not in options:
+            raise ValueError(declaration.required_error_message or f"GraphBLAS {alg} requires params.{name}.")
     return options, precomputed_result, algorithm
