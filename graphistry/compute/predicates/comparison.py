@@ -16,11 +16,16 @@ if TYPE_CHECKING:
     # Note: pd.Series[T] syntax not supported in Python 3.8
     pass
 
-try:
-    from pandas import ArrowDtype as _ArrowDtype
-    _ARROW_DTYPES: Tuple[type, ...] = (_ArrowDtype,)
-except ImportError:
-    _ARROW_DTYPES = ()
+_ARROW_INT_DTYPES: Dict[str, np.dtype] = {
+    "int8[pyarrow]": np.dtype("int8"),
+    "int16[pyarrow]": np.dtype("int16"),
+    "int32[pyarrow]": np.dtype("int32"),
+    "int64[pyarrow]": np.dtype("int64"),
+    "uint8[pyarrow]": np.dtype("uint8"),
+    "uint16[pyarrow]": np.dtype("uint16"),
+    "uint32[pyarrow]": np.dtype("uint32"),
+    "uint64[pyarrow]": np.dtype("uint64"),
+}
 
 
 def exact_integer_scalar_comparison(
@@ -64,8 +69,8 @@ def exact_integer_scalar_comparison(
         ),
     ):
         numpy_dtype = dtype.numpy_dtype
-    elif _ARROW_DTYPES and isinstance(dtype, _ARROW_DTYPES):
-        numpy_dtype = dtype.numpy_dtype
+    elif str(dtype) in _ARROW_INT_DTYPES:
+        numpy_dtype = _ARROW_INT_DTYPES[str(dtype)]
     else:
         return None
     bounds = np.iinfo(numpy_dtype)
