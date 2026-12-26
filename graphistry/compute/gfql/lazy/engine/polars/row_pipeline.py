@@ -2019,11 +2019,15 @@ def _origins_thunk(
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
 
 
+#: Node tables smaller than this keep the pre-join destination semi-join.
+BINDING_OPEN_NODE_MIN_NODE_ROWS = 1 << 16
+
+
 def _defers_destination_check(
     next_op: "ASTNode", label_col: Optional[str], alias_prefilters: "Optional[AliasPrefilters]",
     bound_aliases: Collection[str], seeded: bool = True,
 ) -> bool:
-    """True when a seeded walk's next node is unconstrained, so only its existence needs checking on reached ids."""
+    """True when a narrow seeded walk's next node is unconstrained, so only its existence needs checking on reached ids."""
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
     return (
@@ -3516,6 +3520,25 @@ def _binding_rows_polars_outcome(
                 alias_frames[first_alias] = seed_nodes
             node_aliases.append(first_alias)
 
+        _open_node_node_count = nodes.height if isinstance(nodes, pl.DataFrame) else None
+        _open_node_size_ok = (
+            _open_node_node_count is not None
+            and _open_node_node_count >= BINDING_OPEN_NODE_MIN_NODE_ROWS
+            and reentry_token_col is None
+            and seed_row_col is None
+        )
+        _start_has_constraint = (
+            seed_ids_lf is not None
+            or bool(first_op.filter_dict)
+            or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
+        )
+        _start_is_narrow = False
+        if _open_node_size_ok and _start_has_constraint and active_target() != ExecutionTarget.GPU:
+            state = state.cache()
+            _start_rows = int(_lazy_collect_cpu(state.select(pl.len())).item())
+            assert _open_node_node_count is not None
+            _start_is_narrow = _start_rows <= max(1, int(_open_node_node_count * CPU_SEED_FIRST_MAX_SEED_SHARE))
+
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
             if not isinstance(edge_op, ASTEdge):
@@ -3661,24 +3684,18 @@ def _binding_rows_polars_outcome(
             )
             next_node_ids = next_nodes.select(node_id).unique()
             defers_check = False
-            if not sem.is_multihop and active_target() != ExecutionTarget.GPU:
+            if not sem.is_multihop and _open_node_size_ok and active_target() != ExecutionTarget.GPU:
                 from graphistry.compute.gfql.index.api import record_fast_path_decision
 
-                _start_seeded = (
-                    seed_ids_lf is not None
-                    or seed_row_col is not None
-                    or bool(first_op.filter_dict)
-                    or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
-                )
                 defers_check = bool(_defers_destination_check(
-                    next_op, dis_label_col, alias_prefilters, alias_frames, _start_seeded,
+                    next_op, dis_label_col, alias_prefilters, alias_frames, _start_is_narrow,
                 ))
                 record_fast_path_decision(
                     path="binding_open_node",
                     served=defers_check,
                     reason=(
                         "destinations checked after the join" if defers_check
-                        else "unseeded walk" if not _start_seeded
+                        else "start set not narrow" if not _start_is_narrow
                         else "next node constrained or bound"
                     ),
                     engine="polars",

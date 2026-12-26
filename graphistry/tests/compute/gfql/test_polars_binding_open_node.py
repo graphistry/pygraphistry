@@ -10,6 +10,11 @@ pl = pytest.importorskip("polars")
 row_pipeline = pytest.importorskip("graphistry.compute.gfql.lazy.engine.polars.row_pipeline")
 
 ROUTE = "polars-open-node"
+
+
+@pytest.fixture(autouse=True)
+def small_node_tables_try_open_node(monkeypatch):
+    monkeypatch.setattr(row_pipeline, "BINDING_OPEN_NODE_MIN_NODE_ROWS", 0)
 BIG = 2 ** 53
 # node 2 has two rows; 98 and 99 are no nodes, and 98 has a live edge onward
 IDS = [0, 1, 2, 2, 3, 4, 5]
@@ -137,3 +142,13 @@ def test_unseeded_walk_declines_and_matches_pandas():
     want = g_pd.gfql(query, engine="pandas", index_policy="off")._nodes["k"].tolist()
     assert sorted(got) == sorted(want) == [2, 3]
     assert [s["served"] for s in steps if s.get("seam") == "binding_open_node"] == [False, False]
+
+
+def test_a_broad_start_filter_declines_like_an_unseeded_walk(monkeypatch):
+    nodes = pl.DataFrame({"id": list(range(7)), "kind": ["p"] * 7})
+    frame = pl.DataFrame({"s": [0, 1, 2, 3], "d": [1, 2, 3, 99]})
+    g = graphistry.nodes(nodes, "id").edges(frame, "s", "d")
+    query = "MATCH (a {kind: 'p'})-[]->()-[]->(d) RETURN d.id AS k"
+    _, served = _run(g, query)
+    assert served == [False, False]
+    assert _same_without_route(g, query, monkeypatch) == [(2,), (3,)]
