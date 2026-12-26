@@ -7,6 +7,7 @@ import pandas.util as putil
 import platform as p
 import random
 import string
+import sys
 import uuid
 import warnings
 from functools import lru_cache
@@ -209,21 +210,18 @@ def random_string(length):
     return "".join(gibberish)
 
 
-def in_ipython():
-    try:
-        if hasattr(__builtins__, "__IPYTHON__"):
-            return True
-    except NameError:
-        pass
+def in_ipython() -> bool:
+    # Constraint: a running kernel has already imported IPython; importing it here is slow on the first call.
+    if "IPython" not in sys.modules:
+        return False
     try:
         from IPython import get_ipython
 
-        cfg = get_ipython()
-        if not (cfg is None) and ("IPKernelApp" in get_ipython().config):
-            return True
-    except ImportError:
-        pass
-    return False
+        shell = get_ipython()
+        return shell is not None and "IPKernelApp" in shell.config
+    except Exception:  # a broken or mismatched IPython install must not break graphistry
+        setup_logger(__name__).debug("IPython is imported but unusable; treating this as no notebook", exc_info=True)
+        return False
 
 
 def in_databricks():

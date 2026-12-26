@@ -7,6 +7,12 @@ ROUTES = (
     "polars-seeded", "polars-plain", "index-hop", "indexed-kernel",
     "polars-bindings-select", "cypher-fast", "cross-alias-or", "binding-limit",
     "bindings-skip-traversal", "edge-where-semijoin", "edge-where-pushdown",
+    "polars-order-insensitive",
+    "polars-row-finish-aggregate",
+    "q2-scheduled-precollect",
+    "polars-seed-first",
+    "polars-open-endpoint",
+    "polars-single-pass-hop",
 )
 
 
@@ -66,6 +72,22 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "edge-where-pushdown" in routes:
         from graphistry.compute.gfql.cypher import row_pushdown
         out.append((row_pushdown, "prepare_edge_join_predicates"))
+    if "polars-order-insensitive" in routes:
+        out.append((pchain, "_rows_order_unobserved"))
+    if "polars-row-finish-aggregate" in routes:
+        out.append((pchain, "_fused_row_finish_aggregate"))
+    if "q2-scheduled-precollect" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_apply_pre_collect_predicates"))
+    if "polars-seed-first" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.row_pipeline as row_pipeline
+        out.append((row_pipeline, "_seed_first_restrict"))
+    if "polars-open-endpoint" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.chain_specializations.hotpaths as hotpaths
+        out.append((hotpaths, "_open_endpoint_column"))
+    if "polars-single-pass-hop" in routes:
+        import graphistry.compute.gfql.lazy.engine.polars.hop_eager as hop_eager
+        out.append((hop_eager, "_single_hop_checking_matched_nodes"))
     return out
 
 

@@ -77,9 +77,11 @@ def layout_non_bulk_mode(
         else:
             raise ValueError(f"Unsupported engine: {engine}")
 
-        positioned_subgraph_g = positioned_subgraph_g.nodes(
-            positioned_subgraph_g._nodes.assign(type=layout_name)
-        )
+        # record the layout used, unless the nodes already have their own 'type' column
+        if 'type' not in self._nodes.columns:
+            positioned_subgraph_g = positioned_subgraph_g.nodes(
+                positioned_subgraph_g._nodes.assign(type=layout_name)
+            )
         node_partitions.append(positioned_subgraph_g._nodes)
         end_i = timer()
         s_layout += end_i - start_i_mid
