@@ -856,8 +856,7 @@ class ComputeMixin(Plottable):
             keep_ctx = kept_for_query(self, gpu_keep, engine)
         with keep_ctx:
             policy = kwargs.pop('index_policy', None)
-            # Route GFQL index DDL (Python wire op, JSON dict, or Cypher string) to the
-            # registry without touching the traversal executor.
+            # Route GFQL index DDL (Python wire op, JSON dict, or Cypher string) to the registry.
             query = args[0] if args else kwargs.get('query')
             from graphistry.compute.gfql.index.wire import (
                 is_index_op, is_index_op_json, index_op_from_json, apply_index_op,
