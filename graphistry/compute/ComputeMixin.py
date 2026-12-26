@@ -566,7 +566,10 @@ class ComputeMixin(Plottable):
             return self.nodes(nodes_df)
         else:
             levels_df = nodes_df[[g2_base._node, level_col]]
-            out_df = safe_merge(g2_base._nodes, levels_df, on=g2_base._node, how='left')
+            base_df = g2_base._nodes
+            if level_col in base_df.columns:
+                base_df = base_df.drop(columns=[level_col])
+            out_df = safe_merge(base_df, levels_df, on=g2_base._node, how='left')
             return self.nodes(out_df)
 
     def search_nodes(self, term, columns=None, case_sensitive=False, regex=False,
