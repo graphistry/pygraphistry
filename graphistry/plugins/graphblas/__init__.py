@@ -108,8 +108,8 @@ def compute_graphblas(
     out_col: Optional[str] = None,
     directed: Optional[bool] = None,
     damping: float = 0.85,
-    max_iter: int = 100,
-    tol: float = 1e-6,
+    max_iter: Optional[int] = None,
+    tol: Optional[float] = None,
     weights: Optional[Union[str, Sequence[float], np.ndarray, pd.Series]] = None,
     params: Optional[Mapping[str, object]] = None,
 ) -> Plottable:
@@ -125,6 +125,10 @@ def compute_graphblas(
     """
     if alg not in compute_algs:
         raise ValueError(f"Unsupported GraphBLAS algorithm {alg!r}.")
+    # None means omitted, so that a given keyword also reaches algorithms that read the option from params
+    given = {name: value for name, value in (("max_iter", max_iter), ("tol", tol)) if value is not None}
+    max_iter = 100 if max_iter is None else max_iter
+    tol = 1e-6 if tol is None else tol
     (
         algorithm_route,
         directed,
@@ -144,6 +148,8 @@ def compute_graphblas(
         tol=tol,
     )
     if algorithm_route:
+        if alg in {"eigenvector_centrality", "katz_centrality", "hits", "personalized_pagerank"}:
+            algorithm_params = {**given, **algorithm_params}
         result = run_graphblas_algorithm(
             self,
             alg,

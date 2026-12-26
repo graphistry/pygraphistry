@@ -24,6 +24,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_dot_export.py
     # Preserve branch-specific Polars coverage alongside the shared GFQL suite.
     graphistry/tests/plugins/scipy/test_polars_amplification.py
+    graphistry/tests/plugins/test_iteration_keywords.py
     graphistry/tests/plugins/networkit/test_networkit_algorithms.py
     # Dispatch branch Polars-shape regression suites.
     graphistry/tests/plugins/dispatch/test_dispatch.py
