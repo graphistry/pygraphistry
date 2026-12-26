@@ -31,7 +31,7 @@ FrameLike = DataFrameT
 #: nobody can assert on.
 FastPathName = Literal[
     "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_converging",
-    "seeded_lazy_two_hop", "seeded_three_hop",
+    "seeded_lazy_two_hop", "seeded_three_hop", "lazy_hop_rows",
     "seeded_typed_hop", "seeded_node_lookup",
     "single_node_grouped_aggregate",
     "rows_bindings_skip_traversal", "point_rows_scan", "edge_where_semijoin",
@@ -42,6 +42,7 @@ FastPathName = Literal[
     "hop_open_endpoint",
     "hop_single_pass",
     "device_cache",
+    "binding_open_node",
 ]
 
 #: What the executor holds at the fast-path seam: post-parse but NOT yet narrowed
