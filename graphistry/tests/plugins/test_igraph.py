@@ -1432,3 +1432,39 @@ def test_compute_igraph_gomory_hu_tree_returns_edge_graph():
 
     assert result._edges is not None
     assert len(result._edges) == 2
+
+
+_RANKED_EDGES = pd.DataFrame({"s": ["a", "b", "c"], "d": ["b", "c", "a"], "w": [5, 6, 7]})
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("edges", [
+    _RANKED_EDGES.set_index(pd.Index([2, 0, 1])),
+    _RANKED_EDGES.set_index(pd.Index([4, 5, 6])),
+    _RANKED_EDGES.set_index(pd.Index([0, 0, 1])),
+    _RANKED_EDGES.set_index(pd.Index([4, 5, 6], name="w")),
+    _RANKED_EDGES.assign(index=[2, 0, 1]),
+    _RANKED_EDGES.assign(index=["p", "q", "r"]),
+], ids=["sorted", "filtered", "repeated", "index-named-w", "index-column", "text-index-column"])
+def test_from_igraph_keeps_each_edge_with_its_own_values(edges):
+    """igraph numbers edges by row, so the values already on the graph are matched by row, not by index label."""
+    graph = graphistry.edges(edges, "s", "d").nodes(pd.DataFrame({"id": ["a", "b", "c"]}), "id")
+    native = graph.to_igraph(edge_attributes=[])
+    native.es["rank"] = [1, 2, 3]
+    result = graph.from_igraph(native)._edges
+    expected = edges.assign(rank=[1, 2, 3]).reset_index(drop=True)
+    assert sorted(result.columns) == sorted(expected.columns)
+    pd.testing.assert_frame_equal(result[expected.columns].reset_index(drop=True), expected, check_dtype=False)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("values", [["p", "q", "r"], [30, 10, 20]], ids=["text", "numbers"])
+def test_igraph_edge_column_named_index_round_trip(values, engine):
+    edges = _RANKED_EDGES.assign(index=values)
+    frame = (lambda df: pytest.importorskip("polars").from_pandas(df)) if engine == "polars" else (lambda df: df)
+    graph = graphistry.edges(frame(edges), "s", "d").nodes(frame(pd.DataFrame({"id": ["a", "b", "c"]})), "id")
+    for result, kept in ((graph.from_igraph(graph.to_igraph()), [0, 1, 2]), (graph.compute_igraph("spanning_tree", directed=False), [0, 2])):
+        table = result._edges if engine == "pandas" else result._edges.to_pandas()
+        assert sorted(table.columns) == ["d", "index", "s", "w"]
+        assert table["index"].tolist() == [values[i] for i in kept]
