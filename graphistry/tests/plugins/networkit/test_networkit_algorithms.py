@@ -938,6 +938,30 @@ def test_networkit_spanning_edge_centrality_attaches_scores_to_input_edges(algor
     assert actual[3] == 0.0
 
 
+@pytest.mark.parametrize("kwargs,expected", [({"tol": 1e-6}, 0.1), ({"params": {"tol": 0.05}}, 0.05)], ids=["keyword", "params"])
+def test_networkit_spanning_edge_tolerance_comes_only_from_params(monkeypatch, kwargs, expected):
+    # this tol is an error bound with cost about 1/tol^2: a convergence-style tol=1e-6 would not return
+    _require_networkit()
+    import networkit.centrality as centrality
+    import graphistry
+
+    seen = []
+    native = centrality.SpanningEdgeCentrality
+
+    def recording(graph, tol):
+        seen.append(tol)
+        return native(graph, tol=0.1)
+
+    monkeypatch.setattr(centrality, "SpanningEdgeCentrality", recording)
+    edges = pd.DataFrame({"src": [0, 1, 2], "dst": [1, 2, 0]})
+
+    graphistry.edges(edges, "src", "dst").materialize_nodes().compute_networkit(
+        "spanning_edge_centrality", directed=False, **kwargs
+    )
+
+    assert seen == [expected]
+
+
 @pytest.mark.parametrize(
     ("algorithm", "directed", "weights", "params"),
     [

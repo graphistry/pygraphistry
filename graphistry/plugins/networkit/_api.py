@@ -60,7 +60,7 @@ def compute_networkit(
     NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
     """
     # None means omitted, so that a given keyword also reaches algorithms that read the option from params
-    if tol is not None and alg in {"katz_centrality", "spanning_edge_centrality"}:
+    if tol is not None and alg == "katz_centrality":
         params = {"tol": tol, **(params or {})}
     tol = 1e-9 if tol is None else tol
     directed = validate_networkit_options(
