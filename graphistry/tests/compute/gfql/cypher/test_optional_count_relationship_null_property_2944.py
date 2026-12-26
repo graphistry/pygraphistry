@@ -70,3 +70,29 @@ def test_relationship_is_null_only_when_unmatched(run):
         {"id": 2, "missing": False},
         {"id": 3, "missing": True},
     ]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_bare_alias_falls_back_when_no_preferred_column_present(engine):
+    from graphistry.compute.gfql_unified import _synthesize_bare_alias_from_prefixed_column
+
+    if engine == "polars":
+        pl = pytest.importorskip("polars", reason="polars engine lane requires Polars")
+        joined = pl.DataFrame({"r.w": [None, 5.0], "r.other": [1.0, 2.0]})
+    else:
+        joined = pd.DataFrame({"r.w": [None, 5.0], "r.other": [1.0, 2.0]})
+    preferred = {"r": ("__gfql_edge_index_0__", "src", "dst", "r")}
+    result = _synthesize_bare_alias_from_prefixed_column(joined, ["r", "q"], preferred)
+    bare = result["r"].to_list() if engine == "polars" else result["r"].tolist()
+    assert bare[0] is None or pd.isna(bare[0])
+    assert bare[1] == 5.0
+    assert "q" not in result.columns
+
+
+def test_bare_alias_without_preferred_suffixes_mirrors_first_prefixed_column():
+    from graphistry.compute.gfql_unified import _synthesize_bare_alias_from_prefixed_column
+
+    joined = pd.DataFrame({"r": [7.0, None], "r.w": [None, 5.0]})
+    result = _synthesize_bare_alias_from_prefixed_column(joined, ["r"])
+    assert result["r"].tolist()[0] == 7.0
+    assert pd.isna(result["r"].tolist()[1])
