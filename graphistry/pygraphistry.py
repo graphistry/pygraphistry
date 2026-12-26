@@ -283,20 +283,20 @@ class GraphistryClient(AuthManagerProtocol):
             from IPython.core.display import HTML
             from IPython.display import display
             display(HTML(f'<a href="{auth_url}" target="_blank">Login SSO</a>'))
-            logger.info("Please click the above URL to open browser to login")
-            logger.info("If you cannot see the URL, please open browser, browse to this URL: %s", auth_url)
-            logger.info("Please close browser tab after SSO login to back to notebook")
+            print("Please click the above URL to open browser to login")  # noqa: T201 -- a login step the user must see
+            print(f"If you cannot see the URL, please open browser, browse to this URL: {auth_url}")  # noqa: T201 -- a login step the user must see
+            print("Please close browser tab after SSO login to back to notebook")  # noqa: T201 -- a login step the user must see
             # return HTML(make_iframe(auth_url, 20, extra_html=extra_html, override_html_style=override_html_style))
         elif sso_opt_into_type == 'browser':
-            logger.info("Please minimize browser after your SSO login and go back to pygraphistry")
+            print("Please minimize browser after your SSO login and go back to pygraphistry")  # noqa: T201 -- a login step the user must see
 
             import webbrowser
             input("Press Enter to open browser ...")
             # open browser to auth_url
             webbrowser.open(auth_url)
         else:
-            logger.info("Please open a browser, browse to this URL, and sign in: %s", auth_url)
-            logger.info("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")
+            print(f"Please open a browser, browse to this URL, and sign in: {auth_url}")  # noqa: T201 -- a login step the user must see
+            print("After, if you get timeout error, run graphistry.sso_get_token() to complete the authentication")  # noqa: T201 -- a login step the user must see
 
         if sso_timeout is not None:
             time.sleep(1)
@@ -309,7 +309,7 @@ class GraphistryClient(AuthManagerProtocol):
                     if not token:
                         if elapsed_time % 10 == 1:
                             count_down = "Waiting for token : {} seconds ...".format(sso_timeout - elapsed_time + 1)
-                            logger.info("%s", count_down)
+                            print(count_down)  # noqa: T201 -- a login step the user must see
                             from IPython.core.display import HTML
                             from IPython.display import display
                             display(HTML(f'<strong>{count_down}</strong>'))
@@ -329,11 +329,11 @@ class GraphistryClient(AuthManagerProtocol):
                 self.session.org_name = org_name
                 # finish, set back to None
                 self.session.sso_state = None
-                logger.info("Successfully logged in")
+                print("Successfully logged in")  # noqa: T201 -- a login step the user must see
                 self._maybe_switch_org(org_name)
                 return self.api_token()
             else:
-                logger.info("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")
+                print("Please run graphistry.sso_get_token() to complete the authentication after you have authenticated via SSO")  # noqa: T201 -- a login step the user must see
                 return None
         else:
             # print("Start getting token ...")
@@ -348,7 +348,7 @@ class GraphistryClient(AuthManagerProtocol):
             #     print("Keep trying to get token ...")
             #     time.sleep(5)
 
-            logger.info("Please run graphistry.sso_get_token() to complete the authentication")
+            print("Please run graphistry.sso_get_token() to complete the authentication")  # noqa: T201 -- a login step the user must see
             return None
 
     def sso_get_token(self) -> Optional[str]:
@@ -780,7 +780,7 @@ class GraphistryClient(AuthManagerProtocol):
             self.session._is_authenticated = True
             self._maybe_switch_org(org_name)
         elif not (org_name is None) or is_sso_login:
-            logger.info("%s", MSG_REGISTER_ENTER_SSO_LOGIN)
+            print(MSG_REGISTER_ENTER_SSO_LOGIN)  # noqa: T201 -- a login step the user must see
             self.sso_login(org_name, idp_name, sso_timeout=sso_timeout, sso_opt_into_type=sso_opt_into_type)
         
         return self
