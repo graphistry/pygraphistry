@@ -41,6 +41,7 @@ FastPathName = Literal[
     "seed_first_edge_restriction",
     "destination_first_edge_restriction",
     "hop_open_endpoint",
+    "hop_single_pass",
 ]
 
 #: What the executor holds at the fast-path seam: post-parse but NOT yet narrowed
