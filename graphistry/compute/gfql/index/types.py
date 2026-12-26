@@ -40,6 +40,7 @@ FastPathName = Literal[
     "q2_scheduled_precollect",
     "seed_first_edge_restriction",
     "hop_open_endpoint",
+    "binding_open_node",
 ]
 
 #: What the executor holds at the fast-path seam: post-parse but NOT yet narrowed

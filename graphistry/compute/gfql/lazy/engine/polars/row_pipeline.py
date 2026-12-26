@@ -2019,6 +2019,22 @@ def _origins_thunk(
     return _memoized(lambda: _alias_column_origins(frame.collect_schema().names(), edge_alias, src, dst, ident_col, attach_prop_columns))
 
 
+def _defers_destination_check(
+    next_op: "ASTNode", label_col: Optional[str], alias_prefilters: "Optional[AliasPrefilters]",
+    bound_aliases: Collection[str],
+) -> bool:
+    """True when the next node is unconstrained, so only its existence needs checking, on the ids reached."""
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
+
+    return (
+        active_target() != ExecutionTarget.GPU
+        and not next_op.filter_dict
+        and label_col is None
+        and not (alias_prefilters and next_op._name in alias_prefilters)
+        and next_op._name not in bound_aliases
+    )
+
+
 def _seed_first_restrict(
     edges_f: "pl.LazyFrame", state: "pl.LazyFrame", candidates: "pl.LazyFrame", from_col: str, node_count: int,
     edge_rows: int, has_other_prefilter: bool,
@@ -3643,7 +3659,18 @@ def _binding_rows_polars_outcome(
                 categorical_columns=_source_categorical_columns(g, "nodes"),
             )
             next_node_ids = next_nodes.select(node_id).unique()
+            defers_check = False
             if not sem.is_multihop:
+                from graphistry.compute.gfql.index.api import record_fast_path_decision
+
+                defers_check = bool(_defers_destination_check(next_op, dis_label_col, alias_prefilters, alias_frames))
+                record_fast_path_decision(
+                    path="binding_open_node",
+                    served=defers_check,
+                    reason="destinations checked after the join" if defers_check else "next node constrained or bound",
+                    engine="polars",
+                )
+            if not sem.is_multihop and not defers_check:
                 # Filter endpoint candidates before joining from the current state.
                 # For graph-bench q5/q6/q7, pushed Interest/City predicates make
                 # this turn an all-edges scan into a small-domain edge semi-join.
@@ -3795,9 +3822,19 @@ def _binding_rows_polars_outcome(
                     how="semi",
                     maintain_order="left",
                 )
-            # Non-multihop: the pre-join semi on next_node_ids already guarantees WALK_CURRENT_COL membership.
+            # Non-multihop: WALK_CURRENT_COL is a node id, checked by the pre-join semi or just below when deferred.
             if not sem.is_multihop and path_order is not None and _new_trail is not None:
                 state = state.sort([path_order, _new_trail]).drop(path_order)
+            if defers_check:
+                state = state.cache()  # read twice: for the ids reached, then to drop rows without a node
+                next_nodes = nodes_lf.join(
+                    state.select(WALK_CURRENT_COL).unique(),
+                    left_on=node_id, right_on=WALK_CURRENT_COL, how="semi", maintain_order="left",
+                ).cache()
+                state = state.join(
+                    next_nodes.select(node_id), left_on=WALK_CURRENT_COL, right_on=node_id,
+                    how="semi", maintain_order="left",
+                )
             next_alias = next_op._name
             if isinstance(next_alias, str):
                 state = state.with_columns(pl.col(WALK_CURRENT_COL).alias(next_alias))
