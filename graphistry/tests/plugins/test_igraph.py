@@ -1,4 +1,5 @@
 from graphistry.tests.gpu_lanes import CUDF_LANE
+import numpy as np
 import pyarrow as pa
 
 import graphistry, logging, os, pandas as pd, pytest, warnings
@@ -1432,3 +1433,111 @@ def test_compute_igraph_gomory_hu_tree_returns_edge_graph():
 
     assert result._edges is not None
     assert len(result._edges) == 2
+
+
+_WIDE_NODES = pd.DataFrame({"id": [0, 1, 2, 3, 4], "boost": [1.0, 1.0, 2.0, 1.0, 1.0], "unused_n": list("abcde")})
+_WIDE_EDGES = pd.DataFrame({"s": [0, 1, 2, 0, 3], "d": [1, 2, 0, 0, 0], "w": [1.0, 2.0, 1.0, 1.0, 3.0],
+                            "unused_e": list("vwxyz")})
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("frames", ["pandas", "polars", "polars-lazy"])
+@pytest.mark.parametrize("alg, params, edge_attrs, node_attrs", [
+    ("pagerank", {"weights": "w"}, ["w"], []),
+    ("personalized_pagerank", {"reset": "boost"}, [], ["boost"]),
+    ("betweenness", {"weights": "w"}, ["w"], []),
+    ("community_multilevel", {"weights": "w"}, ["w"], []),
+    ("community_leiden", {"objective_function": "modularity", "weights": "w"}, ["w"], []),
+    ("personalized_pagerank", {"reset_vertices": ["n3"], "weights": "w"}, ["w"], ["name"]),
+], ids=["pagerank", "personalized", "betweenness", "multilevel", "leiden", "vertex-by-name"])
+def test_use_vids_attribute_parameters_load_only_those_columns(monkeypatch, frames, alg, params, edge_attrs, node_attrs):
+    import igraph
+
+    wide_nodes = _WIDE_NODES.assign(name=[f"n{i}" for i in range(5)]) if "name" in node_attrs else _WIDE_NODES
+    nodes, edges = wide_nodes, _WIDE_EDGES
+    if frames != "pandas":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if frames == "polars-lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    original, loaded = igraph.Graph.DataFrame.__func__, []
+
+    def spy(cls, edges, directed=True, vertices=None, use_vids=True):
+        loaded.append((list(edges.columns), list(vertices.columns)))
+        return original(cls, edges, directed=directed, vertices=vertices, use_vids=use_vids)
+
+    monkeypatch.setattr(igraph.Graph, "DataFrame", classmethod(spy))
+    directed = False if alg.startswith("community") else None
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    out = graph.compute_igraph(alg, params=params, use_vids=True, directed=directed)
+
+    assert loaded == [(["s", "d"] + edge_attrs, ["id"] + node_attrs)]
+    out_nodes, out_edges = out._nodes, out._edges
+    if frames != "pandas":
+        out_nodes, out_edges = out_nodes.to_pandas(), out_edges.to_pandas()
+    pd.testing.assert_frame_equal(out_nodes[list(wide_nodes.columns)], wide_nodes, check_dtype=False)
+    pd.testing.assert_frame_equal(out_edges[list(_WIDE_EDGES.columns)], _WIDE_EDGES, check_dtype=False)
+    assert alg in out_nodes.columns and out_nodes[alg].notna().all()
+
+
+class _CountingArray(np.ndarray):
+    scalar_reads = 0
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, np.integer)):
+            type(self).scalar_reads += 1
+        return super().__getitem__(key)
+
+    def __iter__(self):  # whole-array iteration is not a per-node lookup
+        return iter(self.view(np.ndarray))
+
+
+class _CountingList(list):
+    item_reads = 0
+
+    def __getitem__(self, key):
+        type(self).item_reads += 1
+        return super().__getitem__(key)
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+@pytest.mark.parametrize("frames", ["pandas", "polars", "polars-lazy"])
+def test_compute_igraph_reads_no_node_one_at_a_time(monkeypatch, frames):
+    import importlib
+
+    plugin = importlib.import_module("graphistry.plugins.igraph")
+    nodes = pd.DataFrame({"id": [f"n{i}" for i in (3, 1, 4, 0, 2)], "boost": [1.0, 2.0, 1.0, 1.0, 1.0]})
+    edges = pd.DataFrame({"s": ["n0", "n1", "n2"], "d": ["n1", "n2", "n0"]})
+    if frames != "pandas":
+        pl = pytest.importorskip("polars")
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+        if frames == "polars-lazy":
+            nodes, edges = nodes.lazy(), edges.lazy()
+    to_numpy, call = plugin.series_to_numpy, plugin._call_igraph_method
+    monkeypatch.setattr(plugin, "series_to_numpy", lambda series: to_numpy(series).view(_CountingArray))
+    monkeypatch.setattr(plugin, "_call_igraph_method",
+                        lambda graph, name, params: _CountingList(call(graph, name, params)))
+    _CountingArray.scalar_reads = _CountingList.item_reads = 0
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").compute_igraph(
+        "personalized_pagerank", params={"reset": "boost"})
+
+    assert (_CountingArray.scalar_reads, _CountingList.item_reads) == (0, 0)
+    result = out._nodes if frames == "pandas" else out._nodes.to_pandas()
+    assert list(result["id"]) == ["n3", "n1", "n4", "n0", "n2"]
+    assert result.set_index("id")["personalized_pagerank"].idxmax() == "n1"
+
+
+@pytest.mark.skipif(not has_igraph, reason="Requires igraph")
+def test_compute_igraph_shuffled_vertex_ids_keep_each_value_on_its_node():
+    nodes = pd.DataFrame({"id": [2, 0, 3, 1], "label": ["c", "a", "d", "b"]})
+    edges = pd.DataFrame({"s": [1, 2, 3], "d": [0, 0, 0]})
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    out = graph.compute_igraph("pagerank", use_vids=True)._nodes
+
+    rank = out.set_index("label")["pagerank"]
+    assert rank.idxmax() == "a"
+    assert rank.drop("a").nunique() == 1
+    assert list(out["label"]) == ["c", "a", "d", "b"]
