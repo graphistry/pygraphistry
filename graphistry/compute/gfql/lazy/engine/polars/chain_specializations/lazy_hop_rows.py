@@ -89,10 +89,17 @@ def _top_rows(
         return None
     if distinct:
         joined = joined.unique(subset=list(dict.fromkeys(source.values())), keep="any")
-    keys = paging[0].params.get("keys", [])
-    descending = [str(direction).lower() == "desc" for _, direction in keys]
+    sort_cols: List[str] = []
+    descending: List[bool] = []
+    seen_cols: Set[str] = set()
+    for key, direction in paging[0].params.get("keys", []):
+        col = source[str(key)]
+        if col not in seen_cols:
+            seen_cols.add(col)
+            sort_cols.append(col)
+            descending.append(str(direction).lower() == "desc")
     # openCypher: null is the largest value
-    return joined.sort([source[str(key)] for key, _ in keys], descending=descending,
+    return joined.sort(sort_cols, descending=descending,
                        nulls_last=[not d for d in descending]).head(sum(counts))
 
 
@@ -235,13 +242,13 @@ def try_execute_lazy_hop_rows(
     joined = (pairs.lazy().join(a_rows.lazy(), on=from_a, how="inner")
               .join(b_rows.lazy(), on=from_b, how="inner").drop([from_a, from_b]))
     cut = _top_rows(joined, found, items, paging, suffix[0].function == "distinct", read)
-    table = (pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
-             if cut is None else _collect(cut))
-    # a cut table no longer shows every value, so then the endpoint values are checked instead
-    checked = table if cut is None else found
+    # a cut table does not show every value, so then the endpoint values are checked, before it is built
+    checked = (pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
+               if cut is None else found)
     text = [column for column in checked.columns if checked.schema[column] == pl.String]
     if _columns_have_temporal_constructor_text(checked, text):
         return None  # the general path normalizes or declines this text; never return it raw
+    table = checked if cut is None else _collect(cut)
 
     from graphistry.compute.chain import chain as chain_impl
     from graphistry.compute.gfql_fast_paths import _empty_edges_with_alias_marker

@@ -343,3 +343,33 @@ def test_a_computed_column_keeps_the_whole_match_table(monkeypatch):
     out, served = _run(_graph(_dense(32)), query)
     assert served and out["x"].to_list() == [8, 8]
     assert len(read) == 2, read
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_declining_for_temporal_text_builds_no_match_table(monkeypatch):
+    read = _record_collects(monkeypatch)
+    stamp = "date({year: 1910, month: 5, day: 6})"
+    g = _graph([(0, 1, "T"), (1, 2, "T")], kind=[stamp] * len(NODES))
+    with pytest.raises(NotImplementedError):
+        _run(g, "MATCH (a)-[e {edge_type: 'T'}]->(b) RETURN b.kind AS k ORDER BY k LIMIT 5")
+    assert len(read) == 2, read  # the matched pairs and the endpoint nodes only
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("returned", [
+    "a.id AS x, a.id AS y ORDER BY x, y LIMIT 3",
+    "a.id AS x, a.id AS y ORDER BY x DESC, y LIMIT 3",
+    "DISTINCT a.id AS x, a.id AS y ORDER BY y, x SKIP 1 LIMIT 3",
+    "a.id AS x ORDER BY x LIMIT 0",
+    "a.id AS x ORDER BY x SKIP 100 LIMIT 5",
+    "a.id AS x ORDER BY x SKIP 3 LIMIT 5",
+], ids=["same_property_twice", "same_property_mixed", "same_property_distinct", "limit_zero", "skip_past_end",
+        "skip_to_the_tail"])
+def test_cut_edge_cases_match_the_general_path(returned, monkeypatch):
+    query = f"MATCH (a)-[e {{edge_type: 'T'}}]->(b) RETURN {returned}"
+    edges = [(0, 1, "T"), (0, 1, "T"), (2, 3, "T"), (1, 1, "T"), (4, 5, "S")]
+    on, served = _run(_graph(edges), query)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    off, served_off = _run(_graph(edges), query)
+    assert served and not served_off
+    assert on.schema == off.schema and on.rows() == off.rows()
