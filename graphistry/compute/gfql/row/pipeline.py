@@ -1675,6 +1675,10 @@ class RowPipelineMixin:
             if node.op == "+":
                 return True, operand
             if node.op == "-":
+                if operand is None:
+                    return True, None
+                if is_series_like(operand) and operand.dtype == object and bool(operand.isna().all()):
+                    return True, self._gfql_broadcast_scalar(table_df, float("nan"))
                 # floats negate directly (keeps -0.0); `0 - x` keeps boolean operands arithmetic
                 is_float = (
                     pd.api.types.is_float_dtype(operand.dtype)
@@ -1847,6 +1851,10 @@ class RowPipelineMixin:
                     return True, None
                 left_is_series = is_series_like(left)
                 right_is_series = is_series_like(right)
+                if left_is_series and left.dtype == object and bool(left.isna().all()):
+                    left = self._gfql_broadcast_scalar(table_df, float("nan"))
+                if right_is_series and right.dtype == object and bool(right.isna().all()):
+                    right = self._gfql_broadcast_scalar(table_df, float("nan"))
                 if (left_is_series and RowPipelineMixin._gfql_series_bool_like(left)) or (
                     right_is_series and RowPipelineMixin._gfql_series_bool_like(right)
                 ):

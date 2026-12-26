@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Literal, Mapping, NoReturn, Optional, Tuple, cast
 
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     ExpressionText,
     MatchClause,
@@ -54,6 +55,7 @@ from graphistry.compute.gfql.cypher.reentry.naming import (
     _reentry_hidden_column_name,
     _reentry_property_carry_name,
 )
+from graphistry.compute.gfql.cypher.reentry.refusals import reject_unjoined_reentry
 from graphistry.compute.gfql.cypher.reentry.rewrite import (
     _rewrite_collect_unwind_reentry_query,
     _rewrite_reentry_expr_to_hidden_properties,
@@ -972,3 +974,17 @@ def _compile_bounded_reentry_query(
         suffix_compiled,
         transform=attach_current_reentry,
     )
+
+
+def compile_bounded_or_refuse(
+    query: CypherQuery, source_query: CypherQuery, *, params: Optional[CypherParams] = None,
+) -> CompiledCypherQuery:
+    """Compile, then refuse the shapes that would ignore carried rows; a query already refused keeps its own message."""
+    try:
+        compiled = _compile_bounded_reentry_query(query, params=params)
+    except ValueError as exc:
+        if type(exc) is ValueError:  # an untyped failure inside the compiler: give the typed refusal when one applies
+            reject_unjoined_reentry(source_query)
+        raise
+    reject_unjoined_reentry(source_query)
+    return compiled

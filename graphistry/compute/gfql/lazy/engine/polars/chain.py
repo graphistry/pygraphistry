@@ -696,7 +696,7 @@ def _validate_polars_post_match_calls(
 
 _ROW_TABLE_ONLY_CALLS = frozenset({
     "select", "return_", "with_", "where_rows", "order_by", "skip", "limit", "distinct",
-    "unwind", "group_by", "fill_empty_row", "drop_cols",
+    "unwind", "group_by", "fill_empty_row", "drop_cols", "search_any",
 })
 
 
@@ -707,6 +707,8 @@ def _call_needs_edges(op: ASTCall) -> bool:
             or op.params.get("binding_ops") is not None
             or op.params.get("alias_endpoints") is not None
         )
+    if op.function == "count_table":
+        return op.params.get("table") != "nodes"
     return op.function not in _ROW_TABLE_ONLY_CALLS
 
 
@@ -949,7 +951,9 @@ def _run_calls_polars(g_cur: Plottable, calls: Sequence[ASTObject], start_nodes:
         )
     # Attach/detach pair: the boundary run is done, so the context is spent and must not
     # ride out on the result the caller sees (see the twin in compute/chain.py).
-    return clear_row_exec_context(g_cur)
+    from .row_pipeline import drop_rows_height_column
+
+    return drop_rows_height_column(clear_row_exec_context(g_cur))
 
 
 

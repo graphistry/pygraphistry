@@ -79,12 +79,36 @@ def _plain_seeded_index_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Op
     )
 
 
+OPEN_ENDPOINT_MIN_EDGES_PER_MATCH = 16
+OPEN_ENDPOINT_SAMPLE_ROWS = 16_384
+
+
+def _sample_is_crowded(keys: "pl.Series", ids: "pl.Series") -> bool:
+    """Whether evenly spaced edges already match too often; small tables are not sampled."""
+    import polars as pl
+    if keys.len() < 4 * OPEN_ENDPOINT_SAMPLE_ROWS:
+        return False
+    sample = keys.gather_every((keys.len() // OPEN_ENDPOINT_SAMPLE_ROWS) | 1)
+    hits = sample.to_frame("key").select(is_in_ids(pl.col("key"), ids).sum()).item()
+    return int(hits) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > sample.len()
+
+
+def _open_endpoint_column(
+    from_frame: Optional[DataFrameT], to_frame: Optional[DataFrameT], node_table: DataFrameT, from_col: str, to_col: str,
+) -> Optional[str]:
+    """The edge column of the only unfiltered endpoint, or None when both or neither side is filtered."""
+    if (from_frame is node_table) == (to_frame is node_table):
+        return None
+    return from_col if from_frame is node_table else to_col
+
+
 def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional[Plottable]:
     """Serve a simple one-hop chain with one filtered edge pass and endpoint sets."""
     import polars as pl
     from graphistry.compute.gfql.lazy import active_target, ExecutionTarget
     from graphistry.compute.gfql.lazy.engine.polars.chain import _align_edge_endpoints, _restore_edge_dtypes
     from graphistry.compute.gfql.index import get_index_policy, get_registry
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
     n0, e1, n2 = _admitted_single_hop(ops)
     if active_target() == ExecutionTarget.GPU:
         # Decline so the general lazy chain path collects on the requested GPU target.
@@ -111,43 +135,165 @@ def _plain_single_hop_polars(g: Plottable, ops: Sequence[ASTObject]) -> Optional
 
     gf, restore = _align_edge_endpoints(gf, ncol, scol, dcol)
     edges = drop_null_endpoint_edges(gf._edges, scol, dcol)
+    raw_edge_rows = edges.height
     if e1.edge_match:
         edges = filter_by_dict_polars(edges, e1.edge_match)
 
     n_from, n_to = n0, n2
+    from_has = bool(n_from.filter_dict or e1.source_node_match)
+    to_has = bool(n_to.filter_dict or e1.destination_node_match)
 
-    def _matching_frame(node_op: ASTNode) -> DataFrameT:
-        frame = gf._nodes
+    def _apply_node_filters(frame: DataFrameT, node_op: ASTNode, extra: Optional[Dict[str, object]]) -> DataFrameT:
         if node_op.filter_dict:
             frame = filter_by_dict_polars(frame, node_op.filter_dict)
+        if extra:
+            frame = filter_by_dict_polars(frame, extra)
         return frame
 
-    from_frame, to_frame = _matching_frame(n_from), _matching_frame(n_to)
-    if e1.source_node_match:
-        from_frame = filter_by_dict_polars(from_frame, e1.source_node_match)
-    if e1.destination_node_match:
-        to_frame = filter_by_dict_polars(to_frame, e1.destination_node_match)
-    from_ids = from_frame.get_column(ncol).drop_nulls().unique()
-    to_ids = from_ids if from_frame is to_frame else to_frame.get_column(ncol).drop_nulls().unique()
+    def _node_ids(frame: DataFrameT) -> "pl.Series":
+        return frame.get_column(ncol).drop_nulls().unique()
+
     needs_roles = any(alias is not None and alias != ncol for alias in (n0._name, n2._name))
     oriented_pairs = None
-    if e1.direction == "undirected":
-        forward_match = is_in_ids(pl.col(scol), from_ids) & is_in_ids(pl.col(dcol), to_ids)
-        if from_frame is to_frame:
-            edges = edges.filter(forward_match)
-        else:
-            reverse_match = is_in_ids(pl.col(dcol), from_ids) & is_in_ids(pl.col(scol), to_ids)
-            edges = edges.filter(forward_match | reverse_match)
-            if needs_roles:
-                pairs = edges.select([scol, dcol] if scol != dcol else [scol])
-                oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
+    open_reason: Optional[str] = None
+    check_cols: Tuple[str, ...] = ()
+    deferred_other: Optional[Tuple[str, ASTNode, Optional[Dict[str, object]]]] = None
+    undir_bound: Optional[Tuple[bool, "pl.Series"]] = None
+    from_frame: Optional[DataFrameT] = None
+    to_frame: Optional[DataFrameT] = None
+    crowded = False
+    open_enabled = _open_endpoint_column(None, gf._nodes, gf._nodes, scol, dcol) is not None
+
+    if open_enabled and not from_has and not to_has and e1.edge_match and edges.height * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH <= raw_edge_rows:
+        open_reason = "selective edge match"
+        check_cols = (scol, dcol) if scol != dcol else (scol,)
+    elif e1.direction == "undirected":
+        if open_enabled and from_has != to_has:
+            bound_is_from = from_has
+            bound_frame = _apply_node_filters(
+                gf._nodes, n_from if bound_is_from else n_to,
+                e1.source_node_match if bound_is_from else e1.destination_node_match,
+            )
+            bound_ids = _node_ids(bound_frame)
+            if _sample_is_crowded(edges.get_column(scol), bound_ids) or _sample_is_crowded(edges.get_column(dcol), bound_ids):
+                crowded = True
+            else:
+                fwd_m = is_in_ids(pl.col(scol), bound_ids)
+                rev_m = is_in_ids(pl.col(dcol), bound_ids)
+                matched = edges.select((fwd_m | rev_m).alias("matched")).to_series()
+                if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                    crowded = True
+                else:
+                    edges = edges.filter(matched)
+                    open_reason = "one unfiltered endpoint (undirected)"
+                    check_cols = (scol, dcol) if scol != dcol else (scol,)
+                    undir_bound = (bound_is_from, bound_ids)
+        if open_reason is None:
+            from_frame = _apply_node_filters(gf._nodes, n_from, e1.source_node_match) if from_has else gf._nodes
+            to_frame = _apply_node_filters(gf._nodes, n_to, e1.destination_node_match) if to_has else gf._nodes
+            from_ids = _node_ids(from_frame)
+            to_ids = from_ids if from_frame is to_frame else _node_ids(to_frame)
+            forward_match = is_in_ids(pl.col(scol), from_ids) & is_in_ids(pl.col(dcol), to_ids)
+            if from_frame is to_frame:
+                edges = edges.filter(forward_match)
+            else:
+                reverse_match = is_in_ids(pl.col(dcol), from_ids) & is_in_ids(pl.col(scol), to_ids)
+                edges = edges.filter(forward_match | reverse_match)
+                if needs_roles:
+                    pairs = edges.select([scol, dcol] if scol != dcol else [scol])
+                    oriented_pairs = (pairs.filter(forward_match), pairs.filter(reverse_match))
     else:
         from_col, to_col = (dcol, scol) if e1.direction == "reverse" else (scol, dcol)
-        edges = edges.filter(is_in_ids(pl.col(from_col), from_ids) & is_in_ids(pl.col(to_col), to_ids))
+        if from_has != to_has:
+            bound_col = from_col if from_has else to_col
+            open_col = to_col if from_has else from_col
+            bound_frame = _apply_node_filters(
+                gf._nodes, n_from if from_has else n_to,
+                e1.source_node_match if from_has else e1.destination_node_match,
+            )
+            bound_ids = _node_ids(bound_frame)
+            if not open_enabled:
+                edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+            elif _sample_is_crowded(edges.get_column(bound_col), bound_ids):
+                edges = edges.filter(is_in_ids(pl.col(bound_col), bound_ids) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+                crowded = True
+            else:
+                matched = edges.select(is_in_ids(pl.col(bound_col), bound_ids).alias("matched")).to_series()
+                if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                    edges = edges.filter(pl.lit(matched) & is_in_ids(pl.col(open_col), _node_ids(gf._nodes)))
+                    crowded = True
+                else:
+                    edges = edges.filter(matched)
+                    open_reason = "one unfiltered endpoint"
+                    check_cols = (open_col,)
+        elif from_has and to_has:
+            # Try filtering edges on a selective side first so broad destination/source labels run only on matched nodes.
+            if open_enabled:
+                for side_col, other_col, side_op, side_extra, other_op, other_extra, is_from_side in (
+                    (from_col, to_col, n_from, e1.source_node_match, n_to, e1.destination_node_match, True),
+                    (to_col, from_col, n_to, e1.destination_node_match, n_from, e1.source_node_match, False),
+                ):
+                    cand_frame = _apply_node_filters(gf._nodes, side_op, side_extra)
+                    if is_from_side:
+                        from_frame = cand_frame
+                    else:
+                        to_frame = cand_frame
+                    cand_ids = _node_ids(cand_frame)
+                    if _sample_is_crowded(edges.get_column(side_col), cand_ids):
+                        crowded = True
+                        continue
+                    matched = edges.select(is_in_ids(pl.col(side_col), cand_ids).alias("matched")).to_series()
+                    if int(matched.sum()) * OPEN_ENDPOINT_MIN_EDGES_PER_MATCH > edges.height:
+                        crowded = True
+                        continue
+                    edges = edges.filter(matched)
+                    open_reason = "deferred opposite endpoint filter"
+                    deferred_other = (other_col, other_op, other_extra)
+                    break
+            if open_reason is None:
+                if from_frame is None:
+                    from_frame = _apply_node_filters(gf._nodes, n_from, e1.source_node_match)
+                if to_frame is None:
+                    to_frame = _apply_node_filters(gf._nodes, n_to, e1.destination_node_match)
+                edges = edges.filter(is_in_ids(pl.col(from_col), _node_ids(from_frame)) & is_in_ids(pl.col(to_col), _node_ids(to_frame)))
+        else:
+            all_ids = _node_ids(gf._nodes)
+            edges = edges.filter(is_in_ids(pl.col(from_col), all_ids) & is_in_ids(pl.col(to_col), all_ids))
+
+    record_fast_path_decision(
+        path="hop_open_endpoint",
+        served=open_reason is not None,
+        reason=(open_reason if open_reason is not None
+                else "too many matched edges" if crowded else "both endpoint sets needed"),
+        engine="polars",
+    )
 
     endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
-    nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints)).unique(
-        subset=[ncol], maintain_order=True)
+    raw_nodes = gf._nodes.filter(is_in_ids(pl.col(ncol), endpoints))
+    if deferred_other is not None:
+        other_col, other_op, other_extra = deferred_other
+        valid_other_ids = _node_ids(_apply_node_filters(raw_nodes, other_op, other_extra))
+        present = edges.filter(is_in_ids(pl.col(other_col), valid_other_ids))
+        if present.height != edges.height:
+            edges = present
+            endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+            raw_nodes = raw_nodes.filter(is_in_ids(pl.col(ncol), endpoints))
+    elif check_cols:
+        node_id_col = raw_nodes.get_column(ncol)
+        keep_expr = is_in_ids(pl.col(check_cols[0]), node_id_col)
+        for c in check_cols[1:]:
+            keep_expr = keep_expr & is_in_ids(pl.col(c), node_id_col)
+        present = edges.filter(keep_expr)
+        if present.height != edges.height:  # dangling endpoints: drop their edges, then their other ends
+            edges = present
+            endpoints = endpoint_ids(edges, scol, dcol, ncol).get_column(ncol).drop_nulls().unique()
+            raw_nodes = raw_nodes.filter(is_in_ids(pl.col(ncol), endpoints))
+    nodes = raw_nodes.unique(subset=[ncol], maintain_order=True)
+    if undir_bound is not None and needs_roles:
+        bound_is_from, bound_ids = undir_bound
+        pairs = edges.select([scol, dcol] if scol != dcol else [scol])
+        f_col, r_col = (scol, dcol) if bound_is_from else (dcol, scol)
+        oriented_pairs = (pairs.filter(is_in_ids(pl.col(f_col), bound_ids)), pairs.filter(is_in_ids(pl.col(r_col), bound_ids)))
     if needs_roles:
         for alias, col, opposite in ((n0._name, scol, dcol), (n2._name, dcol, scol)):
             if alias is None or alias == ncol:
