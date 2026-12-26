@@ -196,7 +196,11 @@ def try_execute_seeded_three_hop(
             return None
         matches.append(combined)
 
-    raw_items = raw_select.params.get("items") if counted is None else [(text, text) for text in counted]
+    raw_items = (
+        raw_select.params.get("items")
+        if counted is None and isinstance(raw_select, ASTCall)
+        else ([(text, text) for text in counted] if counted is not None else None)
+    )
     target = str(node_ops[3]._name) + "."
     if not isinstance(raw_items, (list, tuple)):
         return None
