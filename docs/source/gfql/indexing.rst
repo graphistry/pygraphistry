@@ -155,7 +155,59 @@ filter after the match instead. The same hop as a native chain, and as a direct
    hop_out = g_indexed.hop(nodes=pd.DataFrame({"id": [0]}), hops=2, direction="forward")
    print(sorted(hop_out._nodes["id"].tolist()))      # [0, 1, 2, 3, 4]
 
-The lifecycle calls. Each returns a new ``g``, like the rest of the API:
+Reuse indexes for another account
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+You can change the account without building the indexes again.
+Keep ``g_indexed``, the graph you created in the `Quick start`_.
+GFQL can find the account by ID and read its outgoing transfers without scanning the entire edge table.
+
+Account 0 sent money to accounts 1 and 2. Now find who received money from account 3.
+
+.. code-block:: python
+
+   query = "MATCH (m {id: 3})-[e]->(p) RETURN p"
+   recipients = g_indexed.gfql(query)
+   recipient_ids = sorted(recipients._nodes["p.id"].tolist())
+   print(recipient_ids)  # [4]
+
+Check the answer against a scan. The ``off`` setting tells GFQL to ignore indexes.
+Sort the IDs because this query does not specify a row order.
+
+.. code-block:: python
+
+   scan = g.gfql(query, index_policy="off")
+   assert sorted(scan._nodes["p.id"].tolist()) == recipient_ids == [4]
+
+Run ``gfql_explain`` to check whether GFQL used an index.
+It runs the query again. Here, ``True`` means GFQL used at least one index.
+
+.. code-block:: python
+
+   report = g_indexed.gfql_explain(query)
+   print(report["used_index"])  # True
+   assert report["error"] is None
+   assert report["used_index"]
+
+Compare query time with and without indexes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Choose the queries you expect to run before you next update the graph.
+Include accounts with few transfers and accounts with many.
+Time the same queries both ways, including the time to read the results.
+
+* **Without indexes**, run each query with ``g.gfql(query, index_policy="off")``.
+* **With indexes**, start the timer before you build the indexes on the original graph ``g``.
+  Build them once per run, then run every query on ``g_indexed``.
+
+Keep the answer checks and ``gfql_explain`` outside the timed runs.
+Repeat the comparison several times. Alternate which run goes first to reduce the effect of caching.
+Build the indexes if the total time, including setup, is usually lower with them.
+
+Create and drop indexes
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep the graph returned by each call that creates or drops an index.
 
 .. code-block:: python
 
