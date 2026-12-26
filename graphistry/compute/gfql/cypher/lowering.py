@@ -78,7 +78,6 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
 from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value, apply_ungrouped_aggregate_identity, identity_row_after_paging,
 )
-from graphistry.compute.gfql.language_defs import GFQL_AGGREGATION_FUNCTIONS
 from graphistry.compute.gfql.cypher.entity_identity import _rewrite_collection_alias_entities
 from graphistry.compute.gfql.cypher.return_order import return_columns_as_written, written_return_order
 from graphistry.compute.gfql.expr_parser import (
@@ -102,8 +101,6 @@ from graphistry.compute.gfql.expr_parser import (
     _rebuild_expr_node,
     collect_identifiers,
     parse_expr,
-    iter_expr_children,
-    walk_expr_nodes,
     is_expr_node,
 )
 from graphistry.compute.gfql.cypher.reentry_plan import ReentryPlan
@@ -189,6 +186,23 @@ from graphistry.compute.gfql.cypher.reentry import naming as _reentry_naming, sc
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.where_membership import peel_literal_membership_where
 from graphistry.compute.gfql.identifiers import parse_cypher_backtick_identifier, render_cypher_identifier, shortest_path_hops_column
+from graphistry.compute.gfql.cypher.lowering_expr_validation import (
+    _CYPHER_AGGREGATES,
+    _CYPHER_CONVERSION_FUNCTIONS,
+    _CYPHER_INT64_MAX,
+    _CYPHER_INT64_MIN,
+    _CYPHER_UNSUPPORTED_AGGREGATES,
+    _contains_aggregate_call,
+    _conversion_operand_statically_invalid,
+    _expr_is_cypher_integer_like,
+    _is_obviously_non_boolean_expr,
+    _rewrite_alias_properties_to_outputs,
+    _rewrite_cypher_integer_division_ast,
+    _rewrite_expr_identifiers,
+    _rewrite_expr_to_output_names,
+    _validate_cypher_boolean_literal_constraints,
+    _validate_cypher_expr_constraints,
+)
 
 
 @dataclass(frozen=True)
@@ -197,9 +211,6 @@ class LoweredCypherMatch:
     where: List[WhereComparison]
     row_where: Optional[ExpressionText] = None
     row_pre_filters: Tuple[ASTCall, ...] = ()
-
-
-
 
 @dataclass(frozen=True)
 class CompiledCypherPostProcessing:
@@ -813,24 +824,6 @@ def _parse_row_expr(
             column=column,
             language="cypher",
         ) from exc
-
-
-from graphistry.compute.gfql.cypher.lowering_expr_validation import (
-    _CYPHER_AGGREGATES,
-    _CYPHER_INT64_MAX,
-    _CYPHER_INT64_MIN,
-    _CYPHER_UNSUPPORTED_AGGREGATES,
-    _contains_aggregate_call,
-    _conversion_operand_statically_invalid,
-    _expr_is_cypher_integer_like,
-    _is_obviously_non_boolean_expr,
-    _rewrite_alias_properties_to_outputs,
-    _rewrite_cypher_integer_division_ast,
-    _rewrite_expr_identifiers,
-    _rewrite_expr_to_output_names,
-    _validate_cypher_boolean_literal_constraints,
-    _validate_cypher_expr_constraints,
-)
 
 
 def _validate_with_projection_aliasing(stage: ProjectionStage) -> None:

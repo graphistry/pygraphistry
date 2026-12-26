@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import AbstractSet, Mapping, Optional, Tuple
 
 from graphistry.compute.ast import ASTObject
@@ -32,6 +31,7 @@ _CYPHER_INT64_MIN = -(2**63)
 _CYPHER_INT64_MAX = (2**63) - 1
 _CYPHER_AGGREGATES = frozenset({"count", "sum", "min", "max", "avg", "collect"})
 _CYPHER_UNSUPPORTED_AGGREGATES = frozenset({"stdev", "stdevp", "percentilecont", "percentiledisc"})
+_CYPHER_CONVERSION_FUNCTIONS = frozenset({"tointeger", "tofloat", "toboolean", "tostring"})
 
 def _is_obviously_non_boolean_expr(node: ExprNode) -> bool:
     if isinstance(node, ExprLiteral):
@@ -264,8 +264,6 @@ def _conversion_operand_statically_invalid(
         return operand.name in {"__node_entity__", "__edge_entity__"}
     return False
 
-
-_CYPHER_CONVERSION_FUNCTIONS = frozenset({"tointeger", "tofloat", "toboolean", "tostring"})
 
 def _contains_aggregate_call(node: ExprNode) -> bool:
     found = False
