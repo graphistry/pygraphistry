@@ -979,8 +979,9 @@ def _row_finish_shape_key(calls: Sequence[ASTObject], index: int) -> "RowFinishS
     suffix = calls[index + 1:]
     if not suffix:
         return _ROW_FINISH_SHAPE_OTHER
-    if isinstance(parse_row_finish_suffix(calls, index), RowFinishAggregate):
-        return _ROW_FINISH_SHAPE_GROUP_COUNT  # the shared descriptor decides the suffixes it covers
+    parsed = parse_row_finish_suffix(calls, index)
+    if isinstance(parsed, RowFinishAggregate) and all(agg.kind == "count" for agg in parsed.aggregates):
+        return _ROW_FINISH_SHAPE_GROUP_COUNT  # the shared descriptor decides the plain-count suffixes it covers
     passthrough = {
         "where_rows", "with_", "select", "return_", "order_by", "limit", "skip",
         "drop_cols", "distinct",
@@ -1073,9 +1074,9 @@ def _rows_order_unobserved(
     parsed: "Optional[RowFinishSuffix]" = None,
 ) -> bool:
     """True when the ops after a ``rows(binding_ops=...)`` op consume its row order only
-    through an order-insensitive single-key count with a covering final ORDER BY.
+    through an order-insensitive count: single-key with a covering final ORDER BY, or keyless.
 
-    Reads the shared count-by-key suffix descriptor -- the same parse the fused ROW_FINISH
+    Reads the shared count suffix descriptor -- the same parse the fused ROW_FINISH
     aggregate route consumes -- so the two routes cannot disagree about one suffix.
     """
     suffix = parse_row_finish_suffix(calls, index) if parsed is None else parsed
@@ -1168,7 +1169,7 @@ def _try_native_row_op(
                         [ast_from_json(o, validate=False) for o in op.params["binding_ops"]],
                         has_start_nodes=g_cur._gfql_start_nodes is not None,
                     )
-                    _record_order(kept is None, kept or "order-insensitive count suffix with covering ORDER BY")
+                    _record_order(kept is None, kept or "order-insensitive count suffix")
                 return NativeRowOpOutcome(graph=bindings.graph, fusion=bindings.fusion)
     if _call_native_on_polars(op):
         # frame ops (rows/limit/skip/distinct/drop_cols) — engine-polymorphic
