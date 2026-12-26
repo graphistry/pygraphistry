@@ -157,6 +157,7 @@ POLARS_TEST_FILES=(
     # grouped whole-entity identity is engine-parametrized; pandas runs in core,
     # while Polars only has this explicit lane
     graphistry/tests/compute/gfql/cypher/test_issue_2261_grouped_identity.py
+    graphistry/tests/compute/gfql/cypher/test_issue_3031_grouped_node_reads.py
     # quoted map keys/MATCH aliases are engine-parametrized; pandas runs in core,
     # polars params only run in this lane
     graphistry/tests/compute/gfql/test_properties_comprehension_map_2339.py

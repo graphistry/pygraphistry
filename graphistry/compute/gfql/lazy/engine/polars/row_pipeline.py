@@ -2560,7 +2560,7 @@ def order_by_polars(g: Plottable, keys: Sequence[OrderKey]) -> Optional[Plottabl
     # the wrong `... DESC LIMIT k` top-k over a column containing NULLs.) `descending` is one
     # bool per key (see lower_order_by_keys), so `nulls_last` mirrors it per key.
     nulls_last = [not d for d in descending]
-    return _rewrap(g, table.sort(exprs, descending=descending, nulls_last=nulls_last))
+    return _rewrap(g, table.sort(exprs, descending=descending, nulls_last=nulls_last, maintain_order=True))
 
 
 # Native aggs: count/sum/avg/min/max/count_distinct/collect/collect_distinct; stdev/percentile
