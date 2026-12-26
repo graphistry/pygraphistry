@@ -789,7 +789,7 @@ def test_plottable_networkit_protocol_signature_matches_runtime_keywords():
     ]
     assert protocol_signature.parameters["directed"].default is None
     assert protocol_signature.parameters["damping"].default == 0.85
-    assert protocol_signature.parameters["tol"].default == 1e-9
+    assert protocol_signature.parameters["tol"].default is None  # omitted; compute_networkit resolves it to 1e-9
     assert protocol_signature.parameters["max_iter"].default is None
     assert protocol_signature.parameters["k"].default is None
     assert protocol_signature.parameters["normalized"].default is False

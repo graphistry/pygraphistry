@@ -48,7 +48,7 @@ def compute_networkit(
     directed: Optional[bool] = None,
     weights: Optional[Union[str, Sequence[float], np.ndarray, "GraphSeries"]] = None,
     damping: float = 0.85,
-    tol: float = 1e-9,
+    tol: Optional[float] = None,
     max_iter: Optional[int] = None,
     k: Optional[int] = None,
     normalized: bool = False,
@@ -59,6 +59,10 @@ def compute_networkit(
     Weighted betweenness keeps parallel edges as separate paths to match igraph.
     NetworKit's multiedge support is inconsistent; parity is pinned on upstream 11.3.
     """
+    # None means omitted, so that a given keyword also reaches algorithms that read the option from params
+    if tol is not None and alg in {"katz_centrality", "spanning_edge_centrality"}:
+        params = {"tol": tol, **(params or {})}
+    tol = 1e-9 if tol is None else tol
     directed = validate_networkit_options(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )
