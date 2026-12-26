@@ -150,6 +150,8 @@ def validate_graphblas_graph_constraints(
                 constraint, f"GraphBLAS {spec.name} requires directed=False."
             )
             raise ValueError(message)
+        if constraint == "directed-needs-weights" and directed and weights is None:
+            raise ValueError(f"GraphBLAS {spec.name} with directed=True needs weights; pass weights or directed=False.")
         if constraint == "directed-true" and not directed:
             message = messages.get(
                 constraint, f"GraphBLAS {spec.name} requires directed=True."

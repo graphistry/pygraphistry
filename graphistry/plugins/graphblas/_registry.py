@@ -328,8 +328,8 @@ GRAPH_CONSTRAINTS = {
     "clustering": ("directed-false",),
     "average_clustering": ("directed-false",),
     "is_k_regular": ("directed-false",),
-    "laplacian_matrix": ("directed-false",),
-    "normalized_laplacian_matrix": ("directed-false",),
+    "laplacian_matrix": ("directed-needs-weights",),
+    "normalized_laplacian_matrix": ("directed-needs-weights",),
     "overall_reciprocity": ("directed-true",),
     "single_source_shortest_path_length": ("weights-none",),
     "single_target_shortest_path_length": ("weights-none",),
@@ -464,6 +464,8 @@ PARAMETER_ALLOWLISTS: Dict[str, ParameterAllowlist] = {
 
 MATRIX_PARAM_ALLOWLISTS = {
     "adjacency_matrix": (),
+    "laplacian_matrix": (),
+    "normalized_laplacian_matrix": (),
     "modularity_matrix": (),
     "directed_modularity_matrix": (),
     "bethe_hessian_matrix": ("r",),

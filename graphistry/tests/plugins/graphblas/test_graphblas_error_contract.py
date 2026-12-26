@@ -29,8 +29,7 @@ def test_is_k_regular_runs_at_its_default(k: int, regular: bool) -> None:
     assert out._nodes["is_k_regular"].tolist() == [regular]
 
 
-@pytest.mark.parametrize("alg,params", [("clustering", None), ("average_clustering", None), ("is_k_regular", {"k": 2}),
-                                        ("laplacian_matrix", None), ("normalized_laplacian_matrix", None)])
+@pytest.mark.parametrize("alg,params", [("clustering", None), ("average_clustering", None), ("is_k_regular", {"k": 2})])
 def test_undirected_only_algorithms_say_so(alg: str, params: Any) -> None:
     with pytest.raises(ValueError, match="requires directed=False"):
         graph().compute_graphblas(alg, directed=True, params=params)
@@ -111,3 +110,17 @@ def test_a_call_that_does_not_fit_the_signature_stays_a_type_error(call: Callabl
 
     with pytest.raises(TypeError):
         call(graph)
+
+
+@pytest.mark.parametrize("alg", ["laplacian_matrix", "normalized_laplacian_matrix"])
+def test_directed_laplacians_need_weights_and_work_with_them(alg: str) -> None:
+    pytest.importorskip("graphblas_algorithms")
+    edges = pd.DataFrame({"s": [0, 0, 1], "d": [1, 2, 2], "w": [1.0, 3.0, 4.0]})
+    graph = graphistry.edges(edges, "s", "d").materialize_nodes()
+
+    with pytest.raises(ValueError, match="needs weights"):
+        graph.compute_graphblas(alg, directed=True)
+
+    out = graph.compute_graphblas(alg, directed=True, weights="w")._edges
+    diagonal = out[out["s"] == out["d"]].set_index("s")[alg]
+    assert diagonal.loc[0] == (4.0 if alg == "laplacian_matrix" else 1.0)

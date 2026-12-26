@@ -9,7 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
 ### Fixed
-- **GraphBLAS calls report unforeseen parameter errors as `ValueError`** (logged with the original traceback). `is_k_regular` now works and defaults to undirected; `clustering`, `average_clustering`, `laplacian_matrix` and `normalized_laplacian_matrix` refuse `directed=True`, which raised `KeyError`.
+- **GraphBLAS calls report unforeseen parameter errors as `ValueError`** (logged with the original traceback). `is_k_regular` now works and defaults to undirected; `clustering` and `average_clustering` refuse `directed=True`, and `laplacian_matrix` and `normalized_laplacian_matrix` refuse it without weights; those calls raised `KeyError`.
 
 - **GraphBLAS algorithms report missing or unsupported parameters clearly**: calls such as `ancestors` or `has_path` without a required parameter raise `ValueError` naming it instead of a `TypeError`, and `reciprocity` with `directed=False` is refused instead of raising `KeyError`.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
