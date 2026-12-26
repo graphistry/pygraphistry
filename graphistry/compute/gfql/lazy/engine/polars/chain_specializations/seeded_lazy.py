@@ -284,6 +284,10 @@ def execute_seeded_lazy_single_hop(
             alias = edge_aliases[prop]
         output_columns.append(pl.col(alias).alias(output))
     output_frame = combined.select(output_columns)
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _select_emits_temporal_constructor_text
+
+    if _select_emits_temporal_constructor_text(output_frame):
+        return None
     _record_native_lazy_projection()
     return output_frame, empty_edges
 
@@ -422,7 +426,12 @@ def execute_seeded_lazy_two_hop(
     output_columns = []
     for output, _, prop in select_items:
         output_columns.append(pl.col(node if prop == node else prop).alias(output))
-    return target_nodes.select(output_columns), empty_edges
+    output_frame = target_nodes.select(output_columns)
+    from graphistry.compute.gfql.lazy.engine.polars.row_pipeline import _select_emits_temporal_constructor_text
+
+    if _select_emits_temporal_constructor_text(output_frame):
+        return None
+    return output_frame, empty_edges
 
 
 def try_execute_seeded_lazy_two_hop(
