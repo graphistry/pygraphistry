@@ -156,7 +156,7 @@
       "graphistry/compute/predicates/str.py": 34,
       "graphistry/compute/predicates/temporal.py": 16,
       "graphistry/compute/python_remote.py": 2,
-      "graphistry/compute/typing.py": 29,
+      "graphistry/compute/typing.py": 28,
       "graphistry/feature_utils.py": 15,
       "graphistry/gfql/ref/enumerator.py": 18,
       "graphistry/gremlin.py": 1,
