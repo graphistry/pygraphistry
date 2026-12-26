@@ -445,3 +445,52 @@ def test_temporal_text_traversal_preserves_malformed_error(engine, policy):
         assert caught.value.code == ErrorCode.E302
         assert caught.value.context["field"] == "time"
         assert caught.value.context["value"] == "invalid-temporal"
+
+
+@pytest.mark.parametrize("direction,seed", [
+    ("forward", 1),
+    ("reverse", 2),
+    ("undirected", 1),
+])
+@pytest.mark.parametrize("max_hops", [1, 2])
+def test_polars_hop_min_hops_zero_wavefront_keeps_start_node(direction, seed, max_hops):
+    """#3059: min_hops=0 wavefront keeps unreached start nodes as null-attribute stubs like pandas."""
+    nodes = pd.DataFrame({"id": [0, 1, 2], "k": ["x", "y", "z"]})
+    edges = pd.DataFrame({"s": [1, 0], "d": [0, 2]})
+    g_pd = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+    seed_pd = nodes[nodes["id"] == seed]
+    seed_pl = pl.from_pandas(seed_pd)
+
+    gp = g_pd.hop(seed_pd, min_hops=0, max_hops=max_hops, direction=direction,
+                  return_as_wave_front=True, engine="pandas")
+    gl = g_pl.hop(seed_pl, min_hops=0, max_hops=max_hops, direction=direction,
+                  return_as_wave_front=True, engine="polars")
+
+    assert _node_set(gp) == _node_set(gl)
+    assert seed in _node_set(gl)
+    assert _edge_set(gp) == _edge_set(gl)
+    assert _node_attrs_hop(gp) == _node_attrs_hop(gl)
+
+
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+@pytest.mark.parametrize("max_hops", [1, 2])
+def test_polars_hop_min_hops_zero_cycle_seed_attrs_match_pandas(direction, max_hops):
+    """#3059: on 1<->0, max_hops=1 leaves seed unreached (null attrs) while max_hops=2 re-enters (full attrs)."""
+    nodes = pd.DataFrame({"id": [0, 1], "k": ["x", "y"]})
+    edges = pd.DataFrame({"s": [1, 0], "d": [0, 1]})
+    g_pd = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+    seed_pd = nodes[nodes["id"] == 1]
+    seed_pl = pl.from_pandas(seed_pd)
+
+    gp = g_pd.hop(seed_pd, min_hops=0, max_hops=max_hops, direction=direction,
+                  return_as_wave_front=True, engine="pandas")
+    gl = g_pl.hop(seed_pl, min_hops=0, max_hops=max_hops, direction=direction,
+                  return_as_wave_front=True, engine="polars")
+
+    assert _node_set(gp) == _node_set(gl)
+    assert _edge_set(gp) == _edge_set(gl)
+    assert _node_attrs_hop(gp) == _node_attrs_hop(gl)
+    expected_seed_k = "y" if max_hops == 2 else None
+    assert _node_attrs_hop(gl)[1] == (expected_seed_k,)

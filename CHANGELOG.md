@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Development]
 <!-- Do Not Erase This Section - Used for tracking unreleased changes -->
 
+### Fixed
+
+- **GFQL Polars `min_hops=0` traversal**: `hop()` with `return_as_wave_front=True` and `gfql()` chains now retain start nodes with edges across forward, reverse, and undirected traversals, matching pandas node attributes and downstream filter semantics (#3059).
+
 ## [0.62.2] - 2026-11-21
 
 ### Docs
