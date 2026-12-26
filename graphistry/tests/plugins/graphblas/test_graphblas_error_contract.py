@@ -1,7 +1,7 @@
 """GraphBLAS algorithms fail with ValueError: direction constraints up front, anything unforeseen caught and logged."""
 import importlib
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import pytest
@@ -99,3 +99,15 @@ def test_wrongly_shaped_arguments_are_named_up_front(
         graph().compute_graphblas(alg, **kwargs)
 
     assert caplog.records == []
+
+
+@pytest.mark.parametrize("call", [
+    lambda g: g.compute_graphblas("pagerank", dampin=0.5),
+    lambda g: g.compute_graphblas(),
+], ids=["misspelled-keyword", "missing-alg"])
+def test_a_call_that_does_not_fit_the_signature_stays_a_type_error(call: Callable[[Any], Any]) -> None:
+    pytest.importorskip("graphblas_algorithms")
+    graph = graphistry.edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d").materialize_nodes()
+
+    with pytest.raises(TypeError):
+        call(graph)

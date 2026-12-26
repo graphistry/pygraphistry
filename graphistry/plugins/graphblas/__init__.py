@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import wraps
+from inspect import signature
 from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence, Tuple, Type, Union
 from typing_extensions import ParamSpec
 
@@ -121,8 +122,11 @@ def _unchecked_errors() -> Tuple[Type[Exception], ...]:
 def _report_unchecked_errors(run: Callable[_Arguments, Plottable]) -> Callable[_Arguments, Plottable]:
     """Raise ValueError, and log the traceback, when an algorithm fails in a way the parameter checks should have caught."""
 
+    parameters = signature(run)
+
     @wraps(run)
     def checked(*args: _Arguments.args, **kwargs: _Arguments.kwargs) -> Plottable:
+        parameters.bind(*args, **kwargs)  # a call that does not fit the signature is the caller's TypeError
         try:
             return run(*args, **kwargs)
         except _unchecked_errors() as exc:
