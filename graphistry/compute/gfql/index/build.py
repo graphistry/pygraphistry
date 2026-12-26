@@ -6,6 +6,7 @@ is never reordered.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple, Union, cast
 
@@ -24,9 +25,26 @@ from .types import AdjacencyIndexKind, ArrayLike, ArrayNamespace
 _POLARS_CSR_MIN_ROWS = 100_000
 
 
+def _use_polars_host_sort(rows: int) -> bool:
+    """Apply the floor once per unordered integer build, after filtering.
+
+    The provisional 100k floor limits conversion overhead on small arrays.
+    Shuffled keys can benefit at this size, but the crossover varies by host
+    and Polars version. Ordered keys bypass this decision.
+    """
+    setting = os.getenv("GFQL_POLARS_CSR_MIN_ROWS")
+    if setting is None:
+        return rows >= _POLARS_CSR_MIN_ROWS
+    if setting == "off":
+        return False
+    if not (setting.isascii() and setting.isdecimal() and len(setting) <= 19 and int(setting) <= np.iinfo(np.int64).max):
+        raise ValueError("GFQL_POLARS_CSR_MIN_ROWS must be off or a nonnegative int64 in 1 to 19 ASCII digits")
+    return rows >= int(setting)
+
+
 def _csr_from_keys_polars(keys: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Polars CSR build for large integer NumPy arrays."""
-    if keys.dtype.kind not in "iu" or int(keys.shape[0]) < _POLARS_CSR_MIN_ROWS:
+    if keys.dtype.kind not in "iu" or not _use_polars_host_sort(int(keys.shape[0])):
         return None
     try:
         import polars as pl
@@ -284,16 +302,11 @@ def build_node_id_index(
     node_col: str,
     engine: Engine,
 ) -> Optional[NodeIdIndex]:
-    """Sorted non-null node-id -> first-row index; None for duplicate non-null ids.
+    """Map sorted non-null node IDs to their original row positions.
 
-    ``_csr_from_keys`` returns ``row_positions`` of length E (all rows, grouped by
-    key), but a node-id lookup indexes it with a *unique-key* searchsorted position
-    (0..U-1). Those align ONLY when keys are unique — so we (a) collapse to the FIRST
-    row position per unique key (``row_positions[group_offsets[:-1]]``, length U,
-    aligned with ``unique_keys``) and (b) REFUSE (return None) when ids aren't unique:
-    a unique-key CSR can't reproduce the scan's "all rows per id" semantics, so the
-    caller falls back to the correct ``select_by_ids`` isin path. (Regression guard: a non-unique
-    node-id index dropped reached nodes / emitted unrelated rows.)"""
+    Each unique ID has one CSR position. Duplicate IDs require a scan to
+    return every matching row, so the builder declines that index.
+    """
     xp, backend = array_namespace(engine)
     valid_nodes, original_rows = _non_null_id_rows(nodes, (node_col,), engine, xp)
     keys = col_to_array(valid_nodes, node_col, engine)
