@@ -11,7 +11,7 @@ NotImplementedError.
 from __future__ import annotations
 
 from graphistry.compute.ast import Direction
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from graphistry.Plottable import Plottable
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
@@ -158,9 +158,10 @@ def _single_pass_sample_is_wide(keys: "pl.Series", ids: "pl.Series", *more_keys:
 def _single_hop_checking_matched_nodes(
     g: Plottable, edges_idx: "pl.DataFrame", seeds: "pl.DataFrame", all_nodes: "pl.DataFrame",
     direction: Direction, node_dtype: "pl.DataType", synth_eid: Optional[str], return_as_wave_front: bool,
+    source_node_match: Optional[Dict[str, object]] = None, destination_node_match: Optional[Dict[str, object]] = None,
 ) -> Optional[Plottable]:
     """One bounded seeded hop that reads the node table once: filter edges by the seeds, fetch the nodes those
-    edges name, drop edges with an end that was not found. None where the general plan should run."""
+    edges name, drop edges with an end that was not found or does not match. None where the general plan should run."""
     import polars as pl
     from graphistry.compute.gfql.index.api import record_fast_path_decision
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
@@ -208,7 +209,16 @@ def _single_hop_checking_matched_nodes(
     found = collect(all_nodes.lazy().join(named.alias(SEED).to_frame().lazy(), left_on=node_col, right_on=SEED,
                                           how="semi", maintain_order="left"))
     present = found.get_column(node_col)
-    kept = candidates.filter(is_in_ids(src_id, present) & is_in_ids(dst_id, present))
+    # a match is tested on the fetched nodes only; an id matches when any of its rows does
+    source_ok = destination_ok = present
+    if source_node_match is not None:
+        source_ok = filter_by_dict_polars(found, source_node_match).get_column(node_col)
+    if destination_node_match is not None:
+        destination_ok = filter_by_dict_polars(found, destination_node_match).get_column(node_col)
+    along = from_src & is_in_ids(src_id, source_ok) & is_in_ids(dst_id, destination_ok)
+    against = from_dst & is_in_ids(dst_id, source_ok) & is_in_ids(src_id, destination_ok)
+    kept = candidates.filter(
+        along if direction == "forward" else against if direction == "reverse" else along | against)
     # the general plan joins on the edge id: a bound id seen again, or null, would change the answer
     edge_id = g._edge
     if synth_eid is None and edge_id is not None and edge_id != "__gfql_edge_index__":
@@ -221,9 +231,9 @@ def _single_hop_checking_matched_nodes(
     if not return_as_wave_front:
         ends_found = [kept.get_column(src), kept.get_column(dst)]
     else:
-        ends_found = [] if direction == "reverse" else [kept.filter(from_src).get_column(dst)]
+        ends_found = [] if direction == "reverse" else [kept.filter(along).get_column(dst)]
         if direction != "forward":
-            ends_found.append(kept.filter(from_dst).get_column(src))
+            ends_found.append(kept.filter(against).get_column(src))
     needed = pl.concat([end.cast(node_dtype) for end in ends_found]).unique()
     out_nodes = found.filter(is_in_ids(pl.col(node_col), needed))
     if synth_eid is not None:
@@ -380,10 +390,10 @@ def hop_polars(
 
     if (serves_single_bounded_hop and nodes is not None and has_nodes
             and _single_pass_can_pay(all_nodes.height)
-            and source_node_match is None and destination_node_match is None and target_wave_front is None):
+            and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
             g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
-            return_as_wave_front)
+            return_as_wave_front, source_node_match, destination_node_match)
         if narrow is not None:
             return narrow
 
