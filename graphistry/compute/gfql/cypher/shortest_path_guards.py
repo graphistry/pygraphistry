@@ -393,4 +393,3 @@ def append_shortest_path_plain_match_filter(
             continue
         expr_text = f"{spec.end_alias}.{spec.hop_column} IS NOT NULL"
         row_steps.append(where_rows_fn(expr=render_expr(ExpressionText(text=expr_text, span=query.return_.span))))
-

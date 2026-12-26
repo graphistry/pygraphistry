@@ -4411,7 +4411,11 @@ def _lift_search_any_from_row_where(
 
 
 def _append_shortest_path_plain_match_filter(
-    row_steps: List[ASTObject], *, query: CypherQuery, params: Optional[Mapping[str, Any]], binding_rows_active: bool,  # hygiene-ok: explicit-any -- Cypher params mapping, module-wide idiom
+    row_steps: List[ASTObject],
+    *,
+    query: CypherQuery,
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- Cypher params mapping, module-wide idiom
+    binding_rows_active: bool,
 ) -> None:
     append_shortest_path_plain_match_filter(
         row_steps, query=query, binding_rows_active=binding_rows_active,
@@ -4425,9 +4429,14 @@ def _optional_shortest_path_where_hop_columns(query: CypherQuery) -> Tuple[str, 
 
 
 def _append_match_row_where(
-    row_steps: List[ASTObject], *, lowered: LoweredCypherMatch, alias_targets: Mapping[str, ASTObject],
-    active_alias: Optional[str], allowed_match_aliases: Optional[AbstractSet[str]],
-    params: Optional[Mapping[str, Any]], optional_sp_hop_columns: Tuple[str, ...] = (),
+    row_steps: List[ASTObject],
+    *,
+    lowered: LoweredCypherMatch,
+    alias_targets: Mapping[str, ASTObject],
+    active_alias: Optional[str],
+    allowed_match_aliases: Optional[AbstractSet[str]],
+    params: Optional[Mapping[str, Any]],
+    optional_sp_hop_columns: Tuple[str, ...] = (),
 ) -> None:
     if lowered.row_pre_filters:
         row_steps.extend(lowered.row_pre_filters)
