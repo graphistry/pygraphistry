@@ -5459,10 +5459,15 @@ class RowPipelineMixin:
             edges_df_step = edge_result._edges
             step_nodes = edge_result._nodes
             edge_alias = getattr(edge_op, "_name", None)
-            if sem.is_multihop and edge_alias is not None:
-                self._gfql_bindings_error(
-                    "Cypher multi-alias row bindings do not yet support variable-length relationship aliases"
-                )
+            if sem.is_multihop and isinstance(edge_alias, str):
+                if (
+                    bool((attach_prop_columns or {}).get(edge_alias))
+                    or bool((alias_prefilters or {}).get(edge_alias))
+                ):
+                    self._gfql_bindings_error(
+                        "Cypher multi-alias row bindings do not yet support variable-length relationship aliases"
+                    )
+                edge_alias = None
             # L4 pushdown: pre-filter this hop's edge frame by the edge alias's
             # single-alias residual (single-hop only; searchAny/e.prop predicates)
             # before orientation + join. src/dst are excluded from searchAny to match

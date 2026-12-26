@@ -12126,14 +12126,22 @@ def test_string_cypher_executes_undirected_multihop_row_bindings_on_cudf() -> No
     ]
 
 
+def test_string_cypher_executes_named_multihop_row_bindings() -> None:
+    result = _mk_multihop_row_binding_cycle_graph().gfql(
+        "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, b.id AS bid"
+    )
+    got = sorted((r["aid"], r["bid"]) for r in result._nodes.to_dict(orient="records"))
+    assert got == [("a", "a"), ("a", "b")]
+
+
 @pytest.mark.parametrize(
     ("graph_factory", "query", "params", "match"),
     [
         (
             _mk_multihop_row_binding_cycle_graph,
-            "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, b.id AS bid",
+            "MATCH (a:A)-[r:R*1..2]->(b) RETURN a.id AS aid, r",
             None,
-            "do not yet support variable-length relationship aliases",
+            "variable-length relationship aliases cannot yet be projected or aggregated",
         ),
     ],
 )

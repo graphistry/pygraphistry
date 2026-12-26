@@ -359,3 +359,119 @@ def test_polars_unbounded_cycle_residual():
     _assert_bag("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars", ["a", "b", "c"])
     df = _run("TRI", "MATCH (x {id:'a'})-[*]->(y) RETURN y.id AS y", "polars")
     assert sorted(df["y"]) == ["a", "b", "c"]
+
+
+def _enumerate_directed_trails(
+    edges: list[tuple[int, int, int]],
+    start: int,
+    min_hops: int,
+    max_hops: int,
+) -> list[int]:
+    """Independent edge-by-edge trail oracle: returns sorted endpoint IDs without reusing an edge."""
+    out: list[int] = []
+
+    def _dfs(node: int, depth: int, used: set[int]) -> None:
+        if depth >= min_hops:
+            out.append(node)
+        if depth == max_hops:
+            return
+        for edge_idx, src, dst in edges:
+            if src == node and edge_idx not in used:
+                used.add(edge_idx)
+                _dfs(dst, depth + 1, used)
+                used.remove(edge_idx)
+
+    _dfs(start, 0, set())
+    return sorted(out)
+
+
+@pytest.mark.parametrize("engine_mode", ["pandas", "polars-eager", "polars-lazy"])
+@pytest.mark.parametrize(
+    "query_template",
+    [
+        "MATCH (x {{id:0}})-[r*1..2 {{w:1}}]->(y) RETURN y.id AS {out} ORDER BY {out}",
+        "MATCH (x {{id:0}})-[r*1..2]->(y) RETURN y.id AS {out} ORDER BY {out}",
+        "MATCH (x {{id:0}})-[r:LINK*1..2]->(y) RETURN y.id AS {out} ORDER BY {out}",
+        "MATCH (x {{id:0}})-[*1..2 {{w:1}}]->(y) RETURN y.id AS {out} ORDER BY {out}",
+    ],
+)
+@pytest.mark.parametrize("out_alias", ["y", "y_id"])
+def test_varlen_named_range_preserves_parallel_trails(
+    engine_mode: str,
+    query_template: str,
+    out_alias: str,
+) -> None:
+    """#3140: named variable-length relationships keep one row per qualifying trail
+    for both shadowing (AS y ORDER BY y) and separate (AS y_id ORDER BY y_id) aliases."""
+    if engine_mode.startswith("polars") and not HAS_POLARS:
+        pytest.skip("polars not installed")
+    nodes_pd = pd.DataFrame({"id": [0, 1, 2]})
+    edges_pd = pd.DataFrame(
+        {"s": [0, 0, 1], "d": [1, 1, 2], "w": [1, 1, 1], "type": ["LINK", "LINK", "LINK"]}
+    )
+    expected = _enumerate_directed_trails([(0, 0, 1), (1, 0, 1), (2, 1, 2)], start=0, min_hops=1, max_hops=2)
+    assert expected == [1, 1, 2, 2]
+
+    if engine_mode == "pandas":
+        g = graphistry.nodes(nodes_pd, "id").edges(edges_pd, "s", "d")
+        engine = "pandas"
+    elif engine_mode == "polars-eager":
+        g = graphistry.nodes(pl.from_pandas(nodes_pd), "id").edges(pl.from_pandas(edges_pd), "s", "d")
+        engine = "polars"
+    else:
+        g = graphistry.nodes(pl.from_pandas(nodes_pd).lazy(), "id").edges(pl.from_pandas(edges_pd).lazy(), "s", "d")
+        engine = "polars"
+
+    res = g.gfql(query_template.format(out=out_alias), engine=engine)._nodes
+    if hasattr(res, "collect"):
+        res = res.collect()
+    got = res[out_alias].to_list() if hasattr(res[out_alias], "to_list") else res[out_alias].tolist()
+    assert got == expected
+
+
+@pytest.mark.parametrize("engine_mode", ["pandas", "polars-eager", "polars-lazy"])
+@pytest.mark.parametrize("out_alias", ["y", "y_id"])
+def test_varlen_named_range_cycle_filters_and_distinct(
+    engine_mode: str,
+    out_alias: str,
+) -> None:
+    """#3140: named variable-length relationships on a cyclic parallel-edge graph
+    preserve trail semantics (no edge reuse), edge filters, empty matches, and DISTINCT."""
+    if engine_mode.startswith("polars") and not HAS_POLARS:
+        pytest.skip("polars not installed")
+    nodes_pd = pd.DataFrame({"id": [0, 1, 2]})
+    edges_pd = pd.DataFrame(
+        {
+            "s": [0, 0, 1, 1, 0],
+            "d": [1, 1, 0, 2, 2],
+            "w": [1, 1, 1, 1, 2],
+        }
+    )
+    qualifying = [(0, 0, 1), (1, 0, 1), (2, 1, 0), (3, 1, 2)]
+    expected = _enumerate_directed_trails(qualifying, start=0, min_hops=1, max_hops=3)
+
+    if engine_mode == "pandas":
+        g = graphistry.nodes(nodes_pd, "id").edges(edges_pd, "s", "d")
+        engine = "pandas"
+    elif engine_mode == "polars-eager":
+        g = graphistry.nodes(pl.from_pandas(nodes_pd), "id").edges(pl.from_pandas(edges_pd), "s", "d")
+        engine = "polars"
+    else:
+        g = graphistry.nodes(pl.from_pandas(nodes_pd).lazy(), "id").edges(pl.from_pandas(edges_pd).lazy(), "s", "d")
+        engine = "polars"
+
+    def _run_col(query: str) -> list[int]:
+        res = g.gfql(query, engine=engine)._nodes
+        if hasattr(res, "collect"):
+            res = res.collect()
+        return res[out_alias].to_list() if hasattr(res[out_alias], "to_list") else res[out_alias].tolist()
+
+    assert _run_col(
+        f"MATCH (x {{id:0}})-[r*1..3 {{w:1}}]->(y) RETURN y.id AS {out_alias} ORDER BY {out_alias}"
+    ) == expected
+    assert _run_col(
+        f"MATCH (x {{id:0}})-[r*1..3 {{w:1}}]->(y) RETURN DISTINCT y.id AS {out_alias} ORDER BY {out_alias}"
+    ) == sorted(set(expected))
+    assert _run_col(
+        f"MATCH (x {{id:0}})-[r*1..3 {{w:99}}]->(y) RETURN y.id AS {out_alias} ORDER BY {out_alias}"
+    ) == []
