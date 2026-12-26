@@ -2794,7 +2794,12 @@ def _compile_string_query(
                 _COMPILED_STRING_QUERY_CACHE.move_to_end(cache_key)
                 return hit
 
-    compiled = compile_cypher_query(parse_cypher(query), params=params, node_dtypes=node_dtypes)
+    compiled = compile_cypher_query(
+        parse_cypher(query),
+        params=params,
+        node_dtypes=node_dtypes,
+        cross_alias_row_where=engine_key == Engine.POLARS.value,
+    )
     if cache_key is not None:
         with _COMPILED_STRING_QUERY_CACHE_LOCK:
             _COMPILED_STRING_QUERY_CACHE[cache_key] = compiled

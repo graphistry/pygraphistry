@@ -187,6 +187,12 @@ from graphistry.compute.gfql.same_path_types import (
 )
 from graphistry.compute.gfql.cypher.reentry import naming as _reentry_naming, scope as _reentry_scope
 from graphistry.compute.gfql.cypher.ast import CypherParams
+from graphistry.compute.gfql.cypher.row_where_text import (
+    _ZONED_ISO_TEMPORAL_TEXT_RE,
+    _is_zoned_iso_temporal_comparison,
+    _render_row_where_operand_text,  # noqa: F401
+    _row_where_predicate_text,
+)
 from graphistry.compute.gfql.cypher.where_membership import peel_literal_membership_where
 from graphistry.compute.gfql.identifiers import parse_cypher_backtick_identifier, render_cypher_identifier, shortest_path_hops_column
 
@@ -6783,7 +6789,18 @@ def lower_match_query(
     *,
     params: Optional[Mapping[str, Any]] = None,
     allow_cross_relationship_row_where: bool = True,
+    cross_alias_row_where: bool = False,
 ) -> LoweredCypherMatch:
+    """Lower the MATCH and WHERE of ``query`` to chain operations plus filters.
+
+    :param query: Parsed Cypher query with at least one MATCH clause.
+    :param params: Values for ``$name`` parameters.
+    :param allow_cross_relationship_row_where: Filter matched rows when WHERE compares two relationships.
+    :param cross_alias_row_where: Filter matched rows, instead of emitting a same-path
+        ``WhereComparison``, when WHERE compares properties of two aliases of a required,
+        fixed-length MATCH. For engines without a same-path executor.
+    :returns: Chain operations, same-path comparisons, and row filters.
+    """
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
     normalizer = ASTNormalizer()
@@ -6879,6 +6896,11 @@ def lower_match_query(
                 for predicate in query.where.predicates
             )
         )
+        use_cross_alias_row_where = (
+            cross_alias_row_where
+            and not any(match.optional for match in query.matches)
+            and not _clause_has_variable_length_relationship(merged_match)
+        )
         for predicate in query.where.predicates:
             if isinstance(predicate, WherePatternPredicate):
                 if predicate.negated:
@@ -6910,7 +6932,7 @@ def lower_match_query(
                 _apply_label_where(alias_targets, left=predicate.left)
                 continue
             if isinstance(predicate.right, PropertyRef):
-                if use_row_where:
+                if use_row_where or (use_cross_alias_row_where and predicate.left.alias != predicate.right.alias):
                     row_predicate_expr = _row_where_predicate_text(predicate)
                     if row_predicate_expr is not None:
                         row_where_predicates.append(row_predicate_expr)
@@ -6978,66 +7000,6 @@ def _fresh_temp_name(existing: Set[str], prefix: str) -> str:
         candidate = f"{prefix}{counter}"
     existing.add(candidate)
     return candidate
-
-
-def _render_row_where_operand_text(value: Union[PropertyRef, CypherLiteral]) -> str:
-    if isinstance(value, PropertyRef):
-        return f"{render_cypher_identifier(value.alias)}.{render_cypher_identifier(value.property)}"
-    if isinstance(value, ParameterRef):
-        return f"${value.name}"
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, str):
-        return render_cypher_string_literal(value)
-    return str(value)
-
-
-_ZONED_ISO_TEMPORAL_TEXT_RE = re.compile(
-    r"^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?|\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)"
-    r"(?:Z|[+-]\d{2}:?\d{2})$"
-)
-
-
-def _is_zoned_iso_temporal_comparison(
-    predicate: WherePredicate, *, params: Optional[Mapping[str, CypherScalar]] = None
-) -> bool:
-    """Keep tz-suffixed ISO temporal TEXT comparisons in ``where_rows``."""
-    if predicate.op not in {"==", "!=", "<>", "<", "<=", ">", ">="}:
-        return False
-    right = predicate.right
-    if isinstance(right, ParameterRef):
-        if params is None or right.name not in params:
-            return False
-        right = params[right.name]
-    return isinstance(right, str) and _ZONED_ISO_TEMPORAL_TEXT_RE.match(right) is not None
-
-
-def _row_where_predicate_text(
-    predicate: WherePredicate, *, params: Optional[Mapping[str, CypherScalar]] = None
-) -> Optional[str]:
-    if isinstance(predicate.left, LabelRef):
-        return None
-    if predicate.op in {"is_null", "is_not_null"}:
-        if predicate.right is not None:
-            return None
-        rendered_op = "IS NOT NULL" if predicate.op == "is_not_null" else "IS NULL"
-        return f"{_render_row_where_operand_text(predicate.left)} {rendered_op}"
-    if predicate.right is None:
-        return None
-    op_map = {"==": "=", "<>": "!="}
-    rendered_op = op_map.get(predicate.op, predicate.op)
-    if rendered_op not in {"=", "!=", "<", "<=", ">", ">="}:
-        return None
-    right_operand: Union[PropertyRef, CypherLiteral] = predicate.right
-    if isinstance(right_operand, ParameterRef) and params is not None and right_operand.name in params:
-        right_operand = params[right_operand.name]
-    return (
-        f"{_render_row_where_operand_text(predicate.left)} "
-        f"{rendered_op} "
-        f"{_render_row_where_operand_text(right_operand)}"
-    )
 
 
 def _whole_row_group_entity_expr(
@@ -9427,7 +9389,16 @@ def compile_cypher_query(
     *,
     params: Optional[Mapping[str, Any]] = None,
     node_dtypes: Optional[NodeDtypes] = None,
+    cross_alias_row_where: bool = False,
 ) -> Union[CompiledCypherQuery, CompiledCypherUnionQuery, CompiledCypherGraphQuery]:
+    """Compile a parsed Cypher query to a GFQL chain and its execution metadata.
+
+    :param query: Parsed query, UNION, or graph constructor.
+    :param params: Values for ``$name`` parameters.
+    :param node_dtypes: Node column dtypes, used to decide which filters can be pushed down.
+    :param cross_alias_row_where: See :func:`lower_match_query`.
+    :returns: The compiled form matching the kind of ``query``.
+    """
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
     if isinstance(query, CypherQuery):
@@ -9471,7 +9442,7 @@ def compile_cypher_query(
                     line=branch.return_.span.line,
                     column=branch.return_.span.column,
                 )
-            compiled_branch = compile_cypher_query(branch, params=params)
+            compiled_branch = compile_cypher_query(branch, params=params, cross_alias_row_where=cross_alias_row_where)
             if not isinstance(compiled_branch, CompiledCypherQuery):
                 raise _unsupported(
                     "Nested Cypher UNION branches are not supported in the local compiler",
@@ -9558,7 +9529,7 @@ def compile_cypher_query(
 
         flattened = flatten_carried_endpoint_rebind(query)
         if flattened is not None:
-            return compile_cypher_query(flattened, params=params)
+            return compile_cypher_query(flattened, params=params, cross_alias_row_where=cross_alias_row_where)
         from graphistry.compute.gfql.cypher.reentry.flatten import (
             flatten_pure_carry_optional_reentry,
         )
@@ -9610,7 +9581,7 @@ def compile_cypher_query(
 
         flattened_nonoptional = flatten_pure_carry_terminal_with_nonoptional(query)
         if flattened_nonoptional is not None:
-            return compile_cypher_query(flattened_nonoptional, params=params)
+            return compile_cypher_query(flattened_nonoptional, params=params, cross_alias_row_where=cross_alias_row_where)
     if query.with_stages and any(m.optional for m in query.matches):
         from graphistry.compute.gfql.cypher.reentry.flatten import (
             flatten_terminal_with_over_optional,
@@ -9640,7 +9611,7 @@ def compile_cypher_query(
 
     merged_match = _merged_match_clause(query)
     lowered = (
-        lower_match_query(query, params=params)
+        lower_match_query(query, params=params, cross_alias_row_where=cross_alias_row_where)
         if merged_match is not None
         else LoweredCypherMatch(query=[], where=[])
     )
