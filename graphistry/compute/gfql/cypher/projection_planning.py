@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import re
-from typing import AbstractSet, Mapping, Optional, Sequence, Set, Tuple
+from dataclasses import replace
+from typing import AbstractSet, Any, List, Mapping, Optional, Sequence, Set, Tuple
 
-from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
+from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, distinct, return_, with_
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher import lowering as _lowering
 from graphistry.compute.gfql.cypher.ast import CypherQuery, OrderByClause, ReturnItem
-from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.cypher.lowering import ResultProjectionColumn, ResultProjectionPlan, _ProjectionPlan
+from graphistry.compute.gfql.cypher.return_order import written_return_order
 from graphistry.compute.gfql.expr_parser import (
     ExprNode,
     GFQLExprParseError,
@@ -884,6 +886,75 @@ def _whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
         [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
         + _whole_node_distinct_temporary_names(plan)
     )
+
+
+def _joined_rows_return(
+    query: CypherQuery,
+    *,
+    plan: _ProjectionPlan,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- user query parameters
+) -> Tuple[List[ASTObject], Optional[ResultProjectionPlan]]:
+    """RETURN over the joined rows of a connected OPTIONAL MATCH, and how to read its result.
+
+    A whole node is read from the joined rows after the row steps ran, so its other columns
+    wait under temporary names that no joined column has.
+    """
+    row_steps: List[ASTObject] = []
+    projection: Optional[ResultProjectionPlan] = None
+    if plan.whole_row_output_names:
+        temporary = {
+            name: temporary_name
+            for (name, _), temporary_name in zip(plan.projection_items, _whole_node_distinct_temporary_names(plan))
+        }
+        if temporary:
+            row_steps.append(with_(_whole_node_distinct_temporary_items(plan), extend=True))
+        if query.return_.distinct:
+            row_steps.append(distinct(subset=_whole_node_distinct_keys(plan)))
+        projection = _result_projection_plan(plan, alias_targets=alias_targets)
+        dotted = {temporary[name]: name for name in temporary if _returned_node_with_prefix_of(plan, name) is not None}
+        columns = [column for column in projection.columns if column.kind == "whole_row"] + [
+            ResultProjectionColumn(
+                output_name=temporary_name if temporary_name in dotted else name, kind="expr", source_name=temporary_name,
+            )
+            for name, temporary_name in temporary.items()
+        ]
+        entity_alias = plan.whole_row_sources[plan.whole_row_output_names[0]]
+        projection = replace(
+            projection,
+            alias=entity_alias,
+            table="nodes" if isinstance(alias_targets[entity_alias], ASTNode) else "edges",
+            columns=tuple(written_return_order(
+                query.return_, columns, name=lambda column: dotted.get(column.output_name, column.output_name),
+            )),
+            dotted_columns=tuple(
+                (temporary_name, name, _is_field_of_a_returned_node(query, plan=plan, name=name))
+                for temporary_name, name in dotted.items()
+            ),
+        )
+        plan = replace(plan, output_to_source_property=temporary, output_to_expr_source={})
+    else:
+        row_steps.append(return_(plan.projection_items))
+        if query.return_.distinct:
+            row_steps.append(distinct())
+    if query.order_by is not None:
+        row_steps.append(
+            _lowering._lower_order_by_clause(query.order_by, plan=plan, alias_targets=alias_targets, params=params)
+        )
+    _lowering._append_page_ops(row_steps, query=query, params=params)
+    return row_steps, projection
+
+
+def _returned_node_with_prefix_of(plan: _ProjectionPlan, name: str) -> Optional[str]:
+    """The whole node ``a`` when column ``name`` is written like one of its fields, ``a.x``."""
+    return next((output for output in plan.whole_row_output_names if name.startswith(f"{output}.")), None)
+
+
+def _is_field_of_a_returned_node(query: CypherQuery, *, plan: _ProjectionPlan, name: str) -> bool:
+    """Whether column ``name``, written like a field of a returned node, holds that field."""
+    output_name = _returned_node_with_prefix_of(plan, name)
+    item = next(item for item in query.return_.items if (item.alias or item.expression.text) == name)
+    return item.expression.text == plan.whole_row_sources[output_name] + name[len(output_name):]
 
 
 def _plan_with_visible_projected_columns(
