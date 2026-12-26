@@ -61,3 +61,21 @@ def test_polars_frames_give_the_pandas_scores(frames: str) -> None:
     out = graphistry.nodes(nodes_pl, "id").edges(edges_pl, "s", "d").compute_graphblas("betweenness_centrality")._nodes
 
     assert out["betweenness_centrality"].to_list() == expected["betweenness_centrality"].tolist()
+
+
+def test_unweighted_search_does_not_test_nodes_one_at_a_time(monkeypatch: Any) -> None:
+    scalar_checks = []
+    original = np.isfinite
+
+    def isfinite(value: Any, *args: Any, **kwargs: Any) -> Any:
+        if np.ndim(value) == 0:
+            scalar_checks.append(1)
+        return original(value, *args, **kwargs)
+
+    pairs, count = SHAPES["chain"]
+    graph = graphistry.nodes(pd.DataFrame({"id": range(count)}), "id").edges(pd.DataFrame(pairs, columns=["s", "d"]), "s", "d")
+    monkeypatch.setattr(np, "isfinite", isfinite)
+
+    graph.compute_graphblas("betweenness_centrality")
+
+    assert len(scalar_checks) < count
