@@ -194,8 +194,17 @@ def test_row_table_shapes_skip_lazy_edges(request, monkeypatch, graph, name, eng
 def test_edge_dependent_call_still_collects_lazy_edges(request, monkeypatch, graph) -> None:
     paths = request.getfixturevalue(graph)
     edge_collects = _spy_edge_scan_collects(monkeypatch)
-    _lazy_graph(paths).gfql([call("get_degrees", {})], engine="polars")
+    _lazy_graph(paths).gfql([call("count_table", {"table": "edges"})], engine="polars")
     assert edge_collects
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_degree_call_keeps_lazy_edges_lazy(request, monkeypatch, graph) -> None:
+    paths = request.getfixturevalue(graph)
+    edge_collects = _spy_edge_scan_collects(monkeypatch)
+    out = _lazy_graph(paths).gfql([call("get_degrees", {})], engine="polars")
+    assert isinstance(out._nodes, pl.LazyFrame)
+    assert edge_collects == []
 
 
 @pytest.mark.parametrize("function,params,needs_edges", [
