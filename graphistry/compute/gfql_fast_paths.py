@@ -4240,9 +4240,10 @@ def _seeded_two_hop_grouped_aggregate_polars(
         pl.col(next2).alias(n2_key),
         pl.col(edge_id_col).alias(e2_id_col),
     ])
-    work_lf = work_lf.join(second_lf, on=n1_key, how="inner").filter(
-        pl.col(e1_id_col) != pl.col(e2_id_col)
-    )
+    may_repeat = e1.relationship_scope != e2.relationship_scope  # separate MATCH clauses may reuse a relationship
+    work_lf = work_lf.join(second_lf, on=n1_key, how="inner")
+    if not may_repeat:
+        work_lf = work_lf.filter(pl.col(e1_id_col) != pl.col(e2_id_col))
     work_lf = work_lf.join(n2_lf, on=n2_key, how="inner")
     agg_exprs = [
         polars_conform_agg_dtype(pl.len(), "count", None, agg_alias) for agg_alias in agg_specs

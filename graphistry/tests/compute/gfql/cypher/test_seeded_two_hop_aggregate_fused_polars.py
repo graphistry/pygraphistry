@@ -107,6 +107,26 @@ def test_base_results_match_independent_counts():
     assert empty.gfql(Q_L1, engine="polars")._nodes.to_dicts() == [{"reached": 0}]
 
 
+def test_grouped_plan_reuses_one_edge_across_separate_match_clauses():
+    pl = pytest.importorskip("polars")
+    graph = graphistry.nodes(
+        pl.DataFrame({"id": ["a", "b"], "kind": ["Person", "Company"]}), "id"
+    ).edges(
+        pl.DataFrame({"src": ["a"], "dst": ["b"], "type": ["R"], "active": [True]}),
+        "src", "dst",
+    )
+    query = (
+        'MATCH (p {id: "a"})-[r1 {type: "R"}]->(c1) '
+        'MATCH (q {id: "a"})-[r2 {type: "R"}]->(c1) '
+        'RETURN c1.id AS target, count(*) AS paths ORDER BY paths DESC, target ASC LIMIT 20'
+    )
+    out = _seeded_two_hop_grouped_aggregate_polars(
+        graph, _compiled_ops(query), requested_engine=Engine.POLARS)
+    assert out is not None
+    assert out._nodes.to_dicts() == [{"target": "b", "paths": 1}]
+    pd.testing.assert_frame_equal(_canon(out), _canon(graph.gfql(query, engine="polars")))
+
+
 @pytest.mark.parametrize("query", [
     'MATCH (p {id: "a"})-[r1]->(c1)-[r2]->(c2) RETURN c2.id AS target, count(*) AS paths ORDER BY paths DESC LIMIT 20',
     'MATCH (p {id: "a"})-[r1]->(c1)-[r2]->(c2) RETURN c2.id AS target, count(*) AS paths LIMIT 20',
@@ -206,6 +226,7 @@ def test_distinct_plan_declines_missing_property():
 
 
 def test_distinct_plan_declines_non_polars_frames_and_metadata():
+    pytest.importorskip("polars")
     chain = Chain(_compiled_ops(Q_L1), validate=False)
     pandas_graph = _graph("pandas")
     assert _seeded_two_hop_distinct_count_polars(
@@ -293,6 +314,7 @@ def test_grouped_plan_declines_without_ordering():
 
 
 def test_grouped_plan_declines_non_polars_frames_and_metadata():
+    pytest.importorskip("polars")
     ops = _compiled_ops(Q_L2)
     pandas_graph = _graph("pandas")
     assert _seeded_two_hop_grouped_aggregate_polars(
