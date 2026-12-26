@@ -1,8 +1,9 @@
 import logging
 import sys
+from types import ModuleType
 import numpy as np
 import pandas as pd
-from typing import Optional, Union, Callable, List, Protocol, TYPE_CHECKING, Any, Tuple, TypeVar, cast
+from typing import Optional, Union, Callable, List, Protocol, TYPE_CHECKING, Any, Tuple, Type, TypeVar, cast
 from typing_extensions import TypeGuard
 
 from graphistry.plugins_types.embed_types import XSymbolic, ProtoSymbolic, TT
@@ -11,6 +12,14 @@ from .PlotterBase import Plottable
 from .compute.ComputeMixin import ComputeMixin
 
 _ObjT = TypeVar("_ObjT")
+
+
+def check_cudf() -> Tuple[bool, Union[ModuleType, Type[object]]]:  # hygiene-ok: object-annotation -- legacy fallback returns object class
+    try:
+        import cudf
+        return True, cudf
+    except Exception:
+        return False, object
 
 
 class _SupportsToPandas(Protocol):

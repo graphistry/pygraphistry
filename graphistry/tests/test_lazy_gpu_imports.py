@@ -43,3 +43,11 @@ def test_pandas_gfql_does_not_touch_gpu_libraries() -> None:
         "g.gfql([n(), e_forward(), n()])"
     )
     assert _attempted(body) == ""
+
+
+def test_check_cudf_helper_remains_callable() -> None:
+    from graphistry.embed_utils import check_cudf
+
+    ok, mod = check_cudf()
+    assert isinstance(ok, bool)
+    assert mod is not None
