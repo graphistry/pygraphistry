@@ -19,6 +19,7 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
+from uuid import uuid4
 
 from typing_extensions import Literal, Protocol, assert_never
 
@@ -91,6 +92,7 @@ from .row_finish_suffix import RowFinishAggregate
 # shared cypher-lowering constant, NOT a local literal.
 from .lowering_context import (
     SCHEMA as _SCHEMA,
+    SCHEMA_PROBE as _SCHEMA_PROBE,
     ALL_NULL_COLUMNS as _ALL_NULL_COLUMNS,
     NODE_ID as _NODE_ID,
     NODE_ALIASES as _NODE_ALIASES,
@@ -646,11 +648,21 @@ def _expr_output_dtype(expr: pl.Expr) -> Optional[pl.DataType]:
     """Output dtype of a lowered expr under the active schema (None if unresolvable). Schema-only
     (empty LazyFrame, no data); catches what AST inference misses — int/int → Float (NaN-capable),
     function results (abs/coalesce), Categorical/Enum. Drives the NaN + cross-type guards."""
-    import polars as pl
     try:
-        return pl.LazyFrame(schema=_SCHEMA.get()).select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
+        return _schema_probe_frame().select(expr.alias("__gfql_dt__")).collect_schema()["__gfql_dt__"]
     except Exception:
         return None
+
+
+def _schema_probe_frame() -> "pl.LazyFrame":
+    """The empty frame of the active schema, built once while that schema dict stays active."""
+    import polars as pl
+    schema = _SCHEMA.get()
+    held = _SCHEMA_PROBE.get()
+    if held is None or held[0] is not schema:
+        held = (schema, pl.LazyFrame(schema=schema))
+        _SCHEMA_PROBE.set(held)
+    return held[1]
 
 
 def _is_cross_type(ldt: Optional[pl.DataType], rdt: Optional[pl.DataType]) -> bool:
@@ -1232,7 +1244,7 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
         if node.op == "+":
             return operand
         if node.op == "-":
-            return -operand
+            return operand if _expr_output_dtype(operand) == pl.Null else -operand
         if node.op == "not":
             # Cast to Boolean so NOT null (Null-dtype lit) yields null (Cypher 3VL: NOT null =
             # null) instead of raising `dtype Null not supported in 'not' operation`; no-op
@@ -1427,11 +1439,13 @@ def _lower_single_alias_predicate_uncached(
     if bare is None:
         return None
     schema_token = _SCHEMA.set(dict(schema))
+    probe_token = _SCHEMA_PROBE.set(None)
     node_id_token = _NODE_ID.set(None)
     nan_free_token = _COLUMNS_NAN_FREE.set(columns_nan_free)
     try:
         return lower_expr(bare, list(schema))
     finally:
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
         _COLUMNS_NAN_FREE.reset(nan_free_token)
@@ -1576,6 +1590,20 @@ def _fused_row_finish_frame(
     return FusedRowFinishFrame(grouped, "count-by-key suffix fused into the ROW_FINISH lazy plan")
 
 
+#: Holds the row count of a binding table with nothing to carry. Dropped by name, so no user column or alias may match it.
+ROWS_HEIGHT_COL = f"__gfql_rows_height_{uuid4().hex}__"
+
+
+def drop_rows_height_column(g: Plottable) -> Plottable:
+    """Return ``g`` without the row-count column of an empty-schema binding table."""
+    table = g._nodes
+    if table is None or ROWS_HEIGHT_COL not in table.columns:
+        return g
+    out = g.bind()
+    out._nodes = table.drop(ROWS_HEIGHT_COL)
+    return out
+
+
 def _apply_pre_collect_predicates(
     joined_state: "pl.LazyFrame",
     specs: "Optional[PreCollectPredicates]",
@@ -1676,7 +1704,8 @@ def _finish_binding_rows_polars(
     try:
         alias_columns = {alias: names(frame) for alias, frame in alias_frames.items()}
         property_names = [f"{alias}.{col}" for alias, columns in alias_columns.items() for col in columns]
-        binding_order = generate_safe_column_name_from("__gfql_binding_order__", names(state) + property_names)
+        state_names = names(state)
+        binding_order = generate_safe_column_name_from("__gfql_binding_order__", state_names + property_names)
         joined_state = state.lazy()
         if preserve_order:
             joined_state = joined_state.with_row_index(binding_order)
@@ -1803,11 +1832,15 @@ def _finish_binding_rows_polars(
                     fusion = RowFinishFusion(applied=False, reason="the fused plan raised a schema error")
         if out_df is None:
             if preserve_order:
-                joined_state = joined_state.sort(binding_order).drop([WALK_CURRENT_COL, binding_order])
+                finished = joined_state.sort(binding_order)
+                dropped = [WALK_CURRENT_COL, binding_order]
             else:
-                joined_state = joined_state.drop([WALK_CURRENT_COL])
+                finished = joined_state
+                dropped = [WALK_CURRENT_COL]
+            if all(col == WALK_CURRENT_COL for col in state_names):  # Polars 1.x: a frame without columns has no rows
+                finished = finished.with_columns(pl.lit(True).alias(ROWS_HEIGHT_COL))
             out_df = _lazy_collect(
-                joined_state, site=CpuCollectSite.ROW_FINISH,
+                finished.drop(dropped), site=CpuCollectSite.ROW_FINISH,
                 known_rows=known_edge_rows, shape_key=row_finish_shape,
             )
     except pl.exceptions.SchemaError:
@@ -1863,7 +1896,7 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
     try:
         return _lower_with_schema_map(
-            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases,
+            dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
         _VALUE_COLUMNS.reset(value_token)
@@ -1905,10 +1938,13 @@ def _is_reserved_row_column(name: str) -> bool:
 
 def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[], _LowerT],
                            node_id: Optional[str] = None, node_aliases: Sequence[str] = (),
-                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None) -> _LowerT:
+                           alias_frame_columns: Optional[Mapping[str, FrozenSet[str]]] = None,
+                           source: "Optional[pl.DataFrame]" = None) -> _LowerT:
     """`_lower_with_schema` for callers holding a schema mapping rather than an eager frame
     (LazyFrame call sites resolve via ``collect_schema`` — no ``.schema`` warning/collect)."""
     schema_token = _SCHEMA.set(dict(schema))
+    # an empty slice of the table being lowered is the same probe, without building it column by column
+    probe_token = _SCHEMA_PROBE.set(None if source is None else (_SCHEMA.get(), source.clear().lazy()))
     node_id_token = _NODE_ID.set(node_id)
     node_aliases_token = _NODE_ALIASES.set(frozenset(node_aliases))
     frame_columns_token = _ALIAS_FRAME_COLUMNS.set(alias_frame_columns)
@@ -1917,6 +1953,7 @@ def _lower_with_schema_map(schema: "Mapping[str, pl.DataType]", fn: Callable[[],
     finally:
         _ALIAS_FRAME_COLUMNS.reset(frame_columns_token)
         _NODE_ALIASES.reset(node_aliases_token)
+        _SCHEMA_PROBE.reset(probe_token)
         _SCHEMA.reset(schema_token)
         _NODE_ID.reset(node_id_token)
 
