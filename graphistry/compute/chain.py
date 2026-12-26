@@ -1606,24 +1606,18 @@ def _chain_impl(
         all_astcall = all(isinstance(op, ASTCall) for op in ops)
 
         if all_astcall:
-            g_out = g_stack[-1]
+            from .gfql.exec_context import clear_row_exec_context
+            called = g_stack[-1]
+            g_out = clear_row_exec_context(called)
             if added_edge_index:
-                final_edges_df = g_out._edges.drop(columns=[g._edge])
-                called = g_out
-                # Rebuild from the caller to remove the temporary edge binding,
-                # while carrying schema effects produced by the call.
-                result_schema = g_out._gfql_schema
-                g_out = self.bind(schema=result_schema).nodes(g_out._nodes).edges(
-                    final_edges_df, edge=original_edge
-                )
-                # A call such as create_index attaches an index registry to ITS result; rebuilding
-                # from `self` would lose it. Migrate it onto the de-indexed edge frame (same rows).
+                final_edges_df = called._edges.drop(columns=[g._edge])
+                g_out = g_out.edges(final_edges_df)
+                if g_out._edge == g._edge:
+                    g_out._edge = original_edge
+                # A call such as create_index attaches an index registry, which must follow the edge frame.
                 from graphistry.compute.gfql.index import get_registry, set_registry
                 _called_registry = get_registry(called)
                 g_out = set_registry(g_out, _called_registry.rebind_edges(final_edges_df, called._edges))
-            else:
-                from .gfql.exec_context import clear_row_exec_context
-                g_out = clear_row_exec_context(g_out)
             success = True
         elif len(ops) == 1 and isinstance(ops[0], ASTNode):
             # A node selection preserves each source row. Rejoining node IDs in
