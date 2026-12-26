@@ -322,5 +322,9 @@ def test_each_engine_serves_and_matches_its_own_general_path(engine, query, monk
 def test_each_engine_declines_a_dense_match(engine):
     if engine == "polars-gpu":
         pytest.importorskip("cudf_polars")
-    steps, rows = _on_engine(_graph(_dense(33)), ALL_TOP, engine)
+        steps_mid, rows_mid = _on_engine(_graph(_dense(33)), ALL_TOP, engine)
+        assert steps_mid == [True] and len(rows_mid) == 4
+        steps, rows = _on_engine(_graph(_dense(257)), ALL_TOP, engine)
+    else:
+        steps, rows = _on_engine(_graph(_dense(33)), ALL_TOP, engine)
     assert steps == [False] and len(rows) == 4
