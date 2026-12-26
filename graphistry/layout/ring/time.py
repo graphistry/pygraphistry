@@ -245,6 +245,8 @@ def time_ring(
 
     Uses GPU when cudf nodes are used, otherwise pandas with custom start and end times
 
+    A time zone aware column is laid out and labeled in its own local time
+
     Nodes with a missing (NaT) time get no position (NaN r, x, y); when time_col has no times and no time_start/time_end is given, no axis is drawn
 
     :g: Plottable
@@ -361,7 +363,10 @@ def time_ring(
     if 'datetime64' not in g._nodes[time_col].dtype.name:
         raise ValueError(f'time_col must be datetime64, received {time_col}::{g._nodes.dtypes}')
 
-    s = g._nodes[time_col].astype('datetime64[ns]')
+    times = g._nodes[time_col]
+    if isinstance(times.dtype, pd.DatetimeTZDtype):
+        times = times.dt.tz_localize(None)
+    s = times.astype('datetime64[ns]')
     sf = s.astype('int64')
     # NaT has no time to place, so those nodes get no position (pandas casts NaT to int64 min)
     s_valid = s.notna()
