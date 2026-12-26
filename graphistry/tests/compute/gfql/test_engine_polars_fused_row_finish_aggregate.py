@@ -599,3 +599,47 @@ def test_endpoints_only_count_fuses_only_with_a_key_column():
     for query in (_ENDPOINTS_BY_END, _ENDPOINTS_TWO_HOP):
         assert_fast_path(graph, query, SEAM, served=True, engine="polars")
     assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_ordered_grouped_count_preserves_with_errors_and_warnings():
+    """Adding order_by to a grouped count must not hide missing-property or duplicate-alias with_ errors."""
+    import warnings
+    from graphistry.compute.ast import e_forward, group_by, n, order_by, rows, serialize_binding_ops, with_
+    from graphistry.compute.exceptions import GFQLSchemaError, GFQLTypeError
+
+    g = graphistry.edges(pl.DataFrame({"s": [1], "d": [2]}), "s", "d")
+
+    def _query(extra):
+        return [
+            rows(binding_ops=serialize_binding_ops([n(), e_forward(name="r"), n()])),
+            with_([("k", "r.s"), extra], extend=True),
+            group_by(["k"], [("n", "count")]),
+            order_by([("k", "asc")]),
+        ]
+
+    # Missing unused property raises GFQLSchemaError under strict=True (ordered matches unsorted).
+    missing_q = _query(("unused", "r.missing"))
+    with pytest.raises(GFQLSchemaError):
+        g.gfql(missing_q[:-1], engine="polars", strict=True)
+    with pytest.raises(GFQLSchemaError):
+        g.gfql(missing_q, engine="polars", strict=True)
+
+    # Under default strictness, the missing-property warning is preserved and rows match.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = g.gfql(missing_q, engine="polars")
+    assert any("r.missing" in str(w.message) for w in caught)
+    assert res._nodes.rows() == [(1, 1)]
+
+    # Duplicate output alias in with_ raises GFQLTypeError (ordered matches unsorted).
+    dup_q = _query(("k", "r.d"))
+    with pytest.raises(GFQLTypeError):
+        g.gfql(dup_q[:-1], engine="polars", strict=True)
+    with pytest.raises(GFQLTypeError):
+        g.gfql(dup_q, engine="polars", strict=True)
+
+    # Valid distinct aliases still fuse and produce the expected rows.
+    valid_q = _query(("other", "r.d"))
+    assert_fast_path(g, valid_q, SEAM, served=True, engine="polars")
+    assert g.gfql(valid_q, engine="polars", strict=True)._nodes.rows() == [(1, 1)]

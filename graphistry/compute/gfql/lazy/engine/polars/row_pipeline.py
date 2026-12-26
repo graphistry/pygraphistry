@@ -1545,9 +1545,14 @@ def _fused_row_finish_frame(
     import polars as pl
     from graphistry.compute.gfql.agg_types import polars_conform_agg_dtype
 
-    aliases: Dict[str, str] = {alias: ref.text for alias, ref in fused.aliases}
+    joined_names = set(joined_state.collect_schema().names())
+    aliases: Dict[str, str] = {}
+    for alias, ref in fused.aliases:
+        if ref.text not in joined_names:
+            return FusedRowFinishFrame(None, f"with_ alias column {ref.text!r} is not a binding-rows column")
+        aliases[alias] = ref.text
     source_col = aliases.get(fused.key.text, fused.key.text)
-    if source_col not in set(joined_state.collect_schema().names()):
+    if source_col not in joined_names:
         return FusedRowFinishFrame(None, f"group key {source_col!r} is not a binding-rows column")
     state = joined_state
     for text in fused.filters:
