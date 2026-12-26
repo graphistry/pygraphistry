@@ -23,7 +23,7 @@ _ROWS_PARAMS = {"table", "binding_ops", "alias_prefilters", "attach_prop_aliases
 #: Served only while the matching relationships number at most this many per node row. Far above it their endpoints are
 #: most of the node table, so reading only those saves nothing and the extra joins cost time and memory.
 LAZY_HOP_MAX_MATCHES_PER_NODE = 4
-#: On ``polars-gpu``, device joins amortize denser graphs (measured 2.09-2.84x faster at 7-25 matching edges/node).
+#: Match-per-node limit for ``polars-gpu``; higher than CPU because device joins handle denser inputs.
 LAZY_HOP_GPU_MAX_MATCHES_PER_NODE = 32
 
 
