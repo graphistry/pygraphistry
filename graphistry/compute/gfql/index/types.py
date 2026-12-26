@@ -40,6 +40,7 @@ FastPathName = Literal[
     "q2_scheduled_precollect",
     "seed_first_edge_restriction",
     "hop_open_endpoint",
+    "hop_single_pass",
     "binding_open_node",
 ]
 
