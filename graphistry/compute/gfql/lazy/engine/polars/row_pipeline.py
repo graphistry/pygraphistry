@@ -3533,11 +3533,15 @@ def _binding_rows_polars_outcome(
             or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
         )
         _start_is_narrow = False
-        if _open_node_size_ok and _start_has_constraint and active_target() != ExecutionTarget.GPU:
-            state = state.cache()
-            _start_rows = int(_lazy_collect_cpu(state.select(pl.len())).item())
-            assert _open_node_node_count is not None
-            _start_is_narrow = _start_rows <= max(1, int(_open_node_node_count * CPU_SEED_FIRST_MAX_SEED_SHARE))
+        if (
+            _open_node_size_ok
+            and _open_node_node_count is not None
+            and _start_has_constraint
+            and active_target() != ExecutionTarget.GPU
+        ):
+            _start_df = _lazy_collect_cpu(state)
+            _start_is_narrow = _start_df.height <= max(1, int(_open_node_node_count * CPU_SEED_FIRST_MAX_SEED_SHARE))
+            state = _start_df.lazy()
 
         for edge_idx in range(1, len(ops), 2):
             edge_op = ops[edge_idx]
