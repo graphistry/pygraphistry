@@ -24,7 +24,6 @@ from .api import (
     _trace_active,
     get_index_policy,
     get_registry,
-    with_index_policy,
 )
 from graphistry.compute.dataframe.join import (
     plan_path_ordered_expand_join,
@@ -34,6 +33,7 @@ from graphistry.compute.dataframe.join import (
 from .cost import cost_gate_frac
 from .engine_arrays import array_namespace, col_to_array, sorted_unique, take_rows
 from .lookup import (
+    _align_query,
     lookup_degree,
     lookup_edge_rows,
     lookup_node_rows,
@@ -92,11 +92,12 @@ def _plain_scalar_filter(value: Any) -> bool:
 def _membership_seed_ids(value: object) -> Optional[List[int]]:
     """The integral ids a membership filter on the node-id column names, else None."""
     from graphistry.compute.filter_by_dict import _is_membership_filter_value
+    from graphistry.compute.predicates.ASTPredicate import ASTPredicate
     from graphistry.compute.predicates.is_in import IsIn
 
-    if isinstance(value, IsIn):
+    if type(value) is IsIn:  # A subclass can enforce conditions beyond membership.
         options = list(value.options)
-    elif _is_membership_filter_value(value) and not isinstance(value, dict):
+    elif not isinstance(value, ASTPredicate) and _is_membership_filter_value(value):
         options = list(value)  # type: ignore[call-overload]  # _is_membership_filter_value admits only iterables
     else:
         return None
@@ -322,6 +323,8 @@ def _orient_edges(
     direction: str,
     alias: Optional[str],
     engine: Engine,
+    node_keys: ArrayLike,
+    xp: ArrayNamespace,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
     payload = [
@@ -381,6 +384,19 @@ def _orient_edges(
         else:
             renames = {}
 
+        # Projected endpoint properties must retain their original dtype.
+        for endpoint in (src, dst):
+            dtype = work[endpoint].dtype
+            if dtype.kind not in "iu" or dtype.kind == node_keys.dtype.kind:
+                continue
+            edge_dtype = f"{dtype.kind}{dtype.itemsize}"
+            if xp.promote_types(edge_dtype, node_keys.dtype).kind != "f":
+                continue
+            values = col_to_array(work, endpoint, engine)
+            aligned, _, valid = _align_query(values, node_keys, xp)
+            if valid is not None:
+                work = work.assign(**{endpoint: aligned})[valid]
+
         def one(from_col: str, to_col: str, orient: int) -> DataFrameT:
             out = work.rename(columns={from_col: _FROM, to_col: _TO})
             if renames:
@@ -432,6 +448,7 @@ def _seed_rows_via_property_index(
     *,
     policy: str,
     record_decision: bool = False,
+    cost_declines: Optional[List[str]] = None,
 ) -> Optional[Any]:
     """Node row positions for the most selective indexed scalar seed predicate.
 
@@ -461,6 +478,7 @@ def _seed_rows_via_property_index(
                 return None  # Canonical cuDF isin infers signed Python-literal arrays.
     return property_candidate_positions_from_registry(
         registry, "nodes", nodes, seed_filter, engine, policy, record_decision=record_decision,
+        cost_declines=cost_declines,
     )
 
 
@@ -473,6 +491,7 @@ def _try_indexed_connected_bindings_state(
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    decline_reasons: Optional[List[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
     from graphistry.compute.ast import ASTEdge, ASTNode
@@ -623,7 +642,16 @@ def _try_indexed_connected_bindings_state(
     elif node_id in first_filter:
         seed_members = _membership_seed_ids(first_filter[node_id])
         if seed_members is not None:
-            seed_ids = xp.asarray(seed_members)
+            from bisect import bisect_left, bisect_right
+
+            import numpy as np
+
+            # Mixed signed and unsigned IDs can round through float64 during array inference.
+            key_dtype = node_index.keys_sorted.dtype
+            bounds = np.iinfo(key_dtype)
+            lo = bisect_left(seed_members, int(bounds.min))
+            hi = bisect_right(seed_members, int(bounds.max))
+            seed_ids = xp.asarray(seed_members[lo:hi], dtype=key_dtype)
         elif (
             not isinstance(first_filter[node_id], Integral)
             or isinstance(first_filter[node_id], bool)
@@ -633,10 +661,17 @@ def _try_indexed_connected_bindings_state(
             seed_ids = xp.asarray([first_filter[node_id]])
         seed_rows = xp.sort(lookup_node_rows(node_index, seed_ids, xp))
         first_nodes = take_rows(nodes, seed_rows, engine)
-        first_nodes = _filter_frame(first_nodes, first_filter, engine)
+        # Reapplying membership to the original Python integers can overflow in cuDF.
+        residual = first_filter if seed_members is None else {
+            col: value for col, value in first_filter.items() if col != node_id
+        }
+        if residual:
+            first_nodes = _filter_frame(first_nodes, residual, engine)
     else:
+        seed_declines: Optional[List[str]] = [] if decline_reasons is not None else None
         prop_rows = _seed_rows_via_property_index(
             registry, nodes, first_filter, engine, xp, policy=get_index_policy(base_graph),
+            cost_declines=seed_declines,
         )
         if prop_rows is not None:
             # Secondary index hit: gather the candidates, then let the UNCHANGED
@@ -647,6 +682,8 @@ def _try_indexed_connected_bindings_state(
         else:
             hop_count = (len(ops) - 1) // 2
             if int(nodes.shape[0]) >= hop_count * int(edges.shape[0]):
+                if decline_reasons is not None and seed_declines:
+                    decline_reasons.extend(seed_declines)
                 return None
             first_nodes = _filter_frame(nodes, first_filter, engine)
 
@@ -705,10 +742,14 @@ def _try_indexed_connected_bindings_state(
                 })
         if policy != "force":
             if int(frontier.shape[0]) >= threshold:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
             if gather_estimate is None:  # pragma: no cover - computed above whenever policy != "force"
                 raise RuntimeError("indexed bindings: gather estimate missing for the cost gate")
             if gather_estimate >= gather_frac * n_edges:
+                if decline_reasons is not None:
+                    decline_reasons.append("cost_frontier")
                 return None
 
         row_parts = [
@@ -731,6 +772,8 @@ def _try_indexed_connected_bindings_state(
             direction=edge_op.direction,
             alias=edge_op._name,
             engine=engine,
+            node_keys=node_index.keys_sorted,
+            xp=xp,
             attach_prop_columns=attach_prop_columns,
         )
 
@@ -770,6 +813,8 @@ def _try_indexed_connected_bindings_state(
         if trace_active and admission_details:
             admission_details[-1]["estimated_rows"] = estimated_rows
         if policy != "force" and estimated_rows > 0 and estimated_rows >= n_edges:
+            if decline_reasons is not None:
+                decline_reasons.append("cost_frontier")
             return None
         state = expansion.expand()
         if enforce_unique_edges:
@@ -801,7 +846,7 @@ def _connected_decline_reason(
     alias_prefilters: Optional[Any],
 ) -> str:
     """Classify a completed safe decline without changing canonical behavior."""
-    from graphistry.compute.ast import ASTEdge, ASTNode
+    from graphistry.compute.ast import ASTEdge
 
     if engine not in (Engine.PANDAS, Engine.CUDF, Engine.POLARS):
         return "unsupported_engine"
@@ -835,19 +880,6 @@ def _connected_decline_reason(
         if not _integer_index(valid):
             return "unsupported_dtype"
 
-    if get_index_policy(base_graph) != "force":
-        # Was cost the ONLY thing in the way? Re-run the real gate with the cost
-        # checks disabled rather than re-deriving them here: a second copy of the
-        # thresholds drifts, and on engines with a tighter gate it mislabelled
-        # structurally-unsupported shapes as "cost_frontier". Trace-only path.
-        if _try_indexed_connected_bindings_state(
-            with_index_policy(base_graph, "force"),
-            ops,
-            engine=engine,
-            start_nodes=start_nodes,
-            alias_prefilters=alias_prefilters,
-        ) is not None:
-            return "cost_frontier"
     return "unsupported_shape"
 
 
@@ -874,30 +906,22 @@ def try_indexed_connected_bindings_state(
         and node_id is not None
         and str(node_id) in first_filter
     )
+    decline_reasons: Optional[List[str]] = [] if _trace_active() else None
     result = _try_indexed_connected_bindings_state(
         base_graph,
         ops,
         engine=engine,
         start_nodes=start_nodes,
         alias_prefilters=alias_prefilters,
+        decline_reasons=decline_reasons,
         attach_prop_columns=attach_prop_columns,
     )
     if result is None:
-        # Classifying WHY we declined re-validates index fingerprints and can even
-        # filter the seed frame — diagnostic work whose only consumer is the trace.
-        # Compute it strictly inside a trace context (api._trace_active contract:
-        # diagnostic enrichment costs the hot path nothing).
-        reason = (
-            _connected_decline_reason(
-                base_graph,
-                ops,
-                engine=engine,
-                start_nodes=start_nodes,
-                alias_prefilters=alias_prefilters,
+        reason = "not_traced"
+        if decline_reasons is not None:
+            reason = decline_reasons[0] if decline_reasons else _connected_decline_reason(
+                base_graph, ops, engine=engine, start_nodes=start_nodes, alias_prefilters=alias_prefilters,
             )
-            if _trace_active()
-            else "not_traced"
-        )
         _record_indexed_traversal(
             seam="connected_bindings",
             engine=engine,

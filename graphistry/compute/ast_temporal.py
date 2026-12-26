@@ -295,8 +295,8 @@ class TimeValue(_ScalarTemporalValue):
         """Parse time string in ISO format (HH:MM:SS)"""
         # Handle time-only strings
         if 'T' not in value and ' ' not in value:
-            # Pure time string like "14:30:00"
-            return datetime.strptime(value, "%H:%M:%S").time()
+            # Pure time string like "14:30:00" or "14:30:00.000005"
+            return datetime.strptime(value, "%H:%M:%S.%f" if "." in value else "%H:%M:%S").time()
         else:
             # Extract time from full datetime
             return date_parser.isoparse(value).time()

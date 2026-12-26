@@ -493,6 +493,70 @@ def test_polars_unwind_list_column_semantics_unit():
     pd.testing.assert_frame_equal(_canon(got), _canon(oracle), check_dtype=False)
 
 
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("UNWIND [1, 2.5] AS x RETURN x AS v", [1, 2.5]),
+        ("UNWIND [2.5, 1] AS x RETURN x AS v", [2.5, 1]),
+        ("UNWIND [null, 1, 2.5] AS x RETURN x AS v", [None, 1, 2.5]),
+        ("UNWIND [9007199254740992, 0.5] AS x RETURN x AS v", [9007199254740992, 0.5]),
+        ("UNWIND [1, 2.5] AS x RETURN sum(x) AS v", [3.5]),
+        ("UNWIND [1, 2.5] AS x WITH x WHERE x > 1 RETURN x AS v", [2.5]),
+        ("MATCH (n) WHERE n.id < 2 UNWIND [1, 2.5] AS x RETURN n.id + x AS v ORDER BY v", [1, 2, 2.5, 3.5]),
+    ],
+)
+def test_unwind_mixed_int_float_literals(engine, query, expected):
+    """An integer first used to fix the column as Int64 and raise on the first float."""
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_pandas() if engine == "cudf" else values
+    assert [None if pd.isna(v) else v for v in values.to_list()] == expected
+
+
+@pytest.mark.parametrize("items", [
+    "0.5, 9007199254740993", "9007199254740993, 0.5",  # 2**53 + 1 has no exact Float64
+    "2.5, true", "true, 1", "1, 'a'", "'a', 1", "true, 'a'",
+])
+def test_polars_unwind_declines_literals_no_dtype_holds(items):
+    """Declined, not a constructor TypeError and not a changed value (``true`` as ``1.0``)."""
+    with pytest.raises(NotImplementedError, match="unwind"):
+        BASE.gfql(f"UNWIND [{items}] AS x RETURN x", engine="polars")
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("RETURN [1, 2] + [3, 4] AS v", [[1, 2, 3, 4]]),
+        ("RETURN [1, 2] + [3] AS v", [[1, 2, 3]]),
+        ("RETURN ['a'] + ['b'] AS v", [["a", "b"]]),
+        ("RETURN [true] + [false] AS v", [[True, False]]),
+        ("RETURN [1] + [2] + [3] AS v", [[1, 2, 3]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN [n.val] + [n.id] AS v", [[10, 0], [20, 1]]),
+        ("MATCH (n) WHERE n.id < 2 RETURN size([n.val] + [3]) AS v", [2, 2]),
+        # collect() types as Int64 and an integer literal as Int32
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + xs AS v", [[1, 2, 1, 2]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + [3] AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN xs + 3 AS v", [[1, 2, 3]]),
+        ("UNWIND [1, 2] AS x WITH collect(x) AS xs RETURN 3 + xs AS v", [[3, 1, 2]]),
+    ],
+)
+def test_list_plus_joins_and_never_adds_elementwise(engine, query, expected):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    values = BASE.gfql(query, engine=engine)._nodes["v"]
+    values = values.to_arrow().to_pylist() if engine == "cudf" else values.to_list()
+    assert [list(v) if hasattr(v, "__len__") else v for v in values] == expected
+
+
+@pytest.mark.parametrize("expr", [
+    "[1] + [2.5]", "[1] + 2.5", "[true] + [1]", "[1] + null",
+    "[1, 2] - [1, 1]", "[1, 2] * [3, 4]", "2 * [1, 2]", "[1, 2] / 2", "[1, 2] % 2",
+])
+def test_polars_declines_other_list_arithmetic(expr):
+    """Each of these used to return an elementwise result, such as ``[3.5]`` for ``[1] + [2.5]``."""
+    with pytest.raises(NotImplementedError, match="select"):
+        BASE.gfql(f"RETURN {expr} AS v", engine="polars")
+
+
 def test_polars_unwind_declines_non_list_and_collisions():
     """Non-list column / name collision / unknown identifier UNWIND declines (None -> NIE),
     never a wrong-shape explode."""
@@ -938,7 +1002,7 @@ def test_try_native_row_op_handles_whole_row_group_prefixes():
     from graphistry.compute.gfql.lazy.engine.polars.chain import _try_native_row_op
 
     op = group_by(["k"], [("count", "count", "v")], key_prefixes=["node."])
-    out = _try_native_row_op(_polars_graph(), op)
+    out = _try_native_row_op(_polars_graph(), op).graph
     assert out is not None
     assert sorted(out._nodes.select(["k", "count"]).rows()) == [("a", 2), ("b", 2)]
 
@@ -1078,7 +1142,7 @@ def test_property_attachment_preserves_schema_error_policy(lazy_input, decline):
         state, lookup = state.lazy(), lookup.lazy()
     args = (graphistry.nodes(pl.DataFrame({"id": [1]}), "id"), [ast.n(name="a")], state, {"a": lookup}, "id", None)
     if decline:
-        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True) is None
+        assert _finish_binding_rows_polars(*args, decline_on_schema_error=True).graph is None
     else:
         with pytest.raises(pl.exceptions.SchemaError):
             _finish_binding_rows_polars(*args, decline_on_schema_error=False)
@@ -1266,7 +1330,7 @@ def test_group_by_maintain_order_boundary(maintain_order):
 
 
 @pytest.mark.parametrize("order,expected_maintain_order", [
-    ("node_type", False), ("shared_count DESC", True),
+    ("node_type", False), ("shared_count DESC", True), ("node_type LIMIT 1", False),
 ])
 def test_group_by_parallel_hash_is_selected_only_when_order_covers_keys(order, expected_maintain_order, monkeypatch):
     calls = []
@@ -1328,3 +1392,60 @@ def test_group_by_parallel_hash_multi_key_and_tiebreak_boundaries(
         _to_pandas(actual).reset_index(drop=True),
         check_dtype=False,
     )
+
+
+def _schema_frames_built(monkeypatch):
+    """Count the empty frames polars builds from a schema mapping."""
+    import polars as pl
+
+    built = []
+    init = pl.LazyFrame.__init__
+
+    def counting(self, data=None, schema=None, **kwargs):
+        if data is None and schema is not None:
+            built.append(tuple(schema))
+        init(self, data, schema, **kwargs)
+
+    monkeypatch.setattr(pl.LazyFrame, "__init__", counting)
+    return built
+
+
+def test_lowering_over_a_table_builds_no_probe_frame_from_the_schema(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    table = pl.DataFrame({"x": [1, 2], "y": [2, 1], "z": [1.5, None], "s": ["a", "b"]})
+    expr = "x > y AND y > z AND x < z AND x <> y AND s = 'a'"
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema(table, lambda: row_pipeline.lower_expr_str(expr, table.columns))
+    assert lowered is not None and built == []  # the table's own empty slice serves as the probe
+
+
+def test_lowering_over_a_schema_builds_its_probe_frame_once(monkeypatch):
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    schema = {"x": pl.Int64, "y": pl.Int64, "z": pl.Float64}
+    built = _schema_frames_built(monkeypatch)
+    lowered = row_pipeline._lower_with_schema_map(
+        schema, lambda: row_pipeline.lower_expr_str("x > y AND y > z AND x < z AND x <> y", list(schema)))
+    assert lowered is not None and len(built) == 1
+
+
+def test_dtype_probe_follows_the_active_schema():
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars import row_pipeline
+
+    probe = lambda: row_pipeline._expr_output_dtype(pl.col("x"))  # noqa: E731
+    seen = []
+
+    def outer():
+        seen.append(probe())
+        seen.append(row_pipeline._lower_with_schema_map({"x": pl.String}, probe))
+        seen.append(probe())
+
+    row_pipeline._lower_with_schema_map({"x": pl.Int64}, outer)
+    seen.append(row_pipeline._lower_with_schema_map({"x": pl.Boolean}, probe))
+    assert seen == [pl.Int64, pl.String, pl.Int64, pl.Boolean]
+    assert probe() is None
+

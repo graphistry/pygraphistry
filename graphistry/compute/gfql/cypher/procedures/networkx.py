@@ -17,7 +17,8 @@ from graphistry.compute.gfql.cypher.procedures.common import (
     raise_missing_backend_dependency,
 )
 from graphistry.compute.typing import DataFrameT
-from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error
+from graphistry.plugins.networkx.compute import missing_endpoint_count
+from graphistry.plugins.networkx.policy import networkx_version_error, scipy_version_error, structural_output_error
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.call_procedures import CompiledCypherProcedureCall
@@ -284,7 +285,11 @@ def _networkx_pagerank_scores(graph_nx: Any, *, alpha: float = 0.85, max_iter: i
         return {}
     node_count = len(nodes)
     scores: Dict[Any, float] = dict.fromkeys(nodes, 1.0 / node_count)
-    degree_fn, predecessor_fn = (graph_nx.out_degree, graph_nx.predecessors) if graph_nx.is_directed() else (graph_nx.degree, graph_nx.neighbors)
+    if graph_nx.is_directed():
+        degree_fn, predecessor_fn = graph_nx.out_degree, graph_nx.predecessors
+    else:
+        neighbor_counts = {node: len(graph_nx.adj[node]) for node in nodes}
+        degree_fn, predecessor_fn = neighbor_counts.__getitem__, graph_nx.neighbors
     for _ in range(max_iter):
         dangling_mass = alpha * sum(scores[node] for node in nodes if degree_fn(node) == 0) / node_count
         next_scores = {
@@ -310,12 +315,19 @@ def _networkx_graph(
     *,
     directed: bool,
 ) -> Tuple[Plottable, Any]:
-    nx = _networkx_module(compiled_call)
     graph_with_nodes = materialized_graph(base_graph)
-    assert graph_with_nodes._nodes is not None
-    assert graph_with_nodes._node is not None
-    assert graph_with_nodes._source is not None
-    assert graph_with_nodes._destination is not None
+    if graph_with_nodes._nodes is None or graph_with_nodes._node is None:  # pragma: no cover
+        raise RuntimeError("graphistry.nx.* CALL: node table or node id binding missing after materialized_graph")
+    if graph_with_nodes._source is None or graph_with_nodes._destination is None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            f"{compiled_call.procedure} requires edge source and destination bindings",
+            field="call",
+            value=compiled_call.procedure,
+            suggestion="Bind edges with .edges(df, source, destination) before using graphistry.nx.* CALL procedures.",
+            language="cypher",
+        )
+    nx = _networkx_module(compiled_call)
 
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
     edges_df = graph_with_nodes._edges
@@ -329,14 +341,58 @@ def _networkx_graph(
     return graph_with_nodes, graph_nx
 
 
+def _reject_missing_endpoint_ids(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> None:
+    edges, source, destination = base_graph._edges, base_graph._source, base_graph._destination
+    if edges is not None and source is not None and destination is not None:
+        missing = missing_endpoint_count(edges, (source, destination))
+        if missing:
+            # NetworkX would score all missing IDs as one shared node, changing other edges' scores too.
+            raise GFQLValidationError(
+                ErrorCode.E304,
+                f"{compiled_call.procedure} cannot score {missing} edge(s) with a missing source or destination ID",
+                field="edges",
+                value=[source, destination],
+                suggestion="Drop or fill edges with a missing source or destination ID before this CALL.",
+                line=compiled_call.line,
+                column=compiled_call.column,
+                language="cypher",
+            )
+
+
 def _networkx_common_inputs(compiled_call: CompiledCypherProcedureCall) -> Tuple[bool, Dict[str, Any]]:
-    return cast(bool, compiled_call.call_params.get("directed", True)), dict(cast(Mapping[str, Any], compiled_call.call_params.get("params", {})))
+    if "directed" in compiled_call.call_params:
+        directed = compiled_call.call_params["directed"]
+        if not isinstance(directed, bool):
+            raise GFQLValidationError(
+                ErrorCode.E108,
+                "graphistry.nx.* directed must be true or false when provided; omit it to use the default (true)",
+                field="call.args.directed",
+                value=directed,
+                line=compiled_call.line,
+                column=compiled_call.column,
+                language="cypher",
+            )
+    else:
+        directed = True
+    raw_params = compiled_call.call_params.get("params", {})
+    if not isinstance(raw_params, Mapping):
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            "graphistry.nx.* params must be a map when provided",
+            field="call.args.params",
+            value=raw_params,
+            line=compiled_call.line,
+            column=compiled_call.column,
+            language="cypher",
+        )
+    return directed, dict(raw_params)
 
 
 def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
-    assert graph_with_nodes._node is not None
+    if graph_with_nodes._node is None:  # pragma: no cover - _networkx_graph checks the node binding
+        raise RuntimeError("graphistry.nx.* CALL: node id binding missing")
     nodes_pdf = as_pandas_frame(graph_with_nodes._nodes, (graph_with_nodes._node,))
 
     scores = _networkx_algorithm_result(compiled_call, graph_nx, params)
@@ -353,8 +409,8 @@ def networkx_node_rows(base_graph: Plottable, compiled_call: CompiledCypherProce
 def networkx_edge_rows(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> DataFrameT:
     directed, params = _networkx_common_inputs(compiled_call)
     graph_with_nodes, graph_nx = _networkx_graph(base_graph, compiled_call, directed=directed)
-    assert graph_with_nodes._source is not None
-    assert graph_with_nodes._destination is not None
+    if graph_with_nodes._source is None or graph_with_nodes._destination is None:  # pragma: no cover
+        raise RuntimeError("graphistry.nx.* CALL: edge source or destination binding missing")
     edge_columns = (graph_with_nodes._source, graph_with_nodes._destination)
     edges_df = graph_with_nodes._edges
     edges_pdf = pd.DataFrame(columns=list(edge_columns)) if edges_df is None else as_pandas_frame(edges_df, edge_columns)
@@ -409,10 +465,32 @@ def _merge_networkx_projected_graph(base_graph: Plottable, graph_nx: Any) -> Plo
     return projected
 
 
+def _reject_structural_output(
+    graph: Plottable,
+    compiled_call: CompiledCypherProcedureCall,
+    kind: Literal["node", "edge"],
+    value_columns: Tuple[str, ...],
+) -> None:
+    error = structural_output_error(graph, kind, value_columns)
+    if error is not None:
+        raise GFQLValidationError(
+            ErrorCode.E108,
+            f"{compiled_call.procedure} {error}",
+            field="call.args.out_col",
+            value=value_columns,
+            suggestion="Set out_col to a name that is not a bound node ID, source, destination or edge ID column.",
+            line=compiled_call.line,
+            column=compiled_call.column,
+            language="cypher",
+        )
+
+
 def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCypherProcedureCall) -> Plottable:
     if compiled_call.row_kind == "node":
-        rows_df = networkx_node_rows(base_graph, compiled_call)
+        base_graph = materialized_graph(base_graph)
         value_columns = networkx_normalized_value_columns(compiled_call)
+        _reject_structural_output(base_graph, compiled_call, "node", value_columns)
+        rows_df = networkx_node_rows(base_graph, compiled_call)
         if len(value_columns) > 1:
             return merge_node_property_columns(base_graph, rows_df, value_columns=value_columns)
         out_col = value_columns[0]
@@ -423,10 +501,12 @@ def execute_networkx_graph_call(base_graph: Plottable, compiled_call: CompiledCy
             output_value_col=out_col,
         )
     if compiled_call.row_kind == "edge":
+        out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
+        _reject_structural_output(base_graph, compiled_call, "edge", (out_col,))
         if base_graph._edges is not None:
             base_graph = base_graph.edges(ensure_eager_df(base_graph._edges))
+        _reject_missing_endpoint_ids(base_graph, compiled_call)
         rows_df = networkx_edge_rows(base_graph, compiled_call)
-        out_col = _networkx_out_col(compiled_call, "edge_betweenness_centrality")
         return merge_edge_property_rows(
             base_graph,
             rows_df,

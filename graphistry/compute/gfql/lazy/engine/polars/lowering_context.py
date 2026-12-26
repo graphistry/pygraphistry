@@ -9,13 +9,22 @@ the lowering's ambient state is discoverable rather than inlined across the exec
 polars-lowering contextvars SHOULD be added here.
 """
 import contextvars
-from typing import FrozenSet, Mapping, Optional
+from typing import TYPE_CHECKING, FrozenSet, Mapping, Optional, Tuple
 
 from typing_extensions import Literal
+
+if TYPE_CHECKING:
+    import polars as pl
 
 #: Table schema (column name -> polars dtype) of the frame being lowered — lets float-operand
 #: inference run for the NaN guard without a scan.
 SCHEMA: "contextvars.ContextVar[dict]" = contextvars.ContextVar("gfql_polars_schema", default={})
+
+#: The empty frame last built for ``SCHEMA``, with the dict it was built from: dtype probes reuse it
+#: while that same dict is active. Reset with ``SCHEMA``, so nothing outlives a lowering.
+SCHEMA_PROBE: "contextvars.ContextVar[Optional[Tuple[dict, pl.LazyFrame]]]" = contextvars.ContextVar(
+    "gfql_polars_schema_probe", default=None
+)
 
 # All-null cuDF 26.10 string columns seen while lowering an eager GPU projection.
 ALL_NULL_COLUMNS: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
@@ -39,6 +48,11 @@ ValueColumnRead = Literal["type_error", "null", "decline"]
 #: Non-alias, non-internal value columns of the row table -> how a dotted read of each lowers.
 VALUE_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, ValueColumnRead]]]" = contextvars.ContextVar(
     "gfql_polars_value_columns", default=None
+)
+
+#: Alias -> unpruned source frame columns, so projected-out real properties decline instead of reporting absent.
+ALIAS_FRAME_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, FrozenSet[str]]]]" = contextvars.ContextVar(
+    "gfql_polars_alias_frame_columns", default=None
 )
 
 #: Caller's declaration that every FLOAT COLUMN of the frame being lowered is already NaN-free, so

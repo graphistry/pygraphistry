@@ -371,6 +371,19 @@ def _is_eager_polars(df: Optional[DataFrameT]) -> bool:
     return df is not None and is_polars_df(df) and not is_lazy(df)
 
 
+def _reject_lazy_frame(g: Plottable, kind: IndexKind) -> None:
+    """Raise before any schema resolution or data access when the frame ``kind``
+    would index is a LazyFrame: an index stores row positions of an eager frame."""
+    node_kind = kind in (NODE_ID, NODE_PROP)
+    # Unbound nodes get materialized from the edges, so the edges decide then.
+    frame = g._nodes if node_kind and g._nodes is not None else g._edges
+    if frame is not None and is_polars_df(frame) and not _is_eager_polars(frame):
+        raise GfqlIndexNotImplementedError(
+            f"Cannot build a {kind!r} index over a polars LazyFrame. Call .collect() "
+            f"on the frame and re-bind it, or use engine='auto' to build a pandas index."
+        )
+
+
 def resolve_index_engine(engine: EngineAbstractType, g: Plottable) -> Engine:
     """Engine for index build/validation/usability: NARROWS modern AUTO to what
     an index build can serve -- both frames present and EAGER polars; anything
@@ -438,6 +451,8 @@ def create_index(
     # Build over frames already in the target engine so the index arrays land on
     # the right backend (cupy for cudf, numpy otherwise). No-op when already in-engine.
     from graphistry.compute.ComputeMixin import _coerce_input_formats
+    if eng in POLARS_ENGINES and kind in ALL_KINDS:
+        _reject_lazy_frame(g, kind)
     g = _coerce_input_formats(g, eng)
     registry = get_registry(g)
 
@@ -737,25 +752,30 @@ def gfql_index_edges(
 
     With ``type_column`` and ``type_values``, additionally build typed CSR
     sidecars for the requested scalar relationship types in the requested
-    direction(s). Ordinary adjacency indexes are always built first because the
-    sidecars share their neighbor arrays. Type sidecars are an explicit setup
-    cost: ``gfql_index_all()`` does not build them, queries without a matching,
-    live typed index retain the ordinary adjacency path, and all queries retain
+    direction(s). Valid ordinary adjacency indexes for the requested directions
+    are reused and only missing directions are built first because the sidecars
+    share their neighbor arrays. Type sidecars are an explicit setup cost:
+    ``gfql_index_all()`` does not build them, queries without a matching, live
+    typed index retain the ordinary adjacency path, and all queries retain
     canonical edge predicate filtering after candidate lookup.
     """
     typed_column: Optional[str] = None
     values = _parse_type_partition("edge", type_column, type_values, allow_bool=False)
     if values is not None:
         typed_column = type_column
-    if direction in ("forward", "both"):
-        g = create_index(g, EDGE_OUT_ADJ, engine=engine)
-    if direction in ("reverse", "both"):
-        g = create_index(g, EDGE_IN_ADJ, engine=engine)
     if values is None or typed_column is None:
+        if direction in ("forward", "both"):
+            g = create_index(g, EDGE_OUT_ADJ, engine=engine)
+        if direction in ("reverse", "both"):
+            g = create_index(g, EDGE_IN_ADJ, engine=engine)
         return g
     from graphistry.compute.ComputeMixin import _coerce_input_formats
 
     eng = resolve_index_engine(engine, g)
+    if eng in POLARS_ENGINES and is_polars_df(g._edges) and not _is_eager_polars(g._edges):
+        raise GfqlIndexNotImplementedError(
+            "Cannot build typed adjacency over a polars LazyFrame. Call .collect() and re-bind the edges."
+        )
     g = _coerce_input_formats(g, eng)
     edges, src, dst = g._edges, g._source, g._destination
     if edges is None or src is None or dst is None or typed_column not in edges.columns:
@@ -766,13 +786,20 @@ def gfql_index_edges(
         (EDGE_IN_ADJ,) if direction == "reverse" else
         (EDGE_OUT_ADJ, EDGE_IN_ADJ)
     )
+    from .engine_arrays import array_namespace
+    _, backend = array_namespace(eng)
     base_adj: Dict[AdjacencyIndexKind, AdjacencyIndex] = {}
     for kind in kinds:
         found = registry.get_valid(kind, edges, (src, dst), eng)
-        if isinstance(found, AdjacencyIndex):
+        endpoints = (src, dst) if kind == EDGE_OUT_ADJ else (dst, src)
+        if (isinstance(found, AdjacencyIndex) and found.kind == kind
+                and found.source_ref is edges and found.backend == backend
+                and found.edge_id_col == g._edge and (found.key_col, found.other_col) == endpoints):
             base_adj[kind] = found
     if set(base_adj) != set(kinds):
-        g = gfql_index_edges(g, direction=direction, engine=eng.value)
+        for kind in kinds:
+            if kind not in base_adj:
+                g = create_index(g, kind, engine=eng.value)
         registry = get_registry(g)
         edges = g._edges
         if edges is None:  # pragma: no cover - gfql_index_edges keeps the edge table
@@ -851,7 +878,9 @@ def gfql_index_node_props(g: Plottable, columns: Sequence[str],
     a missing column, an unknown kind, or any unexpected failure propagates.
     ``create_index(NODE_PROP, column=...)`` still raises for everything, since the
     caller asked for that column specifically."""
-    for column in columns:
+    for i, column in enumerate(columns):
+        if i == 0 and resolve_index_engine(engine, g) in POLARS_ENGINES:
+            _reject_lazy_frame(g, NODE_PROP)
         try:
             g = create_index(g, NODE_PROP, column=column, engine=engine)
         except GfqlIndexUnsupportedError:
@@ -1124,6 +1153,9 @@ def gfql_index_all(g: Plottable,
     ``g = g.drop_index().gfql_index_all()`` and request optional typed indexes
     again if needed.
     """
+    # A lazy node frame would otherwise be skipped as unindexable, then fail below.
+    if resolve_index_engine(engine, g) in POLARS_ENGINES:
+        _reject_lazy_frame(g, NODE_ID)
     g = gfql_index_edges(g, "both", engine=engine)
     try:
         g = create_index(g, NODE_ID, engine=engine)

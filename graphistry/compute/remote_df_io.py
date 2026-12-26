@@ -25,6 +25,7 @@ RemoteAPIName = Literal["gfql_remote", "python_remote"]
 
 CSV_DTYPE_KWARGS = frozenset({'converters', 'dtype'})
 CSV_NA_KWARGS = frozenset({'converters', 'keep_default_na', 'na_filter', 'na_values'})
+CSV_ITERATOR_KWARGS = ('iterator', 'chunksize')
 
 CSV_DTYPE_AXIS_WARNING = (
     "dtype inference is left to the reader, which retypes text ('007' -> 7.0, '08' -> 8.0); "
@@ -122,6 +123,31 @@ def validate_csv_import_args(
             f"{api_name}: df_import_args must be a dict of reader kwargs, got: {type(df_import_args)}",
             field="df_import_args",
         )
+
+
+def validate_csv_shape_import_args(
+    df_import_args: Optional[DFImportArgs],
+    api_name: RemoteAPIName,
+) -> None:
+    """Reject reader kwargs that make a csv shape read return an iterator, before any request is sent.
+
+    :param df_import_args: Caller-supplied reader kwargs, or ``None``.
+    :param api_name: Public entry point named in the error message.
+    :raises GFQLRemoteError: When ``iterator`` is truthy or ``chunksize`` is set.
+    """
+    args = df_import_args or {}
+    for key in CSV_ITERATOR_KWARGS:
+        value = args.get(key)
+        unsupported = value is not None if key == "chunksize" else value not in (None, False)
+        if unsupported:
+            raise GFQLRemoteError(
+                ErrorCode.E403,
+                f"{api_name}: df_import_args {key} is incompatible with a CSV shape result, "
+                "which must be a single DataFrame",
+                field="df_import_args",
+                value=key,
+                suggestion=f"Remove {key!r} from df_import_args.",
+            )
 
 
 def ungoverned_csv_axes(df_import_args: Optional[DFImportArgs]) -> typing.List[str]:
