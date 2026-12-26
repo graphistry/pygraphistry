@@ -1827,20 +1827,6 @@ def _execute_compiled_query_via_physical_plan(
                     )
                     if fast_three_hop is not None:
                         return fast_three_hop
-
-                from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.lazy_hop_rows import (
-                    try_execute_lazy_hop_rows,
-                )
-
-                fast_hop_rows = _try_fast(
-                    "lazy_hop_rows",
-                    lambda: try_execute_lazy_hop_rows(
-                        base_graph, compiled_query, physical_plan,
-                        engine=engine, policy=policy, context=context, start_nodes=start_nodes,
-                    ),
-                )
-                if fast_hop_rows is not None:
-                    return fast_hop_rows
         fast_single_node_grouped = _try_fast(
             "single_node_grouped_aggregate",
             lambda: _execute_single_node_grouped_fast_path(
@@ -1882,6 +1868,33 @@ def _execute_compiled_query_via_physical_plan(
                 engine=engine, policy=policy, context=context, start_nodes=start_nodes))
         if fast_lookup is not None:
             return _read_returned_nan_as_null(fast_lookup)
+        if (
+            policy is None
+            and start_nodes is None
+            and compiled_query.empty_result_row is None
+            and "cypher-fast" not in {
+                route.strip()
+                for route in os.environ.get("GFQL_ROUTES_OFF", "").split(",")
+                if route.strip()
+            }
+            and resolve_engine(
+                EngineAbstract(engine) if isinstance(engine, str) else engine,
+                base_graph,
+            ) == Engine.POLARS
+        ):
+            from graphistry.compute.gfql.lazy.engine.polars.chain_specializations.lazy_hop_rows import (
+                try_execute_lazy_hop_rows,
+            )
+
+            fast_hop_rows = _try_fast(
+                "lazy_hop_rows",
+                lambda: try_execute_lazy_hop_rows(
+                    base_graph, compiled_query, physical_plan,
+                    engine=engine, policy=policy, context=context, start_nodes=start_nodes,
+                ),
+            )
+            if fast_hop_rows is not None:
+                return fast_hop_rows
         from graphistry.compute.gfql.index.or_bindings import prepare_indexed_or_bindings
         indexed_dispatch = None
         if policy is None and start_nodes is None and compiled_query.empty_result_row is None:

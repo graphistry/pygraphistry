@@ -146,6 +146,8 @@ def try_execute_lazy_hop_rows(
     outputs = {str(output) for output, _ in items}
     if not read or {str(key) for key, _ in paging[0].params.get("keys", [])} != outputs:
         return None
+    if node in a_match or node in b_match:
+        return None
 
     from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
