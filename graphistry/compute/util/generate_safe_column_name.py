@@ -57,6 +57,10 @@ def generate_safe_column_name(base_name: str, df, prefix: str = "__gfql_", suffi
     '__gfql_node_collapse_1__'
     """
     # pyarrow Tables expose column NAMES as `.column_names` (`.columns` is the arrays).
+    from graphistry.compute.lazy_frames import frame_columns, is_lazy
+
+    if is_lazy(df):
+        return generate_safe_column_name_from(base_name, frame_columns(df), prefix, suffix)
     names = getattr(df, "column_names", None)
     return generate_safe_column_name_from(
         base_name, names if names is not None else df.columns, prefix, suffix

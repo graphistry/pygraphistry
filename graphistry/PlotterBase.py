@@ -3891,16 +3891,18 @@ class PlotterBase(Plottable):
         # full term (case insensitive)
         opts = ['nodetitle', 'nodelabel', 'label', 'title', 'name']
         if nodes_df is not None:
+            from graphistry.compute.lazy_frames import frame_columns
+            columns = frame_columns(nodes_df)
             for c in opts:
-                for c2 in nodes_df:
+                for c2 in columns:
                     if c == c2.lower():
                         return self.bind(point_title=c2)
 
-        # substring
-        for opt in ['title', 'label', 'name']:
-            for c in nodes_df:
-                if opt in c.lower():
-                    return self.bind(point_title=c)
+            # substring
+            for opt in ['title', 'label', 'name']:
+                for c in columns:
+                    if opt in c.lower():
+                        return self.bind(point_title=c)
 
         # fallback
         if self._node is not None:

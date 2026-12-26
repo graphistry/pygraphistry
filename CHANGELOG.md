@@ -19,6 +19,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `from_networkx()`, `networkx2pandas()` and `plot()` of a NetworkX graph no longer let attributes overwrite the graph structure (#2931): an edge attribute named like the source or destination column (by default `src`, `dst`) or a node attribute named like the node column (by default `n`) is kept as `<name>_property` (such as `src_property`) when its value differs, and the column holds the NetworkX ids, instead of silently rewiring the graph. This includes graphs whose attributes gave every node and edge a matching new name, which used to load under the new names; bind other column names, then rebind to those attributes, to keep the old names. A node that is itself named `n` no longer raises.
 - GFQL Cypher: after a `WITH` that groups by a node, such as `MATCH (a) WITH a, count(*) AS c`, a later `RETURN a, sum(c)`, `RETURN DISTINCT a` or `count(DISTINCT a)` no longer merges nodes that have equal properties
 - `group_in_a_box_layout()` keeps a node column named `type`. It was overwritten with the layout name, and with `partition_key='type'` every node position came out as `NaN`.
+- `infer_labels()`, `drop_nodes()`, and `collapse_by()` now accept Polars `LazyFrame` (and eager `pl.DataFrame`) inputs instead of raising `TypeError` or `AttributeError` (#3049). `infer_labels()` and `generate_safe_column_name()` read only the schema on a `LazyFrame` without collecting or emitting `PerformanceWarning`.
 
 ### Documentation
 
