@@ -3380,6 +3380,9 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        if engine_enum == Engine.PANDAS and (is_polars_df(g._nodes) or is_polars_df(g._edges)):
+            from graphistry.compute.ComputeMixin import _coerce_input_formats
+            g = _coerce_input_formats(g, Engine.PANDAS)
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]

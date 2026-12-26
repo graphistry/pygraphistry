@@ -4,12 +4,15 @@ This module provides defensive DataFrame type coercion to ensure
 all GFQL operations honor the user's explicit engine parameter.
 """
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 import numbers
 import pandas as pd
 from graphistry.Plottable import Plottable
-from graphistry.Engine import Engine, EngineAbstract, resolve_engine, df_to_engine, ensure_eager_df
+from graphistry.Engine import Engine, EngineAbstract, resolve_engine, df_to_engine, ensure_eager_df, is_polars_df
 from graphistry.util import setup_logger
+
+if TYPE_CHECKING:
+    import polars as pl
 
 logger = setup_logger(__name__)
 
@@ -200,6 +203,34 @@ def ensure_engine_match(g: Plottable, requested_engine: Engine) -> Plottable:
         return g
 
 
+def _polars_to_pandas_exact(df: Union["pl.DataFrame", "pl.LazyFrame"]) -> pd.DataFrame:
+    """Avoid float64 rounding of nullable 64-bit integers during Polars conversion."""
+    import polars as pl
+
+    if isinstance(df, pl.LazyFrame):
+        df = df.collect()
+    out = df.to_pandas()
+    repairs: Dict[int, pd.Series] = {}
+    for position, (name, dtype) in enumerate(df.schema.items()):
+        if dtype not in (pl.Int64, pl.UInt64):
+            continue
+        series = df.get_column(name)
+        if not series.null_count():
+            continue
+        low, high = series.min(), series.max()
+        if (low is not None and low < -(2**53)) or (high is not None and high > 2**53):
+            target_dtype = pd.Int64Dtype() if dtype == pl.Int64 else pd.UInt64Dtype()
+            repairs[position] = pd.Series(target_dtype.__from_arrow__(series.to_arrow()), index=out.index)
+    if not repairs:
+        return out
+    labels = out.columns
+    out.columns = pd.RangeIndex(len(labels))
+    for position, repaired in repairs.items():
+        out[position] = repaired
+    out.columns = labels
+    return out
+
+
 def ensure_pandas(df: Any) -> pd.DataFrame:
     """Convert to pandas if not already (e.g. cuDF). No-op for pandas.
 
@@ -210,6 +241,8 @@ def ensure_pandas(df: Any) -> pd.DataFrame:
     if isinstance(df, pd.DataFrame):
         return df
     df = ensure_eager_df(df)
+    if is_polars_df(df):
+        return _polars_to_pandas_exact(df)
     try:
         return df.to_pandas(nullable=True)
     except (TypeError, NotImplementedError) as e:

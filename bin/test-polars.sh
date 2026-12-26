@@ -349,6 +349,8 @@ POLARS_TEST_FILES=(
     # polars params only ever run here
     graphistry/tests/compute/gfql/test_has_label_dup_id_fast_path.py
     graphistry/tests/compute/test_engine_coercion.py
+    # #3056 exact 64-bit same-path WHERE: the Polars input cells and conversion pins only run here
+    graphistry/tests/compute/test_same_path_where_exact_64bit_3056.py
     graphistry/tests/compute/test_lazy_frames.py
     graphistry/tests/compute/test_lazy_frames_behaviour.py
     graphistry/tests/compute/test_let_binding_contracts.py
