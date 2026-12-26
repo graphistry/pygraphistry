@@ -22,6 +22,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+
+- **cuGraph BFS on large graphs with dense integer ids** (#3015): on cuDF graphs with at least 10,000,000 edges and non-negative, nearly dense int32 or int64 ids, `compute_cugraph('bfs')` uses `renumber=False`; answers keep `null` for nodes on no edge, and starts not present in both edge endpoint columns use the renumbered path.
 - **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
 - **GFQL counts after `WITH DISTINCT`**: `... WITH DISTINCT m MATCH (m)-[{rel: 'F'}]->(t) RETURN t.city, count(*)`, and the two-hop count in that position, now use the count fast paths restricted to the carried nodes. Carried rows that can repeat a node keep the general path.

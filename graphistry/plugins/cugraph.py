@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Type, TypeVar, Union
 
 import numpy as np
 import pandas as pd
@@ -16,6 +16,7 @@ from graphistry.compute.device_order import (
 )
 from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.compute.typing import NodeId
+from graphistry.compute.dense_ids import dense_bound, id_flags
 from graphistry.Engine import EngineAbstract, is_dask_cudf_df
 from graphistry.Engine import is_cudf_series
 from graphistry.Plottable import Plottable
@@ -507,13 +508,14 @@ def from_cugraph(self,
 
     return g
 
-def to_cugraph(self: Plottable, 
+def _to_cugraph_build(self: Plottable,
     directed: bool = True,
     include_nodes: bool = True,
     node_attributes: Optional[List[str]] = None,
     edge_attributes: Optional[List[str]] = None,
-    kind : CuGraphKind = 'Graph'
-):
+    kind : CuGraphKind = 'Graph',
+    renumber: bool = True
+) -> 'cugraph.Graph':
     """Convert current graph to a cugraph.Graph object
 
     To assign an edge weight, use `g.bind(edge_weight='some_col').to_cugraph()`
@@ -545,7 +547,7 @@ def to_cugraph(self: Plottable,
     if edges_df is None:
         raise ValueError('No edges loaded')
     elif isinstance(edges_df, cudf.DataFrame):
-        _call_cugraph(G.from_cudf_edgelist, edges_df, **opts)
+        _call_cugraph(G.from_cudf_edgelist, edges_df, **(opts if renumber else {**opts, 'renumber': False}))
     elif isinstance(edges_df, pd.DataFrame):
         _call_cugraph(G.from_pandas_edgelist, edges_df, **opts)
     else:
@@ -565,6 +567,17 @@ def to_cugraph(self: Plottable,
         _call_cugraph(G.add_nodes_from, nodes_gdf[self._node])
 
     return G
+
+
+def to_cugraph(self: Plottable,
+    directed: bool = True,
+    include_nodes: bool = True,
+    node_attributes: Optional[List[str]] = None,
+    edge_attributes: Optional[List[str]] = None,
+    kind: CuGraphKind = 'Graph',
+) -> 'cugraph.Graph':
+    """Convert the current graph to a cuGraph graph using cuGraph's default renumbering."""
+    return _to_cugraph_build(self, directed, include_nodes, node_attributes, edge_attributes, kind)
 
 
 def to_cugraph_simple_graph(
@@ -826,11 +839,54 @@ graph_compute_algs = [
 
 compute_algs: List[str] = list(node_compute_algs_to_attr.keys()) + list(edge_compute_algs_to_attr.keys()) + graph_compute_algs
 
+_DENSE_ID_MIN_EDGES = 10_000_000
+_DENSE_ID_SLACK = 1.1
+
+
+def _dense_ids_allow_no_renumber(
+    self: Plottable, alg: str, kind: CuGraphKind, params: Mapping[str, object], renumber: Optional[bool]
+) -> Optional[int]:
+    """Return the dense id bound when BFS can safely use the original ids."""
+    if renumber is True or alg != 'bfs':
+        return None
+    edges, nodes, source, destination, node = self._edges, self._nodes, self._source, self._destination, self._node
+    if kind == 'BiPartiteGraph' or edges is None or nodes is None or source is None or destination is None or node is None:
+        return None
+    try:
+        import cudf
+    except Exception:
+        return None
+    if not (isinstance(edges, cudf.DataFrame) and isinstance(nodes, cudf.DataFrame)):
+        return None
+    if len(edges) < _DENSE_ID_MIN_EDGES or node not in nodes.columns:
+        return None
+    highest = dense_bound((edges[source], edges[destination], nodes[node]), len(nodes), _DENSE_ID_SLACK)
+    if highest is None:
+        return None
+    start = params.get('start')
+    if isinstance(start, bool) or not isinstance(start, (int, np.integer)) or not 0 <= start <= highest:
+        return None
+    # cuGraph 25.02 requires a non-renumbered BFS start in both endpoint columns.
+    on_source = bool((edges[source] == start).any())
+    on_destination = bool((edges[destination] == start).any())
+    return highest if on_source and on_destination else None
+
+
+def _null_unconnected(self: Plottable, out: DataFrameT, highest: int) -> DataFrameT:
+    """Keep node-table ids with no edge null after a dense-id BFS."""
+    edges, source, destination = self._edges, self._source, self._destination
+    assert edges is not None and source is not None and destination is not None
+    keep = id_flags((edges[source], edges[destination]), highest).take(out['vertex'])
+    if bool(keep.all()):
+        return out
+    keep.index = out.index
+    return out.assign(**{c: out[c].where(keep, None) for c in ('distance', 'predecessor') if c in out.columns})
+
 def compute_cugraph_core(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
     kind : CuGraphKind = 'Graph', directed = True,
-    G: Optional[Any] = None
+    G: Optional['cugraph.Graph'] = None, renumber: Optional[bool] = None
 ) -> Plottable:
     """Run cugraph algorithm on graph. For algorithm parameters, see cuGraph docs.
 
@@ -851,6 +907,9 @@ def compute_cugraph_core(
 
     :param G: cugraph graph to use; if None, use self
     :type G: Optional[cugraph.Graph]
+
+    :param renumber: ``True`` forces renumbering; by default, large cuDF BFS inputs with dense integer ids can skip it.
+    :type renumber: Optional[bool]
 
     :return: Plottable
     :rtype: Plottable
@@ -898,6 +957,7 @@ def compute_cugraph_core(
 
     params = dict(params)
 
+    ids_as_is: Optional[int] = None
     if G is None:
         if (
             alg in _TRANSPOSED_ARC_ALGS
@@ -905,7 +965,8 @@ def compute_cugraph_core(
         ):
             G = to_cugraph_arc_graph(self, directed=directed, kind=kind)
         else:
-            G = to_cugraph(self, kind=kind, directed=directed)
+            ids_as_is = _dense_ids_allow_no_renumber(self, alg, kind, params, renumber)
+            G = _to_cugraph_build(self, kind=kind, directed=directed, renumber=ids_as_is is None)
 
     if alg in node_compute_algs_to_attr:
         if G.is_multi_gpu():
@@ -919,6 +980,8 @@ def compute_cugraph_core(
             out = _call_cugraph(_cugraph_entrypoint(cugraph, alg), G, **params)
         if isinstance(out, tuple):
             out = out[0]
+        if ids_as_is is not None:
+            out = _null_unconnected(self, out, ids_as_is)
         if G.is_multi_gpu():
             out = out.compute()
         if G.is_multi_gpu() and self._nodes is None:
@@ -1211,20 +1274,20 @@ def compute_cugraph(
     self: Plottable,
     alg: str, out_col: Optional[str] = None, params: dict = {},
     kind : CuGraphKind = 'Graph', directed = True,
-    G: Optional[Any] = None
+    G: Optional['cugraph.Graph'] = None, renumber: Optional[bool] = None
 ) -> Plottable:
     # a node result is merged onto the node table: give text node ids the edge ids' type before solving
     if alg in node_compute_algs_to_attr and _node_ids_are_text_over_numeric_edges(self):
         self = _with_node_ids_as_edge_ids(self)
     with _numeric_retry_scope():
         try:
-            return compute_cugraph_core(self, alg, out_col, params, kind, directed, G)
+            return compute_cugraph_core(self, alg, out_col, params, kind, directed, G, renumber)
         except CuGraphNumericRetryError as e:
             failed = _original_cugraph_error(e)
         if _is_retryable_cugraph_call(self):
             logger.warning('cuGraph failed with numeric ids (%s); coercing to strings and retrying', str(failed))
             try:
-                return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G)
+                return _coerce_and_retry_cugraph(self, compute_cugraph_core, alg, out_col, params, kind, directed, G, renumber)
             except ValueError as e2:
                 logger.error('Failed to run cugraph algorithm even with numeric->string coercion: %s', e2, exc_info=True)
             except Exception as other:

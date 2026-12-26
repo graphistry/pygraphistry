@@ -804,7 +804,7 @@ class Plottable(Protocol):
     def compute_cugraph(self,
         alg: str, out_col: Optional[str] = None, params: dict = {},
         kind : CuGraphKind = 'Graph', directed = True,
-        G: Optional[Any] = None
+        G: Optional[Union[Graph, MultiGraph, BiPartiteGraph]] = None, renumber: Optional[bool] = None
     ) -> 'Plottable':
         ...
 
