@@ -601,6 +601,7 @@ def test_endpoints_only_count_fuses_only_with_a_key_column():
     assert_fast_path(graph, _ENDPOINTS_CONSTANT_KEY, SEAM, served=False, engine="polars")
 
 
+@pytest.mark.route_engaged(ROUTE)
 def test_ordered_grouped_count_preserves_with_errors_and_warnings():
     """Adding order_by to a grouped count must not hide missing-property or duplicate-alias with_ errors."""
     import warnings
