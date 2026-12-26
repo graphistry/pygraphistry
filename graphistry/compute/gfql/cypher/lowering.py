@@ -2577,6 +2577,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         relationship_count=relationship_count,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
+        fixed_length=not any(_clause_has_variable_length_relationship(clause) for clause in query.matches),
     )
 
 
