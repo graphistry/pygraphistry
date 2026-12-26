@@ -56,7 +56,9 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "cypher-fast" in routes:
         out += [(unified, name) for name in (
             "_execute_seeded_node_lookup_fast_path", "_execute_seeded_typed_hop_fast_path",
-            "_execute_single_hop_grouped_aggregate_fast_path", "_execute_two_hop_count_fast_path",
+            "_execute_single_hop_grouped_aggregate_fast_path",
+            "_execute_seeded_multihop_grouped_aggregate_fast_path",
+            "_execute_two_hop_count_fast_path",
             "_execute_single_node_grouped_fast_path")]
     if "cross-alias-or" in routes or "cypher-fast" in routes:
         out.append((or_bindings, "prepare_indexed_or_bindings"))

@@ -26,6 +26,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Fixed method and argument names in the layout docs and cheatsheet that raised `AttributeError` or `TypeError`, such as `g.gib_layout()` (now `g.group_in_a_box_layout()`) and `layout_graphviz(graph_attrs=...)` (now `graph_attr=...`).
 
 ### Performance
+- **GFQL Polars seeded multihop grouped counts** (#3007): seeded three-hop Cypher grouped-count queries such as the LDBC IC3 pattern now run as a single fused lazy Polars plan that pushes node and edge filters into the joins, preserves path and parallel-edge multiplicity, and applies openCypher null ordering plus the limit before collecting. Non-CPU-Polars engines, non-total ordering, unsupported aggregates, and shared edge types fall back to the full pipeline.
 - **GFQL `gfql_index_all()` on Polars builds faster when node ids are nearly contiguous integers** (#2906): endpoint rows come from a lookup table instead of a binary search per edge. On 144.6M edges and 240.9M nodes the whole call went from 65-86 s to 26 s, with equal results and the same peak memory.
 
 - **GFQL counts after `WITH DISTINCT`**: `... WITH DISTINCT m MATCH (m)-[{rel: 'F'}]->(t) RETURN t.city, count(*)`, and the two-hop count in that position, now use the count fast paths restricted to the carried nodes. Carried rows that can repeat a node keep the general path.

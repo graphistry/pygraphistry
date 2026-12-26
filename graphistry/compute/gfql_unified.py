@@ -813,6 +813,7 @@ def _apply_connected_optional_match(
 from .gfql_fast_paths import (
     _connected_join_two_star_fast_grouped_count,
     _connected_join_two_star_fast_rows,
+    _execute_seeded_multihop_grouped_aggregate_fast_path,
     _execute_seeded_node_lookup_fast_path,
     _execute_seeded_typed_hop_fast_path,
     _execute_single_hop_grouped_aggregate_fast_path,
@@ -1761,7 +1762,8 @@ def _execute_compiled_query_via_physical_plan(
         from graphistry.compute.gfql.index.api import record_fast_path_decision
 
         _FastPathName = Literal[
-            "single_hop_grouped_aggregate", "two_hop_count", "seeded_lazy_two_hop",
+            "single_hop_grouped_aggregate", "seeded_multihop_grouped_aggregate",
+            "two_hop_count", "seeded_lazy_two_hop",
             "seeded_lazy_converging", "seeded_three_hop",
             "seeded_typed_hop", "seeded_node_lookup",
             "single_node_grouped_aggregate"]
@@ -1847,6 +1849,13 @@ def _execute_compiled_query_via_physical_plan(
                 unique_seeds=unique_seeds))
         if fast_grouped is not None:
             return fast_grouped
+        fast_multihop_grouped = _try_fast(
+            "seeded_multihop_grouped_aggregate",
+            lambda: _execute_seeded_multihop_grouped_aggregate_fast_path(
+                base_graph, compiled_query.chain, engine=engine,
+                reentry_start_nodes=start_nodes, policy=policy))
+        if fast_multihop_grouped is not None:
+            return fast_multihop_grouped
         fast_count = _try_fast(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(

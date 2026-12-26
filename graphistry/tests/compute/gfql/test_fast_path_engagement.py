@@ -164,7 +164,9 @@ def test_a_shape_neither_path_serves_declines_both(engine: str) -> None:
     g = _graph(engine)
     seen = fast_path_decisions(g, Q_PLAIN, engine=engine)
     # The general pipeline's own boundary skips the traversal its bindings rows never read.
-    expected = {"single_hop_grouped_aggregate": False, "two_hop_count": False,
+    expected = {"single_hop_grouped_aggregate": False,
+                "seeded_multihop_grouped_aggregate": False,
+                "two_hop_count": False,
                 "seeded_typed_hop": False, "seeded_node_lookup": False,
                     "single_node_grouped_aggregate": False,
                     "rows_bindings_skip_traversal": True}
@@ -248,7 +250,9 @@ def test_seeded_node_lookup_fast_path_engages(engine: str) -> None:
     g = _graph(engine)
     q = "MATCH (a {id: 1}) RETURN a.city AS c"
     seen = fast_path_decisions(g, q, engine=engine)
-    expected = {"single_hop_grouped_aggregate": False, "two_hop_count": False,
+    expected = {"single_hop_grouped_aggregate": False,
+                "seeded_multihop_grouped_aggregate": False,
+                "two_hop_count": False,
                 "single_node_grouped_aggregate": False, "seeded_typed_hop": False,
                 "seeded_node_lookup": True}
     assert seen == expected
