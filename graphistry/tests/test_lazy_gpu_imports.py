@@ -51,3 +51,50 @@ def test_check_cudf_helper_remains_callable() -> None:
     ok, mod = check_cudf()
     assert isinstance(ok, bool)
     assert mod is not None
+
+
+def test_cudf_loaded_after_graphistry_is_recognized() -> None:
+    from types import SimpleNamespace
+    from typing import cast
+    from unittest.mock import patch
+
+    import pandas as pd
+
+    from graphistry.compute import dataframe_utils as frames
+    from graphistry.embed_utils import _is_cudf_df, check_cudf
+    from graphistry.gfql.ref.enumerator import _to_pandas
+
+    class Frame:
+        def __init__(self, data: dict) -> None:
+            self.data = pd.DataFrame(data)
+
+        def to_pandas(self) -> pd.DataFrame:
+            return self.data
+
+    class Index(list):
+        pass
+
+    class Series(pd.Series):
+        pass
+
+    frame = Frame({"id": [1]})
+    with patch.dict(sys.modules, {"cudf": None}):
+        assert not frames.is_cudf_obj(frame)
+        assert not _is_cudf_df(frame)
+        assert check_cudf() == (False, object)
+
+    module = SimpleNamespace(DataFrame=Frame, Index=Index, Series=Series)
+    with patch.dict(sys.modules, {"cudf": module}):
+        assert check_cudf() == (True, module)
+        assert _is_cudf_df(frame)
+        assert not _is_cudf_df(frame.data)
+        assert isinstance(frames.df_cons(cast(pd.DataFrame, frame), {"id": [2]}), Frame)
+        result = _to_pandas(frame)
+        assert result.equals(frame.data) and result is not frame.data
+        series = Series([1, 1, None, 2])
+        values = frames.series_values(series)
+        assert isinstance(values, Index) and values == [1, 2]
+        assert frames.domain_from_values(values) is values
+        assert isinstance(frames.domain_from_values(series), Index)
+        assert isinstance(frames.domain_from_values([3], frame), Index)
+        assert isinstance(frames.domain_empty(frame), Index)
