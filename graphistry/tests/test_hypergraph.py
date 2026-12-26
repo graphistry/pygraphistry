@@ -426,3 +426,35 @@ def test_hypergraph_options_match_non_string_names_by_value():
     assert sorted(g._nodes["nodeID"]) == ["a::1", "b::2"]
     assert "2020.0" in g._edges.columns and 2020.0 not in g._edges.columns
     assert opts == {"SKIP": [2020]}
+
+
+BINDING_NAMED_COLUMNS = [
+    ["user", "src"], ["dst", "src"], ["src", "dst"], ["port", "src", "dst"],
+    ["edgeType", "user"], ["src", "edgeType"], ["attribID", "user"], ["category", "user"],
+]
+
+
+@pytest.mark.parametrize("drop_edge_attrs", [False, True])
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("columns", BINDING_NAMED_COLUMNS, ids=lambda columns: "-".join(columns))
+def test_entity_column_named_like_an_edge_binding(columns, direct, drop_edge_attrs):
+    """A column such as ``src`` is still an entity: every edge ends at a node made from its own value."""
+    rows = pd.DataFrame({column: [f"{column}1", f"{column}2"] for column in columns})
+    result = graphistry.hypergraph(rows, direct=direct, drop_edge_attrs=drop_edge_attrs, verbose=False)
+    graph = result["graph"]
+    ends = list(zip(graph._edges[graph._source], graph._edges[graph._destination]))
+    entity = {column: [f"{column}::{value}" for value in rows[column]] for column in columns}
+    if direct:
+        expected = [pair for i, a in enumerate(columns) for b in columns[i + 1:] for pair in zip(entity[a], entity[b])]
+    else:
+        expected = [(f"{value}", f"EventID::{row}") for column in columns for row, value in enumerate(entity[column])]
+    assert sorted(ends) == sorted(expected)
+    assert set(sum(map(list, ends), [])) == set(graph._nodes[graph._node])
+
+
+def test_entity_column_named_like_an_edge_binding_with_categories():
+    rows = pd.DataFrame({"category": ["c1", "c2"], "src": ["10.0.0.1", "10.0.0.2"]})
+    graph = graphistry.hypergraph(
+        rows, direct=True, opts={"CATEGORIES": {"ip": ["src"]}}, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("category::c1", "ip::10.0.0.1"), ("category::c2", "ip::10.0.0.2")]
