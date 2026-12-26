@@ -38,7 +38,7 @@ def _degree_for_nodes(adj_index: AdjacencyIndex, node_ids: ArrayLike, xp: ArrayN
     n = int(node_ids.shape[0])
     if U == 0:
         return xp.zeros(n, dtype=xp.int64)
-    key_deg = (offs[1:] - offs[:-1]).astype(xp.int64)         # degree per unique key
+    key_deg = (offs[1:] - offs[:-1]).astype(xp.int64, copy=False)  # degree per unique key
     f, keys, in_range = _align_query(node_ids, keys, xp)
     pos = xp.searchsorted(keys, f)
     pos_c = xp.where(pos < U, pos, U - 1)

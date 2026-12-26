@@ -71,10 +71,10 @@ def _csr_from_keys(keys: ArrayLike, xp: ArrayNamespace, *, engine: Engine = Engi
     else:
         order = xp.argsort(keys)
         sorted_keys = keys[order]
-        row_positions = order.astype(xp.int64)
+        row_positions = order.astype(xp.int64, copy=False)
     change = xp.ones(E, dtype=bool)
     change[1:] = sorted_keys[1:] != sorted_keys[:-1]
-    starts = xp.nonzero(change)[0].astype(xp.int64)
+    starts = xp.nonzero(change)[0].astype(xp.int64, copy=False)
     unique_keys = sorted_keys[starts]
     group_offsets = xp.concatenate([starts, xp.asarray([E], dtype=xp.int64)])
     return unique_keys, group_offsets, row_positions
