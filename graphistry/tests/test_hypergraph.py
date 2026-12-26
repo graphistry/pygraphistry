@@ -458,3 +458,12 @@ def test_entity_column_named_like_an_edge_binding_with_categories():
         rows, direct=True, opts={"CATEGORIES": {"ip": ["src"]}}, verbose=False)["graph"]
     ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
     assert sorted(ends) == [("category::c1", "ip::10.0.0.1"), ("category::c2", "ip::10.0.0.2")]
+
+
+@pytest.mark.parametrize("opts", [{"SOURCE": "b"}, {"DESTINATION": "a"}, {"EDGETYPE": "a"}, {"SOURCE": 5}, {"EDGETYPE": 7}])
+def test_edge_binding_named_by_an_option(opts):
+    """An option can give an edge column the name of an entity column, or a name that is not a string."""
+    rows = pd.DataFrame({"a": ["1", "2"], "b": ["x", "y"]})
+    graph = graphistry.hypergraph(rows, direct=True, opts=opts, verbose=False)["graph"]
+    ends = zip(graph._edges[graph._source], graph._edges[graph._destination])
+    assert sorted(ends) == [("a::1", "b::x"), ("a::2", "b::y")]
