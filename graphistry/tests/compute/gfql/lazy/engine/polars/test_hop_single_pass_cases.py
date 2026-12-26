@@ -20,7 +20,6 @@ PAD = [(90, 91)] * 64  # edges no seed touches, so that a few matched edges stay
 @pytest.fixture(autouse=True)
 def small_node_tables_try_the_route(monkeypatch):
     monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODE_ROWS", 0)
-    monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODES_PER_EDGE", 0)
 
 
 def _graph(ids, pairs, id_type=pl.Int64, edge_type=pl.Int64, **node_columns):
@@ -120,3 +119,57 @@ def test_with_a_resident_index(seeds, index_serves, monkeypatch):
     assert bool(indexed) is index_serves
     assert _single_pass(steps) == ([] if index_serves else [True])
     assert sorted(out._nodes["id"].to_list()) == [100 + s for s in seeds]
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("direction, edges, nodes", [
+    ("forward", [(0, 1, "a")], [1]), ("reverse", [(2, 0, "a")], [2]),
+    ("undirected", [(0, 1, "a"), (2, 0, "a")], [1, 2])])
+def test_edge_match_is_applied_before_the_route(direction, edges, nodes, monkeypatch):
+    graph = graphistry.nodes(pl.DataFrame({"id": [0, 1, 2, 90, 91]}), "id").edges(
+        pl.DataFrame({"s": [0, 0, 2, 1] + [90] * 64, "d": [1, 2, 0, 0] + [91] * 64,
+                      "kind": ["a", "b", "a", "b"] + ["a"] * 64}), "s", "d")
+    out = _wave(graph, _seeds([0]), monkeypatch, direction=direction, edge_match={"kind": "a"})
+    assert out._edges.rows() == edges and out._nodes["id"].to_list() == nodes
+
+
+@pytest.mark.parametrize("match, edges", [
+    ({"source_node_match": {"kind": "x"}}, [(0, 1), (0, 2)]),
+    ({"destination_node_match": {"kind": "y"}}, [(0, 1)])])
+def test_endpoint_match_keeps_the_general_plan(match, edges, monkeypatch):
+    graph = _graph([0, 1, 2, 90, 91], [(0, 1), (0, 2)] + PAD, kind=["x", "y", "x", "z", "z"])
+    out, steps = _steps(graph, _seeds([0]), monkeypatch, return_as_wave_front=True, **match)
+    assert _single_pass(steps) == []
+    assert out._edges.rows() == edges
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_empty_seed_set(monkeypatch):
+    out = _wave(_graph([0, 1, 90, 91], [(0, 1)] + PAD), _seeds([]), monkeypatch)
+    assert out._edges.height == 0 and out._nodes.height == 0
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_ids_above_the_float_integer_range(monkeypatch):
+    low, high = 2 ** 53, 2 ** 53 + 1
+    graph = _graph([0, low, high, 90, 91], [(high, low), (low, 0)] + PAD)
+    out = _wave(graph, _seeds([high]), monkeypatch)
+    assert out._edges.rows() == [(high, low)] and out._nodes["id"].to_list() == [low]
+
+
+@pytest.mark.route_engaged(ROUTE)
+@pytest.mark.parametrize("direction", ["forward", "reverse", "undirected"])
+def test_float_nan_ids_match_the_general_plan(direction, monkeypatch):
+    nan = float("nan")
+    pairs = [(0.0, 1.0), (1.0, 0.0), (0.0, nan), (nan, 2.0)] + [(90.0, 91.0)] * 64
+    graph = _graph([0.0, 1.0, 2.0, nan, 90.0, 91.0], pairs, id_type=pl.Float64, edge_type=pl.Float64)
+    out = _wave(graph, _seeds([0.0, nan], dtype=pl.Float64), monkeypatch, direction=direction)
+    assert 1.0 in out._nodes["id"].to_list()
+
+
+@pytest.mark.route_engaged(ROUTE)
+def test_categorical_ids_built_apart(monkeypatch):
+    graph = _graph(["c", "b", "a", "y", "z"], [("a", "b"), ("c", "a")] + [("y", "z")] * 64,
+                   id_type=pl.Categorical, edge_type=pl.Categorical)
+    out = _wave(graph, _seeds(["a"], dtype=pl.Categorical), monkeypatch)
+    assert out._edges.rows() == [("a", "b")] and out._nodes["id"].to_list() == ["b"]

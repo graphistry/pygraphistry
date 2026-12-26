@@ -131,15 +131,13 @@ def _keep_edges_with_both_endpoints_resolvable(
 SINGLE_PASS_MIN_EDGES_PER_MATCH = 16
 #: Evenly spaced edge rows read to see a wide match before every edge is tested.
 SINGLE_PASS_SAMPLE_ROWS = 16_384
-#: Node tables smaller than this keep the previous plan.
+#: Node tables smaller than this keep the general plan.
 SINGLE_PASS_MIN_NODE_ROWS = 1 << 16
-#: Node tables with fewer rows than this per edge row keep the previous plan.
-SINGLE_PASS_MIN_NODES_PER_EDGE = 0
 
 
-def _single_pass_can_pay(node_rows: int, edge_rows: int) -> bool:
-    """Whether the node table is large enough, in rows and against the edge table, for the one-pass route."""
-    return node_rows >= SINGLE_PASS_MIN_NODE_ROWS and node_rows >= SINGLE_PASS_MIN_NODES_PER_EDGE * edge_rows
+def _single_pass_can_pay(node_rows: int) -> bool:
+    """Whether the node table is large enough for the one-pass route."""
+    return node_rows >= SINGLE_PASS_MIN_NODE_ROWS
 
 
 def _single_pass_sample_is_wide(keys: "pl.Series", ids: "pl.Series", *more_keys: "pl.Series") -> bool:
@@ -162,7 +160,7 @@ def _single_hop_checking_matched_nodes(
     direction: Direction, node_dtype: "pl.DataType", synth_eid: Optional[str], return_as_wave_front: bool,
 ) -> Optional[Plottable]:
     """One bounded seeded hop that reads the node table once: filter edges by the seeds, fetch the nodes those
-    edges name, drop edges with an end that was not found. None where today's plan should run."""
+    edges name, drop edges with an end that was not found. None where the general plan should run."""
     import polars as pl
     from graphistry.compute.gfql.index.api import record_fast_path_decision
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
@@ -211,7 +209,7 @@ def _single_hop_checking_matched_nodes(
                                           how="semi", maintain_order="left"))
     present = found.get_column(node_col)
     kept = candidates.filter(is_in_ids(src_id, present) & is_in_ids(dst_id, present))
-    # the old plan joins on the edge id: a bound id seen again, or null, would change the answer
+    # the general plan joins on the edge id: a bound id seen again, or null, would change the answer
     edge_id = g._edge
     if synth_eid is None and edge_id is not None and edge_id != "__gfql_edge_index__":
         ids_lf = kept.select(pl.col(edge_id)).unique().lazy()
@@ -374,15 +372,14 @@ def hop_polars(
         and not (label_node_hops is not None or label_edge_hops is not None or label_seeds)
         and not (min_hops is not None and min_hops > 1 and direction in ("forward", "reverse")))
 
-    resolvable_ids = (
-        _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
-        if self._nodes is not None else None)
-    if resolvable_ids is not None and not serves_single_bounded_hop:
+    has_nodes = self._nodes is not None
+    if has_nodes and not serves_single_bounded_hop:
+        resolvable_ids = _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
-    if (serves_single_bounded_hop and nodes is not None and resolvable_ids is not None
-            and _single_pass_can_pay(all_nodes.height, edges_idx.height)
+    if (serves_single_bounded_hop and nodes is not None and has_nodes
+            and _single_pass_can_pay(all_nodes.height)
             and source_node_match is None and destination_node_match is None and target_wave_front is None):
         narrow = _single_hop_checking_matched_nodes(
             g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
@@ -422,7 +419,7 @@ def hop_polars(
         # the node table's ids alone; target ids are matched by their own semi-join below
         node_ids_lf = (
             all_nodes.get_column(node_col).cast(node_dtype).alias(NID).to_frame().lazy()
-            if resolvable_ids is not None else None)
+            if has_nodes else None)
         frontier_lf = _idframe_lf((nodes if nodes is not None else all_nodes).lazy(), node_col)
         if node_ids_lf is not None and nodes is not None:
             # Only caller seeds can name an id the node table lacks; a target id counts as known.

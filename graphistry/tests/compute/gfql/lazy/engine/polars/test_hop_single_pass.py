@@ -13,13 +13,11 @@ from polars.testing import assert_frame_equal  # noqa: E402
 
 ROUTE = "polars-single-pass-hop"
 MIN_NODE_ROWS = hop_eager.SINGLE_PASS_MIN_NODE_ROWS
-NODES_PER_EDGE = 1  # the gate's shape stays pinned; this experiment ships it at 0
 
 
 @pytest.fixture(autouse=True)
 def small_node_tables_try_the_route(monkeypatch):
     monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODE_ROWS", 0)
-    monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODES_PER_EDGE", 0)
 
 
 def _served(graph, seeds, **kwargs):
@@ -98,8 +96,8 @@ def test_single_pass_hop_is_not_tried_on_a_small_node_table(node_rows, tried, mo
 
 
 @pytest.mark.route_engaged(ROUTE)
-def test_single_pass_hop_leaves_repeated_edge_ids_to_the_old_plan():
-    """Two edges share id 7, one from the seed: the old plan returns both, so the route must not answer."""
+def test_single_pass_hop_leaves_repeated_edge_ids_to_the_general_plan():
+    """Two edges share id 7, one from the seed: the general plan returns both, so the route must not answer."""
     nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4]})
     edges = pl.DataFrame({"s": [0, 2] + [3] * 64, "d": [1, 3] + [4] * 64, "eid": [7, 7] + list(range(100, 164))})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
@@ -111,7 +109,7 @@ def test_single_pass_hop_leaves_repeated_edge_ids_to_the_old_plan():
 @pytest.mark.route_engaged(ROUTE)
 @pytest.mark.parametrize("seed_eid, served_new", [(5, True), (None, False)])
 def test_single_pass_hop_and_a_null_bound_edge_id(seed_eid, served_new, monkeypatch):
-    """The old plan joins on the edge id, so an edge with a null id is not returned by it."""
+    """The general plan joins on the edge id, so an edge with a null id is not returned by it."""
     nodes = pl.DataFrame({"id": [0, 1, 2, 3, 4]})
     edges = pl.DataFrame({"s": [0] + [3] * 64, "d": [1] + [4] * 64, "eid": [seed_eid] + list(range(100, 164))})
     graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d", edge="eid")
@@ -174,24 +172,11 @@ def test_single_pass_hop_on_a_table_large_enough_to_sample(direction, every, ser
     assert_frame_equal(new._nodes, old._nodes)
 
 
-@pytest.mark.parametrize("node_rows, edge_rows, pays", [
-    (1 << 16, 1 << 16, True), (1 << 16, (1 << 16) + 1, False), ((1 << 16) - 1, 10, False), (1 << 20, 10, True)])
-def test_single_pass_size_gate(node_rows, edge_rows, pays, monkeypatch):
+@pytest.mark.parametrize("node_rows, pays", [
+    (1 << 16, True), ((1 << 16) - 1, False), (1 << 20, True)])
+def test_single_pass_size_gate(node_rows, pays, monkeypatch):
     monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODE_ROWS", MIN_NODE_ROWS)
-    monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODES_PER_EDGE", NODES_PER_EDGE)
-    assert hop_eager._single_pass_can_pay(node_rows, edge_rows) is pays
-
-
-@pytest.mark.route_engaged(ROUTE)
-@pytest.mark.parametrize("edge_rows, tried", [(200, [True]), (201, [])])
-def test_single_pass_hop_is_not_tried_with_more_edges_than_nodes(edge_rows, tried, monkeypatch):
-    monkeypatch.setattr(hop_eager, "SINGLE_PASS_MIN_NODES_PER_EDGE", NODES_PER_EDGE)
-    nodes = pl.DataFrame({"id": list(range(200))})
-    edges = pl.DataFrame({"s": [0] + [3] * (edge_rows - 1), "d": [1] + [4] * (edge_rows - 1)})
-    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
-    new, served = _served(graph, pl.DataFrame({"id": [0]}), return_as_wave_front=True)
-    assert served == tried
-    assert new._nodes["id"].to_list() == [1]
+    assert hop_eager._single_pass_can_pay(node_rows) is pays
 
 
 def test_single_pass_ratio_is_the_one_open_endpoint_ratio():
