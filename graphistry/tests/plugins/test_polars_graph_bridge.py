@@ -5,6 +5,7 @@ values and identifier dtypes match the same call on a pandas-bound graph.
 """
 import os
 import importlib
+import sys
 from typing import Any
 
 import pandas as pd
@@ -381,3 +382,55 @@ def test_cypher_direct_cpu_procedure_projects_native_polars_rows(monkeypatch: An
         {"nodeId": "a", "pagerank": 0.75},
         {"nodeId": "b", "pagerank": 0.25},
     ]
+
+
+def _fake_rapids(monkeypatch: Any) -> Any:
+    """Stand-in cuDF/cuGraph, so the Polars conversion at the method boundary runs without a GPU."""
+    fakes = importlib.import_module("graphistry.tests.plugins.test_cugraph_numeric_retry")
+
+    cudf = fakes._fake_cudf()
+    for name, module in (("cudf", cudf), ("cudf.api", cudf.api), ("cudf.api.types", cudf.api.types)):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(fakes._FakeCudfFrame, "from_arrow",
+                        classmethod(lambda cls, table: cls(table.to_pandas())), raising=False)
+    monkeypatch.setitem(sys.modules, "cugraph", fakes._Harness(fail_on_numeric=False).make_module())
+    return fakes._FakeCudfFrame
+
+
+_ID_EDGES = pl.DataFrame({"s": [10, 20], "d": [20, 30], "w": [1.5, 2.5]}, schema_overrides={"s": pl.Int32, "d": pl.Int32})
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_to_cugraph_takes_polars_frames(lazy: bool, monkeypatch: Any) -> None:
+    frame = _fake_rapids(monkeypatch)
+    edges, nodes = _ID_EDGES, pl.DataFrame({"id": [10, 20, 30, 40]}, schema={"id": pl.Int32})
+    if lazy:
+        edges, nodes = edges.lazy(), nodes.lazy()
+
+    built = graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_cugraph()
+
+    assert isinstance(built.edge_frame, frame)
+    assert built.edge_frame[["s", "d"]].to_dict("list") == {"s": [10, 20], "d": [20, 30]}
+    assert str(built.edge_frame["s"].dtype) == "int32"
+    assert built.vertices == [10, 20, 30, 40]
+
+
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_from_cugraph_on_a_polars_graph_returns_polars(lazy: bool, monkeypatch: Any) -> None:
+    frame = _fake_rapids(monkeypatch)
+
+    class Returned:
+        source_columns = "s"
+        destination_columns = "d"
+
+        def view_edge_list(self) -> Any:
+            return frame({"src": pd.Series([10], dtype="int32"), "dst": pd.Series([20], dtype="int32")})
+
+    edges = _ID_EDGES.lazy() if lazy else _ID_EDGES
+
+    out = graphistry.edges(edges, "s", "d").from_cugraph(Returned())
+
+    assert isinstance(out._edges, pl.DataFrame)
+    assert out._edges.select("s", "d").rows() == [(10, 20)]
+    assert out._edges.schema["s"] == pl.Int32 and out._edges.schema["d"] == pl.Int32
+    assert out._edges.get_column("w").to_list() == [1.5]
