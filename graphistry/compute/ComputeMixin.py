@@ -9,6 +9,7 @@ from graphistry.compute.device_order import (
     ordered_vertex_ids,
 )
 from graphistry.compute.lazy_frames import collect_columns, frame_row_count, is_lazy
+from graphistry.compute.typing import DataFrameT, SeriesT
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
@@ -84,6 +85,11 @@ def _safe_len(df: Any) -> int:
             raise
 
     return len(df)
+
+
+def _degree_output_dtype(edge_count: int) -> Literal["int32", "int64"]:
+    """Degree dtype wide enough for the largest possible total: every edge end on one node."""
+    return "int64" if 2 * edge_count > np.iinfo(np.int32).max else "int32"
 
 
 def _coerce_input_formats(g: "Plottable", engine: Engine) -> "Plottable":
@@ -349,10 +355,12 @@ class ComputeMixin(Plottable):
         assert node_id is not None  # materialize_nodes raises otherwise
         assert g._source is not None and g._destination is not None  # likewise
 
-        if _safe_len(g._edges) == 0:
+        edge_count = _safe_len(g._edges)
+        if edge_count == 0:
             cols = (degree_in, degree_out, col)
             nodes_df = g_nodes._nodes.assign(**{c: 0 for c in cols}).astype({c: "int32" for c in cols})
             return g.nodes(nodes_df, node_id)
+        degree_dtype = _degree_output_dtype(edge_count)
 
         # GFQL #1658 index fast path (#5 degree-cache / #3 membership): read degrees
         # straight from a resident CSR adjacency index (O(N) searchsorted gather)
@@ -375,9 +383,9 @@ class ComputeMixin(Plottable):
                         _keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
                         _nf = g_nodes._nodes[_keep].assign(**{degree_in: _in, degree_out: _out})
                         _nf = _nf.assign(**{
-                            degree_in: _nf[degree_in].astype("int32"),
-                            degree_out: _nf[degree_out].astype("int32"),
-                            col: (_nf[degree_in] + _nf[degree_out]).astype("int32"),
+                            degree_in: _nf[degree_in].astype(degree_dtype),
+                            degree_out: _nf[degree_out].astype(degree_dtype),
+                            col: _nf[degree_in].astype(degree_dtype) + _nf[degree_out].astype(degree_dtype),
                         })
                         return g.nodes(_nf, node_id)
             except (AttributeError, ImportError, NotImplementedError, TypeError, ValueError):
@@ -385,15 +393,27 @@ class ComputeMixin(Plottable):
 
         in_df = _degree_agg(g._edges, g._destination, degree_in, node_id)
         out_df = _degree_agg(g._edges, g._source, degree_out, node_id)
-        deg = safe_merge(in_df, out_df, on=node_id, how="outer")
-        deg = deg.assign(**{
-            degree_in: deg[degree_in].fillna(0).astype("int32"),
-            degree_out: deg[degree_out].fillna(0).astype("int32"),
-        })
-        deg = deg.assign(**{col: (deg[degree_in] + deg[degree_out]).astype("int32")})
-
         keep = [c for c in g_nodes._nodes.columns if c not in (degree_in, degree_out, col)]
         nodes_base = g_nodes._nodes[keep]
+
+        def widen(df: DataFrameT, name: str) -> SeriesT:
+            return df[name].fillna(0).astype(degree_dtype)
+
+        ids = nodes_base[node_id]
+        if (
+            isinstance(nodes_base, pd.DataFrame) and not is_cudf_series(ids)
+            and ids.dtype == g._edges[g._source].dtype == g._edges[g._destination].dtype
+        ):
+            # one key type only: mixed types need the outer merge below to decide what coerces and what raises
+            nodes_df = safe_merge(safe_merge(nodes_base, in_df, on=node_id, how="left"), out_df, on=node_id, how="left")
+            nodes_df = nodes_df.assign(**{degree_in: widen(nodes_df, degree_in), degree_out: widen(nodes_df, degree_out)})
+            nodes_df = nodes_df.assign(**{col: nodes_df[degree_in] + nodes_df[degree_out]})
+            return g.nodes(nodes_df, node_id)
+
+        deg = safe_merge(in_df, out_df, on=node_id, how="outer")
+        deg = deg.assign(**{degree_in: widen(deg, degree_in), degree_out: widen(deg, degree_out)})
+        deg = deg.assign(**{col: deg[degree_in] + deg[degree_out]})
+
         nodes_df = None
         if (
             is_cudf_series(nodes_base[node_id])
@@ -406,9 +426,9 @@ class ComputeMixin(Plottable):
         if nodes_df is None:
             nodes_df = safe_merge(nodes_base, deg, on=node_id, how="left")
         nodes_df = nodes_df.assign(**{
-            degree_in: nodes_df[degree_in].fillna(0).astype("int32"),
-            degree_out: nodes_df[degree_out].fillna(0).astype("int32"),
-            col: nodes_df[col].fillna(0).astype("int32"),
+            degree_in: widen(nodes_df, degree_in),
+            degree_out: widen(nodes_df, degree_out),
+            col: widen(nodes_df, col),
         })
         return g.nodes(nodes_df, node_id)
 
