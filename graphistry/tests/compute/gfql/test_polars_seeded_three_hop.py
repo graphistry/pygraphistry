@@ -360,3 +360,16 @@ def test_unnamed_patterns_and_distinct_counts_match_brute_force(lazy):
         assert served and got == want, (trial, edges)
         got, served = _run(graph, COUNTED)
         assert served is bool(want) and got == [len(want)], (trial, edges)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_the_same_count_twice_is_one_column_of_targets(monkeypatch):
+    query = ("MATCH (a)-[]->()-[]->()-[]->(d) WHERE a.id IN [0] "
+             "RETURN count(DISTINCT d.id) AS id, count(DISTINCT d.id) AS again, count(DISTINCT d.kind) AS kinds")
+    graph = _graph(_edges(3, R3), False)
+    with index_trace() as trace:
+        on = graph.gfql(query, engine="polars")._nodes
+    assert any(step.get("seam") == "seeded_three_hop" and step.get("served") for step in map(dict, trace))
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert on.rows() == graph.gfql(query, engine="polars")._nodes.rows()
+    assert on["id"].item() == on["again"].item() == len(_trails(_edges(3, R3), [0], R3))
