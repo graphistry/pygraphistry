@@ -39,6 +39,7 @@ from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.engine_coercion import ensure_engine_match
 from graphistry.compute.gfql.cypher.ast import CypherParams
 from graphistry.compute.gfql.cypher.reentry.naming import REENTRY_HIDDEN_COLUMN_PREFIX
+from graphistry.compute.gfql.identifiers import identifier_tokens
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
@@ -60,6 +61,7 @@ from graphistry.compute.gfql.cypher.reentry.execution import (
     REENTRY_DUPLICATE_CARRIED_ROWS_REASON as _REENTRY_DUPLICATE_CARRIED_ROWS_REASON,
     REENTRY_WHOLE_ROW_SUGGESTION as _REENTRY_WHOLE_ROW_SUGGESTION,
     apply_optional_reentry_null_fill as _apply_optional_reentry_null_fill,
+    _bind_reentry_graph,
     compiled_query_freeform_reentry_state as _compiled_query_freeform_reentry_state,
     compiled_query_reentry_state as _compiled_query_reentry_state,
     compiled_query_scalar_reentry_state as _compiled_query_scalar_reentry_state,
@@ -2097,6 +2099,20 @@ def _per_row_reduction(suffix: Sequence[ASTObject]) -> List[ASTCall]:
     return kept
 
 
+_CallParam = Union[None, bool, int, float, str, Mapping[str, Any], Sequence[Any]]
+
+
+def _identifiers_read(value: "_CallParam") -> Set[str]:
+    """Identifiers named by any expression text inside call parameters."""
+    if isinstance(value, str):
+        return identifier_tokens(value)
+    if isinstance(value, dict):
+        return _identifiers_read(list(value.values()))
+    if isinstance(value, (list, tuple)):
+        return set().union(*map(_identifiers_read, value)) if value else set()
+    return set()
+
+
 def _distinct_ignoring_hidden_carries(
     ops: Sequence[ASTObject], rows: Plottable, compiled_query: CompiledCypherQuery,
 ) -> List[ASTObject]:
@@ -2105,8 +2121,9 @@ def _distinct_ignoring_hidden_carries(
     if table is None or not out or not isinstance(out[0], ASTCall) or out[0].function != "distinct" or out[0].params:
         return out
     projection = compiled_query.result_projection
-    read = str([op.params for op in out[1:] if isinstance(op, ASTCall)])
-    read += str([column.source_name for column in projection.columns] if projection is not None else [])
+    read = _identifiers_read([op.params for op in out[1:] if isinstance(op, ASTCall)])
+    if projection is not None:
+        read |= _identifiers_read([column.source_name for column in projection.columns])
     visible = [
         name for name in map(str, table.columns)
         if not name.startswith(REENTRY_HIDDEN_COLUMN_PREFIX) or name in read
@@ -2151,6 +2168,44 @@ def _without_connected_join_identity(compiled_query: CompiledCypherQuery) -> Com
             extras, connected_match_join=replace(join, post_join_chain=Chain(steps, where=join.post_join_chain.where))
         ),
     )
+
+
+_ROW_SET_CALLS = ("distinct", "order_by", "skip", "limit")
+
+
+def _table_height(table: Optional[DataFrameT]) -> int:
+    """Rows of a result table. A LazyFrame has no len(): it is counted by a one-row collect, not materialised."""
+    if table is None:
+        return 0
+    if _is_polars_frame(table):
+        import polars as pl
+        if isinstance(table, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect_cpu
+            return int(collect_cpu(table.select(pl.len())).item())
+    return len(table)
+
+
+def _split_optional_reentry_tail(
+    compiled_query: CompiledCypherQuery,
+) -> Tuple[CompiledCypherQuery, List[ASTObject], bool]:
+    """``(query, deferred_calls, blocked)``: DISTINCT / ORDER BY / SKIP / LIMIT must see the null-extended rows.
+
+    ``blocked`` says they cannot be moved after the fill, so the answer is only right when no row is filled in.
+    """
+    ops = list(compiled_query.chain.chain)
+    start = next(
+        (i for i, op in enumerate(ops) if isinstance(op, ASTCall) and op.function in _ROW_SET_CALLS), None,
+    )
+    if start is None:
+        return compiled_query, [], False
+    tail = ops[start:]
+    movable = compiled_query.result_projection is None and all(
+        isinstance(op, ASTCall) and op.function in _ROW_SET_CALLS for op in tail
+    )
+    if not movable:
+        blocked = any(not (isinstance(op, ASTCall) and op.function == "distinct") for op in tail)
+        return compiled_query, [], blocked
+    return replace(compiled_query, chain=Chain(ops[:start], where=compiled_query.chain.where)), tail, False
 
 
 def _execute_compiled_query_with_reentry_impl(
@@ -2427,14 +2482,19 @@ def _execute_compiled_query_with_reentry_impl(
                 context=context,
             )
         return empty_result
+    fills_rows = compiled_query.optional_reentry and compiled_query.start_nodes_query is not None
+    run_query, deferred_tail, tail_blocked = (
+        _split_optional_reentry_tail(compiled_query) if fills_rows else (compiled_query, [], False)
+    )
     result = _execute_compiled_query(
         compiled_base_graph,
-        compiled_query=compiled_query,
+        compiled_query=run_query,
         engine=engine,
         policy=policy,
         context=context,
         start_nodes=start_nodes,
     )
+    matched_rows = _table_height(result._nodes) if tail_blocked else 0
 
     # Optional reentry null-fill: if the reentry MATCH is OPTIONAL, prefix
     # rows that didn't match need null-filled entries in the result.
@@ -2448,6 +2508,19 @@ def _execute_compiled_query_with_reentry_impl(
             aggregate_fill_values=_optional_reentry_aggregate_fill_values(compiled_query),
             carried_outputs=_carried_output_sources(compiled_query),
         )
+        if tail_blocked and _table_height(result._nodes) > matched_rows:
+            raise _reentry_validation_error(
+                "Cypher OPTIONAL MATCH after WITH cannot yet apply ORDER BY, SKIP or LIMIT to rows it fills in for "
+                "unmatched carried rows",
+                value="optional_reentry",
+                suggestion="RETURN plain properties with aliases and order by the aliases, or use MATCH.",
+                field="optional_reentry",
+            )
+        if deferred_tail:
+            # the filled table carries no source / destination bindings when an edge id is bound: borrow the base graph's
+            filled = _bind_reentry_graph(base_graph, result._nodes)
+            filled._edges = result._edges
+            result = _chain_dispatch(filled, Chain(deferred_tail), engine, policy, context)
 
     return result
 
