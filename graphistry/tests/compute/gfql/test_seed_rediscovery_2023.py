@@ -11,6 +11,7 @@ from typing import Dict, Hashable, List, Set, Tuple
 import pandas as pd
 import pytest
 
+import graphistry
 from graphistry.compute.gfql.seed_rediscovery import rediscovered_seed_ids as pandas_rule
 
 try:
@@ -144,6 +145,27 @@ def test_string_ids(engine):
     assert run(engine, src, dst, ["a", "z"]) == {"a", "z"}, "z shares a component with seed a"
     assert run(engine, src, dst, ["z"]) == set(), "alone, the pendant z has no way back"
     assert run(engine, src, dst, ["a"]) == {"a"}, "a sits on the triangle"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("id_col", ["id", "s", "d", "index"])
+@pytest.mark.parametrize("edges,seeds,ends", [
+    ([(0, 1), (1, 2)], [0], [1, 2]),
+    ([(0, 1), (1, 2)], [0, 2], [0, 1, 2]),
+    ([(0, 1), (1, 2), (2, 0)], [0], [0, 1, 2]),
+], ids=["path", "two_seeds", "cycle"])
+def test_node_id_with_the_name_of_another_column(engine, id_col, edges, seeds, ends):
+    ndf, edf = pd.DataFrame({id_col: [0, 1, 2]}), pd.DataFrame(edges, columns=["s", "d"])
+    seed_df = pd.DataFrame({id_col: seeds})
+    if engine == "polars":
+        ndf, edf, seed_df = pl.from_pandas(ndf), pl.from_pandas(edf), pl.from_pandas(seed_df)
+    if engine == "cudf":
+        ndf, edf, seed_df = cudf.from_pandas(ndf), cudf.from_pandas(edf), cudf.from_pandas(seed_df)
+    g = graphistry.nodes(ndf, id_col).edges(edf, "s", "d")
+    for kw in ({"hops": 3}, {"to_fixed_point": True}):
+        out = g.hop(nodes=seed_df, direction="undirected", return_as_wave_front=True, engine=engine, **kw)._nodes
+        out = out if engine == "pandas" else out.to_pandas()
+        assert sorted(out[id_col].tolist()) == ends
 
 
 @pytest.mark.parametrize("engine", ENGINES)
