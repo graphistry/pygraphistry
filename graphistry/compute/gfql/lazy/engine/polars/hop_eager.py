@@ -59,7 +59,10 @@ def ensure_nodes_polars(g: Plottable) -> Plottable:
     if src is None or dst is None or g._edges is None:
         raise ValueError("Missing edges or source/destination binding; set via .bind() or .edges()")
     node_id = g._node if g._node is not None else DEFAULT_NODE_ID_COLUMN
-    ids = endpoint_ids(g._edges, src, dst, node_id).unique()
+    ids = pl.concat([
+        g._edges.select(pl.col(src).unique().alias(node_id)),
+        g._edges.select(pl.col(dst).unique().alias(node_id)),
+    ], how="vertical_relaxed").unique()
     return g.nodes(ids, node_id)
 
 

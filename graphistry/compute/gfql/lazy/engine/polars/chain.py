@@ -1248,6 +1248,16 @@ def chain_polars(self: Plottable, ops: "Union[List[ASTObject], Chain]", start_no
         ops = ops.chain
     ops = list(ops)
 
+    if (
+        self._edges is not None
+        and ops
+        and all(
+            isinstance(op, ASTCall) and op.function in ("get_degrees", "get_indegrees", "get_outdegrees")
+            for op in ops
+        )
+    ):
+        return _run_calls_polars(self, ops, start_nodes, base_graph=self, middle=[])
+
     if len(ops) == 0:
         return self
 

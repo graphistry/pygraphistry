@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Sequence, Union
 from typing_extensions import Literal
-from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_input_engine, df_to_engine, df_concat, safe_merge
+from graphistry.Engine import Engine, EngineAbstract, EngineAbstractType, POLARS_ENGINES, is_cudf_series, resolve_engine, resolve_input_engine, df_to_engine, df_concat, safe_merge
 from graphistry.compute.device_order import (
     attach_ordered_node_columns,
     device_ordered_output,
@@ -290,6 +290,11 @@ class ComputeMixin(Plottable):
 
     def _single_direction_degree(self, key_col: str, col: str) -> "Plottable":
         """Shared body for get_indegrees / get_outdegrees: groupby one direction, merge into nodes."""
+        engine_concrete = resolve_engine(EngineAbstract.AUTO, self)
+        if engine_concrete == Engine.POLARS:
+            g = _coerce_input_formats(self, engine_concrete)
+            from graphistry.compute.gfql.lazy.engine.polars.degrees import _single_direction_degree_polars
+            return _single_direction_degree_polars(g, key_col, col)
         engine_concrete = resolve_input_engine(EngineAbstract.AUTO, self)
         g = _coerce_input_formats(self, engine_concrete)
         g_nodes = g.materialize_nodes(engine=engine_concrete.value)
@@ -342,6 +347,16 @@ class ComputeMixin(Plottable):
                 g2 = g.get_degrees()
                 print(g2._nodes)  # pd.DataFrame with 'id', 'degree', 'degree_in', 'degree_out'
         """
+        if len({col, degree_in, degree_out}) != 3:
+            raise ValueError(
+                "get_degrees output column names must be distinct: "
+                f"col={col!r}, degree_in={degree_in!r}, degree_out={degree_out!r}"
+            )
+        engine_concrete = resolve_engine(EngineAbstract.AUTO, self)
+        if engine_concrete == Engine.POLARS:
+            g = _coerce_input_formats(self, engine_concrete)
+            from graphistry.compute.gfql.lazy.engine.polars.degrees import get_degrees_polars
+            return get_degrees_polars(g, col=col, degree_in=degree_in, degree_out=degree_out)
         engine_concrete = resolve_input_engine(EngineAbstract.AUTO, self)
         g = _coerce_input_formats(self, engine_concrete)
         g_nodes = g.materialize_nodes(engine=engine_concrete.value)
