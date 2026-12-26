@@ -107,11 +107,11 @@ def test_fa2_layout_on_polars_without_gpu_engine_declines_like_pandas() -> None:
 
 
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
-def test_tree_layout_rejects_disconnected_components(lazy: bool) -> None:
+def test_tree_layout_places_disconnected_components(lazy: bool) -> None:
     edges = pl.DataFrame({"s": [0, 2], "d": [1, 3]})
     g = graphistry.edges(edges.lazy() if lazy else edges, "s", "d")
-    with pytest.raises(ValueError, match="single connected component"):
-        g.tree_layout()
+    out = g.tree_layout()._nodes
+    assert out.sort("id").select("id", "level", "x").rows() == [(0, 0, 0.0), (1, 1, 0.0), (2, 0, 1.0), (3, 1, 1.0)]
 
 
 @pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])

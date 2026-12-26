@@ -1451,7 +1451,7 @@ Arrange nodes in a circular layout.
 tree_layout
 ~~~~~~~~~~~
 
-Apply the Sugiyama-style tree layout.
+Apply the Sugiyama-style layered layout to a tree, DAG or cyclic graph. Disconnected components are placed side by side.
 
 **Parameters:**
 

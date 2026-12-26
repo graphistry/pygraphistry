@@ -559,15 +559,15 @@ class TestLayout(unittest.TestCase):
     def test_tree_layout_disconnected_components(self) -> None:
         edges = pd.DataFrame({'s': [0, 1, 2, 3, 4, 5], 'd': [1, 2, 0, 4, 5, 3]})
         g = LGFull().edges(edges, 's', 'd')
-        for root in (None, 3):
-            with self.subTest(root=root), pytest.raises(ValueError, match="single connected component"):
-                g.tree_layout(root=root)
+        assert g.tree_layout()._nodes['level'].tolist() == [0, 1, 2, 0, 1, 2]
+        assert g.tree_layout(root=4)._nodes['level'].tolist() == [0, 1, 2, 2, 0, 1]
 
     def test_tree_layout_isolated_node(self) -> None:
         g = LGFull().edges(pd.DataFrame({'s': [0, 1], 'd': [1, 2]}), 's', 'd')
         g = g.nodes(pd.DataFrame({'node': [0, 1, 2, 9]}), 'node')
-        with pytest.raises(ValueError, match="single connected component"):
-            g.tree_layout()
+        out = g.tree_layout()._nodes
+        assert out['level'].tolist() == [0, 1, 2, 0]
+        assert out['x'].tolist() == [0.0, 0.0, 0.0, 1.0]
 
     def test_tree_layout_mt(self):
         lg = LGFull()
