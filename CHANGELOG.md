@@ -10,6 +10,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **`time_ring_layout` over five or more years** (#2938): `g.time_ring_layout('t')` on up to 1,000 nodes with times from 2020-01-01 to 2029-01-01 raised `OverflowError`, because a ring wider than 365 days became a century. Such a ring now spans a whole number of years. Month and year axis labels now show the time at the ring's radius, so consecutive monthly rings no longer skip a month. Layouts with rings wider than 365 days change, and `format_label` receives calendar ring times.
 - **SSO login prompts** (#2955): `graphistry.register(...)` with SSO prints the login address and login steps again, as 0.62.2 did. On `develop` they had moved to info-level logging, so a terminal or script showed no address at the default log level.
 - **GFQL `AND` under `OR`, `XOR` or `CASE`**: `WHERE a.id IN [1, 2] AND CASE WHEN a.g = 1 AND a.f = 0 THEN true ELSE false END` raised `GFQLValidationError`, and a `rows()` call given `pre_collect_predicates` beside a `where_rows` of the form `p OR q AND r` dropped rows on Polars. Both now keep operator precedence.
 - **GFQL Cypher `OPTIONAL MATCH` with `shortestPath` under strict mode**: `strict=True` no longer rejects an existing property such as `a.id` in `MATCH (a {kind: 'A'}), (b {kind: 'B'}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b)) RETURN a.id`, and the default mode no longer warns that the property is absent.
