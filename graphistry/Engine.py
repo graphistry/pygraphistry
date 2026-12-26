@@ -469,7 +469,7 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         # below — one native interchange, not the polars -> pandas -> cudf double-convert.
         # The pandas detour is lossy in this direction too (polars Int64-with-nulls ->
         # pandas float64+NaN, Boolean -> object), whereas Arrow preserves dtypes and nulls.
-        if 'polars' in str(type(df).__module__):
+        if is_polars_df(df):
             import polars as pl
             cudf_val: ValidationParam = 'autofix' if validate is None else validate
             if isinstance(df, pl.LazyFrame):
@@ -565,7 +565,7 @@ def graph_frames_to_engine(g: "Plottable", engine: Engine) -> "Plottable":
 def _unify_arrow_table_dictionaries(table: pa.Table) -> pa.Table:
     """Unify multi-chunk dictionary columns so Arrow IPC file writers and cuDF succeed."""
     if not any(
-        pa.types.is_dictionary(field.type) and table.column(i).num_chunks > 1
+        isinstance(field.type, pa.DictionaryType) and table.column(i).num_chunks > 1
         for i, field in enumerate(table.schema)
     ):
         return table
@@ -575,19 +575,21 @@ def _unify_arrow_table_dictionaries(table: pa.Table) -> pa.Table:
         widened_cols: List[pa.ChunkedArray] = []
         for i, field in enumerate(table.schema):
             col = table.column(i)
+            field_type = field.type
             if (
-                pa.types.is_dictionary(field.type)
+                isinstance(field_type, pa.DictionaryType)
                 and col.num_chunks > 1
-                and field.type.index_type != pa.int64()
+                and field_type.index_type != pa.int64()
             ):
-                w_type = pa.dictionary(pa.int32(), field.type.value_type, ordered=field.type.ordered)
+                w_type = pa.dictionary(pa.int32(), field_type.value_type, ordered=field_type.ordered)
                 chunks = [
                     pa.DictionaryArray.from_arrays(
                         chunk.indices.cast(pa.int32()),
                         chunk.dictionary,
-                        ordered=field.type.ordered,
+                        ordered=field_type.ordered,
                     )
                     for chunk in col.chunks
+                    if isinstance(chunk, pa.DictionaryArray)
                 ]
                 widened_cols.append(pa.chunked_array(chunks, type=w_type))
             else:
@@ -608,22 +610,20 @@ def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str
     ):
         return []
     sources = scan_dict.get("sources")
-    if not isinstance(sources, Mapping):
-        return []
-    raw_paths = sources.get("Paths")
+    raw_paths = sources.get("Paths") if isinstance(sources, Mapping) else None
     if not isinstance(raw_paths, list):
         return []
     usa = scan_dict.get("unified_scan_args")
-    expand_globs = True
-    if isinstance(usa, Mapping) and isinstance(usa.get("glob"), bool):
-        expand_globs = bool(usa.get("glob"))
+    expand_globs = not (isinstance(usa, Mapping) and usa.get("glob") is False)
     resolved: List[str] = []
     for item in raw_paths:
-        p_str: Optional[str] = None
-        if isinstance(item, str):
-            p_str = item
-        elif isinstance(item, Mapping) and isinstance(item.get("inner"), str):
-            p_str = str(item["inner"])
+        p_str = (
+            item
+            if isinstance(item, str)
+            else str(item["inner"])
+            if isinstance(item, Mapping) and isinstance(item.get("inner"), str)
+            else ""
+        )
         if not p_str:
             continue
         if expand_globs and _glob.has_magic(p_str):
@@ -631,38 +631,6 @@ def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str
         else:
             resolved.append(p_str)
     return resolved
-
-
-def _extract_parquet_scan_paths(lf: "pl.LazyFrame") -> List[str]:
-    import json
-
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = json.loads(lf.serialize(format="json"))
-    except Exception:
-        return []
-
-    collected_paths: List[str] = []
-
-    def _visit(node: _JsonVal) -> None:
-        if isinstance(node, Mapping):
-            scan_sub = node.get("Scan")
-            if isinstance(scan_sub, Mapping):
-                for p in _parquet_paths_from_scan_dict(scan_sub):
-                    if p not in collected_paths:
-                        collected_paths.append(p)
-            for val in node.values():
-                if isinstance(val, (Mapping, list)):
-                    _visit(val)
-        elif isinstance(node, list):
-            for elem in node:
-                if isinstance(elem, (Mapping, list)):
-                    _visit(elem)
-
-    if isinstance(tree, (dict, list)):
-        _visit(tree)
-    return collected_paths
 
 
 def _find_mismatched_parquet_columns(
@@ -690,8 +658,6 @@ def _find_mismatched_parquet_columns(
         schemas = [pl.scan_parquet(p).collect_schema() for p in paths]
     except Exception:
         return bad
-    if not schemas:
-        return bad
     for name in schemas[0].names():
         if name in bad or not all(name in sc for sc in schemas):
             continue
@@ -713,8 +679,7 @@ def _rewrite_parquet_scans_in_lazyframe(
             warnings.simplefilter("ignore")
             tree = json.loads(lf.serialize(format="json"))
     except Exception:
-        paths = _extract_parquet_scan_paths(lf)
-        return None, _find_mismatched_parquet_columns(paths, exc)
+        return None, _find_mismatched_parquet_columns([], exc)
 
     all_bad: List[str] = []
     rewritten_any = False
@@ -782,13 +747,10 @@ def _rewrite_parquet_scans_in_lazyframe(
     new_tree = _walk(tree)
     if not rewritten_any or not all_bad:
         return None, all_bad
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            rebuilt = pl.LazyFrame.deserialize(io.StringIO(json.dumps(new_tree)), format="json")
-        return rebuilt, all_bad
-    except Exception:
-        return None, all_bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rebuilt = pl.LazyFrame.deserialize(io.StringIO(json.dumps(new_tree)), format="json")
+    return rebuilt, all_bad
 
 
 def _collect_polars_lazy_validated(

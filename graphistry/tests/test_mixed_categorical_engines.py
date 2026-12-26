@@ -4,6 +4,8 @@ across Polars (CPU), lazy Parquet (pl.scan_parquet), cuDF, and Polars-GPU (cudf_
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+import types
 from typing import Dict, List, Optional, Union
 import warnings
 
@@ -15,8 +17,13 @@ import pytest
 import graphistry
 from graphistry.Engine import (
     Engine,
+    _coerce_polars_object_columns_for_engine,
+    _cudf_from_pandas_best_effort,
+    _find_mismatched_parquet_columns,
     _mixed_type_object_columns,
+    _parquet_paths_from_scan_dict,
     _pl_concat,
+    _rewrite_parquet_scans_in_lazyframe,
     _unify_arrow_table_dictionaries,
     df_to_engine,
 )
@@ -369,3 +376,195 @@ def test_cudf_style_category_dtype_detected_without_pandas_categorical_inheritan
     with pytest.warns(RuntimeWarning, match="mixed_cat"):
         fixed_gdf = plotter._coerce_mixed_type_columns(fake_gdf, is_cudf=True, emit_warning=True)
     assert fixed_gdf.cast_arg == {"mixed_cat": str}
+
+
+def test_unify_arrow_table_dictionaries_preserves_other_columns_and_int16_overflow() -> None:
+    c0 = pa.DictionaryArray.from_arrays(
+        pa.array(list(range(100)), type=pa.int8()),
+        pa.array([f"a_{i}" for i in range(100)], type=pa.string()),
+    )
+    c1 = pa.DictionaryArray.from_arrays(
+        pa.array(list(range(100)), type=pa.int8()),
+        pa.array([f"b_{i}" for i in range(100)], type=pa.string()),
+    )
+    ids = pa.chunked_array([pa.array(list(range(100))), pa.array(list(range(100, 200)))])
+    tbl = pa.Table.from_arrays([ids, pa.chunked_array([c0, c1])], names=["id", "cat"])
+    arr = graphistry.bind().to_arrow(tbl, validate="strict")
+    assert arr is not None
+    assert arr.schema.field("cat").type.index_type == pa.int32()
+    assert arr.column("id").to_pylist() == list(range(200))
+
+    # Already-unified single-chunk dictionary returns unchanged
+    single_tbl = pa.table({"cat": c0})
+    assert _unify_arrow_table_dictionaries(single_tbl) is single_tbl
+
+
+def test_polars_object_columns_and_memoization_edge_cases() -> None:
+    pl = pytest.importorskip("polars")
+    hom_df = pl.DataFrame(
+        {
+            "src": [0, 1],
+            "dst": [1, 0],
+            "hom_obj": pl.Series("hom_obj", [10, 20], dtype=pl.Object),
+        }
+    )
+    coerced_hom = _coerce_polars_object_columns_for_engine(hom_df, validate="strict")
+    assert coerced_hom["hom_obj"].to_list() == [10, 20]
+    assert coerced_hom.schema["hom_obj"] != pl.Object
+
+    mixed_df = pl.DataFrame(
+        {
+            "src": [0, 1],
+            "dst": [1, 0],
+            "mixed_obj": pl.Series("mixed_obj", [1, "x"], dtype=pl.Object),
+        }
+    )
+    with pytest.raises(NotImplementedError, match="mixed_obj"):
+        df_to_engine(mixed_df, Engine.POLARS, validate="strict")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        quiet = df_to_engine(mixed_df, Engine.POLARS, validate=False)
+    assert quiet["mixed_obj"].to_list() == ["1", "x"]
+
+    # Polars _table_to_arrow memoization hit/miss
+    plotter = graphistry.bind()
+    clean_pl = pl.DataFrame(
+        {
+            "src": [0, 1],
+            "dst": [1, 0],
+            "ok": pl.Series("ok", ["a", "b"], dtype=pl.Categorical),
+        }
+    )
+    arr1 = plotter._table_to_arrow(clean_pl, memoize=True)
+    arr2 = plotter._table_to_arrow(clean_pl, memoize=True)
+    assert arr1 is not None and arr2 is not None
+    assert arr1.equals(arr2)
+
+
+def test_lazy_parquet_scan_plan_helpers_and_options(tmp_path: Path) -> None:
+    pl = pytest.importorskip("polars")
+    paths = _write_mixed_dict_parquet_pair(tmp_path)
+
+    # Exercise include_file_paths, row_index, and with_columns in rewritten scan
+    lf_opts = (
+        pl.scan_parquet(
+            [str(p) for p in paths],
+            include_file_paths="source_file",
+            row_index_name="row_nr",
+            row_index_offset=5,
+        )
+        .with_columns((pl.col("src") + 10).alias("src_plus"))
+    )
+    with pytest.warns(RuntimeWarning, match="cat"):
+        collected = df_to_engine(lf_opts, Engine.POLARS, validate="autofix")
+    assert collected["cat"].to_list() == ["1", "x"]
+    assert collected["row_nr"].to_list() == [5, 6]
+    assert collected["src_plus"].to_list() == [10, 11]
+    assert len(collected["source_file"].to_list()) == 2
+
+    # Direct helper coverage across serialized plan shapes and error fallbacks
+    assert _parquet_paths_from_scan_dict({"scan_type": "Csv"}) == []
+    assert _parquet_paths_from_scan_dict({"scan_type": "Parquet", "sources": "invalid"}) == []
+    glob_pat = str(tmp_path / "part*.parquet")
+    assert len(
+        _parquet_paths_from_scan_dict(
+            {
+                "scan_type": {"Parquet": {}},
+                "sources": {"Paths": [glob_pat, ""]},
+                "unified_scan_args": {"glob": True},
+            }
+        )
+    ) == 2
+    assert _parquet_paths_from_scan_dict(
+        {
+            "scan_type": "Parquet",
+            "sources": {"Paths": [{"inner": str(paths[0])}]},
+            "unified_scan_args": {"glob": False},
+        }
+    ) == [str(paths[0])]
+
+    assert _find_mismatched_parquet_columns(
+        [str(paths[0])], ValueError("field named `cat_col` failed")
+    ) == ["cat_col"]
+    assert _find_mismatched_parquet_columns(
+        [str(tmp_path / "missing0.parquet"), str(tmp_path / "missing1.parquet")],
+        ValueError("column `bad_col` mismatch"),
+    ) == ["bad_col"]
+
+    # Unserializable object gracefully falls back without crashing
+    class _BrokenLazyFrame:
+        def serialize(self, format: str = "json") -> str:
+            raise RuntimeError("cannot serialize")
+
+    rebuilt, bad = _rewrite_parquet_scans_in_lazyframe(
+        _BrokenLazyFrame(),  # type: ignore[arg-type]
+        ValueError("data type mismatch for column my_col: incoming: String"),
+    )
+    assert rebuilt is None
+    assert bad == ["my_col"]
+
+    # Single-file scan and matching multi-file scan return (None, []) when unrelated error occurs
+    single_lf = pl.scan_parquet(paths[0])
+    assert _rewrite_parquet_scans_in_lazyframe(single_lf, ValueError("unrelated")) == (None, [])
+    p_same0 = tmp_path / "same0.parquet"
+    p_same1 = tmp_path / "same1.parquet"
+    pl.DataFrame({"a": [1]}).write_parquet(p_same0)
+    pl.DataFrame({"a": [2]}).write_parquet(p_same1)
+    assert _rewrite_parquet_scans_in_lazyframe(
+        pl.scan_parquet([p_same0, p_same1]), ValueError("unrelated")
+    ) == (None, [])
+
+
+def test_cudf_conversion_paths_stubbed_on_cpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Exercise Engine.CUDF conversion branches on CPU runners where cudf is not installed."""
+    pl = pytest.importorskip("polars")
+
+    class _StubCuDFDataFrame:
+        def __init__(self, arrow_or_pdf: Union[pa.Table, pd.DataFrame]) -> None:
+            if isinstance(arrow_or_pdf, pa.Table):
+                self._cols: Dict[str, List[object]] = {
+                    name: arrow_or_pdf.column(name).to_pylist()
+                    for name in arrow_or_pdf.column_names
+                }
+            else:
+                self._cols = {str(c): arrow_or_pdf[c].tolist() for c in arrow_or_pdf.columns}
+
+        @classmethod
+        def from_arrow(cls, tbl: pa.Table) -> "_StubCuDFDataFrame":
+            return cls(tbl)
+
+        def __getitem__(self, key: str) -> List[object]:
+            return self._cols[key]
+
+        def __setitem__(self, key: str, val: List[object]) -> None:
+            self._cols[key] = val
+
+    def _stub_from_pandas(pdf: pd.DataFrame) -> _StubCuDFDataFrame:
+        for col in pdf.columns:
+            pa.array(pdf[col], from_pandas=True)
+        return _StubCuDFDataFrame(pdf)
+
+    stub_cudf = types.ModuleType("cudf")
+    stub_cudf.DataFrame = _StubCuDFDataFrame  # type: ignore[attr-defined]
+    stub_cudf.from_pandas = _stub_from_pandas  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cudf", stub_cudf)
+
+    pdf = pd.DataFrame(
+        {
+            "src": [0, 1],
+            "mixed_cat": pd.Categorical([1, "x"]),
+        }
+    )
+    with pytest.raises(ArrowConversionError, match="mixed_cat"):
+        _cudf_from_pandas_best_effort(pdf, validate="strict")
+    with pytest.warns(RuntimeWarning, match="mixed_cat"):
+        out_gdf = _cudf_from_pandas_best_effort(pdf, validate="autofix")
+    assert out_gdf["mixed_cat"] == ["1", "x"]
+
+    paths = _write_mixed_dict_parquet_pair(tmp_path)
+    with pytest.raises(ArrowConversionError, match="cat"):
+        df_to_engine(pl.scan_parquet(paths), Engine.CUDF, validate="strict")
+    with pytest.warns(RuntimeWarning, match="cat"):
+        lazy_gdf = df_to_engine(pl.scan_parquet(paths), Engine.CUDF, validate="autofix")
+    assert lazy_gdf["cat"] == ["1", "x"]
