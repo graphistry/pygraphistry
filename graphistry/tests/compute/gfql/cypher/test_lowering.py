@@ -12143,6 +12143,18 @@ def test_string_cypher_executes_named_multihop_row_bindings() -> None:
             None,
             "variable-length relationship aliases cannot yet be projected or aggregated",
         ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE a.id = 'a' AND r.type <> b.id RETURN b.id AS b ORDER BY b",
+            None,
+            "variable-length relationship aliases",
+        ),
+        (
+            _mk_multihop_row_binding_cycle_graph,
+            "MATCH (a:A)-[r:R*1..2]->(b) WHERE a.id = 'a' AND r.type <> b.id WITH b RETURN b.id AS b",
+            None,
+            "variable-length relationship aliases",
+        ),
     ],
 )
 def test_string_cypher_failfast_rejects_remaining_unsupported_multihop_row_bindings(

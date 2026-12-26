@@ -3335,11 +3335,7 @@ def _binding_rows_polars_outcome(
             sem = EdgeSemantics.from_edge(op)
             if sem.is_multihop:
                 # Served: bounded fwd/rev/undirected windows and the unbounded DIRECTED fixed point.
-                if isinstance(op._name, str) and (
-                    bool((attach_prop_columns or {}).get(op._name))
-                    or bool((alias_prefilters or {}).get(op._name))
-                    or op._name in (edge_alias_markers or set())
-                ):
+                if isinstance(op._name, str):
                     return _BINDING_ROWS_DECLINED
                 _resolved_max = op.max_hops if op.max_hops is not None else op.hops
                 if bool(op.to_fixed_point) and _resolved_max is not None:
@@ -3576,7 +3572,7 @@ def _binding_rows_polars_outcome(
                 if _endpoint_casts:
                     candidates_lf = candidates_lf.with_columns(_endpoint_casts)
             edges_f = filter_by_dict_polars(candidates_lf, edge_op.edge_match)
-            edge_alias = None if sem.is_multihop else edge_op._name
+            edge_alias = edge_op._name
             def _spec_filters() -> List[EdgeJoinPredicateSpec]:
                 if edge_join_predicates is None or not isinstance(edge_alias, str):
                     return []

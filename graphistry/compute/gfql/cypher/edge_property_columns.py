@@ -124,16 +124,136 @@ def binding_edge_property_columns(
     }
 
 
-def binding_rows(
+def strip_unreferenced_multihop_edge_aliases(
     lowered_query: Sequence[ASTObject],
+    query: CypherQuery,
+    *,
+    binding_ops: List[Dict[str, Any]],  # hygiene-ok: explicit-any -- serialized JSON AST ops
+    attach_prop_aliases: Optional[Sequence[str]] = None,
+    attach_prop_columns: Optional[Dict[str, List[str]]] = None,
+    residual_where_texts: Sequence[str] = (),
+) -> Tuple[List[Dict[str, Any]], Optional[List[str]], Optional[Dict[str, List[str]]]]:  # hygiene-ok: explicit-any -- serialized JSON AST ops
+    """Strip names from multihop ASTEdge ops not referenced in row-pipeline clauses.
+
+    Preserves direct ``rows(binding_ops=...)`` rejection of named multihop edges
+    while allowing Cypher queries whose multihop relationship alias is unused (or
+    fully pushed into ``edge_match``) to execute on the binding-row path.
+    """
+    import re
+    from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
+
+    if (
+        query.call is not None
+        or query.reentry_matches
+        or query.reentry_wheres
+        or query.reentry_unwinds
+        or query.graph_bindings
+        or query.return_is_reentry_carry
+    ):
+        return (
+            binding_ops,
+            list(attach_prop_aliases) if attach_prop_aliases is not None else None,
+            attach_prop_columns,
+        )
+
+    multihop_indices: List[Tuple[int, str]] = []
+    for idx, op in enumerate(lowered_query):
+        if isinstance(op, ASTEdge) and isinstance(op._name, str) and EdgeSemantics.from_edge(op).is_multihop:
+            multihop_indices.append((idx, op._name))
+    if not multihop_indices:
+        return (
+            binding_ops,
+            list(attach_prop_aliases) if attach_prop_aliases is not None else None,
+            attach_prop_columns,
+        )
+
+    texts: List[str] = list(residual_where_texts)
+    for unwind_clause in query.unwinds:
+        texts.append(unwind_clause.expression.text)
+    for stage in query.with_stages:
+        for item in stage.clause.items:
+            texts.append(item.expression.text)
+        if stage.where is not None:
+            texts.append(stage.where.text)
+        if stage.order_by is not None:
+            for order_item in stage.order_by.items:
+                texts.append(order_item.expression.text)
+    for item in query.return_.items:
+        texts.append(item.expression.text)
+    if query.order_by is not None:
+        for order_item in query.order_by.items:
+            texts.append(order_item.expression.text)
+
+    referenced: Set[str] = set()
+    for text in texts:
+        referenced.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+
+    stripped_aliases: Set[str] = set()
+    updated_ops = list(binding_ops)
+    for idx, alias in multihop_indices:
+        if alias not in referenced and idx < len(updated_ops):
+            op_copy = dict(updated_ops[idx])
+            op_copy.pop("name", None)
+            updated_ops[idx] = op_copy
+            stripped_aliases.add(alias)
+
+    if not stripped_aliases:
+        return (
+            binding_ops,
+            list(attach_prop_aliases) if attach_prop_aliases is not None else None,
+            attach_prop_columns,
+        )
+
+    updated_aliases = (
+        [a for a in attach_prop_aliases if a not in stripped_aliases]
+        if attach_prop_aliases is not None
+        else None
+    )
+    updated_columns = (
+        {k: v for k, v in attach_prop_columns.items() if k not in stripped_aliases}
+        if attach_prop_columns is not None
+        else None
+    )
+    return updated_ops, updated_aliases, updated_columns
+
+
+def binding_rows(
+    lowered: Any,  # hygiene-ok: explicit-any -- LoweredCypherMatch without circular import
     query: CypherQuery,
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
+    *,
+    attach_prop_aliases: Optional[Sequence[str]] = None,
 ) -> ASTCall:
     """Build the Cypher binding rows op with endpoint-copy pushdown metadata."""
     from graphistry.compute.ast import rows, serialize_binding_ops
+    from graphistry.compute.gfql.same_path_types import where_to_row_expr
 
+    residual_where_texts: List[str] = [
+        where_to_row_expr(clause) for clause in lowered.where
+    ]
+    if lowered.row_where is not None:
+        residual_where_texts.append(lowered.row_where.text)
+    if lowered.row_pre_filters:
+        residual_where_texts.extend(str(pf) for pf in lowered.row_pre_filters)
+
+    raw_ops = serialize_binding_ops(lowered.query)
+    raw_cols = binding_edge_property_columns(query, alias_targets, params)
+    clean_ops, clean_aliases, clean_cols = strip_unreferenced_multihop_edge_aliases(
+        lowered.query,
+        query,
+        binding_ops=raw_ops,
+        attach_prop_aliases=attach_prop_aliases,
+        attach_prop_columns=raw_cols,
+        residual_where_texts=residual_where_texts,
+    )
+    if attach_prop_aliases is not None:
+        return rows(
+            binding_ops=clean_ops,
+            attach_prop_aliases=clean_aliases,
+            attach_prop_columns=clean_cols,
+        )
     return rows(
-        binding_ops=serialize_binding_ops(lowered_query),
-        attach_prop_columns=binding_edge_property_columns(query, alias_targets, params),
+        binding_ops=clean_ops,
+        attach_prop_columns=clean_cols,
     )

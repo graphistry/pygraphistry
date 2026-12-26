@@ -4528,7 +4528,7 @@ def _lower_projection_chain(
         or pre_scope_binding_row_aliases
         or lowered.row_pre_filters
     ):
-        row_steps: List[ASTObject] = [binding_rows(lowered.query, query, alias_targets, params)]
+        row_steps: List[ASTObject] = [binding_rows(lowered, query, alias_targets, params)]
     else:
         row_steps = [rows(table=plan.table, source=plan.source_alias)]
     _append_match_row_where(
@@ -4738,7 +4738,7 @@ def _build_initial_row_scope(
         row_steps: List[ASTObject] = [rows(table="nodes")]
         scope_mode: Literal["match_alias", "row_columns"] = "row_columns"
     elif binding_row_aliases or lowered.row_pre_filters:
-        row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
+        row_steps = [binding_rows(lowered, query, alias_targets, params)]
         scope_mode = "match_alias"
     else:
         table = cast(
@@ -7300,10 +7300,14 @@ def _lower_general_row_projection(
         row_steps: List[ASTObject] = [rows(table="nodes")]
     elif binding_row_aliases:
         row_steps = [
-            rows(
-                binding_ops=serialize_binding_ops(lowered.query),
-                attach_prop_aliases=_binding_prop_alias_set(query, alias_targets=alias_targets, params=params),
-                attach_prop_columns=binding_edge_property_columns(query, alias_targets=alias_targets, params=params),
+            binding_rows(
+                lowered,
+                query,
+                alias_targets,
+                params,
+                attach_prop_aliases=_binding_prop_alias_set(
+                    query, alias_targets=alias_targets, params=params
+                ),
             )
         ]
     else:
