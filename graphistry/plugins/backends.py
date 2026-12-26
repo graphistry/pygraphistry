@@ -16,6 +16,10 @@ _BACKENDS = (
 )
 
 
+# libraries a backend cannot work without, imported after its own module
+_REQUIRED_LIBRARIES = {"graphblas": ("suitesparse_graphblas",)}
+
+
 def available_backends(include_details: bool = False) -> List[Dict[str, object]]:
     """Return deterministic optional backend status records.
 
@@ -25,7 +29,8 @@ def available_backends(include_details: bool = False) -> List[Dict[str, object]]
     results: List[Dict[str, object]] = []
     for backend, module_name, distributions in _BACKENDS:
         try:
-            import_module(module_name)
+            for required in (module_name, *_REQUIRED_LIBRARIES.get(backend, ())):
+                import_module(required)
         except Exception as exc:
             unavailable_result: Dict[str, object] = {"backend": backend, "status": "unavailable"}
             if include_details:

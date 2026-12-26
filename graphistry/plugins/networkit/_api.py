@@ -23,6 +23,7 @@ from graphistry.plugins.networkit._spec import validate_spec_context
 
 from graphistry.plugins.networkit._registry import (
     ALGORITHM_WEIGHT_MEANINGS,
+    NETWORKIT_GROUP_SIZE_ALGORITHMS,
     NETWORKIT_REGISTRY,
     NETWORKIT_SIMPLE_ALGORITHMS,
     NETWORKIT_UNWEIGHTED_ALGORITHMS,
@@ -63,6 +64,16 @@ def compute_networkit(
         alg, out_col, directed, weights, damping, tol, max_iter, k, normalized, params
     )
     if params is not None:
+        # validate_networkit_options checks these params but returns only `directed`
+        param_weights = params.get("weights", weights)
+        if param_weights is None or isinstance(param_weights, (str, list, tuple, np.ndarray, pd.Series, ArrowConvertibleSeries)):
+            weights = param_weights
+        if alg in {"pagerank", "eigenvector_centrality"}:
+            tol = _option_float(params, "tol", tol)
+        if alg == "pagerank":
+            damping = _option_float(params, "damping", damping)
+            param_max_iter = params.get("max_iter", max_iter)
+            max_iter = param_max_iter if isinstance(param_max_iter, int) else None
         if alg == "betweenness":
             sample_count = params.get("k", params.get("nSamples", k))
             if sample_count is None or (
@@ -76,6 +87,8 @@ def compute_networkit(
             normalized_option = params.get("normalized", normalized)
             if isinstance(normalized_option, bool):
                 normalized = normalized_option
+    if k is not None and alg in NETWORKIT_GROUP_SIZE_ALGORITHMS:
+        params = {"k": k, **(params or {})}
 
     original_nodes, original_edges = self._nodes, self._edges
     prepared = prepare_dense_graph_input(
