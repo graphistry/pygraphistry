@@ -208,7 +208,10 @@ RUNNERS: Dict[Tuple[str, str], Runner] = {
 
 
 def require_backend(backend: str) -> None:
-    pytest.importorskip(backend)
+    module = pytest.importorskip(backend)
+    if getattr(module, "__file__", None) is None:
+        # Without the package, the test folder of the same name next to this one can be imported instead.
+        pytest.skip(f"{backend} is not installed")
     if backend == "graphblas":
         pytest.importorskip("graphblas_algorithms")
 
