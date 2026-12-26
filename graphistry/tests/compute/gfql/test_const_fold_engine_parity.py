@@ -35,7 +35,7 @@ import pandas as pd
 import pytest
 
 import graphistry  # noqa: F401  (registers the plottable methods)
-from graphistry.compute.gfql.cypher import lowering as lowering_module
+from graphistry.compute.gfql.cypher import lowering_expressions as lowering_module
 from graphistry.compute.gfql.expr_const_fold import (
     DENIED_BY_POLICY,
     DENIED_RESULT_TYPE,

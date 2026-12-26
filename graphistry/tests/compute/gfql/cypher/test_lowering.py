@@ -48,7 +48,7 @@ from graphistry.compute.gfql.cypher.procedures.networkx import (
 )
 from graphistry.plugins.networkx.policy import NETWORKX_SCIPY_EXTRA_REQUIREMENTS, NETWORKX_VERSION_SPEC, SCIPY_VERSION_SPEC
 from graphistry.compute.gfql.cypher.ast import ExpressionText, LabelRef, OrderByClause, OrderItem, ParameterRef, PropertyRef, ReturnClause, ReturnItem, SourceSpan, WherePredicate
-import graphistry.compute.gfql.cypher.lowering as lowering_module
+import graphistry.compute.gfql.cypher.lowering_aggregates as lowering_aggregates_module
 from graphistry.compute.gfql.cypher.lowering import CompiledCypherExecutionExtras, CompiledCypherGraphQuery, compile_cypher_query
 from graphistry.compute.gfql.cypher.lowering import (
     ConnectedMatchJoinPlan,
@@ -23603,19 +23603,19 @@ def test_lowering_coverage_helper_exception_fallbacks(monkeypatch: Any) -> None:
         raise GFQLValidationError(ErrorCode.E201, "forced validation failure")
 
     with monkeypatch.context() as m:
-        m.setattr(lowering_module, "_parse_row_expr", raise_validation)
+        m.setattr(lowering_aggregates_module, "_parse_row_expr", raise_validation)
         assert _clause_has_mixed_aggregate_item(query, alias_targets=alias_targets, params=None)
 
     with monkeypatch.context() as m:
-        m.setattr(lowering_module, "_match_pattern_elements", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("forced")))
+        m.setattr(lowering_aggregates_module, "_match_pattern_elements", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("forced")))
         assert _binding_prop_alias_set(query, alias_targets=alias_targets, params=None) is None
 
     with monkeypatch.context() as m:
-        m.setattr(lowering_module, "_collect_aggregate_specs_for_clause", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("forced")))
+        m.setattr(lowering_aggregates_module, "_collect_aggregate_specs_for_clause", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("forced")))
         assert _binding_prop_alias_set(query, alias_targets=alias_targets, params=None) is None
 
     with monkeypatch.context() as m:
-        m.setattr(lowering_module, "_expr_match_alias_usage", raise_validation)
+        m.setattr(lowering_aggregates_module, "_expr_match_alias_usage", raise_validation)
         assert _binding_prop_alias_set(query, alias_targets=alias_targets, params=None) is None
 
 

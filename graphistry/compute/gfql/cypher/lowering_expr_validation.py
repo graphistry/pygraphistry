@@ -479,7 +479,7 @@ def _rewrite_alias_properties_to_outputs(
 
     def _rewrite(node_in: ExprNode, shadowed_aliases: AbstractSet[str]) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
-            alias_name, prop = _projection._qualified_ref_from_node(
+            alias_name, prop = _projection._qualified_ref_from_node(  # type: ignore[misc]  # Optional result
                 node_in,
                 field=field,
                 value=expr_text,
