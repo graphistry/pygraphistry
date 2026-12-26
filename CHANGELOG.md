@@ -102,6 +102,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 
+- **GFQL Cypher `WHERE` between two nodes with the later node on the left** (#2969, thanks @akshaytheflash; pandas, cuDF): over two or more hops, `MATCH (a)-->(m)-->(c) WHERE c.score > a.score RETURN a.id, c.id` compared in the wrong direction and returned wrong or missing rows. `=` and `<>` between different properties, such as `c.x = a.y` and `(c {x: a.y})`, read the wrong columns. Branches such as `(a)-->(b), (a)-->(c)` had the same problem.
 - **`collapse` with a numeric start node** (#2993): `g.collapse(node=1, ...)` on a graph with numeric node ids returned the graph unmerged, with no error, because node ids are converted to strings and the start node was not. It now gives the same result as `node='1'`.
 - **GFQL Polars fast routes and `NaN`** (#2989): a node lookup by id and a typed one-hop from an id now return null for a stored float `NaN`, as the general Polars path does.
 - **GFQL Polars node counts per group read `NaN` as missing** (#2957): `MATCH (n) RETURN n.v, count(n)`, `count(n.v)` and `WHERE n.v > 0` before a grouped count treated `NaN` as a value on Polars frames.
