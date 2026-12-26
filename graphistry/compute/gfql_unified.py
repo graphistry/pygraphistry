@@ -3412,6 +3412,52 @@ def _gfql_with_strictness(
 
 
 
+_FLOAT64_EXACT_INT = 2 ** 53
+
+
+def _same_path_polars_to_pandas(g: Plottable, chain_obj: Chain) -> Plottable:
+    """Convert Polars input as AUTO does, declining compared integers float64 cannot hold exactly."""
+    import polars as pl
+    from graphistry.compute.ComputeMixin import _coerce_input_formats
+
+    frame_of_alias: Dict[str, str] = {}
+    for op in chain_obj.chain:
+        if isinstance(op, (ASTNode, ASTEdge)) and op._name:
+            frame_of_alias[op._name] = "nodes" if isinstance(op, ASTNode) else "edges"
+    compared: Dict[str, Set[str]] = {"nodes": set(), "edges": set()}
+    for clause in chain_obj.where:
+        for ref in (clause.left, clause.right):
+            if ref.alias in frame_of_alias:
+                compared[frame_of_alias[ref.alias]].add(ref.column)
+    # Collect lazy input once: the bounds check and the conversion then see the same rows.
+    if isinstance(g._nodes, pl.LazyFrame):
+        g = g.nodes(g._nodes.collect(), g._node)
+    if isinstance(g._edges, pl.LazyFrame):
+        g = g.edges(g._edges.collect(), g._source, g._destination)
+    # These integer types never exceed 2**53, so they need no bounds scan.
+    narrow = {pl.Int8, pl.Int16, pl.Int32, pl.UInt8, pl.UInt16, pl.UInt32}
+    for kind, columns in compared.items():
+        frame = g._nodes if kind == "nodes" else g._edges
+        if not columns or not isinstance(frame, pl.DataFrame):
+            continue
+        ints = sorted(c for c in columns if c in frame.schema and frame.schema[c].is_integer() and frame.schema[c] not in narrow)
+        if not ints:
+            continue
+        bounds = frame.select(
+            [pl.col(c).min().alias(f"{c}__min") for c in ints]
+            + [pl.col(c).max().alias(f"{c}__max") for c in ints]
+        ).row(0, named=True)
+        for c in ints:
+            lo, hi = bounds[f"{c}__min"], bounds[f"{c}__max"]
+            if (lo is not None and lo < -_FLOAT64_EXACT_INT) or (hi is not None and hi > _FLOAT64_EXACT_INT):
+                raise NotImplementedError(
+                    f"same-path WHERE compares {kind} column {c!r} with integers beyond +/-2**53; "
+                    "engine='pandas' cannot yet compare these exactly on Polars input and could "
+                    "drop valid matches (no silent fallback; parity-or-error by design)"
+                )
+    return _coerce_input_formats(g, Engine.PANDAS)
+
+
 def _chain_dispatch(
     g: Plottable,
     chain_obj: Chain,
@@ -3453,6 +3499,8 @@ def _chain_dispatch(
         abstract_engine = EngineAbstract(engine) if isinstance(engine, str) else engine
         is_cudf = resolve_engine(abstract_engine, g) == Engine.CUDF
         engine_enum = Engine.CUDF if is_cudf else Engine.PANDAS
+        if engine_enum == Engine.PANDAS and (is_polars_df(g._nodes) or is_polars_df(g._edges)):
+            g = _same_path_polars_to_pandas(g, chain_obj)
         if first_row_pipeline_idx is not None:
             same_path_prefix = chain_obj.chain[:first_row_pipeline_idx]
             row_suffix = chain_obj.chain[first_row_pipeline_idx:]
