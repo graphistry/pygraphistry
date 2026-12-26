@@ -44,6 +44,7 @@ from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.exec_context import attach_row_exec_context, clear_row_exec_context
 from graphistry.compute.gfql.cypher.aggregate_identity import ungrouped_aggregate_identity_row
 from graphistry.compute.gfql.cypher.lowering import (
+    CompiledGraphBinding,
     ConnectedMatchJoinPlan,
     CompiledCypherGraphQuery,
     CompiledCypherQuery,
@@ -1236,10 +1237,14 @@ def _execute_graph_constructor_compiled(
     engine: Union[EngineAbstract, str],
     policy: Optional[PolicyDict],
     context: ExecutionContext,
+    endpoint_ids_present: bool = False,
 ) -> Plottable:
     """Execute a compiled graph constructor (MATCH-based or CALL-based)."""
     if procedure_call is not None:
-        result = execute_cypher_call(base_graph, procedure_call, engine=engine, policy=policy, context=context)
+        result = execute_cypher_call(
+            base_graph, procedure_call, engine=engine, policy=policy, context=context,
+            _endpoint_ids_present=endpoint_ids_present,
+        )
         requested_engine = resolve_engine(
             engine if isinstance(engine, EngineAbstract) else EngineAbstract(engine),
             base_graph,
@@ -1249,6 +1254,16 @@ def _execute_graph_constructor_compiled(
         base_graph, graph_residual_filters, engine=engine
     )
     return _chain_dispatch(filtered_graph, chain, engine, policy, context)
+
+
+def _bindings_matched_through_an_edge(bindings: Sequence[CompiledGraphBinding]) -> Set[str]:
+    """Names of bindings built by a MATCH with an edge step: the hop there keeps only edges with both endpoint ids."""
+    return {
+        binding.name.lower() for binding in bindings
+        if binding.procedure_call is None
+        and not binding.chain.where
+        and any(isinstance(op, ASTEdge) for op in binding.chain.chain)
+    }
 
 
 def _resolve_graph_bindings(
@@ -1279,9 +1294,20 @@ def _resolve_graph_bindings(
             procedure_call=binding.procedure_call,
             graph_residual_filters=binding.graph_residual_filters,
             engine=engine, policy=policy, context=context,
+            endpoint_ids_present=_use_ref_has_endpoint_ids(binding.use_ref, bindings, scope),
         )
         scope[binding.name.lower()] = result
     return scope
+
+
+def _use_ref_has_endpoint_ids(
+    use_ref: Optional[str], bindings: Sequence[CompiledGraphBinding], scope: Dict[str, Plottable],
+) -> bool:
+    if use_ref is None:
+        return False
+    name = use_ref.lower()
+    # With a bound edge id, a repeated id can bring a dropped edge back, so only unbound edges qualify.
+    return name in scope and scope[name]._edge is None and name in _bindings_matched_through_an_edge(bindings)
 
 
 def _execute_graph_query(
@@ -1306,6 +1332,7 @@ def _execute_graph_query(
         procedure_call=compiled.procedure_call,
         graph_residual_filters=compiled.graph_residual_filters,
         engine=engine, policy=policy, context=context,
+        endpoint_ids_present=_use_ref_has_endpoint_ids(compiled.use_ref, compiled.graph_bindings, scope),
     )
 
 
