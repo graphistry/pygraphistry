@@ -419,6 +419,9 @@ def test_polars_object_columns_and_memoization_edge_cases() -> None:
             "mixed_obj": pl.Series("mixed_obj", [1, "x"], dtype=pl.Object),
         }
     )
+    preserved = df_to_engine(mixed_df, Engine.POLARS)
+    assert preserved.schema["mixed_obj"] == pl.Object
+
     with pytest.raises(NotImplementedError, match="mixed_obj"):
         df_to_engine(mixed_df, Engine.POLARS, validate="strict")
 

@@ -505,13 +505,14 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
         from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
         pl_validate: ValidationParam = 'strict' if validate is None else validate
         if isinstance(df, pl.DataFrame):
-            df_checked = _coerce_polars_object_columns_for_engine(
-                df,
-                validate=pl_validate,
-                warn=warn,
-                raise_arrow_error=False,
-            )
-            return _pl_nan_to_null(df_checked)
+            if engine == Engine.POLARS_GPU or validate is not None:
+                df = _coerce_polars_object_columns_for_engine(
+                    df,
+                    validate=pl_validate,
+                    warn=warn,
+                    raise_arrow_error=False,
+                )
+            return _pl_nan_to_null(df)
         if isinstance(df, pl.LazyFrame):
             # Collect via the target-aware lazy collect so the executor knobs apply:
             # engine=POLARS_GPU collects on the cudf-polars GPU executor (gpu_executor()),
