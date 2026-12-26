@@ -390,6 +390,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_bridge_polars_graph.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
+    graphistry/tests/layout/modularity_weighted/test_modularity_weighted.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
     # is absent from the core lane.
     graphistry/tests/compute/test_igraph_polars_amplification.py
