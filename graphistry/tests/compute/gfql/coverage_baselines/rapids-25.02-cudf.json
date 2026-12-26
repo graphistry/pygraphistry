@@ -33,6 +33,7 @@
     "graphistry/compute/gfql/cypher/reentry/flatten.py": 0.0,
     "graphistry/compute/gfql/cypher/reentry/lowering_support.py": 0.0,
     "graphistry/compute/gfql/cypher/reentry/naming.py": 60.0,
+    "graphistry/compute/gfql/cypher/reentry/refusals.py": 0.0,
     "graphistry/compute/gfql/cypher/reentry/rewrite.py": 0.0,
     "graphistry/compute/gfql/cypher/reentry/scope.py": 32.98,
     "graphistry/compute/gfql/cypher/reentry_plan.py": 80.77,

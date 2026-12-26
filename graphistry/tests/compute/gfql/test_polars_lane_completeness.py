@@ -50,6 +50,10 @@ NOT_POLARS_GATED: Dict[str, str] = {
         "pandas engine works without ever importing it -- running it in the polars lane "
         "would prove nothing the minimal lanes don't already prove"
     ),
+    "graphistry/tests/compute/gfql/test_optional_polars.py": (
+        "anti-polars pin: subprocesses make the polars import fail, then run pandas GFQL, policy statistics "
+        "and static plots; the core and minimal lanes are where it belongs"
+    ),
     "graphistry/tests/compute/gfql/cypher/test_row_pushdown.py": (
         "single engine-agnostic to_pandas() branch; every test runs on the pandas lane"
     ),
