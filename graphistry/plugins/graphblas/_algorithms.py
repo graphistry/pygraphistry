@@ -178,8 +178,8 @@ def _core_numbers(data: DenseGraphInput) -> np.ndarray:
     alive = np.arange(node_count)
     core = 0
     # long chains make many tiny rounds, where array operations cost more than the work
-    starts_at, neighbor_of = memoryview(indptr), memoryview(indices)
-    degree_of, value_of = memoryview(degree), memoryview(values)
+    starts_at, neighbor_of = indptr.data, indices.data
+    degree_of, value_of = degree.data, values.data
     while alive.size:
         core = max(core, int(degree[alive].min()))
         frontier = alive[degree[alive] <= core]
