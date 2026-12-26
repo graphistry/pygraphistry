@@ -60,7 +60,7 @@ _MUTATORS = frozenset({
     "remove", "setdefault", "update", "__setitem__",
 })
 _CONTAINER_CTORS = frozenset({
-    "dict", "set", "list", "OrderedDict", "WeakValueDictionary", "WeakKeyDictionary",
+    "dict", "set", "list", "OrderedDict", "WeakValueDictionary", "WeakKeyDictionary", "WeakSet",
     "defaultdict", "deque", "Counter",
 })
 
@@ -131,8 +131,10 @@ def _module_level_containers(tree: ast.Module) -> Dict[str, ast.AST]:
             isinstance(value, (ast.Dict, ast.Set, ast.List))
             or (
                 isinstance(value, ast.Call)
-                and isinstance(value.func, ast.Name)
-                and value.func.id in _CONTAINER_CTORS
+                and (
+                    (isinstance(value.func, ast.Name) and value.func.id in _CONTAINER_CTORS)
+                    or (isinstance(value.func, ast.Attribute) and value.func.attr in _CONTAINER_CTORS)
+                )
             )
         )
         if is_container:

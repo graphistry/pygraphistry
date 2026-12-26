@@ -1,0 +1,478 @@
+"""The column cache without a GPU: the device calls are stand-ins that record what they were given. UNRUN.
+
+In the repository this is graphistry/tests/compute/gfql/lazy/engine/polars/test_device_cache.py. Run beside
+device_cache.py here: ``pytest test_device_cache.py``."""
+import contextlib
+import gc
+import importlib
+import sys
+import threading
+import types
+from pathlib import Path
+
+import pytest
+
+pl = pytest.importorskip("polars")
+pytest.importorskip("pyarrow")
+pytest.importorskip("graphistry.compute.gfql.cache_registry")  # the module registers its two sets there
+
+try:
+    dc = importlib.import_module("graphistry.compute.gfql.lazy.device_cache")
+except ImportError:  # outside a patched tree: the module beside this file
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    dc = importlib.import_module("device_cache")
+
+
+class Recorder:
+    def __init__(self):
+        self.uploads = []
+        self.held = []
+
+    def upload(self, series, stream, hold):
+        self.uploads.append(series.name)
+        self.held.append((series.name, hold))
+        return tuple(series.to_list())
+
+    def assemble(self, parts, stream):
+        return dict(parts)
+
+
+def _cache(max_bytes=10 ** 9):
+    record = Recorder()
+    return dc.DeviceColumnCache(max_bytes, record.upload, record.assemble), record
+
+
+def _table():
+    return pl.DataFrame({"src": [1, 2, 3, 4], "dst": [5, 6, 7, 8], "rel": ["a", "b", "a", "a longer string value"]})
+
+
+def test_a_kept_column_uploads_once():
+    cache, record = _cache()
+    table = _table()
+    cache.keep(table)
+    first = cache.serve(table, ["src", "rel"], None)
+    assert first == cache.serve(table, ["src", "rel"], None)
+    assert first == {"src": (1, 2, 3, 4), "rel": ("a", "b", "a", "a longer string value")}
+    assert record.uploads == ["src", "rel"] and cache.stats["hits"] == 2
+
+
+def test_renamed_and_selected_columns_are_the_same_column():
+    cache, record = _cache()
+    table = _table()
+    cache.keep(table)
+    cache.serve(table, ["src"], None)
+    renamed = table.select(pl.col("src").alias("__gfql_nid__"), "dst")
+    out = cache.serve(renamed, ["__gfql_nid__", "dst"], None)
+    assert out == {"__gfql_nid__": (1, 2, 3, 4), "dst": (5, 6, 7, 8)}
+    assert record.uploads == ["src", "dst"]
+
+
+def test_slices_of_one_column_are_different_columns():
+    """Same buffers, same length, different rows: one key for both would answer with the wrong rows."""
+    table = _table()
+    low, high = table.slice(0, 2), table.slice(2, 2)
+    assert dc.column_key(low["src"])[0] != dc.column_key(high["src"])[0]
+    cache, _ = _cache()
+    cache.keep(low)
+    assert cache.serve(low, ["src"], None) == {"src": (1, 2)}
+    assert cache.serve(high, ["src"], None) is None
+
+
+def test_slices_of_a_bit_packed_column_are_different_columns():
+    """A bool slice can share its sibling's address and length, with only the bit offset telling them apart."""
+    table = pl.DataFrame({"flag": [True, True, False, False]})
+    low, high = table.slice(0, 2), table.slice(2, 2)
+    cache, _ = _cache()
+    cache.keep(low)
+    assert cache.serve(low, ["flag"], None) == {"flag": (True, True)}
+    assert cache.serve(high, ["flag"], None) is None
+
+
+def test_a_write_through_a_wrapped_numpy_array_is_not_answered_from_an_old_copy(monkeypatch):
+    np = pytest.importorskip("numpy")
+    graphistry = pytest.importorskip("graphistry")
+    record, scan = Recorder(), _scan_class()
+    monkeypatch.setattr(dc, "cudf_backend", lambda resource: dc.Backend(scan, "26.12.00", record.upload, record.assemble))
+    weights = np.arange(4, dtype=np.int64)
+    edges = pl.DataFrame({"src": [1, 1, 2, 2], "dst": [2, 1, 1, 2], "w": weights})
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(edges, "src", "dst")
+    kept = dc.keep_on_gpu(g, 10 ** 9)
+    cache = kept._gfql_gpu_cache
+    cache.serve(kept._edges, ["w"], None)
+    weights[0] = 100
+    if edges["w"][0] != 100:
+        pytest.skip("this polars copies a numpy array, so nothing can go stale this way")
+    assert cache.serve(kept._edges, ["w"], None) == {"w": tuple(kept._edges["w"].to_list())}
+
+
+@pytest.mark.parametrize("derive", [
+    lambda t: t.filter(pl.col("src") > 0),
+    lambda t: t.with_columns(pl.col("src") + 0, pl.col("dst") + 0, pl.col("rel") + ""),
+    lambda t: pl.concat([t, t]),
+], ids=["filtered", "computed", "appended"])
+def test_a_derived_table_is_not_served_from_old_buffers(derive):
+    cache, _ = _cache()
+    table = _table()
+    cache.keep(table)
+    cache.serve(table, ["src", "dst"], None)
+    other = derive(table)
+    out = cache.serve(other, ["src", "dst"], None)
+    assert out is None or out == {name: tuple(other[name].to_list()) for name in ("src", "dst")}
+
+
+@pytest.mark.parametrize("write", [
+    lambda t: t.__setitem__((0, "src"), 100),
+    lambda t: t.replace_column(0, pl.Series("src", [100, 2, 3, 4])),
+    lambda t: t.extend(pl.DataFrame({"src": [9], "dst": [9], "rel": ["z"]})),
+], ids=["setitem", "replace_column", "extend"])
+def test_a_write_in_place_is_never_answered_from_the_old_copy(write):
+    cache, _ = _cache()
+    table = _table()
+    cache.keep(table)
+    cache.serve(table, ["src"], None)
+    write(table)
+    out = cache.serve(table, ["src"], None)
+    assert out is None or out == {"src": tuple(table["src"].to_list())}
+
+
+def test_the_budget_is_kept_and_reported():
+    cache, record = _cache(max_bytes=40)  # one Int64 column of 4 rows is 32 bytes
+    table = _table()
+    cache.keep(table)
+    for _ in range(2):
+        cache.serve(table, ["src", "dst"], None)
+    assert record.uploads == ["src", "dst", "dst"]
+    assert cache.stats["held_columns"] == 1 and cache.stats["over_budget"] == 2
+
+
+@pytest.mark.parametrize("headroom", [0, 10 ** 9], ids=["budget_full", "budget_spare"])
+def test_a_large_per_query_column_never_displaces_kept_ones(headroom):
+    """The shape of a chain or Cypher query: kept tables, plus a node-id column appended anew by each query."""
+    nodes = pl.DataFrame({"id": pl.int_range(0, 1_000, eager=True)})
+    edges = pl.DataFrame({"src": pl.int_range(0, 4_000, eager=True) % 1_000,
+                          "dst": pl.int_range(0, 4_000, eager=True) % 997})
+    kept_bytes = sum(frame[name].estimated_size() for frame in (nodes, edges) for name in frame.columns)
+    cache, record = _cache(max_bytes=kept_bytes + headroom)
+    cache.keep(nodes)
+    cache.keep(edges)
+    cache.serve(nodes, ["id"], None)
+    cache.serve(edges, ["src", "dst"], None)
+    assert cache.stats["held_columns"] == 3 and cache.stats["held_bytes"] == kept_bytes
+    first_uploads = list(record.uploads)
+
+    for query in range(3):
+        targets = (pl.int_range(0, 20_000, eager=True) + query).alias("id")
+        appended = pl.DataFrame({"id": pl.concat([nodes["id"], targets])})
+        assert appended["id"].estimated_size() > kept_bytes
+        assert cache.serve(appended, ["id"], None) is None  # no kept column in the scan: the plain upload takes it
+        mixed = edges.with_columns((pl.col("src") + query + 1).alias("derived"))  # +0 may reuse src's buffers
+        out = cache.serve(mixed, ["src", "dst", "derived"], None)
+        assert out["derived"] == tuple(mixed["derived"].to_list())
+
+    assert record.uploads == first_uploads + ["derived"] * 3  # the kept ones never again
+    assert cache.stats["held_columns"] == 3 and cache.stats["held_bytes"] == kept_bytes
+    assert cache.stats["over_budget"] == 0 and cache.stats["uploads_not_kept"] == 3
+
+
+def test_only_a_column_that_will_be_held_is_marked_to_hold():
+    cache, record = _cache(max_bytes=32)  # room for one Int64 column of four rows
+    table = _table().select("src", "dst")
+    cache.keep(table)
+    mixed = table.select("src", "dst", (pl.col("src") + 1).alias("derived"))
+    cache.serve(mixed, ["src", "dst", "derived"], None)
+    assert record.held == [("src", True), ("dst", False), ("derived", False)]
+    assert cache.stats["over_budget"] == 1 and cache.stats["uploads_not_kept"] == 1
+
+
+def _module(**names):
+    return types.SimpleNamespace(**names)
+
+
+def test_the_real_backend_switches_the_rmm_resource_only_to_hold(monkeypatch):
+    current, seen, fail = ["query-pool"], [], []
+
+    class Frame:
+        stream = _module(synchronize=lambda: None)
+
+        @classmethod
+        def from_polars(cls, df, stream):
+            seen.append(current[0])
+            if fail:
+                raise MemoryError("no room")
+            return cls()
+
+    rmm = _module(mr=_module(get_current_device_resource=lambda: current[0],
+                             set_current_device_resource=lambda resource: current.__setitem__(0, resource)))
+    for name, module in {
+        "rmm": rmm, "cudf_polars": _module(__version__="26.12.00"),
+        "cudf_polars.containers": _module(DataFrame=Frame), "cudf_polars.dsl": _module(),
+        "cudf_polars.dsl.ir": _module(DataFrameScan=_scan_class()),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    backend = dc.cudf_backend("keep-resource")
+    series = pl.Series("x", [1, 2])
+    backend.upload(series, None, True)
+    backend.upload(series, None, False)
+    assert seen == ["keep-resource", "query-pool"] and current == ["query-pool"]
+    fail.append(True)
+    with pytest.raises(MemoryError):
+        backend.upload(series, None, True)
+    assert current == ["query-pool"], "a failed upload left the keep resource current"
+
+
+def test_types_without_a_stable_view_are_not_held():
+    cache, _ = _cache()
+    table = pl.DataFrame({"c": pl.Series(["x", "y"], dtype=pl.Categorical), "l": [[1], [2]]})
+    cache.keep(table)
+    assert cache.stats["unkeepable_columns"] == 2 and cache.serve(table, ["c", "l"], None) is None
+
+
+def _parity():
+    """gpu_parity_ab.py, which sits beside this file outside the repository."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    return pytest.importorskip("gpu_parity_ab")
+
+
+@pytest.mark.parametrize("shape", ["plain", "nulls_first", "all_null", "strings", "empty_edges", "sliced"])
+def test_awkward_tables_are_served_their_own_values(shape):
+    ab = _parity()
+    nodes, edges = ab.frames(pl, shape, *ab.rows_of(shape))
+    assert ab.check_cache(pl, shape, nodes, edges, dc.DeviceColumnCache) == []
+    cache, _ = _cache()
+    cache.keep(edges)
+    if edges.height:  # not vacuous: the kept table itself is served
+        assert cache.serve(edges, edges.columns, None) == {c: tuple(edges[c].to_list()) for c in edges.columns}
+
+
+def test_the_expected_answers_on_the_awkward_tables_are_not_empty():
+    ab = _parity()
+    for shape in ab.SHAPES:
+        nodes, edges = ab.rows_of(shape)
+        for query in ab.QUERIES:
+            want = ab.expected(nodes, edges, query)
+            assert bool(edges) == bool(want if query == "cypher" else want[1]), (shape, query)
+
+
+def test_release_forgets_everything():
+    cache, record = _cache()
+    table = _table()
+    cache.keep(table)
+    cache.serve(table, ["src"], None)
+    cache.release()
+    assert cache.serve(table, ["src"], None) is None and cache.stats["held_bytes"] == 0
+
+
+def _scan_class():
+    class Scan:
+        calls = []
+
+        @classmethod
+        def do_evaluate(cls, schema, df, projection, *, context):
+            # the real body: df.select(projection); DataFrame.from_polars(...); len(schema) == 0
+            cls.calls.append(projection)
+            return "uploaded as today"
+
+    return Scan
+
+
+class _Context:
+    def get_cuda_stream(self):
+        return None
+
+
+@pytest.mark.route_engaged("device-cache")
+def test_the_wrapper_passes_through_unless_a_kept_column_is_read():
+    scan, table = _scan_class(), _table()
+    assert dc.unsupported_reason(scan, "26.12.00") is None
+    dc.install(scan)
+    dc.install(scan)  # once
+
+    def run(frame):
+        return scan.do_evaluate({"src": None}, frame, ("src",), context=_Context())
+
+    assert run(table) == "uploaded as today"
+    cache, _ = _cache()
+    cache.keep(table)
+    dc._CACHES.add(cache)
+    assert run(table) == {"src": (1, 2, 3, 4)}
+    assert run(_table().with_columns(pl.col("src") + 1)) == "uploaded as today"
+    assert len(scan.calls) == 2
+    del cache
+    gc.collect()
+    assert run(table) == "uploaded as today"  # the last graph is gone, and the copies with it
+
+
+def _kept_scan():
+    """A wrapped stand-in scan, a kept table and its live cache; the caller drops the cache."""
+    gc.collect()
+    scan, table = _scan_class(), _table()
+    dc.install(scan)
+    cache, _ = _cache()
+    cache.keep(table)
+    dc._CACHES.add(cache)
+
+    def run(frame):
+        return scan.do_evaluate({"src": None}, frame, ("src",), context=_Context())
+
+    return run, table, cache
+
+
+@pytest.mark.route_engaged("device-cache")
+def test_each_scan_of_a_kept_graph_is_recorded_for_explain():
+    index_trace = pytest.importorskip("graphistry.compute.gfql.index.api").index_trace
+    run, table, cache = _kept_scan()
+    try:
+        with index_trace() as steps:
+            run(table)
+            run(table)
+            run(table.with_columns(pl.col("src") + 1))
+    finally:
+        dc._CACHES.discard(cache)
+    assert [step["served"] for step in steps if step.get("seam") == "device_cache"] == [True, True, False]
+
+
+def test_switched_off_every_scan_uploads_as_today(monkeypatch):
+    run, table, cache = _kept_scan()
+    monkeypatch.setattr(dc, "_serve_from_caches", lambda *args: None)  # what the route switch does
+    try:
+        assert run(table) == "uploaded as today" and cache.stats["uploads_held"] == 0
+    finally:
+        dc._CACHES.discard(cache)
+
+
+_TODAY = "uploaded as today"
+_SERVED = {"src": (1, 2, 3, 4)}
+
+
+def _stand_in(monkeypatch, version="26.12.00"):
+    gc.collect()  # caches of earlier tests are only weakly held
+    record, scan = Recorder(), _scan_class()
+    monkeypatch.setattr(dc, "cudf_backend", lambda resource: dc.Backend(scan, version, record.upload, record.assemble))
+    return record, scan
+
+
+def _scan(scan, frame):
+    return scan.do_evaluate({"src": None}, frame, ("src",), context=_Context())
+
+
+def _graph():
+    graphistry = pytest.importorskip("graphistry")
+    return graphistry.nodes(pl.DataFrame({"id": [1, 2, 3, 4]}), "id").edges(_table(), "src", "dst")
+
+
+@pytest.mark.route_engaged("device-cache")
+@pytest.mark.parametrize("fails", [False, True], ids=["returns", "raises"])
+def test_query_scope_serves_the_graphs_own_buffers_and_frees_them(monkeypatch, fails):
+    record, scan = _stand_in(monkeypatch)
+    g = _graph()
+    with contextlib.suppress(KeyError):
+        with dc.kept_for_query(g, dc.GpuKeep(10 ** 9), "polars-gpu") as cache:
+            assert _scan(scan, g._edges) == _SERVED  # the caller's own frame is served: no copy was made
+            assert _scan(scan, g._edges) == _SERVED and record.uploads == ["src"]
+            assert cache not in dc._CACHES
+            if fails:
+                raise KeyError("the query failed")
+    assert cache.stats["held_columns"] == 0 and cache.stats["kept_columns"] == 0
+    assert dc._ACTIVE.get() is None and _scan(scan, g._edges) == _TODAY
+
+
+@pytest.mark.route_engaged("device-cache")
+def test_off_overrides_a_kept_graph_and_a_nested_query_does_not_undo_it(monkeypatch):
+    _, scan = _stand_in(monkeypatch)
+    kept = dc.keep_on_gpu(_graph(), 10 ** 9)
+    assert _scan(scan, kept._edges) == _SERVED
+    with dc.kept_for_query(kept, "off", "polars-gpu"):
+        assert _scan(scan, kept._edges) == _TODAY
+        with dc.kept_for_query(kept, None, "polars-gpu"):
+            assert _scan(scan, kept._edges) == _TODAY
+    assert _scan(scan, kept._edges) == _SERVED
+
+
+@pytest.mark.route_engaged("device-cache")
+def test_each_thread_chooses_for_itself(monkeypatch):
+    _, scan = _stand_in(monkeypatch)
+    kept, other = dc.keep_on_gpu(_graph(), 10 ** 9), _graph()
+    together, seen = threading.Barrier(3), {}
+
+    def switched_off():
+        with dc.kept_for_query(kept, "off", "polars-gpu"):
+            together.wait(timeout=30)
+            seen["off"] = _scan(scan, kept._edges)
+            together.wait(timeout=30)
+
+    def for_one_query():
+        with dc.kept_for_query(other, dc.GpuKeep(10 ** 9), "polars-gpu"):
+            together.wait(timeout=30)
+            seen["own"] = _scan(scan, other._edges)
+            seen["own, session table"] = _scan(scan, kept._edges)
+            together.wait(timeout=30)
+
+    threads = [threading.Thread(target=switched_off), threading.Thread(target=for_one_query)]
+    for thread in threads:
+        thread.start()
+    together.wait(timeout=30)  # both are inside their queries
+    seen["outside, session table"] = _scan(scan, kept._edges)
+    seen["outside, query table"] = _scan(scan, other._edges)
+    together.wait(timeout=30)
+    for thread in threads:
+        thread.join()
+    assert seen == {"off": _TODAY, "own": _SERVED, "own, session table": _TODAY,
+                    "outside, session table": _SERVED, "outside, query table": _TODAY}
+
+
+@pytest.mark.parametrize("gpu_keep, engine, word", [
+    (dc.GpuKeep(10), "polars", "needs engine='polars-gpu'"),
+    (dc.GpuKeep(10), "auto", "needs engine='polars-gpu'"),
+    (dc.GpuKeep(10, scope="session"), "polars-gpu", "gfql_keep_on_gpu"),
+    (dc.GpuKeep(10, scope="week"), "polars-gpu", "'query' or 'session'"),
+    (dc.GpuKeep(0), "polars-gpu", "max_bytes must be positive"),
+    ("on", "polars-gpu", "None, 'off' or a GpuKeep"),
+])
+def test_a_bad_gpu_keep_is_refused(monkeypatch, gpu_keep, engine, word):
+    _stand_in(monkeypatch)
+    with pytest.raises(ValueError, match=word):
+        with dc.kept_for_query(_graph(), gpu_keep, engine):
+            pass
+    assert dc._ACTIVE.get() is None
+
+
+def test_query_scope_is_refused_on_an_unchecked_version(monkeypatch):
+    _stand_in(monkeypatch, version="26.02.00")
+    with pytest.raises(ValueError, match="has not been checked"):
+        with dc.kept_for_query(_graph(), dc.GpuKeep(10), "polars-gpu"):
+            pass
+
+
+def test_gfql_takes_gpu_keep():
+    g = _graph()
+    if not hasattr(g, "gfql_keep_on_gpu"):
+        pytest.skip("device_cache.diff is not applied to this tree")
+    from graphistry.compute import n
+
+    plain = g.gfql([n()], engine="polars")
+    assert g.gfql([n()], engine="polars", gpu_keep="off")._nodes.equals(plain._nodes)
+    with pytest.raises(ValueError, match="needs engine"):
+        g.gfql([n()], engine="polars", gpu_keep=dc.GpuKeep(10))
+
+
+@pytest.mark.parametrize("version, scan, word", [
+    ("26.02.00", _scan_class(), "has not been checked"),
+    ("26.12.00", type("Empty", (), {}), "no do_evaluate"),
+    ("26.12.00", type("Other", (), {"do_evaluate": classmethod(lambda cls, a: None)}), "takes"),
+])
+def test_an_unchecked_target_is_refused_with_a_reason(version, scan, word):
+    assert word in dc.unsupported_reason(scan, version)
+
+
+def test_keep_on_gpu_returns_a_copy_that_carries_the_cache(monkeypatch):
+    graphistry = pytest.importorskip("graphistry")
+    record, scan = Recorder(), _scan_class()
+    monkeypatch.setattr(dc, "cudf_backend", lambda resource: dc.Backend(scan, "26.12.00", record.upload, record.assemble))
+    g = graphistry.nodes(pl.DataFrame({"id": [1, 2]}), "id").edges(_table(), "src", "dst")
+    kept = dc.keep_on_gpu(g, 10 ** 9)
+    assert kept is not g and kept._gfql_gpu_cache.stats["kept_columns"] == 4
+    assert kept.bind()._gfql_gpu_cache is kept._gfql_gpu_cache
+    assert dc.keep_on_gpu(g, 10 ** 9)._gfql_gpu_cache is not kept._gfql_gpu_cache  # a second keep is not refused
+    with pytest.raises(ValueError, match="eager polars"):
+        dc.keep_on_gpu(g.edges(_table().lazy(), "src", "dst"), 10 ** 9)

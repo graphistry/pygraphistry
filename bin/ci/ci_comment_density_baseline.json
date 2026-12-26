@@ -9,7 +9,7 @@
       "graphistry/arrow_uploader.py": 9,
       "graphistry/bolt_util.py": 3,
       "graphistry/client_session.py": 2,
-      "graphistry/compute/ComputeMixin.py": 5,
+      "graphistry/compute/ComputeMixin.py": 4,
       "graphistry/compute/ast.py": 14,
       "graphistry/compute/chain.py": 19,
       "graphistry/compute/chain_fast_paths.py": 1,

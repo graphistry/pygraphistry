@@ -13,6 +13,7 @@ ROUTES = (
     "polars-seed-first",
     "polars-open-endpoint",
     "polars-single-pass-hop",
+    "device-cache",
 )
 
 
@@ -88,6 +89,9 @@ def _targets(routes: Iterable[str]) -> List[Tuple[object, str]]:
     if "polars-single-pass-hop" in routes:
         import graphistry.compute.gfql.lazy.engine.polars.hop_eager as hop_eager
         out.append((hop_eager, "_single_hop_checking_matched_nodes"))
+    if "device-cache" in routes:
+        import graphistry.compute.gfql.lazy.device_cache as device_cache
+        out.append((device_cache, "_serve_from_caches"))
     return out
 
 
