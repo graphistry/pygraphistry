@@ -350,11 +350,10 @@ def from_igraph(self: Plottable,
             g_indexed = g
 
             if g._edge is None:
-                g_edges_original = ensure_pandas(g._edges)
+                # igraph numbers edges by row, so match on the row and not on the index labels
+                g_edges_original = ensure_pandas(g._edges).reset_index(drop=True)
                 g_indexed = g.edges(
-                    g_edges_original.reset_index().rename(
-                        columns={g_edges_original.index.name or 'index': '__edge_index__'}
-                    ),
+                    g_edges_original.assign(__edge_index__=g_edges_original.index),
                     g._source, g._destination, '__edge_index__'
                 )
                 logger.warning('edge index g._edge not set so using edge index as ID; set g._edge via g.edges(), or change merge_if_existing to False')
