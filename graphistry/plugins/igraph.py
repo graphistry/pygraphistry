@@ -1,5 +1,6 @@
 import pandas as pd
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+import numpy as np
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 from graphistry.constants import NODE
 from graphistry.utils._output_column import resolve_output_column
 from graphistry.Engine import (
@@ -16,10 +17,10 @@ from graphistry.plugins._cpu_graph_substrate import (
 from graphistry.Plottable import Plottable
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
+_Value = TypeVar("_Value")
 
 if TYPE_CHECKING:
     import igraph
-    import numpy as np
     import pyarrow as pa
     from numpy.typing import NDArray
     from pandas.api.extensions import ExtensionDtype
@@ -466,6 +467,26 @@ def to_igraph(
     return ig
 
 
+def _is_row_order(row_vids: np.ndarray) -> bool:
+    return bool(np.array_equal(row_vids, np.arange(len(row_vids))))
+
+
+def _in_vid_order(values: np.ndarray, row_vids: np.ndarray) -> List[object]:
+    """Per-row ``values`` listed by igraph vertex id; each element is what ``values[row]`` gives."""
+    if _is_row_order(row_vids):
+        return list(values)
+    rows = np.empty(len(row_vids), dtype=np.int64)
+    rows[row_vids] = np.arange(len(row_vids))
+    return list(values[rows])
+
+
+def _in_row_order(values: Sequence[_Value], row_vids: np.ndarray) -> Sequence[_Value]:
+    """Per-vertex ``values`` listed by node row."""
+    if _is_row_order(row_vids) and len(values) == len(row_vids):
+        return values
+    return list(map(values.__getitem__, row_vids.tolist()))
+
+
 def _igraph_graph_for_algorithm(
     g: Plottable, directed: bool, use_vids: bool, params: Mapping[str, object], *, build_graph: bool = True
 ) -> Tuple[Optional["igraph.Graph"], Plottable, "NDArray[Any]", "NDArray[Any]", Optional["NDArray[Any]"]]:
@@ -492,24 +513,21 @@ def _igraph_graph_for_algorithm(
     used_fallback = False
     if build_graph:
         if use_vids and matched_attrs:
-            ig = working.to_igraph(directed=directed, use_vids=use_vids)
+            # only the attributes the parameters name, plus 'name', which igraph uses to look vertices up
+            ig = working.to_igraph(
+                directed=directed, use_vids=use_vids,
+                node_attributes=[c for c in nodes.columns if c in matched_attrs or c == "name"],
+                edge_attributes=[c for c in edge_attrs.columns if c in matched_attrs],
+            )
             used_fallback = True
         else:
             import igraph
             ig = igraph.Graph(n=len(nodes), edges=pairs, directed=directed)
-            node_ids = series_to_numpy(nodes[working._node])
-            names: List[Optional[object]] = [None] * len(nodes)
-            for row, vid in enumerate(row_vids):
-                names[int(vid)] = node_ids[row]
-            ig.vs["name"] = names
+            ig.vs["name"] = _in_vid_order(series_to_numpy(nodes[working._node]), row_vids)
     if ig is not None and not used_fallback:
         for attr_name in matched_attrs:
             if attr_name in nodes.columns:
-                values = series_to_numpy(nodes[attr_name])
-                by_vid: List[Optional[object]] = [None] * len(nodes)
-                for row, vid in enumerate(row_vids):
-                    by_vid[int(vid)] = values[row]
-                ig.vs[attr_name] = by_vid
+                ig.vs[attr_name] = _in_vid_order(series_to_numpy(nodes[attr_name]), row_vids)
             if attr_name in edge_attrs.columns:
                 values = (
                     weight_values
@@ -727,7 +745,7 @@ def compute_igraph(
         raise RuntimeError(f'Unexpected output type "{type(out)}"{xtra}; should be VertexClustering, VertexDendrogram, Graph, or list_<|V|>')
 
     # Map explicit dense VIDs or default row-order VIDs back to node rows.
-    result_in_row_order = [result_values[int(vid)] for vid in row_vids]
+    result_in_row_order = _in_row_order(result_values, row_vids)
     enriched = _attach_igraph_node_values(working, result_in_row_order, out_col)
     return restore_engine(enriched, original_nodes, original_edges)
 
@@ -854,7 +872,7 @@ def layout_igraph(
         assert ig is not None
         coordinates = ig.layout(layout, **params).coords
 
-    coordinates = [coordinates[int(vid)] for vid in row_vids]
+    coordinates = _in_row_order(coordinates, row_vids)
     x_values = [point[0] for point in coordinates]
     y_values = [point[1] for point in coordinates]
     nodes = ensure_eager_df(working._nodes)
