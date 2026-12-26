@@ -67,6 +67,26 @@ def _run(fixture: str, query: str, engine: str) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+@pytest.mark.parametrize("engine", [*ENGINES, pytest.param("polars-lazy", marks=polars_only)])
+@pytest.mark.parametrize("fixture, modifier, expected", [
+    ("SELF", "DISTINCT ", ["t"]),
+    ("PARA", "", ["c", "c"]),
+])
+@pytest.mark.parametrize("output", ["y", "endpoint"])
+def test_order_by_projected_alias_preserves_paths(engine, fixture, modifier, expected, output):
+    nodes, edges = FIXTURES[fixture]
+    if engine == "polars-lazy":
+        nodes, edges = pl.from_pandas(nodes).lazy(), pl.from_pandas(edges).lazy()
+    elif engine == "polars":
+        nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
+    graph = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    query = f"MATCH (x)-[]->(m)-[]->(y) RETURN {modifier}y.id AS {output} ORDER BY {output}"
+    out = graph.gfql(query, engine="pandas" if engine == "pandas" else "polars")._nodes
+    if hasattr(out, "collect"):
+        out = out.collect()
+    assert out[output].to_list() == expected
+
+
 #: A polars decline must NAME the gap; these are the capabilities it may cite.
 DECLINE_PHRASES = (
     "not yet hop-gated",                                # #1748 min_hops>1 node-alias window

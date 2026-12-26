@@ -88,9 +88,12 @@ def _projection_reads_node_properties(
     """Check projection and ordering expressions for binding-row eligibility."""
     texts = [(item.expression.text, item.span.line, item.span.column) for item in items]
     if order_by is not None:
+        # A projected name in ORDER BY refers to the expression already checked above, even if it shadows a node.
+        projected_names = {item.alias for item in items if item.alias is not None}
         texts.extend(
             (order_item.expression.text, order_item.span.line, order_item.span.column)
             for order_item in order_by.items
+            if order_item.expression.text.strip() not in projected_names
         )
     saw_node_prop_ref = False
     for text, line, column in texts:
