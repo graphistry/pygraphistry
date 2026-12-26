@@ -76,13 +76,32 @@ def named_middle_rows_rewrite_applies(middle: List[ASTObject], suffix: List[ASTO
     return call is not None and call.params.get("binding_ops") is None
 
 
+def _is_bare(op: ASTObject) -> bool:
+    """A step with no condition of any kind."""
+    if isinstance(op, ASTNode):
+        return not op.filter_dict and op.query is None
+    return isinstance(op, ASTEdge) and not (
+        op.edge_match or op.source_node_match or op.destination_node_match
+        or op.source_node_query or op.destination_node_query or op.edge_query
+    )
+
+
+def _index_cannot_narrow(g: Plottable, middle: List[ASTObject], has_start_nodes: bool) -> bool:
+    """No condition and no carried nodes, so no index can narrow the traversal; only ``force`` still asks for one."""
+    from graphistry.compute.gfql.index.api import get_index_policy
+
+    return not has_start_nodes and get_index_policy(g) != "force" and all(_is_bare(op) for op in middle)
+
+
 def may_skip_unread_middle_traversal(
     g: Plottable, middle: List[ASTObject], suffix: List[ASTObject], engine: TraceEngine,
+    has_start_nodes: bool = False,
 ) -> bool:
     """Whether the boundary may answer from the zero-row twin instead of traversing.
 
     Declines when a frame is unbound (the canonical path raises or materializes), when
-    the index policy may serve the traversal (its index decisions stay observable), when a
+    the index policy may serve the traversal (its index decisions stay observable), which it cannot when no step
+    carries a condition, when a
     multi-hop or hop-labelled edge makes the traversal's output dtypes depend on the data,
     which a zero-row twin cannot reproduce, when a frame carries ``attrs``, which some
     pandas versions propagate through the traversal, when an alias is named like a frame
@@ -97,7 +116,7 @@ def may_skip_unread_middle_traversal(
         return False
     if g._nodes is None or g._edges is None or g._node is None:
         reason = "graph frames not bound"
-    elif index_policy_may_serve(g):
+    elif index_policy_may_serve(g) and not _index_cannot_narrow(g, middle, has_start_nodes):
         reason = "index policy may serve the traversal"
     elif any(isinstance(op, ASTEdge) and not op.is_simple_single_hop() for op in middle):
         reason = "multi-hop and hop-label output columns depend on the traversed data"
@@ -117,7 +136,9 @@ def may_skip_unread_middle_traversal(
         reason = _unsafe_later_filter(g, middle)
     record_fast_path_decision(
         path="rows_bindings_skip_traversal", engine=engine, served=not reason,
-        reason=reason or "rows rebuilds bindings from the base graph",
+        reason=reason or (
+            "rows rebuilds bindings from the base graph; no step has a condition, so no index could narrow the traversal"
+            if index_policy_may_serve(g) else "rows rebuilds bindings from the base graph"),
     )
     return not reason
 
