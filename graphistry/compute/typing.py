@@ -137,7 +137,7 @@ class ArrayLike(Protocol):
     def __rsub__(self, other: Any) -> "ArrayLike":
         ...
 
-    def astype(self, dtype: Any) -> "ArrayLike":
+    def astype(self, dtype: DType, *, copy: bool = True) -> "ArrayLike":
         ...
 
     def view(self, dtype: Any) -> "ArrayLike":  # hygiene-ok: explicit-any -- numpy/cupy dtype, as in astype
