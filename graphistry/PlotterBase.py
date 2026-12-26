@@ -2,6 +2,7 @@ from graphistry.Plottable import Plottable, RenderModes, RenderModesConcrete
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Union, Tuple, cast, overload, TYPE_CHECKING, Hashable, Mapping
 
 if TYPE_CHECKING:
+    from cugraph import Graph
     from graphistry.compute.typing import DataFrameT
     from graphistry.compute.gfql.index.handoff import IndexedBindingsHandoff
     from graphistry.compute.gfql.index.policy import IndexPolicy
@@ -297,6 +298,9 @@ class PlotterBase(Plottable):
     _polars_hash_to_arrow : WeakValueDictionary = WeakValueDictionary()
     _umap_param_to_g : WeakValueDictionary = WeakValueDictionary()
     _feat_param_to_g : WeakValueDictionary = WeakValueDictionary()
+    _cugraph_projection_cache: Optional[
+        Dict[Tuple[object, ...], Tuple[object, object, "Graph"]]
+    ] = None
 
     def reset_caches(self):
         """Reset memoization caches"""
@@ -305,6 +309,8 @@ class PlotterBase(Plottable):
         self._polars_hash_to_arrow.clear()
         self._umap_param_to_g.clear()
         self._feat_param_to_g.clear()
+        if self._cugraph_projection_cache is not None:
+            self._cugraph_projection_cache.clear()
         cache_coercion_helper.cache_clear()
 
 
@@ -396,6 +402,8 @@ class PlotterBase(Plottable):
         self._weighted_edges_df_from_nodes = None
         self._weighted_edges_df_from_edges = None
         self._xy = None
+
+        self._cugraph_projection_cache = {}
 
         # the fit umap instance
         self._umap = None
@@ -1829,6 +1837,15 @@ class PlotterBase(Plottable):
         res._source = source or self._source
         res._destination = destination or self._destination
         res._node = node or self._node
+        res._edge_weight = edge_weight or self._edge_weight
+        if any([
+            res._source != self._source,
+            res._destination != self._destination,
+            res._node != self._node,
+            res._edge_weight != self._edge_weight,
+        ]):
+            res._cugraph_projection_cache = None
+
         res._edge = edge or self._edge
 
         res._edge_title = edge_title or self._edge_title
@@ -1837,7 +1854,6 @@ class PlotterBase(Plottable):
         res._edge_source_color = edge_source_color or self._edge_source_color
         res._edge_destination_color = edge_destination_color or self._edge_destination_color
         res._edge_size = edge_size or self._edge_size
-        res._edge_weight = edge_weight or self._edge_weight
         res._edge_icon = edge_icon or self._edge_icon
         res._edge_opacity = edge_opacity or self._edge_opacity
 
@@ -1959,6 +1975,9 @@ class PlotterBase(Plottable):
             res._nodes_file_id = None
             res._edges_file_id = None
 
+        if res._nodes is not self._nodes or res._node != self._node:
+            res._cugraph_projection_cache = None
+
         return res
 
     def name(self, name):
@@ -2071,6 +2090,12 @@ class PlotterBase(Plottable):
             _warn_unused_nodes_edges_args('edges', 'edges', args, kwargs)
             res = copy.copy(base)
             res._edges = edges
+            if res._edges is not self._edges or any([
+                res._source != self._source,
+                res._destination != self._destination,
+                res._edge != self._edge,
+            ]):
+                res._cugraph_projection_cache = None
             res._gfql_search_any_categorical_columns = {
                 **self._gfql_search_any_categorical_columns, "edges": frozenset(),
             }
