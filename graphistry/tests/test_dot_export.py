@@ -340,3 +340,46 @@ def test_pandas_and_polars_graphs_export_identical_text(exporter):
     pandas_g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     polars_g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
     assert exporter(pandas_g) == exporter(polars_g)
+
+
+@pytest.mark.parametrize("with_nodes", [True, False])
+def test_missing_endpoint_does_not_turn_integer_ids_into_floats(with_nodes):
+    edges = pd.DataFrame({"s": [1, 2, None], "d": [2, 3, 1]})
+    g = graphistry.edges(edges, "s", "d")
+    if with_nodes:
+        g = g.nodes(pd.DataFrame({"id": [1, 2, 3]}), "id")
+
+    assert to_dot(g) == 'digraph G {\n  "1" [label="1"];\n  "2" [label="2"];\n  "3" [label="3"];\n  "1" -> "2";\n  "2" -> "3";\n}\n'
+
+
+def test_missing_node_id_does_not_detach_edges():
+    nodes = pd.DataFrame({"id": [1, 2, None]})
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+
+    assert to_mermaid(g) == 'flowchart LR\n  n0["1"]\n  n1["2"]\n  n0 --> n1\n'
+
+
+@pytest.mark.parametrize("with_nodes", [True, False])
+def test_polars_float_and_integer_endpoints_match(with_nodes):
+    pl = pytest.importorskip("polars")
+    edges = pl.DataFrame({"s": [1.0, float("nan"), None], "d": [2, 1, 1]})
+    g = graphistry.edges(edges, "s", "d")
+    if with_nodes:
+        g = g.nodes(pl.DataFrame({"id": [1, 2]}), "id")
+
+    assert to_mermaid(g) == 'flowchart LR\n  n0["1"]\n  n1["2"]\n  n0 --> n1\n'
+
+
+def test_polars_integer_ids_with_a_missing_endpoint_stay_integers():
+    pl = pytest.importorskip("polars")
+    g = graphistry.edges(pl.DataFrame({"s": [1, 2, None], "d": [2, 3, 1]}), "s", "d")
+
+    assert to_mermaid(g) == 'flowchart LR\n  n0["1"]\n  n1["2"]\n  n2["3"]\n  n0 --> n1\n  n1 --> n2\n'
+
+
+def test_fractional_ids_are_left_as_written():
+    edges = pd.DataFrame({"s": [1.5, 2.0], "d": [2.0, 1.5]})
+    g = graphistry.edges(edges, "s", "d")
+
+    assert '  "1.5" -> "2.0";' in to_dot(g)
