@@ -298,7 +298,11 @@ def test_gpu_declined_fused_collect_retries_per_operator(monkeypatch):
     assert any(step.get("seam") == SEAM and step.get("served") is False for step in steps)
 
 
-@pytest.mark.parametrize("gpu_target", [True, False])
+@pytest.mark.parametrize("gpu_target", [
+    pytest.param(True, marks=pytest.mark.route_engaged(ROUTE)),
+    # The CPU exception reaches the outer planner, which retries without the skip.
+    pytest.param(False, marks=pytest.mark.route_engaged("bindings-skip-traversal")),
+])
 def test_only_gpu_refusal_records_a_fused_plan_decline(monkeypatch, gpu_target):
     """Exercise the refusal decision on CPU, including the outer planner's retry."""
     from graphistry.compute.gfql import lazy
@@ -328,6 +332,10 @@ def test_only_gpu_refusal_records_a_fused_plan_decline(monkeypatch, gpu_target):
     declined = any(step.get("seam") == SEAM and step.get("served") is False
                    and step.get("reason") == "the engine declined the fused plan" for step in steps)
     assert declined is gpu_target
+    if not gpu_target:
+        refused.clear()
+        with routes_off(["bindings-skip-traversal"]), pytest.raises(NotImplementedError, match="declined fused count"):
+            _rows_for("polars", Q1)
 
 
 def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
