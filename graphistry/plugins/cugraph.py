@@ -525,7 +525,7 @@ def _type_holds(column: SeriesT, value: int) -> bool:
     """Whether ``value`` fits the column's integer type. Extension types refuse a misfit themselves."""
     dtype = column.dtype
     if not isinstance(dtype, np.dtype):
-        return True
+        dtype = dtype.numpy_dtype
     limits = np.iinfo(dtype)
     return bool(limits.min <= value <= limits.max)
 

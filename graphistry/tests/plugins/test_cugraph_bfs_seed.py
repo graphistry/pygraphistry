@@ -7,7 +7,7 @@ import logging
 import sys
 import types
 import weakref
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
@@ -622,6 +622,32 @@ def test_an_extension_type_column_keeps_its_type() -> None:
     out = CG._one_value(_FakeCudfSeries(pd.array([1], dtype="UInt64")), 2**63 + 5)
 
     assert str(out.dtype) == "UInt64" and out[0] == 2**63 + 5
+
+
+@pytest.mark.parametrize("dtype, value, holds, can_add, typed", [
+    ("Int32", 2**40, False, True, "int64"),
+    ("UInt64", -1, False, False, None),
+    ("Int64", 2**63, False, False, None),
+    ("UInt64", 2**63 + 5, True, True, "UInt64"),
+])
+def test_nullable_integer_extension_bounds(dtype: str, value: int, holds: bool, can_add: bool, typed: Optional[str]) -> None:
+    column = _FakeCudfSeries(pd.array([0], dtype=dtype))
+
+    assert CG._type_holds(column, value) is holds
+    assert CG._a_row_can_hold(column, value) is can_add
+    if typed is not None:
+        out = CG._one_value(column, value)
+        assert str(out.dtype) == typed and out[0] == value
+
+
+def test_pyarrow_integer_extension_bounds() -> None:
+    pa = pytest.importorskip("pyarrow")
+    column = _FakeCudfSeries(pd.array([0], dtype=pd.ArrowDtype(pa.int32())))
+
+    assert CG._type_holds(column, 2**40) is False
+    assert CG._a_row_can_hold(column, 2**40) is True
+    out = CG._one_value(column, 2**40)
+    assert str(out.dtype) == "int64" and out[0] == 2**40
 
 
 @pytest.mark.parametrize("dtype, value", [(np.int32, 2**40), (np.uint64, -1), (np.int64, 2**63)])
