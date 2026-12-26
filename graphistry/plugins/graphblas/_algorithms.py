@@ -192,59 +192,11 @@ def _betweenness_centrality(
     normalized: bool,
 ) -> np.ndarray:
     rows, columns, values = adjacency.to_coo(values=True)
-    neighbors: list[list[tuple[int, float]]] = [[] for _ in range(node_count)]
-    for source, target, value in zip(rows, columns, values):
-        weight = float(value) if weighted else 1.0
-        if weight <= 0 or not np.isfinite(weight):
-            raise ValueError("GraphBLAS betweenness_centrality requires positive finite weights.")
-        neighbors[int(source)].append((int(target), weight))
-    scores = np.zeros(node_count, dtype=np.float64)
-    for source in range(node_count):
-        stack: list[int] = []
-        predecessors: list[list[int]] = [[] for _ in range(node_count)]
-        path_counts = np.zeros(node_count, dtype=np.float64)
-        path_counts[source] = 1.0
-        distances = np.full(node_count, np.inf, dtype=np.float64)
-        distances[source] = 0.0
-        if weighted:
-            queue: list[tuple[float, int]] = [(0.0, source)]
-            settled = np.zeros(node_count, dtype=bool)
-            while queue:
-                distance, node = heappop(queue)
-                if settled[node] or distance > distances[node]:
-                    continue
-                settled[node] = True
-                stack.append(node)
-                for neighbor, weight in neighbors[node]:
-                    candidate = distance + weight
-                    if candidate < distances[neighbor]:
-                        distances[neighbor] = candidate
-                        path_counts[neighbor] = path_counts[node]
-                        predecessors[neighbor] = [node]
-                        heappush(queue, (candidate, neighbor))
-                    elif candidate == distances[neighbor]:
-                        path_counts[neighbor] += path_counts[node]
-                        predecessors[neighbor].append(node)
-        else:
-            queue_nodes = [source]
-            for node in queue_nodes:
-                stack.append(node)
-                for neighbor, _weight in neighbors[node]:
-                    if not np.isfinite(distances[neighbor]):
-                        distances[neighbor] = distances[node] + 1.0
-                        queue_nodes.append(neighbor)
-                    if distances[neighbor] == distances[node] + 1.0:
-                        path_counts[neighbor] += path_counts[node]
-                        predecessors[neighbor].append(node)
-        dependency = np.zeros(node_count, dtype=np.float64)
-        while stack:
-            node = stack.pop()
-            if path_counts[node]:
-                coefficient = (1.0 + dependency[node]) / path_counts[node]
-                for predecessor in predecessors[node]:
-                    dependency[predecessor] += path_counts[predecessor] * coefficient
-            if node != source:
-                scores[node] += dependency[node]
+    rows, columns = rows.astype(np.int64, copy=False), columns.astype(np.int64, copy=False)
+    if weighted:
+        scores = _weighted_dependencies(rows, columns, values, node_count)
+    else:
+        scores = _unweighted_dependencies(rows, columns, node_count)
     if not directed:
         scores /= 2.0
     if normalized:
@@ -253,6 +205,94 @@ def _betweenness_centrality(
         else:
             scores *= (1.0 if directed else 2.0) / ((node_count - 1) * (node_count - 2))
     return scores
+
+
+# (source, node) plus (source, edge) slots that one batch of breadth-first searches may hold
+_BETWEENNESS_BATCH_SLOTS = 4_000_000
+
+
+def _unweighted_dependencies(rows: np.ndarray, columns: np.ndarray, node_count: int) -> np.ndarray:
+    """Brandes dependencies summed over every source, many sources searched level by level at once."""
+    order = np.argsort(rows, kind="stable")
+    targets = columns[order].astype(np.int64, copy=False)
+    start = np.searchsorted(rows[order], np.arange(node_count + 1))
+    batch = max(1, min(512, _BETWEENNESS_BATCH_SLOTS // max(1, node_count + len(rows))))
+    scores = np.zeros(node_count, dtype=np.float64)
+    for first in range(0, node_count, batch):
+        sources = np.arange(first, min(first + batch, node_count))
+        # slot = search number * node_count + node
+        roots = np.arange(len(sources)) * node_count + sources
+        paths = np.zeros(len(sources) * node_count, dtype=np.float64)
+        seen = np.zeros(len(sources) * node_count, dtype=bool)
+        paths[roots] = 1.0
+        seen[roots] = True
+        frontier = roots
+        levels: list[tuple[np.ndarray, np.ndarray]] = []  # (predecessor, successor) slots of each level
+        while frontier.size:
+            nodes = frontier % node_count
+            counts = start[nodes + 1] - start[nodes]
+            offsets = np.repeat(start[nodes] - np.cumsum(counts) + counts, counts) + np.arange(counts.sum())
+            before = np.repeat(frontier, counts)
+            after = before - np.repeat(nodes, counts) + targets[offsets]
+            unseen = ~seen[after]
+            before, after = before[unseen], after[unseen]
+            np.add.at(paths, after, paths[before])
+            seen[after] = True
+            levels.append((before, after))
+            frontier = np.unique(after)
+        dependency = np.zeros_like(paths)
+        for before, after in reversed(levels):
+            np.add.at(dependency, before, paths[before] * ((1.0 + dependency[after]) / paths[after]))
+        dependency[roots] = 0.0
+        scores += dependency.reshape(len(sources), node_count).sum(axis=0)
+    return scores
+
+
+def _weighted_dependencies(rows: np.ndarray, columns: np.ndarray, values: np.ndarray, node_count: int) -> np.ndarray:
+    """Brandes with Dijkstra, on plain lists rather than element-by-element NumPy indexing."""
+    neighbors: list[list[tuple[int, float]]] = [[] for _ in range(node_count)]
+    for source, target, value in zip(rows.tolist(), columns.tolist(), values.tolist()):
+        weight = float(value)
+        if weight <= 0 or not np.isfinite(weight):
+            raise ValueError("GraphBLAS betweenness_centrality requires positive finite weights.")
+        neighbors[source].append((target, weight))
+    scores = [0.0] * node_count
+    infinity = float("inf")
+    for source in range(node_count):
+        stack: list[int] = []
+        predecessors: list[list[int]] = [[] for _ in range(node_count)]
+        path_counts = [0.0] * node_count
+        path_counts[source] = 1.0
+        distances = [infinity] * node_count
+        distances[source] = 0.0
+        queue: list[tuple[float, int]] = [(0.0, source)]
+        settled = [False] * node_count
+        while queue:
+            distance, node = heappop(queue)
+            if settled[node] or distance > distances[node]:
+                continue
+            settled[node] = True
+            stack.append(node)
+            for neighbor, weight in neighbors[node]:
+                candidate = distance + weight
+                if candidate < distances[neighbor]:
+                    distances[neighbor] = candidate
+                    path_counts[neighbor] = path_counts[node]
+                    predecessors[neighbor] = [node]
+                    heappush(queue, (candidate, neighbor))
+                elif candidate == distances[neighbor]:
+                    path_counts[neighbor] += path_counts[node]
+                    predecessors[neighbor].append(node)
+        dependency = [0.0] * node_count
+        while stack:
+            node = stack.pop()
+            if path_counts[node]:
+                coefficient = (1.0 + dependency[node]) / path_counts[node]
+                for predecessor in predecessors[node]:
+                    dependency[predecessor] += path_counts[predecessor] * coefficient
+            if node != source:
+                scores[node] += dependency[node]
+    return np.array(scores, dtype=np.float64)
 
 
 def _synthetic_edge_result(data: DenseGraphInput, edges: pd.DataFrame) -> Plottable:
