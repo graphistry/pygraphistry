@@ -10,6 +10,7 @@ NotImplementedError.
 """
 from __future__ import annotations
 
+from graphistry.compute.ast import Direction
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
 from graphistry.Plottable import Plottable
@@ -17,7 +18,7 @@ from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.util import generate_safe_column_name
 from .dtypes import endpoint_ids
-from .membership import id_set
+from .membership import id_set, is_in_ids
 from .predicates import filter_by_dict_polars
 
 if TYPE_CHECKING:
@@ -126,6 +127,110 @@ def _keep_edges_with_both_endpoints_resolvable(
     return edges_idx.filter(_resolvable(src) & _resolvable(dst))
 
 
+#: A match on more than one edge in this many keeps the filter on both ends.
+SINGLE_PASS_MIN_EDGES_PER_MATCH = 16
+#: Evenly spaced edge rows read to see a wide match before every edge is tested.
+SINGLE_PASS_SAMPLE_ROWS = 16_384
+#: Node tables smaller than this keep the general plan.
+SINGLE_PASS_MIN_NODE_ROWS = 1 << 16
+
+
+def _single_pass_can_pay(node_rows: int) -> bool:
+    """Whether the node table is large enough for the one-pass route."""
+    return node_rows >= SINGLE_PASS_MIN_NODE_ROWS
+
+
+def _single_pass_sample_is_wide(keys: "pl.Series", ids: "pl.Series", *more_keys: "pl.Series") -> bool:
+    """Whether evenly spaced rows already match too often: a row matches if any of its keys is in ``ids``.
+    Small tables are not sampled; a wrong guess only picks the other plan."""
+    import polars as pl
+
+    if keys.len() < 4 * SINGLE_PASS_SAMPLE_ROWS:
+        return False
+    stride = (keys.len() // SINGLE_PASS_SAMPLE_ROWS) | 1
+    sample = pl.DataFrame({f"key{i}": column.gather_every(stride) for i, column in enumerate((keys, *more_keys))})
+    if ids.len() > sample.height:  # build the lookup table from the smaller side
+        ids = ids.filter(ids.is_in(id_set(pl.concat([column.rename("key") for column in sample.get_columns()]).unique())))
+    matched = pl.any_horizontal([is_in_ids(pl.col(name), ids) for name in sample.columns])
+    return int(sample.select(matched.sum()).item()) * SINGLE_PASS_MIN_EDGES_PER_MATCH > sample.height
+
+
+def _single_hop_checking_matched_nodes(
+    g: Plottable, edges_idx: "pl.DataFrame", seeds: "pl.DataFrame", all_nodes: "pl.DataFrame",
+    direction: Direction, node_dtype: "pl.DataType", synth_eid: Optional[str], return_as_wave_front: bool,
+) -> Optional[Plottable]:
+    """One bounded seeded hop that reads the node table once: filter edges by the seeds, fetch the nodes those
+    edges name, drop edges with an end that was not found. None where the general plan should run."""
+    import polars as pl
+    from graphistry.compute.gfql.index.api import record_fast_path_decision
+    from graphistry.compute.gfql.lazy import ExecutionTarget, active_target, collect
+
+    if active_target() == ExecutionTarget.GPU:
+        return None
+    node_col, src, dst = g._node, g._source, g._destination
+    if node_col is None or src is None or dst is None:
+        return None
+
+    def note(served: bool, reason: str) -> None:
+        record_fast_path_decision(path="hop_single_pass", served=served, reason=reason, engine="polars")
+
+    # each seed with an edge matches at least one, so this many seeds is wide without looking
+    if seeds.height * SINGLE_PASS_MIN_EDGES_PER_MATCH > edges_idx.height:
+        note(False, "too many seeds for the edge count")
+        return None
+    seed_ids = seeds.get_column(node_col).cast(node_dtype)
+    ends = [src] if direction == "forward" else [dst] if direction == "reverse" else [src, dst]
+    keys = [edges_idx.get_column(end).cast(node_dtype) for end in ends]
+    if _single_pass_sample_is_wide(keys[0], seed_ids, *keys[1:]):
+        note(False, "a sample says the seeds touch too many edges")
+        return None
+    frontier = seed_ids.drop_nulls().unique()
+    src_id, dst_id = pl.col(src).cast(node_dtype), pl.col(dst).cast(node_dtype)
+    from_src, from_dst = is_in_ids(src_id, frontier), is_in_ids(dst_id, frontier)
+    # each pass over a whole table is a join of its own, collected once
+    SEED, ROW = (generate_safe_column_name(name, edges_idx)
+                 for name in ("seed", "row"))
+    seeds_lf = frontier.alias(SEED).to_frame().lazy()
+
+    def leaving(rows: "pl.LazyFrame", end: "pl.Expr") -> "pl.LazyFrame":
+        return rows.join(seeds_lf, left_on=end, right_on=SEED, how="semi", maintain_order="left")
+
+    if direction == "undirected":
+        rows_lf = edges_idx.with_row_index(ROW).lazy()
+        both = pl.concat([leaving(rows_lf, src_id), leaving(rows_lf, dst_id)]).unique(subset=[ROW])
+        candidates = collect(both.sort(ROW).drop(ROW))
+    else:
+        candidates = collect(leaving(edges_idx.lazy(), src_id if direction == "forward" else dst_id))
+    if candidates.height * SINGLE_PASS_MIN_EDGES_PER_MATCH > edges_idx.height:
+        note(False, "seeds touch too many edges")
+        return None
+    named = pl.concat([candidates.get_column(c).cast(node_dtype) for c in (src, dst)]).unique()
+    found = collect(all_nodes.lazy().join(named.alias(SEED).to_frame().lazy(), left_on=node_col, right_on=SEED,
+                                          how="semi", maintain_order="left"))
+    present = found.get_column(node_col)
+    kept = candidates.filter(is_in_ids(src_id, present) & is_in_ids(dst_id, present))
+    # the general plan joins on the edge id: a bound id seen again, or null, would change the answer
+    edge_id = g._edge
+    if synth_eid is None and edge_id is not None and edge_id != "__gfql_edge_index__":
+        ids_lf = kept.select(pl.col(edge_id)).unique().lazy()
+        same_id = collect(edges_idx.lazy().join(ids_lf, on=edge_id, how="semi").select(pl.len())).item()
+        if same_id != kept.height:
+            note(False, "a kept edge id occurs again or is null")
+            return None
+    note(True, "seeds touch few edges")
+    if not return_as_wave_front:
+        ends_found = [kept.get_column(src), kept.get_column(dst)]
+    else:
+        ends_found = [] if direction == "reverse" else [kept.filter(from_src).get_column(dst)]
+        if direction != "forward":
+            ends_found.append(kept.filter(from_dst).get_column(src))
+    needed = pl.concat([end.cast(node_dtype) for end in ends_found]).unique()
+    out_nodes = found.filter(is_in_ids(pl.col(node_col), needed))
+    if synth_eid is not None:
+        kept = kept.drop(synth_eid)
+    return g.nodes(_dedup_output_node_rows(out_nodes, kept, node_col), node_col).edges(kept, src, dst)
+
+
 def _min_hops_labeled_node_output(
     all_nodes: "pl.DataFrame", needed: "pl.DataFrame", labeled: "pl.DataFrame",
     node_col: str, NID: str,
@@ -178,7 +283,14 @@ def hop_polars(
     import polars as pl
     from graphistry.Engine import Engine, df_to_engine
 
-    if direction not in ("forward", "reverse", "undirected"):
+    checked_direction: Direction
+    if direction == "forward":
+        checked_direction = "forward"
+    elif direction == "reverse":
+        checked_direction = "reverse"
+    elif direction == "undirected":
+        checked_direction = "undirected"
+    else:
         raise ValueError(
             f'Invalid direction: "{direction}", must be one of: '
             '"forward" (default), "reverse", "undirected"'
@@ -260,12 +372,20 @@ def hop_polars(
         and not (label_node_hops is not None or label_edge_hops is not None or label_seeds)
         and not (min_hops is not None and min_hops > 1 and direction in ("forward", "reverse")))
 
-    resolvable_ids = (
-        _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
-        if self._nodes is not None else None)
-    if resolvable_ids is not None and not serves_single_bounded_hop:
+    has_nodes = self._nodes is not None
+    if has_nodes and not serves_single_bounded_hop:
+        resolvable_ids = _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
+
+    if (serves_single_bounded_hop and nodes is not None and has_nodes
+            and _single_pass_can_pay(all_nodes.height)
+            and source_node_match is None and destination_node_match is None and target_wave_front is None):
+        narrow = _single_hop_checking_matched_nodes(
+            g, edges_idx, nodes, all_nodes, checked_direction, node_dtype, EID if synth_eid else None,
+            return_as_wave_front)
+        if narrow is not None:
+            return narrow
 
     pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
 
@@ -296,20 +416,24 @@ def hop_polars(
         )
         target_final_lf = (_idframe_lf(target_wave_front.lazy(), node_col)
                            if target_wave_front is not None else None)
-        resolvable_lf = (
-            resolvable_ids.cast(node_dtype).alias(NID).to_frame().lazy()
-            if resolvable_ids is not None else None)
+        # the node table's ids alone; target ids are matched by their own semi-join below
+        node_ids_lf = (
+            all_nodes.get_column(node_col).cast(node_dtype).alias(NID).to_frame().lazy()
+            if has_nodes else None)
         frontier_lf = _idframe_lf((nodes if nodes is not None else all_nodes).lazy(), node_col)
-        if resolvable_lf is not None and nodes is not None:
-            # Only caller seeds can name an id the node table lacks.
-            frontier_lf = frontier_lf.join(resolvable_lf, on=NID, how="semi")
+        if node_ids_lf is not None and nodes is not None:
+            # Only caller seeds can name an id the node table lacks; a target id counts as known.
+            known_lf = frontier_lf.join(node_ids_lf, on=NID, how="semi")
+            if target_final_lf is not None:
+                known_lf = pl.concat([known_lf, frontier_lf.join(target_final_lf, on=NID, how="semi")])
+            frontier_lf = known_lf
         if allowed_source_lf is not None:
             frontier_lf = frontier_lf.join(allowed_source_lf, on=NID, how="semi")
         edges_lf = edges_idx.lazy()
         pairs_lf = _build_hop_pairs(edges_lf, direction, src, dst, node_dtype, FROM, TO, EID)
         hop_edges_lf = pairs_lf.join(frontier_lf.rename({NID: FROM}), on=FROM, how="semi")
-        if resolvable_lf is not None:
-            hop_edges_lf = hop_edges_lf.join(resolvable_lf.rename({NID: TO}), on=TO, how="semi")
+        if node_ids_lf is not None and target_final_lf is None:  # a target destination is already known
+            hop_edges_lf = hop_edges_lf.join(node_ids_lf.rename({NID: TO}), on=TO, how="semi")
         if target_final_lf is not None:   # single hop IS the last hop -> final gate only
             hop_edges_lf = hop_edges_lf.join(target_final_lf.rename({NID: TO}), on=TO, how="semi")
         if allowed_dest_lf is not None:
