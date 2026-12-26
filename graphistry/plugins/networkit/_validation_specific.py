@@ -23,6 +23,11 @@ def validate_networkit_algorithm_options(
     normalized: bool,
     params: Optional[Mapping[str, OptionValue]],
 ) -> None:
+    if alg == "weakly_connected_components" and not directed:
+        raise ValueError(
+            "NetworKit weakly_connected_components requires directed=True; "
+            "for an undirected graph use connected_components."
+        )
     if alg == "approx_closeness":
         if weights is not None:
             raise ValueError("NetworKit approx_closeness is unweighted; pass weights=None.")

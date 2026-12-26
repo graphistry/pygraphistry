@@ -217,6 +217,19 @@ def _fake_networkit():
         def __init__(self, graph, k=1, useNBbound=False):
             super().__init__(graph, k=k)
 
+    class ConnectedComponents:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def run(self):
+            return self
+
+        def numberOfComponents(self):
+            return 1
+
+        def getComponentSizes(self):
+            return {0: self.graph.numberOfNodes()}
+
     class ParallelConnectedComponents:
         def __init__(self, graph):
             self.graph = graph
@@ -278,7 +291,8 @@ def _fake_networkit():
             TopHarmonicCloseness=TopHarmonicCloseness,
             KPathCentrality=Scores,
         ),
-        components=SimpleNamespace(ParallelConnectedComponents=ParallelConnectedComponents),
+        components=SimpleNamespace(
+            ConnectedComponents=ConnectedComponents, ParallelConnectedComponents=ParallelConnectedComponents),
         distance=SimpleNamespace(Dijkstra=Distances, ReverseBFS=Distances),
         reachability=SimpleNamespace(ReachableNodes=ReachableNodes),
         independentset=SimpleNamespace(Luby=Luby),

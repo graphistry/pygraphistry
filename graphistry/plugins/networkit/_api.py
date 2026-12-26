@@ -131,6 +131,11 @@ def compute_networkit(
         prepared_data=prepared,
     )
     validate_spec_context(alg, params, graph.numberOfNodes(), top_level_k=k)
+    # NetworKit raises a bare RuntimeError with an empty message on these
+    if alg == "approx_spanning_edge_centrality" and graph.numberOfEdges() == 0:
+        raise ValueError("NetworKit approx_spanning_edge_centrality needs at least one edge between two different nodes.")
+    if alg == "gedwalk" and graph.numberOfNodes() < 2:
+        raise ValueError("NetworKit gedwalk needs at least two nodes.")
     if alg in {"spanning_edge_centrality", "approx_spanning_edge_centrality"}:
         graph.indexEdges()
         tolerance_option = "tol" if alg == "spanning_edge_centrality" else "eps"
