@@ -431,18 +431,21 @@ def format_hyperedges(
         if drop_na:
             logger.debug('dropping na [ %s ] from available [ %s]  (fields: [ %s ])', col, raw.columns, fields)
             raw = raw.dropna(subset=[col])
-        raw = raw.copy()
-        if is_using_categories:
-            raw[defs.edge_type] = col2cat(cat_lookup, col)
-            raw[defs.category] = col
-        else:
-            raw[defs.edge_type] = col
+        # Read the entity before writing: ``col`` can have the name of a column written here.
         try:
-            raw[defs.attrib_id] = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
+            attrib_ids = (col2cat(cat_lookup, col) + defs.delim) + raw[col].astype(str).fillna(defs.null_val).astype(str)
         except NotImplementedError:
             logger.warning('Did not create hyperedges for column %s as does not support astype(str)', col)
             continue
-        if drop_edge_attrs:
+        written = {
+            defs.edge_type: col2cat(cat_lookup, col) if is_using_categories else col,
+            **({defs.category: col} if is_using_categories else {}),
+            defs.attrib_id: attrib_ids,
+        }
+        raw = raw.copy()
+        for name, values in written.items():
+            raw[name] = values
+        if drop_edge_attrs and col not in written:
             logger.debug('dropping val col [ %s ] from [ %s ]', col, raw.columns)
             raw = raw.drop(columns=[col])
             logger.debug('dropped => [ %s ]', raw.columns)
@@ -501,16 +504,21 @@ def format_direct_edges(
             raw = events[ fields ]
             if drop_na:
                 raw = raw.dropna(subset=[col1, col2])
+            # Read both entities before writing: a column can have the name of one written here.
+            written = {
+                defs.edge_type: (
+                    col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
+                    if is_using_categories else col1 + defs.delim + col2
+                ),
+                **({defs.category: col1 + defs.delim + col2} if is_using_categories else {}),
+                defs.source: (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val),
+                defs.destination: (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val),
+            }
             raw = raw.copy()
-            if is_using_categories:
-                raw[defs.edge_type] = col2cat(cat_lookup, col1) + defs.delim + col2cat(cat_lookup, col2)
-                raw[defs.category] = col1 + defs.delim + col2
-            else:
-                raw[defs.edge_type] = col1 + defs.delim + col2
-            raw[defs.source] = (col2cat(cat_lookup, col1) + defs.delim) + raw[col1].astype(str).fillna(defs.null_val)
-            raw[defs.destination] = (col2cat(cat_lookup, col2) + defs.delim) + raw[col2].astype(str).fillna(defs.null_val)
+            for name, values in written.items():
+                raw[name] = values
             if drop_edge_attrs:
-                raw = raw.drop(columns=[col1, col2])
+                raw = raw.drop(columns=[col for col in (col1, col2) if col not in written])
             if debug and (engine in [Engine.DASK, Engine.DASK_CUDF]):
                 raw = raw.persist()
                 raw.compute()
