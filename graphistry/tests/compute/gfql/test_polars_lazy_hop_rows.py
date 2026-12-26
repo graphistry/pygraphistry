@@ -292,3 +292,35 @@ def test_a_dense_match_is_declined_before_any_edge_or_node_is_read(monkeypatch):
     out, served = _run(_graph(_dense(33)), ALL_TOP)
     assert not served and out.height == 4
     assert read == [], read
+
+
+def _on_engine(g, query, engine):
+    with index_trace() as trace:
+        out = g.gfql(query, engine=engine)._nodes
+    steps = [step.get("served") for step in map(dict, trace) if step.get("seam") == ROUTE]
+    return steps, (out.collect() if isinstance(out, pl.LazyFrame) else out).rows()
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("query", [TOP, INWARD, SCORES, ALL_TOP], ids=["top", "inward", "scores", "unfiltered"])
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_each_engine_serves_and_matches_its_own_general_path(engine, query, monkeypatch):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    for trial in range(12):
+        edges, score, kind = _data(trial)
+        monkeypatch.delenv("GFQL_ROUTES_OFF", raising=False)
+        steps, on = _on_engine(_graph(edges, score, kind), query, engine)
+        assert steps == [True], trial
+        monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+        steps_off, off = _on_engine(_graph(edges, score, kind), query, engine)
+        assert not any(steps_off) and on == off, (trial, edges, score, kind)
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("engine", ["polars", "polars-gpu"])
+def test_each_engine_declines_a_dense_match(engine):
+    if engine == "polars-gpu":
+        pytest.importorskip("cudf_polars")
+    steps, rows = _on_engine(_graph(_dense(33)), ALL_TOP, engine)
+    assert steps == [False] and len(rows) == 4

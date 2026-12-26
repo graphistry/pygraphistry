@@ -91,7 +91,8 @@ def try_execute_lazy_hop_rows(
         or compiled_query.empty_result_row is not None
         or compiled_query.result_projection is not None
         or compiled_query.chain.where != []
-        or resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph) != Engine.POLARS
+        or resolve_engine(EngineAbstract(engine) if isinstance(engine, str) else engine, base_graph)
+        not in (Engine.POLARS, Engine.POLARS_GPU)
         or physical_plan.route not in ("same_path", "row_pipeline")
     ):
         return None
@@ -168,6 +169,7 @@ def try_execute_lazy_hop_rows(
     if node in a_match or node in b_match:
         return None
 
+    from graphistry.compute.gfql.lazy import collect
     from graphistry.compute.gfql.lazy.engine.polars.nan_clean import _pl_nan_to_null
     from graphistry.compute.gfql.lazy.engine.polars.predicates import filter_by_dict_polars
     from graphistry.compute.gfql.lazy.engine.polars.projection import _columns_have_temporal_constructor_text
@@ -186,13 +188,15 @@ def try_execute_lazy_hop_rows(
     ).select(pl.col(a_end).alias(from_a), pl.col(b_end).alias(from_b)))
 
     wanted = list(dict.fromkeys([node, *a_match, *b_match, *(prop for _, prop in sorted(read))]))
-    ends = pl.concat([pairs.get_column(from_a), pairs.get_column(from_b)]).unique()
+    # every step over the data is a lazy collect, so on polars-gpu it runs on the device
+    ends = collect(pl.concat([pairs.lazy().select(pl.col(from_a).alias(node)),
+                              pairs.lazy().select(pl.col(from_b).alias(node))]).unique()).get_column(node)
     found = _pl_nan_to_null(_collect(_filter_ids(nodes, node, ends).select(wanted)))
 
     def side(alias: str, match: Dict[str, object], key: str) -> Optional["pl.DataFrame"]:
-        rows = filter_by_dict_polars(found, match).join(
-            pairs.select(pl.col(key).alias(node)).unique(), on=node, how="semi")
-        if rows.get_column(node).n_unique() != rows.height:
+        rows = collect(filter_by_dict_polars(found.lazy(), match).join(
+            pairs.lazy().select(pl.col(key).alias(node)).unique(), on=node, how="semi"))
+        if collect(rows.lazy().select(pl.col(node).n_unique())).item() != rows.height:
             return None  # duplicate node ids multiply rows; the general path counts that
         return rows.select([
             pl.col(node).alias(key), pl.col(node).alias(alias),
@@ -201,7 +205,8 @@ def try_execute_lazy_hop_rows(
     a_rows, b_rows = side(a, a_match, from_a), side(b, b_match, from_b)
     if a_rows is None or b_rows is None:
         return None
-    table = pairs.join(a_rows, on=from_a, how="inner").join(b_rows, on=from_b, how="inner").drop([from_a, from_b])
+    table = collect(pairs.lazy().join(a_rows.lazy(), on=from_a, how="inner")
+                    .join(b_rows.lazy(), on=from_b, how="inner").drop([from_a, from_b]))
     text = [column for column in table.columns if table.schema[column] == pl.String]
     if _columns_have_temporal_constructor_text(table, text):
         return None  # the general path normalizes or declines this text; never return it raw
