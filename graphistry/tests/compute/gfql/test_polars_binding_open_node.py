@@ -117,9 +117,23 @@ def test_the_gate_declines_each_constraint():
     gate = row_pipeline._defers_destination_check
     assert gate(n(), None, None, {})
     assert gate(n(name="d"), None, {"other": []}, {"a": None})
+    assert not gate(n(), None, None, {}, seeded=False)
     assert not gate(n({"tag": "c"}), None, None, {})
     assert not gate(n(), "label__X", None, {})
     assert not gate(n(name="d"), None, {"d": []}, {})
     assert not gate(n(name="a"), None, None, {"a": None})
     with target_mode(ExecutionTarget.GPU):
         assert not gate(n(), None, None, {})
+
+
+def test_unseeded_walk_declines_and_matches_pandas():
+    ids, edges = [0, 1, 2, 3], [(0, 1), (1, 2), (2, 3), (2, 99)]
+    nodes = pd.DataFrame({"id": ids})
+    g_pd = graphistry.nodes(nodes, "id").edges(pd.DataFrame(edges, columns=["s", "d"]), "s", "d")
+    g_pl = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(g_pd._edges), "s", "d")
+    query = "MATCH (a)-[]->()-[]->(d) RETURN DISTINCT d.id AS k"
+    with index_trace() as steps:
+        got = g_pl.gfql(query, engine="polars")._nodes["k"].to_list()
+    want = g_pd.gfql(query, engine="pandas", index_policy="off")._nodes["k"].tolist()
+    assert sorted(got) == sorted(want) == [2, 3]
+    assert [s["served"] for s in steps if s.get("seam") == "binding_open_node"] == [False, False]

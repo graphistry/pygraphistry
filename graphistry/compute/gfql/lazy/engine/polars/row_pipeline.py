@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     import polars as pl
     from graphistry.compute.gfql.lazy import RowFinishShape
     from graphistry.compute.gfql.expr_parser import BinaryOp, ExprNode, FunctionCall
-    from graphistry.compute.ast import ASTEdge, ASTObject
+    from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
     from graphistry.compute.gfql.same_path.edge_semantics import EdgeSemantics
     from graphistry.compute.gfql.row.prefilter import AliasPrefilters
     from graphistry.compute.gfql.row.prefilter import EdgeJoinPredicateSpec, EdgeJoinPredicates
@@ -2021,13 +2021,14 @@ def _origins_thunk(
 
 def _defers_destination_check(
     next_op: "ASTNode", label_col: Optional[str], alias_prefilters: "Optional[AliasPrefilters]",
-    bound_aliases: Collection[str],
+    bound_aliases: Collection[str], seeded: bool = True,
 ) -> bool:
-    """True when the next node is unconstrained, so only its existence needs checking, on the ids reached."""
+    """True when a seeded walk's next node is unconstrained, so only its existence needs checking on reached ids."""
     from graphistry.compute.gfql.lazy import ExecutionTarget, active_target
 
     return (
-        active_target() != ExecutionTarget.GPU
+        seeded
+        and active_target() != ExecutionTarget.GPU
         and not next_op.filter_dict
         and label_col is None
         and not (alias_prefilters and next_op._name in alias_prefilters)
@@ -3660,14 +3661,26 @@ def _binding_rows_polars_outcome(
             )
             next_node_ids = next_nodes.select(node_id).unique()
             defers_check = False
-            if not sem.is_multihop:
+            if not sem.is_multihop and active_target() != ExecutionTarget.GPU:
                 from graphistry.compute.gfql.index.api import record_fast_path_decision
 
-                defers_check = bool(_defers_destination_check(next_op, dis_label_col, alias_prefilters, alias_frames))
+                _start_seeded = (
+                    seed_ids_lf is not None
+                    or seed_row_col is not None
+                    or bool(first_op.filter_dict)
+                    or (isinstance(first_op._name, str) and alias_prefilters is not None and first_op._name in alias_prefilters)
+                )
+                defers_check = bool(_defers_destination_check(
+                    next_op, dis_label_col, alias_prefilters, alias_frames, _start_seeded,
+                ))
                 record_fast_path_decision(
                     path="binding_open_node",
                     served=defers_check,
-                    reason="destinations checked after the join" if defers_check else "next node constrained or bound",
+                    reason=(
+                        "destinations checked after the join" if defers_check
+                        else "unseeded walk" if not _start_seeded
+                        else "next node constrained or bound"
+                    ),
                     engine="polars",
                 )
             if not sem.is_multihop and not defers_check:
