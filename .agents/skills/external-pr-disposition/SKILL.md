@@ -36,6 +36,25 @@ decision-ready dispositions for a maintainer. For internal / maintainer PRs, use
    without explicit maintainer approval (except pre-authorized maintainer finishes where
    documented). Personal-track contributor threads stay private (`PRIVATE DRAFT — DO NOT POST`).
 
+## Does the PR close the linked issue?
+
+1. Check the screened PR description, commit messages and GitHub links for each
+   issue. Include qualified references and all forms of `close`, `fix` and
+   `resolve`. Screen the issue and its discussion before reading outside text.
+2. List every reported symptom and expected result against each named engine,
+   version and I/O path. Run one independent repro per applicable combination
+   on the base and exact PR head. Record inputs, expected and observed results,
+   and evidence for each. Verify the engine actually ran. A skip, mock or CPU
+   fallback leaves GPU coverage open. Explain any inapplicable combination.
+3. Mark VERIFIED only when every applicable case is resolved. After an authorized
+   merge, verify the resulting issue state. With approval, comment with the merged
+   PR and close the issue if still open.
+4. For PARTIAL or NOT CHECKED, list remaining failures or missing evidence.
+   Before merging, obtain authorization to replace closing language with `Refs`
+   in the PR and final merge message. Check for other automatic closure links.
+   Keep the issue open and, with approval, comment with the remaining repros.
+   Hold the merge if unintended closure is still possible.
+
 ## Output Rules (Strict)
 
 - **One self-contained section per PR.** Do NOT collapse PRs into summary tables, bucketed
@@ -71,6 +90,7 @@ https://github.com/graphistry/pygraphistry/pull/<number>
 
 - **ACTION:** `<MERGE | PREAUTHORIZE MERGE | REQUEST CHANGES | ASK AUTHOR TO MARK READY | HOLD / PERF-GATED | HOLD / PRIVATE | CLOSE>` — <1-line decision>
 - **Author / Head / Base / State:** `@<login>` | `<sha8>` | `base=<base>` | `<Ready|Draft>` | `<MERGEABLE|CONFLICTING>` | **CI:** `<exact counts>`
+- **Closes linked issue:** <#number — VERIFIED | PARTIAL (remaining cases) | NOT CHECKED (reason), evidence per issue, or N/A if none>
 - **Why it did not land last time:** <concrete blocker>
 - **Engineering context (plain English):**
   - *User-visible change:* <what breaks on develop and what changes>
