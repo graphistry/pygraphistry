@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, cast
 from typing_extensions import Literal
 from typing import TYPE_CHECKING
 
@@ -602,7 +602,7 @@ def _lower_match_alias_stage(
         extend_mode = bool(scope.allowed_match_aliases)
         next_projected_columns = {
             column.output_name: _StageColumnBinding(
-                kind="expr" if extend_mode else column.kind,
+                kind="expr" if extend_mode else cast(Literal["property", "expr"], column.kind),  # hygiene-ok: explicit-cast -- mypy 1.x
                 source_name=column.output_name if extend_mode else column.source_name,
             )
             for column in plan.projection_columns

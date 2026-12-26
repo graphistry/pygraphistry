@@ -923,7 +923,7 @@ def lower_match_query(
                 where_out.append(
                     compare(
                         col(predicate.left.alias, predicate.left.property),
-                        predicate.op,
+                        cast(Any, predicate.op),  # hygiene-ok: explicit-cast -- mypy 1.x does not narrow the operator
                         col(predicate.right.alias, predicate.right.property),
                     )
                 )
