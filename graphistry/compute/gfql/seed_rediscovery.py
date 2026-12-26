@@ -77,7 +77,9 @@ def _union_roots(seeds: DataFrameT, id_col: str, pairs: DataFrameT) -> DataFrame
     """Root of every seed under the unions ``pairs`` (ROOT, LABEL): hook the larger root
     under the smaller, pointer-jump, until nothing moves. Ranks stand in for ids so the
     ordering is over integers whatever the id dtype."""
-    rank = seeds[[id_col]].reset_index(drop=True).reset_index().rename(columns={"index": RANK})
+    # reset_index() only names its column "index" while no other column has that name.
+    rank = seeds[[id_col]].rename(columns={id_col: "__id__"}).reset_index(drop=True).reset_index()
+    rank = rank.rename(columns={"index": RANK, "__id__": id_col})
     parent = rank.assign(**{ROOT: rank[RANK]})[[id_col, RANK, ROOT]]
     a_side = pairs.merge(rank, left_on=ROOT, right_on=id_col)[[LABEL, RANK]].rename(columns={RANK: "__a__"})
     ab = a_side.merge(rank, left_on=LABEL, right_on=id_col)[["__a__", RANK]].rename(columns={RANK: "__b__"})
