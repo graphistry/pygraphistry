@@ -16,6 +16,23 @@ Checks:
   plottable-attr-write  `param.attr = ...` onto a parameter annotated as a Plottable
   vocab-str-param       closed-vocabulary parameter (table/kind/direction/how/mode/
                         engine) annotated as plain `str` rather than a `Literal[...]`
+  dynamic-attr          call to the builtin `hasattr` / `getattr` / `setattr`: a duck-typed
+                        probe mypy cannot narrow. Use the typed helpers in
+                        graphistry/Engine.py (is_series_like, is_cudf_series,
+                        is_polars_series, is_polars_df), `isinstance`, or a Protocol.
+                        A `setattr` already reported as plottable-setattr is not
+                        counted again.
+                        Also counted: `.__module__` / `.__dict__` access,
+                        `type(x).__name__` / `x.__class__.__name__` when the name is tested
+                        (a comparison, a lookup key, a match subject, a `startswith`/`endswith`
+                        receiver; not a message or log argument), `vars()` and
+                        `except AttributeError` (type-sniffing by another name).
+  bare-type-ignore      a `# type: ignore` comment without an error code, which silences every
+                        error on the line; write `# type: ignore[code]` (and prefer fixing it)
+  object-annotation     `object` in a parameter or return annotation, which accepts anything and
+                        narrows to nothing; use the real type, a Protocol or a TypeVar. A function
+                        that returns a `TypeGuard`/`TypeIs` is exempt (its argument is the thing
+                        being tested).
 
 Enforcement is a **per-file count ratchet**: a file may not gain findings relative
 to the committed baseline, and a file absent from the baseline must have zero.
@@ -37,10 +54,29 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import io
 import os
+import re
 import sys
+import tokenize
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
+
+try:
+    from guard_diff import changed_lines, show_file, touched_paths
+except ModuleNotFoundError:
+    import importlib.util
+
+    _diff_spec = importlib.util.spec_from_file_location(
+        "guard_diff", os.path.join(os.path.dirname(__file__), "guard_diff.py")
+    )
+    if _diff_spec is None or _diff_spec.loader is None:
+        raise
+    _diff_module = importlib.util.module_from_spec(_diff_spec)
+    _diff_spec.loader.exec_module(_diff_module)
+    changed_lines = _diff_module.changed_lines
+    show_file = _diff_module.show_file
+    touched_paths = _diff_module.touched_paths
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCAN_ROOT = os.path.join(REPO_ROOT, "graphistry")
@@ -62,7 +98,15 @@ CHECKS = (
     "plottable-setattr",
     "plottable-attr-write",
     "vocab-str-param",
+    "dynamic-attr",
+    "bare-type-ignore",
+    "object-annotation",
 )
+
+DYNAMIC_ATTR_BUILTINS = frozenset(["hasattr", "getattr", "setattr", "vars"])
+BARE_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore(?!\s*\[)")
+DYNAMIC_ATTR_ATTRIBUTES = frozenset(["__module__", "__dict__"])
+TYPE_GUARD_NAMES = frozenset(["TypeGuard", "TypeIs"])
 
 # Unsubscripted forms of these lose the element type. Abstract shapes
 # (Callable/Iterable/Sequence/...) are deliberately excluded: bare `Callable` is
@@ -99,6 +143,7 @@ class Finding:
     path: str
     line: int
     message: str
+    end_line: Optional[int] = None
 
 
 def iter_source_files(root: str) -> List[str]:
@@ -123,6 +168,45 @@ def unwrap_annotation(node: Optional[ast.expr]) -> Optional[ast.expr]:
         except SyntaxError:
             return None
     return node
+
+
+def type_name_is_tested(node: ast.Attribute, parent: Optional[ast.AST]) -> bool:
+    """True when a type's name is compared, used as a lookup key, matched on, or prefix-tested (not just reported)."""
+    if isinstance(parent, ast.Compare):
+        return True
+    if isinstance(parent, ast.Subscript):
+        return parent.value is not node
+    if type(parent).__name__ == "Index":  # Python 3.8 wraps a subscript key in ast.Index
+        return True
+    if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute):
+        return parent.func.attr in ("get", "pop", "setdefault") and node in parent.args
+    if isinstance(parent, ast.Attribute):
+        return parent.value is node and parent.attr in ("startswith", "endswith")
+    return type(parent).__name__ == "Match" and parent.subject is node  # type: ignore[attr-defined]
+
+
+def top_level_object_names(node: ast.expr) -> Set[int]:
+    """ids of `object` Name nodes that are the whole annotation or a member of an Optional/Union/`|` at the top."""
+    found: Set[int] = set()
+
+    def visit(n: ast.expr) -> None:
+        if isinstance(n, ast.Name) and n.id == "object":
+            found.add(id(n))
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.BitOr):
+            visit(n.left)
+            visit(n.right)
+        elif isinstance(n, ast.Subscript):
+            base = n.value
+            base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else None
+            if base_name in ("Optional", "Union"):
+                inner = n.slice
+                if type(inner).__name__ == "Index":
+                    inner = inner.value  # type: ignore[attr-defined]
+                for member in (inner.elts if isinstance(inner, ast.Tuple) else [inner]):
+                    visit(member)
+
+    visit(node)
+    return found
 
 
 def annotation_idents(node: Optional[ast.expr]) -> Set[str]:
@@ -198,6 +282,24 @@ def nested_node_ids(func: FuncDef) -> Set[int]:
     return nested
 
 
+def rebound_builtin_names(tree: ast.AST) -> Set[str]:
+    """Names of the probed builtins that the file defines or imports itself (a local
+    `def getattr`, `getattr = ...`, `import x as hasattr`, a parameter named so), which
+    are then not the builtin and are not flagged."""
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                names.add((alias.asname or alias.name).split(".")[0])
+    return names & DYNAMIC_ATTR_BUILTINS
+
+
 def analyze_file(path: str) -> List[Finding]:
     with open(path, "r", encoding="utf-8") as handle:
         source = handle.read()
@@ -209,10 +311,11 @@ def analyze_file(path: str) -> List[Finding]:
     relpath = rel(path)
     skip = suppressed_lines(source)
     findings: List[Finding] = []
+    plottable_setattr_calls: Set[int] = set()
 
-    def emit(check: str, line: int, message: str) -> None:
+    def emit(check: str, line: int, message: str, end_line: Optional[int] = None) -> None:
         if line not in skip:
-            findings.append(Finding(check, relpath, line, message))
+            findings.append(Finding(check, relpath, line, message, end_line or line))
 
     for node in ast.walk(tree):
         if not isinstance(node, FUNC_TYPES):
@@ -234,10 +337,12 @@ def analyze_file(path: str) -> List[Finding]:
         # --- classes 3a / 4 / 5: annotation shape -------------------------
         slots: List[Tuple[str, Optional[ast.expr], int]] = list(params)
         slots.append(("return", func.returns, func.lineno))
+        returns_type_guard = bool(annotation_idents(func.returns) & TYPE_GUARD_NAMES)
         for name, ann, line in slots:
             resolved = unwrap_annotation(ann)
             if resolved is not None:
                 bases = subscript_bases(resolved)
+                top_objects = top_level_object_names(resolved)
                 for sub in ast.walk(resolved):
                     if not isinstance(sub, (ast.Name, ast.Attribute)) or id(sub) in bases:
                         continue
@@ -252,6 +357,11 @@ def analyze_file(path: str) -> List[Finding]:
                         emit("bare-generic", sub_line,
                              "bare `%s` in the annotation of `%s` in `%s()`; parameterize it "
                              "as `%s[...]`" % (ident, name, func.name, ident))
+                    elif ident == "object" and id(sub) in top_objects and not returns_type_guard:
+                        emit("object-annotation", sub_line,
+                             "`object` in the annotation of `%s` in `%s()`; use the real type, a "
+                             "Protocol or a TypeVar (a TypeGuard-returning function is exempt)"
+                             % (name, func.name))
             if name in VOCAB_PARAM_NAMES and is_plain_str(ann):
                 emit("vocab-str-param", line,
                      "`%s: str` in `%s()` names a closed vocabulary; use a `Literal[...]` alias"
@@ -290,6 +400,8 @@ def analyze_file(path: str) -> List[Finding]:
             if target is None or check is None:
                 continue
             if root_name(target) in plottable_params:
+                if isinstance(sub, ast.Call):
+                    plottable_setattr_calls.add(id(sub))
                 emit(check, sub.lineno,
                      "%s writes onto `%s`, a caller-owned Plottable parameter of `%s()`; "
                      "return a new object or thread a per-execution cache (see issue #1825)"
@@ -311,6 +423,60 @@ def analyze_file(path: str) -> List[Finding]:
             emit("explicit-cast", node.lineno,
                  "`cast(...)`; prefer engine-agnostic SeriesT/DataFrameT plus a localized "
                  "`# type: ignore` over `Any` + call-site casts")
+
+    # --- class 6: duck-typed attribute probes ------------------------------
+    rebound = rebound_builtin_names(tree)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in DYNAMIC_ATTR_BUILTINS
+            and node.func.id not in rebound
+            and id(node) not in plottable_setattr_calls
+        ):
+            emit("dynamic-attr", node.lineno,
+                 "`%s(...)` is an untyped attribute probe; use a typed helper from "
+                 "graphistry/Engine.py (is_series_like, is_cudf_series, is_polars_series, "
+                 "is_polars_df), `isinstance`, or a Protocol" % node.func.id)
+
+    parents: Dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[id(child)] = parent
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            sniffed = None
+            if node.attr in DYNAMIC_ATTR_ATTRIBUTES:
+                sniffed = "`.%s`" % node.attr
+            elif node.attr == "__name__" and (
+                (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "type")
+                or (isinstance(node.value, ast.Attribute) and node.value.attr == "__class__")
+            ) and type_name_is_tested(node, parents.get(id(node))):
+                sniffed = "a type-name comparison (`type(x).__name__` / `x.__class__.__name__`)"
+            if sniffed is not None:
+                emit("dynamic-attr", node.lineno,
+                     "%s sniffs a value's type by attribute; use `isinstance`, a typed guard from "
+                     "graphistry/Engine.py, or a Protocol" % sniffed)
+        elif isinstance(node, ast.ExceptHandler) and node.type is not None:
+            caught = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
+            if any(isinstance(c, ast.Name) and c.id == "AttributeError" for c in caught):
+                emit("dynamic-attr", node.lineno,
+                     "`except AttributeError` probes for an attribute by failing; check the type "
+                     "(`isinstance`, a typed guard or a Protocol) instead")
+
+    # --- class 7: bare `# type: ignore` -----------------------------------
+    try:
+        comment_tokens = [
+            tok for tok in tokenize.generate_tokens(io.StringIO(source).readline) if tok.type == tokenize.COMMENT
+        ]
+    except (tokenize.TokenError, IndentationError):
+        comment_tokens = []
+    for tok in comment_tokens:
+        if BARE_TYPE_IGNORE_RE.match(tok.string):
+            emit("bare-type-ignore", tok.start[0],
+                 "`# type: ignore` without an error code silences every error on the line; "
+                 "write `# type: ignore[code]`, or fix the typing")
 
     return findings
 
@@ -359,6 +525,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="print every current finding for CHECK")
     parser.add_argument("--strict", action="store_true",
                         help="also fail when the baseline is looser than reality")
+    parser.add_argument(
+        "--diff", metavar="BASE",
+        help="fail on findings intersecting added/modified lines since BASE",
+    )
+    parser.add_argument(
+        "--strict-touched", metavar="BASE",
+        help="require lowered counts in touched files to be recorded in this PR baseline",
+    )
     args = parser.parse_args(argv)
 
     counts, by_check = collect(SCAN_ROOT)
@@ -388,6 +562,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     baseline = load_baseline(args.baseline)
+    diff_failures: List[str] = []
+    if args.diff:
+        changed = changed_lines(REPO_ROOT, args.diff)
+        if changed is None:
+            print("Type-hygiene diff guard skipped: base %r is unavailable." % args.diff)
+        else:
+            for check in CHECKS:
+                for finding in by_check[check]:
+                    lines = changed.get(finding.path, set())
+                    end_line = finding.end_line or finding.line
+                    if any(line in lines for line in range(finding.line, end_line + 1)):
+                        diff_failures.append("%s:%d: %s" % (finding.path, finding.line, finding.message))
+    touched_failures: List[str] = []
+    if args.strict_touched:
+        paths = touched_paths(REPO_ROOT, args.strict_touched)
+        baseline_relpath = os.path.relpath(args.baseline, REPO_ROOT).replace(os.sep, "/")
+        raw = show_file(REPO_ROOT, args.strict_touched, baseline_relpath)
+        if paths is None or raw is None:
+            print("Type-hygiene strict-touched skipped: base %r or its baseline is unavailable." % args.strict_touched)
+        else:
+            try:
+                base_checks = json.loads(raw).get("checks", {})
+            except (TypeError, ValueError):
+                base_checks = {}
+            for check in CHECKS:
+                base_files = base_checks.get(check, {})
+                for path in sorted(paths):
+                    now = counts[check].get(path, 0)
+                    before = base_files.get(path, 0)
+                    recorded = baseline[check].get(path, 0)
+                    if now < before and recorded != now:
+                        touched_failures.append(
+                            "%s: %s fell from %d to %d, but this PR baseline records %d; "
+                            "run ./bin/ci/ci_type_hygiene_guard.py --update-baseline "
+                            "and commit the regenerated baseline"
+                            % (check, path, before, now, recorded)
+                        )
     regressions: List[str] = []
     slack: List[str] = []
     for check in CHECKS:
@@ -406,6 +617,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             elif now < cap:
                 slack.append("%s: %s now %d (baseline %d)" % (check, path, now, cap))
 
+    if diff_failures:
+        print("Type-hygiene diff guard FAILED - findings intersect added/modified lines:\n")
+        for line in diff_failures:
+            print("  " + line)
+    if touched_failures:
+        print("Type-hygiene strict-touched guard FAILED:\n")
+        for line in touched_failures:
+            print("  " + line)
+    if diff_failures or touched_failures:
+        if regressions:
+            print("Baseline ratchet failures also detected:")
+            for line in regressions:
+                print("  " + line)
+        return 1
     if regressions:
         print("Type-hygiene guard FAILED - findings above the committed baseline:\n")
         for line in regressions:

@@ -16,7 +16,7 @@ from .io.metadata import (
 
 from .exceptions import TokenExpireException
 from .validate.validate_encodings import validate_encodings
-from .utils.requests import log_requests_error
+from .utils.requests import explain_connection_error, log_requests_error
 from .util import setup_logger
 from graphistry.models.types import ValidationParam
 logger = setup_logger(__name__)
@@ -296,11 +296,13 @@ class ArrowUploader:
         if org_name:
             json_data.update({"org_name": org_name})
 
-        out = requests.post(
-            f'{self.server_base_path}/api-token-auth/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json=json_data)
+        url = f'{self.server_base_path}/api-token-auth/'
+        with explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json=json_data)
         log_requests_error(out)
 
         return self._finalize_login(out, org_name)
@@ -315,10 +317,11 @@ class ArrowUploader:
         
         url = f'{self.server_base_path}/api/v2/auth/pkey/jwt/'
 
-        out = requests.get(
-            url,
-            verify=self.certificate_validation,
-            json=json_data, headers=inject_trace_headers(headers))
+        with explain_connection_error(url):
+            out = requests.get(
+                url,
+                verify=self.certificate_validation,
+                json=json_data, headers=inject_trace_headers(headers))
         log_requests_error(out)
         return self._finalize_login(out, org_name)
 
@@ -388,21 +391,24 @@ class ArrowUploader:
         base_path = self.server_base_path
 
         if org_name is None and idp_name is None:
-            print("Login to site wide SSO")
+            logger.info("Login to site wide SSO")
             url = f'{base_path}/api/v2/g/sso/oidc/login/'
         elif org_name is not None and idp_name is None:
-            print("Login to {} organization level SSO".format(org_name))
+            logger.info("Login to %s organization level SSO", org_name)
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/'
         elif org_name is not None and idp_name is not None:
-            print("Login to {} idp {} SSO".format(org_name, idp_name))
+            logger.info("Login to %s idp %s SSO", org_name, idp_name)
             url = f'{base_path}/api/v2/o/{org_name}/sso/oidc/login/{idp_name}/'
-        
+        else:
+            raise ValueError("idp_name requires org_name for SSO login")
+
         # print("url : {}".format(url))
-        out = requests.post(
-            url, data={'client-type': 'pygraphistry'},
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({})
-        )
+        with explain_connection_error(url):
+            out = requests.post(
+                url, data={'client-type': 'pygraphistry'},
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({})
+            )
         log_requests_error(out)
 
         json_response = None
@@ -410,7 +416,7 @@ class ArrowUploader:
             logger.debug("@ArrowUploader.sso_login, out.text: %s", out.text)
             json_response = out.json()
             logger.debug("@ArrowUploader.sso_login, json_response: %s", json_response)
-            self.token = None  # type: ignore[assignment]
+            self.token = None  # type: ignore[assignment, unused-ignore]
             if not ('status' in json_response):
                 raise Exception(out.text)
             else:
@@ -426,7 +432,7 @@ class ArrowUploader:
 
         except Exception:
             logger.error('Error: %s', out, exc_info=True)
-            print("\nThere is error with the SSO login, please check your SSO and IDP configuration")
+            logger.error("There is error with the SSO login, please check your SSO and IDP configuration")
             raise
             
         return self
@@ -439,11 +445,13 @@ class ArrowUploader:
         # from .pygraphistry import PyGraphistry
 
         base_path = self.server_base_path
-        out = requests.get(
-            f'{base_path}/api/v2/o/sso/oidc/jwt/{state}/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({})
-        )
+        url = f'{base_path}/api/v2/o/sso/oidc/jwt/{state}/'
+        with explain_connection_error(url):
+            out = requests.get(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({})
+            )
         log_requests_error(out)
         json_response = None
         try:
@@ -525,11 +533,13 @@ class ArrowUploader:
             token = self.token
 
         base_path = self.server_base_path
-        out = requests.post(
-            f'{base_path}/api/v2/auth/token/refresh',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json={'token': token})
+        url = f'{base_path}/api/v2/auth/token/refresh'
+        with explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json={'token': token})
         log_requests_error(out)
         json_response = None
         try:
@@ -552,11 +562,13 @@ class ArrowUploader:
             token = self.token
 
         base_path = self.server_base_path
-        out = requests.post(
-            f'{base_path}/api-token-verify/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({}),
-            json={'token': token})
+        url = f'{base_path}/api-token-verify/'
+        with explain_connection_error(url):
+            out = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({}),
+                json={'token': token})
         log_requests_error(out)
         return 200 <= out.status_code < 300
 
@@ -595,11 +607,13 @@ class ArrowUploader:
         if self.org_name: 
             json['org_name'] = self.org_name
         logger.debug("@ArrowUploder create_dataset json: %s", json)
-        res = requests.post(
-            self.server_base_path + '/api/v2/upload/datasets/',
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
-            json=json)
+        url = self.server_base_path + '/api/v2/upload/datasets/'
+        with explain_connection_error(url):
+            res = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
+                json=json)
         log_requests_error(res)
         try: 
             out = res.json()
@@ -650,7 +664,7 @@ class ArrowUploader:
 
         Args:
             as_files: Upload as separate files (default True)
-            memoize: Memoize conversions (default True)
+            memoize: Memoize conversions and reuse of previously uploaded files (default True)
             validate: 'autofix' (continue), 'strict'/'strict-fast' (raise); True maps to 'strict', False maps to 'autofix'
             warn: If True and validate='autofix', emit warnings on validation errors. validate=False forces warn=False.
             erase_files_on_fail: Clean up files on failure (default True)
@@ -666,11 +680,15 @@ class ArrowUploader:
 
             if self.edges is None:
                 raise ValueError("edges table is None")
-            e_file_id, _ = file_uploader.create_and_post_file(self.edges, file_opts=file_opts, upload_url_opts=upload_url_opts)
+            e_file_id, _ = file_uploader.create_and_post_file(
+                self.edges, file_opts=file_opts, upload_url_opts=upload_url_opts, memoize=memoize
+            )
             self.edges_file_id = e_file_id
 
             if not (self.nodes is None):
-                n_file_id, _ = file_uploader.create_and_post_file(self.nodes, file_opts=file_opts, upload_url_opts=upload_url_opts)
+                n_file_id, _ = file_uploader.create_and_post_file(
+                    self.nodes, file_opts=file_opts, upload_url_opts=upload_url_opts, memoize=memoize
+                )
                 self.nodes_file_id = n_file_id
 
             self.create_dataset({
@@ -763,19 +781,20 @@ class ArrowUploader:
 
         path = self.server_base_path + '/api/v2/share/link/'
         tok = self.token
-        res = requests.post(
-            path,
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
-            json={
-                'obj_pk': obj_pk,
-                'obj_type': obj_type,
-                'mode': mode,
-                'notify': notify,
-                'invited_users': invited_users,
-                'mode_action': mode_action,
-                'message': message
-            })
+        with explain_connection_error(path):
+            res = requests.post(
+                path,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
+                json={
+                    'obj_pk': obj_pk,
+                    'obj_type': obj_type,
+                    'mode': mode,
+                    'notify': notify,
+                    'invited_users': invited_users,
+                    'mode_action': mode_action,
+                    'message': message
+                })
         log_requests_error(res)
 
         if res.status_code != requests.codes.ok:
@@ -846,11 +865,12 @@ class ArrowUploader:
         url = f'{base_path}/{sub_path}'
         if len(opts) > 0:
             url = f'{url}?{opts}'
-        resp = requests.post(
-            url,
-            verify=self.certificate_validation,
-            headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
-            data=buf)
+        with explain_connection_error(url):
+            resp = requests.post(
+                url,
+                verify=self.certificate_validation,
+                headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
+                data=buf)
         log_requests_error(resp)
 
         if resp.status_code != requests.codes.ok:
@@ -910,9 +930,10 @@ class ArrowUploader:
         tok = self.token
         base_path = self.server_base_path
         
-        with open(file_path, 'rb') as file:        
+        url = f'{base_path}/api/v2/upload/datasets/{dataset_id}/{graph_type}/{file_type}'
+        with open(file_path, 'rb') as file, explain_connection_error(url):
             out = requests.post(
-                f'{base_path}/api/v2/upload/datasets/{dataset_id}/{graph_type}/{file_type}',
+                url,
                 verify=self.certificate_validation,
                 headers=inject_trace_headers({'Authorization': f'Bearer {tok}'}),
                 data=file.read()).json()

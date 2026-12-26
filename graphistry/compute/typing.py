@@ -1,7 +1,10 @@
 import datetime
 import numpy as np
 import pandas as pd
-from typing import Any, Dict, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union
+from typing import Any, Dict, Iterator, Mapping, Optional, Protocol, TYPE_CHECKING, Tuple, SupportsInt, Type, TypeVar, Union, runtime_checkable
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 NodeId = Union[int, float, str, bool, bytes, datetime.date, np.generic]
 
@@ -45,6 +48,13 @@ if TYPE_CHECKING:
     #: A polars Series -- the polars counterpart of ``SeriesT``.
     PolarsSeriesT = pl.Series
 
+
+@runtime_checkable
+class ArrowConvertibleSeries(Protocol):
+    """Engine series that can expose Arrow data, whether or not it converts to NumPy."""
+
+    def to_arrow(self) -> Union["pa.Array", "pa.ChunkedArray"]: ...
+
 # Engine-polymorphic column dtype: numpy dtype / pandas ExtensionDtype / polars DataType.
 # Honestly Any -- the concrete type is engine-dependent and only ever passed to dtype-inspection
 # helpers that accept Any and fail closed.
@@ -72,6 +82,9 @@ class ArrayLike(Protocol):
     shape: Tuple[int, ...]
     dtype: Any
     nbytes: int
+
+    def __iter__(self) -> Iterator[SupportsInt]:
+        ...
 
     def __getitem__(self, key: Any) -> "ArrayLike":
         ...
@@ -127,6 +140,9 @@ class ArrayLike(Protocol):
     def astype(self, dtype: Any) -> "ArrayLike":
         ...
 
+    def view(self, dtype: Any) -> "ArrayLike":  # hygiene-ok: explicit-any -- numpy/cupy dtype, as in astype
+        ...
+
     def all(self) -> Any:  # hygiene-ok: explicit-any -- numpy returns np.bool_, cupy a 0-d device array
         ...
 
@@ -147,6 +163,8 @@ class ArrayNamespace(Protocol):
 
     int16: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
     int8: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
+    int32: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
+    uint64: Any  # hygiene-ok: explicit-any -- numpy/cupy dtype objects, same shape as int64 above
 
     def equal(self, a: Any, b: Any, out: "Optional[ArrayLike]" = None) -> ArrayLike:  # hygiene-ok: explicit-any -- ufunc accepts array|scalar operands (numpy/cupy)
         ...
@@ -173,6 +191,9 @@ class ArrayNamespace(Protocol):
         ...
 
     def empty(self, shape: Any, dtype: Any = ...) -> ArrayLike:  # hygiene-ok: explicit-any -- numpy/cupy shape+dtype args, same shape as zeros/ones above
+        ...
+
+    def full(self, shape: Any, fill_value: Any, dtype: Any = ...) -> ArrayLike:  # hygiene-ok: explicit-any -- numpy/cupy shape+dtype
         ...
 
     def subtract(self, a: Any, b: Any, out: "Optional[ArrayLike]" = None) -> ArrayLike:  # hygiene-ok: explicit-any -- ufunc accepts array|scalar operands (numpy/cupy)

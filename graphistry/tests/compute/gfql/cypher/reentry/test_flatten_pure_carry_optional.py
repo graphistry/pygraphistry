@@ -12,11 +12,10 @@ import dataclasses
 
 import pytest
 
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import CypherQuery, MatchClause, SourceSpan
 from graphistry.compute.gfql.cypher.parser import parse_cypher
 from graphistry.compute.gfql.cypher.reentry.flatten import (
     _normalized_aliases,
-    _normalized_kinds,
     flatten_carried_endpoint_rebind,
     flatten_pure_carry_optional_reentry,
 )
@@ -198,6 +197,13 @@ def test_normalized_aliases_backfills_none_per_pattern() -> None:
     assert _normalized_aliases(("p",), ((),)) == ("p",)
 
 
-def test_normalized_kinds_backfills_pattern_kind() -> None:
-    assert _normalized_kinds((), ((), ())) == ("pattern", "pattern")
-    assert _normalized_kinds(("shortestPath",), ((),)) == ("shortestPath",)
+def test_resolved_pattern_alias_kinds_backfills_pattern_kind() -> None:
+    span = SourceSpan(line=1, column=1, end_line=1, end_column=1, start_pos=0, end_pos=0)
+    assert MatchClause(patterns=((), ()), span=span).resolved_pattern_alias_kinds == (
+        "pattern",
+        "pattern",
+    )
+    clause = MatchClause(
+        patterns=((),), span=span, pattern_alias_kinds=("shortestPath",)
+    )
+    assert clause.resolved_pattern_alias_kinds == ("shortestPath",)

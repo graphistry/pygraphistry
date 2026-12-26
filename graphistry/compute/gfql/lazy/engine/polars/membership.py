@@ -21,14 +21,19 @@ cudf-polars, and the polars CPU engine must run there too.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING
+import math
+import struct
+from numbers import Integral, Real
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional
 
 from packaging.version import InvalidVersion, Version
 
 from graphistry.compute.gfql.cache_registry import register_process_singleton
+from .dtypes import is_float, is_int
 
 if TYPE_CHECKING:
     import polars as pl
+    from .dtypes import PolarsDType
 
 IMPLODED_RHS_FLOOR = Version("1.28.0")
 
@@ -64,10 +69,132 @@ def id_set(ids: "pl.Series") -> "pl.Series":
     return ids
 
 
-def is_in_ids(expr: "pl.Expr", ids: "pl.Series") -> "pl.Expr":
+def _numeric_rhs_series(values: List[object], lhs_dtype: PolarsDType) -> "Optional[pl.Series]":
+    """Build an ``is_in`` RHS with ``lhs_dtype`` without lossy numeric coercion.
+
+    A cross-numeric member is retained only when it is exactly representable by the LHS
+    dtype. This mirrors Python numeric equality (including large ints) rather than casting
+    both sides through Float64. ``None`` means the RHS is not a homogeneous numeric list and
+    the caller should keep the existing Polars path.
+    """
+    import polars as pl
+
+    if not is_int(lhs_dtype) and lhs_dtype not in (pl.Float32, pl.Float64):
+        return None
+    numeric_values: List[Optional[Real]] = []
+    for value in values:
+        if value is None:
+            numeric_values.append(None)
+        elif isinstance(value, bool) or not isinstance(value, Real):
+            return None
+        else:
+            numeric_values.append(value)
+
+    normalized: List[object] = []
+    if is_int(lhs_dtype):
+        low, high = _integer_bounds(lhs_dtype)
+        for value in numeric_values:
+            if value is None:
+                normalized.append(None)
+                continue
+            if isinstance(value, Integral):
+                integer = int(value)
+            else:
+                numeric = float(value)
+                if not math.isfinite(numeric) or not numeric.is_integer():
+                    continue
+                integer = int(numeric)
+            if low <= integer <= high:
+                normalized.append(integer)
+        return pl.Series("__gfql_membership_ids__", normalized, dtype=lhs_dtype)
+
+    def _round_to_lhs_float(value: float) -> Optional[float]:
+        if lhs_dtype == pl.Float64:
+            return value
+        try:
+            return struct.unpack("!f", struct.pack("!f", value))[0]
+        except (OverflowError, struct.error):
+            return None
+
+    for value in numeric_values:
+        if value is None:
+            normalized.append(None)
+            continue
+        try:
+            numeric = float(value)
+        except OverflowError:
+            continue
+        rounded = _round_to_lhs_float(numeric)
+        if rounded is None:
+            continue
+        if isinstance(value, Integral):
+            if math.isfinite(rounded) and int(rounded) == int(value):
+                normalized.append(rounded)
+        elif math.isnan(numeric):
+            normalized.append(rounded)
+        elif rounded == numeric:
+            normalized.append(rounded)
+    return pl.Series("__gfql_membership_ids__", normalized, dtype=lhs_dtype)
+
+
+def _integer_bounds(dtype: "PolarsDType") -> tuple[int, int]:
+    import polars as pl
+    widths: Dict[PolarsDType, int] = {
+        pl.Int8: 8, pl.Int16: 16, pl.Int32: 32, pl.Int64: 64,
+        pl.UInt8: 8, pl.UInt16: 16, pl.UInt32: 32, pl.UInt64: 64,
+    }
+    bits = widths[dtype]
+    if dtype in (pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64):
+        return 0, 2**bits - 1
+    return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+
+
+def is_in_values(
+    expr: "pl.Expr", values: Iterable[object], lhs_dtype: Optional[PolarsDType] = None,
+) -> "pl.Expr":
+    """Membership for literal values, safely normalizing homogeneous numeric RHS values."""
+    members = list(values)
+    if lhs_dtype is not None:
+        rhs = _numeric_rhs_series(members, lhs_dtype)
+        if rhs is not None:
+            return expr.is_in(id_set(rhs))
+    return expr.is_in(members)
+
+
+def normalize_cross_numeric_ids(ids: "pl.Series", lhs_dtype: Optional[PolarsDType]) -> "pl.Series":
+    """Filter integer/float IDs to values exactly representable in ``lhs_dtype``."""
+    if (lhs_dtype is not None and ids.dtype != lhs_dtype
+            and ((is_int(lhs_dtype) and is_float(ids.dtype))
+                 or (is_float(lhs_dtype) and is_int(ids.dtype)))):
+        import polars as pl
+
+        value_col = "__gfql_membership_source__"
+        source_frame = ids.rename(value_col).to_frame()
+        source = pl.col(value_col)
+        casted = source.cast(lhs_dtype, strict=False)
+        roundtrip = casted.cast(ids.dtype, strict=False)
+        valid = casted.is_not_null() & roundtrip.is_not_null() & (roundtrip == source)
+        if is_float(ids.dtype) and is_int(lhs_dtype):
+            low, high = _integer_bounds(lhs_dtype)
+            valid = (
+                valid & source.is_finite() & (source == source.floor())
+                & (source >= low) & (source < float(high + 1))
+            )
+        elif is_int(ids.dtype) and is_float(lhs_dtype):
+            low, high = _integer_bounds(ids.dtype)
+            valid = valid & (casted >= low) & (casted < float(high + 1))
+        normalized = source_frame.filter(valid).select(casted.alias(value_col)).get_column(value_col)
+        ids = normalized
+    return ids
+
+
+def is_in_ids(
+    expr: "pl.Expr", ids: "pl.Series", lhs_dtype: Optional[PolarsDType] = None,
+) -> "pl.Expr":
     """``expr`` is a member of the id set ``ids`` — spelled for the installed polars.
 
     Set semantics on every supported version: nulls in ``expr`` are null (callers keep their
     own ``fill_null(False)``), a null in ``ids`` matches nothing, an empty ``ids`` matches nothing.
     """
+    ids = normalize_cross_numeric_ids(ids, lhs_dtype)
     return expr.is_in(id_set(ids))

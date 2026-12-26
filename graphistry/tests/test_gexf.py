@@ -2,6 +2,7 @@ import importlib.util
 import io
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 from numbers import Integral, Real
 from unittest.mock import patch
 
@@ -499,3 +500,88 @@ class TestGEXF(NoAuthTestCase):
             with self.subTest(version=version):
                 xml_str = g.to_gexf(version=version)
                 _assert_roundtrip_payload(graphistry.gexf(xml_str.encode("utf-8"), parse_engine="stdlib"))
+
+    def test_to_gexf_keeps_integer_values_next_to_float_columns(self):
+        nodes = pd.DataFrame({"id": [1, 2, 3], "count": [7, 8, 9], "score": [0.5, 1.5, 2.5]})
+        edges = pd.DataFrame({"s": [1, 2], "d": [2, 3], "w": [0.1, 0.2], "k": [4, 5]})
+        g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+        root = ET.fromstring(g.to_gexf(version="1.2draft"))
+        ns = {"g": "http://www.gexf.net/1.2draft"}
+        assert [n.get("id") for n in root.iterfind(".//g:node", ns)] == ["1", "2", "3"]
+        assert [(e.get("source"), e.get("target")) for e in root.iterfind(".//g:edge", ns)] == [("1", "2"), ("2", "3")]
+        count_values = [
+            v.get("value")
+            for n in root.iterfind(".//g:node", ns)
+            for v in n.iterfind(".//g:attvalue[@for='0']", ns)
+        ]
+        assert count_values == ["7", "8", "9"]
+        k_values = [
+            v.get("value")
+            for e in root.iterfind(".//g:edge", ns)
+            for v in e.iterfind(".//g:attvalue[@for='1']", ns)
+        ]
+        assert k_values == ["4", "5"]
+
+    def test_to_gexf_keeps_integer_values_next_to_missing_values(self):
+        nodes = pd.DataFrame(
+            {
+                "id": [1, 2, 3],
+                "count": [7, 8, 9],
+                "score": [0.5, float("nan"), 2.5],
+                "rank": pd.array([1, None, 3], dtype="Int64"),
+            }
+        )
+        edges = pd.DataFrame({"s": [1, 2], "d": [2, 3]})
+        g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+        root = ET.fromstring(g.to_gexf(version="1.2draft"))
+        ns = {"g": "http://www.gexf.net/1.2draft"}
+        assert [n.get("id") for n in root.iterfind(".//g:node", ns)] == ["1", "2", "3"]
+        node_values = [
+            {v.get("for"): v.get("value") for v in n.iterfind(".//g:attvalue", ns)}
+            for n in root.iterfind(".//g:node", ns)
+        ]
+        assert node_values == [
+            {"0": "7", "1": "0.5", "2": "1"},
+            {"0": "8"},
+            {"0": "9", "1": "2.5", "2": "3"},
+        ]
+
+
+def test_to_gexf_removes_characters_xml_cannot_store():
+    nodes = pd.DataFrame({"id": ["a", "b"], "note": ["x\x00\x0by\x1b\ufffe", "kept\t\né 😀"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["b"]})
+    g = graphistry.edges(edges, "s", "d").nodes(nodes, "id")
+
+    with pytest.warns(UserWarning, match="removed 4 character"):
+        xml = g.to_gexf()
+
+    notes = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))._nodes["note"].tolist()
+    assert notes == ["xy", "kept\t\né 😀"]
+
+
+def test_to_gexf_rejects_node_ids_that_collide_after_removal():
+    nodes = pd.DataFrame({"id": ["a", "a\x01"]})
+    edges = pd.DataFrame({"s": ["a"], "d": ["a\x01"]})
+
+    with pytest.raises(ValueError, match="no longer unique"):
+        graphistry.edges(edges, "s", "d").nodes(nodes, "id").to_gexf()
+
+
+@pytest.mark.parametrize("nodes,edges", [
+    ({"id": ["a", "b"]}, {"s": ["b"], "d": ["a\x01"]}),
+    ({"id": ["a", "b"], "x": ["1", "1"], "x\x01": ["2", "2"]}, {"s": ["b"], "d": ["a"]}),
+])
+def test_to_gexf_rejects_endpoints_and_columns_that_collide_after_removal(nodes, edges):
+    with pytest.raises(ValueError, match="no longer unique"):
+        graphistry.edges(pd.DataFrame(edges), "s", "d").nodes(pd.DataFrame(nodes), "id").to_gexf()
+
+
+def test_to_gexf_cleans_a_node_id_and_its_edges_alike():
+    g = graphistry.edges(pd.DataFrame({"s": ["a\x01"], "d": ["b"]}), "s", "d").nodes(pd.DataFrame({"id": ["a\x01", "b"]}), "id")
+    with pytest.warns(UserWarning, match="GEXF export removed"):
+        xml = g.to_gexf()
+    out = graphistry.from_gexf(io.BytesIO(xml.encode("utf-8")))
+    assert out._nodes[out._node].tolist() == ["a", "b"]
+    assert out._edges[out._source].tolist() == ["a"]

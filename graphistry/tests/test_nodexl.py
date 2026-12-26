@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 
+import logging
+
 import pandas as pd
 import pytest
 import graphistry
 from common import NoAuthTestCase
+from graphistry.nodexlistry import NodeXLGraphistry, NodeXLGraphistryBase
 
 
 try:
@@ -48,3 +51,23 @@ class TestNodexlBindings(NoAuthTestCase):
         assert g._nodes["Color2"].dtype.name == "int32"
         assert g._edges["ColorInt"].dtype.name == "int32"
         assert g._edge_title == "Relationship"
+
+
+def test_nodexl_engine_logs_warning_without_printing(caplog, capsys):
+    with caplog.at_level(logging.WARNING, logger="graphistry.nodexlistry"):
+        NodeXLGraphistryBase(graphistry_binder=graphistry, engine="pandas")
+        base_warnings = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert len(base_warnings) == 1
+        assert "Engine currently ignored" in base_warnings[0]
+
+        caplog.clear()
+        NodeXLGraphistry(graphistry_binder=graphistry, engine="pandas")
+        sub_warnings = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        assert len(sub_warnings) == 2
+        assert all("Engine currently ignored" in msg for msg in sub_warnings)
+
+    assert capsys.readouterr().out == ""

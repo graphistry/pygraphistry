@@ -7,6 +7,7 @@ is stripped from results, so user-defined columns (the ``name=`` marker, request
 labels, even a caller's own ``__gfql_``-prefixed column) and pipelines composed from
 successive ``gfql([...])`` calls are untouched.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -26,7 +27,7 @@ def _graph(engine):
         pl = pytest.importorskip("polars")
         nodes, edges = pl.from_pandas(nodes), pl.from_pandas(edges)
     elif engine == "cudf":
-        if os.environ.get("TEST_CUDF") != "1":
+        if not CUDF_LANE:
             pytest.skip("cuDF lane runs with TEST_CUDF=1")
         cudf = pytest.importorskip("cudf")
         nodes, edges = cudf.from_pandas(nodes), cudf.from_pandas(edges)

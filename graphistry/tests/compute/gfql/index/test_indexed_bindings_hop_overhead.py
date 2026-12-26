@@ -3,6 +3,7 @@
 Three seams: the array-side join estimate, the predicate-first node gather, and the
 identity semi-join skip. Each is pinned against the frame path it shortcuts.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import numpy as np
@@ -24,7 +25,7 @@ def _engines():
         engines.append(("polars", Engine.POLARS))
     except ImportError:
         pass
-    if os.environ.get("TEST_CUDF"):
+    if CUDF_LANE:
         engines.append(("cudf", Engine.CUDF))
     return engines
 

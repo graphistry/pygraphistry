@@ -192,11 +192,6 @@ def render_datetime_pandas(s: SeriesT, tz: str = DEFAULT_TEMPORAL_TZ) -> SeriesT
     ``tz`` decides which day and hour a timestamp lands on, so it changes what matches, not just
     how a row looks. None marks a row the inspector shows nothing for, which must never match.
 
-    The zone ABBREVIATION comes from the installed tz database, which can disagree with the one a
-    browser bundles for historical or contested zones (``Africa/Juba`` reads ``CAST`` here and
-    ``EAT`` in moment). Search terms are numeric, so an alphabetic abbreviation cannot be matched
-    either way.
-
     A search whose term is not numeric never reaches here, since the column is not gated in.
     """
     import numpy as np
@@ -261,7 +256,13 @@ def render_datetime_cudf(  # pragma: no cover - cuDF-only; the changed-line-cove
     if len(s) == 0:
         return cudf.Series([], dtype="object")
 
-    localized = s.dt.tz_localize("UTC") if s.dt.tz is None else s.dt.tz_convert("UTC")
+    from pandas import DatetimeTZDtype
+
+    localized = (
+        s.dt.tz_convert("UTC")
+        if isinstance(s.dtype, DatetimeTZDtype)
+        else s.dt.tz_localize("UTC")
+    )
     present = localized.notna()
 
     hour_24 = localized.dt.hour

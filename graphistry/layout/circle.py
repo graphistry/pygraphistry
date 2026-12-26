@@ -9,7 +9,6 @@ from graphistry.Engine import (
     series_to_pylist
 )
 from graphistry.Plottable import Plottable
-from graphistry.compute.lazy_frames import frame_row_count, with_eager_frame
 from graphistry.util import setup_logger
 logger = setup_logger(__name__)
 
@@ -21,7 +20,7 @@ def print_gpu_memory_usage(prefix=""):
     used = mempool.used_bytes() / 1024**3  # Convert bytes to GB
     total = cp.cuda.Device().mem_info[1] / 1024**3  # Total available memory (in GB)
     free = total - used
-    print(f"{prefix} GPU Memory Usage: Used: {used:.2f} GB, Free: {free:.2f} GB, Total: {total:.2f} GB")
+    logger.debug("%s GPU Memory Usage: Used: %.2f GB, Free: %.2f GB, Total: %.2f GB", prefix, used, free, total)
 
 
 
@@ -149,8 +148,7 @@ def circle_layout(
     cons = df_cons(engine_concrete)
 
     g = self.materialize_nodes()
-    g = g.nodes(with_eager_frame(g._nodes))
-    num_nodes = frame_row_count(g._nodes)
+    num_nodes = len(g._nodes)
     if num_nodes == 0:
         return self
 
