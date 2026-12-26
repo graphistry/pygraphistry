@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 import pandas as pd
 
 from graphistry.compute.ast import ASTCall, ASTObject
+from graphistry.compute.gfql.cypher.optional_aggregate_guards import _is_null_on_the_null_row
+from graphistry.compute.gfql.expr_parser import GFQLExprParseError, collect_identifiers, parse_expr
 
 
 def aggregate_identity_value(func: str) -> Any:  # hygiene-ok: explicit-any -- heterogeneous Cypher identity values (0 / [] / None)
@@ -132,7 +134,43 @@ def _replay_identity_row(
     out = graph._nodes
     if out is None or len(out) == 0:
         return None
-    return {str(key): _identity_row_scalar(value) for key, value in out.iloc[0].to_dict().items()}
+    # Read per column: a whole-row read upcasts counts to float when another column holds a null.
+    return {str(column): _identity_row_scalar(out[column].iloc[0]) for column in out.columns}
+
+
+def row_from_one_null_row(
+    steps: Sequence[ASTObject],
+) -> Optional[Dict[str, Any]]:  # hygiene-ok: explicit-any -- heterogeneous Cypher identity values (0 / [] / None)
+    """Run compiled RETURN steps over the single all-null row of an unmatched OPTIONAL MATCH.
+
+    ``steps`` starts at the projection that reads the matched aliases and may continue through
+    grouping, further projection, ordering and paging. Every alias is null on that row, so
+    ``count(*)`` gives 1, ``count(b)`` gives 0 and a ``b.k`` key gives null. Returns the resulting
+    row, or None when paging drops it or a step cannot be evaluated at compile time.
+    """
+    if not steps or not isinstance(steps[0], ASTCall):
+        return None
+    first = steps[0]
+    row: Dict[str, None] = {"__cypher_null_row__": None}
+    items: List[Tuple[str, object]] = []
+    for name, expr in first.params.get("items", ()):
+        if isinstance(expr, str):
+            try:
+                node = parse_expr(expr)
+            except GFQLExprParseError:
+                return None
+            aliases = collect_identifiers(node)
+            row.update(dict.fromkeys(aliases))
+            # Some functions, such as labels(), only evaluate against real graph columns.
+            expr = "null" if _is_null_on_the_null_row(node, aliases) else expr
+        items.append((name, expr))
+    out = _replay_identity_row(row, [ASTCall(first.function, {**first.params, "items": items}), *steps[1:]])
+    if out is not None:
+        for step in steps:
+            if isinstance(step, ASTCall) and step.function == "group_by":
+                # A whole-node key keeps its "b.*" columns; a null node has only its "b.b" marker.
+                out.update({f"{prefix}{prefix[:-1]}": None for prefix in step.params.get("key_prefixes") or ()})
+    return out
 
 
 def ungrouped_aggregate_identity_row(

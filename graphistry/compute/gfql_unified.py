@@ -1846,7 +1846,9 @@ def _execute_compiled_query_via_physical_plan(
                 base_graph, compiled_query.chain, engine=engine, reentry_start_nodes=start_nodes, policy=policy,
                 unique_seeds=unique_seeds))
         if fast_grouped is not None:
-            return fast_grouped
+            if compiled_query.empty_result_row is None:
+                return fast_grouped
+            return _apply_empty_result_row(fast_grouped, engine=engine, empty_result_row=compiled_query.empty_result_row)
         fast_count = _try_fast(
             "two_hop_count",
             lambda: _execute_two_hop_count_fast_path(

@@ -45,6 +45,7 @@ from graphistry.compute.gfql.cypher.aggregate_identity import (
     aggregate_identity_value,
     apply_ungrouped_aggregate_identity,
     identity_row_after_paging,
+    row_from_one_null_row,
     ungrouped_aggregate_identity_row,
 )
 
@@ -353,6 +354,16 @@ def test_replay_declines_when_the_pipeline_raises(step) -> None:
                          ids=["limit_0", "skip_1", "skip_99"])
 def test_replay_declines_when_the_pipeline_empties_the_row(step) -> None:
     assert _replay_identity_row(SEED, [step]) is None
+
+
+@pytest.mark.parametrize("steps", [
+    [],
+    [n()],
+    [with_([("k", "(b.x +")])],
+], ids=["no_steps", "non_call_first_step", "unparseable_item"])
+def test_null_row_declines_steps_it_cannot_read(steps) -> None:
+    """The null row is a compile-time probe too: unreadable steps mean "no row", never a failed query."""
+    assert row_from_one_null_row(steps) is None
 
 
 # ===========================================================================
