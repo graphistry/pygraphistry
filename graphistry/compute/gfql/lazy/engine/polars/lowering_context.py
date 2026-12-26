@@ -9,7 +9,7 @@ the lowering's ambient state is discoverable rather than inlined across the exec
 polars-lowering contextvars SHOULD be added here.
 """
 import contextvars
-from typing import TYPE_CHECKING, FrozenSet, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, FrozenSet, Mapping, Optional, Tuple, Union
 
 from typing_extensions import Literal
 
@@ -69,4 +69,9 @@ ALIAS_FRAME_COLUMNS: "contextvars.ContextVar[Optional[Mapping[str, FrozenSet[str
 #: can have removed, so those operands keep the mask even when this is True.
 COLUMNS_NAN_FREE: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
     "gfql_polars_columns_nan_free", default=False
+)
+
+#: The real rows being lowered (None when schema-only or memoized): column-pattern ``=~`` reads them.
+PATTERN_FRAME: "contextvars.ContextVar[Optional[Union[pl.DataFrame, pl.LazyFrame]]]" = contextvars.ContextVar(
+    "gfql_polars_pattern_frame", default=None
 )

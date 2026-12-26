@@ -2,6 +2,7 @@
 from graphistry.tests.gpu_lanes import POLARS_GPU_LANE
 from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
+import sys
 
 import pandas as pd
 import pytest
@@ -9,7 +10,7 @@ import pytest
 import graphistry
 from graphistry.compute.gfql.row import pipeline as row_pipeline
 from graphistry.compute.gfql.row.dispatch import apply_string_predicate_scalar
-from graphistry.compute.exceptions import GFQLValidationError
+from graphistry.compute.exceptions import GFQLCallExecutionError, GFQLValidationError
 
 
 @pytest.fixture(params=["pandas", "cudf", "polars", "polars-gpu"])
@@ -130,11 +131,7 @@ def test_the_tck_non_string_operand_shape_is_all_null(engine, op):
 
 def test_a_regex_with_a_column_pattern_is_answered_on_every_engine_that_lowers_it(engine):
     query = "MATCH (n) WITH n.id AS i, n.name AS name, n.pre AS other WHERE name =~ other RETURN i ORDER BY i"
-    if engine in _POLARS:
-        with pytest.raises(NotImplementedError):  # no per-row regex form that matches Python re; lowering it would risk a silent Rust-regex divergence
-            _run(engine, query)
-    else:
-        assert [row["i"] for row in _run(engine, query)] == [4]
+    assert [row["i"] for row in _run(engine, query)] == [4]
 
 
 def test_the_column_pattern_result_has_the_literal_operand_result_dtype(engine):
@@ -282,7 +279,83 @@ def _error_class(engine, query):
 def test_an_invalid_regex_in_a_column_raises_the_class_the_same_literal_raises(engine, pattern):
     literal = _error_class(engine, f"MATCH (n) WITH n.id AS i, n.name AS name WHERE name =~ '{pattern}' RETURN i")
     column = _error_class(engine, f"MATCH (n) WITH n.id AS i, n.name AS name, '{pattern}' AS other WHERE name =~ other RETURN i")
+    assert column is not None and column is literal
+
+
+# `=~` with a column pattern on the Polars engines (#2415): each distinct pattern is checked like a literal and matched on its own rows.
+_REGEX_NODES = pd.DataFrame({
+    "id": [1, 2, 3, 4, 5, 6, 7, 8],
+    "name": ["abc", "ABC", "a\nc", "", None, "abc", "abc", "x1"],
+    "pat": ["a.c", "(?i)abc", "a.c", "", "abc", None, "b|abc", "x\\d"],
+})
+
+
+def _regex_graph(engine, nodes):
+    if engine == "cudf":
+        import cudf
+
+        return graphistry.nodes(cudf.from_pandas(nodes), "id").edges(cudf.from_pandas(_EDGES), "s", "d")
     if engine in _POLARS:
-        assert column is NotImplementedError  # the column-pattern regex is a named decline there
-    else:
-        assert column is not None and column is literal
+        import polars as pl
+
+        return graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(_EDGES), "s", "d")
+    return graphistry.nodes(nodes, "id").edges(_EDGES, "s", "d")
+
+
+def _regex_values(engine, nodes, query):
+    out = _regex_graph(engine, nodes).gfql(query, engine=engine)._nodes
+    if hasattr(out, "to_pandas"):
+        out = out.to_pandas()
+    return [None if pd.isna(v) else bool(v) for v in out["v"]]
+
+
+_REGEX_RETURN = "MATCH (n) RETURN n.id AS i, n.name =~ n.pat AS v ORDER BY i"
+
+
+def test_a_returned_column_pattern_regex_matches_pandas_including_nulls_flags_newlines_and_the_empty_pattern(engine):
+    expected = [True, True, False, True, None, None, True, True]  # '.' skips a newline; an empty pattern matches only ''
+    assert _regex_values("pandas", _REGEX_NODES, _REGEX_RETURN) == expected
+    assert _regex_values(engine, _REGEX_NODES, _REGEX_RETURN) == expected
+
+
+def test_a_returned_literal_regex_matches_pandas(engine):
+    query = "MATCH (n) RETURN n.id AS i, n.name =~ 'a.c' AS v ORDER BY i"
+    assert _regex_values(engine, _REGEX_NODES, query) == _regex_values("pandas", _REGEX_NODES, query)
+
+
+@pytest.mark.parametrize("pat", [[None] * 8, [1, 2, 3, 4, 5, 6, 7, 8]], ids=["all-null", "not-strings"])
+def test_a_pattern_column_with_no_strings_is_all_null(engine, pat):
+    nodes = _REGEX_NODES.assign(pat=pd.Series(pat, dtype="object" if pat[0] is None else "int64"))
+    assert _regex_values(engine, nodes, _REGEX_RETURN) == [None] * 8
+
+
+_PYTHON_311_REGEX = [  # possessive and atomic forms: Python 3.11+ reads them, older versions call them invalid
+    pytest.param(pattern, marks=pytest.mark.skipif(sys.version_info < (3, 11), reason="invalid in Python re before 3.11"))
+    for pattern in ("a*+", "(?>a*)")
+]
+
+
+@pytest.mark.parametrize("pattern", ["a(?=b)c", "(a)\\1", *_PYTHON_311_REGEX, "[[:alpha:]]", "x{2"])
+def test_a_pattern_the_polars_engines_cannot_match_like_python_re_is_declined_by_name(engine, pattern):
+    if engine not in _POLARS:
+        pytest.skip("the Polars-only decline: lookaround, backreferences, possessive and atomic forms, nested sets, and patterns Rust rejects")
+    nodes = _REGEX_NODES.assign(pat=["a.c"] * 7 + [pattern])
+    with pytest.raises(NotImplementedError, match="cannot match like Python re"):
+        _regex_values(engine, nodes, _REGEX_RETURN)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 11), reason="valid in Python re from 3.11, where Polars declines them by name")
+@pytest.mark.parametrize("pattern", ["a*+", "(?>a*)"])
+def test_a_possessive_or_atomic_pattern_is_invalid_like_pandas_before_python_311(engine, pattern):
+    nodes = _REGEX_NODES.assign(pat=["a.c"] * 7 + [pattern])
+    for name in ("pandas", engine):
+        with pytest.raises(GFQLCallExecutionError, match="invalid regex pattern"):
+            _regex_values(name, nodes, _REGEX_RETURN)
+
+
+def test_more_distinct_column_patterns_than_the_bound_is_declined_on_polars(engine, monkeypatch):
+    if engine not in _POLARS:
+        pytest.skip("the pandas row pass has no pattern bound")
+    monkeypatch.setattr(row_pipeline, "_GFQL_STRING_PREDICATE_MAX_PATTERNS", 2)
+    with pytest.raises(NotImplementedError, match="distinct column patterns"):
+        _regex_values(engine, _REGEX_NODES, _REGEX_RETURN)

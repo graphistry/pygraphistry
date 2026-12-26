@@ -106,8 +106,6 @@ class TestResidualTranslator:
 
     @requires_polars
     @pytest.mark.parametrize("bad", [
-        # String predicates have native kernels now and are covered natively below.
-        "(a.name =~ '.*x.*')",
         # --- another alias's column: not in THIS frame, and the fallback's prefixed row
         # table cannot resolve it either (-> its designed NotImplementedError)
         "(tolower(b.name) = 'alice')",  # alias mismatch (checked with alias='a')
@@ -474,7 +472,7 @@ class TestStringPredicatesAnswerNatively:
     @requires_polars
     @pytest.mark.parametrize("expr", [
         "(a.name STARTS WITH 'A')", "(a.name ENDS WITH 'e')",
-        "(a.name CONTAINS 'l')",
+        "(a.name CONTAINS 'l')", "(a.name =~ '.*l.*')",
     ])
     def test_translator_answers_them_natively(self, expr):
         """Pin the native residual kernel for supported string predicates."""

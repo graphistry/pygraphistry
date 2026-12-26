@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 import operator
 import re
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
@@ -99,6 +100,7 @@ from .lowering_context import (
     COLUMNS_NAN_FREE as _COLUMNS_NAN_FREE,
     VALUE_COLUMNS as _VALUE_COLUMNS,
     ALIAS_FRAME_COLUMNS as _ALIAS_FRAME_COLUMNS,
+    PATTERN_FRAME as _PATTERN_FRAME,
     ValueColumnRead,
 )
 from graphistry.compute.gfql.same_path_types import NODE_IDENTITY_COLUMN as _NODE_ID_TOKEN
@@ -863,9 +865,17 @@ def _is_node_binding(alias: str, columns: Sequence[str]) -> bool:
     )
 
 
-class PropertyOfValueError(ValueError):
-    """A dotted property read of a projected non-entity value; the polars chain wraps it as pandas'
-    ``execute_call`` wraps the same ValueError."""
+class RowValueError(ValueError):
+    """A ValueError the pandas row evaluator raises for the same query; the polars chain wraps it as pandas'
+    ``execute_call`` wraps that ValueError, so both engines surface the same GFQL error."""
+
+
+class PropertyOfValueError(RowValueError):
+    """A dotted property read of a projected non-entity value."""
+
+
+class InvalidRegexPatternError(RowValueError):
+    """An ``=~`` pattern Python ``re`` rejects."""
 
 
 def _projected_value_read(name: str, prop: str, columns: Sequence[str]) -> Optional[ValueColumnRead]:
@@ -964,6 +974,130 @@ def preflight_polars_with_items(items: Sequence[SelectItem]) -> bool:
         if _has_frame_independent_polars_decline(node):
             return False
     return True
+
+
+_REGEX_EXPR_TEXT = "ast =~"  # the pandas row pipeline's name for the operator in its errors
+
+
+def _regex_fullmatch_pattern(pattern: str) -> str:
+    """Python ``re.fullmatch`` as a Rust-regex search: anchored, with a top-level alternation kept whole."""
+    return f"^(?:{pattern})$"
+
+
+def _python_only_regex_traits(pattern: str) -> Tuple[bool, bool]:
+    """Two Python ``re`` readings Rust does not share: a class holding ``[[``, ``--``, ``&&`` or ``~~`` (literal
+    text in Python, a set operation in Rust; Python warns), and a possessive quantifier or atomic group (Python
+    3.11+; Rust reads ``a*+`` as ``(a*)+`` and rejects ``(?>...)``). Raises ``re.error`` for an invalid pattern."""
+    import importlib
+
+    try:
+        sre_parse = importlib.import_module("re._parser")  # Python 3.11+
+    except ImportError:  # pragma: no cover - Python < 3.11 has neither possessive nor atomic forms
+        sre_parse = importlib.import_module("sre_parse")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        tree = sre_parse.parse(pattern)  # uncached, unlike re.compile, so the warning is seen every time
+        re.compile(pattern)
+    nested_set = any(issubclass(w.category, FutureWarning) for w in caught)
+    flagged = {"POSSESSIVE_REPEAT", "ATOMIC_GROUP"}
+
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, sre_parse.SubPattern):
+            for op, av in node.data:
+                if str(op) in flagged:
+                    return nested_set, True
+                stack.append(av)
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return nested_set, False
+
+
+def _checked_regex_patterns(patterns: Sequence[str]) -> None:
+    """Every pattern means the same here as in Python ``re``, or the query is refused before it runs.
+
+    Invalid in Python ``re``: the pandas error. A Python-only feature (lookaround, backreferences) or a
+    pattern the Rust engine rejects: declined by name, never a guess."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy.engine.polars.predicates import _regex_rust_incompatible
+
+    for pattern in patterns:
+        try:
+            nested_set, possessive_or_atomic = _python_only_regex_traits(pattern)
+        except re.error as exc:
+            raise InvalidRegexPatternError(f"invalid regex pattern in {_REGEX_EXPR_TEXT!r}: {exc}") from exc
+        rust_ok = not (nested_set or possessive_or_atomic or _regex_rust_incompatible(pattern))
+        if rust_ok:
+            try:
+                pl.select(pl.lit("").str.contains(_regex_fullmatch_pattern(pattern)))
+            except pl.exceptions.ComputeError:
+                rust_ok = False
+        if not rust_ok:
+            raise NotImplementedError(
+                f"=~ pattern {pattern!r} uses a regex feature the polars engine cannot match like Python re "
+                "(lookaround, backreferences, possessive quantifiers or similar); use engine='pandas' for this query "
+                "(no silent fallback; parity-or-error by design)"
+            )
+
+
+def _distinct_regex_patterns(frame: "Union[pl.DataFrame, pl.LazyFrame]", pattern: "pl.Expr") -> Optional[List[str]]:
+    """The distinct non-null patterns of a column operand, read with one small collect; None past the bound."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect as _lazy_collect
+    from graphistry.compute.gfql.row.pipeline import _GFQL_STRING_PREDICATE_MAX_PATTERNS
+
+    lazy = frame.lazy() if isinstance(frame, pl.DataFrame) else frame
+    values = _lazy_collect(lazy.select(pattern.alias("__gfql_pattern__")).drop_nulls().unique().head(
+        _GFQL_STRING_PREDICATE_MAX_PATTERNS + 1
+    ))["__gfql_pattern__"].to_list()
+    if len(values) > _GFQL_STRING_PREDICATE_MAX_PATTERNS:
+        return None
+    return sorted(values)
+
+
+def _lower_regex_match(node: "BinaryOp", columns: Sequence[str]) -> Optional[pl.Expr]:
+    """``left =~ right``: Python ``re.fullmatch``, null unless both operands are strings, as in the pandas row pipeline.
+
+    A literal pattern is one anchored match. A column pattern reads its distinct patterns from the frame
+    being lowered, checks each one like a literal, and matches each row against its own pattern."""
+    import polars as pl
+    from graphistry.compute.gfql.expr_parser import Literal
+
+    left = lower_expr(node.left, columns)
+    right = lower_expr(node.right, columns)
+    if left is None or right is None:
+        return None
+    left_dtype, right_dtype = _expr_output_dtype(left), _expr_output_dtype(right)
+    if left_dtype is None or right_dtype is None:
+        return None  # unknown dtype: decline rather than answer null
+    if left_dtype in (pl.Categorical, pl.Enum):
+        left, left_dtype = left.cast(pl.String), pl.String()
+    if right_dtype in (pl.Categorical, pl.Enum):
+        right, right_dtype = right.cast(pl.String), pl.String()
+    if left_dtype != pl.String or right_dtype != pl.String:
+        return pl.lit(None, dtype=pl.Boolean)
+    if isinstance(node.right, Literal) and isinstance(node.right.value, str):
+        _checked_regex_patterns([node.right.value])
+        return left.str.contains(_regex_fullmatch_pattern(node.right.value))
+    frame = _PATTERN_FRAME.get()
+    if frame is None:
+        return None  # no rows to read the patterns from (schema-only or memoized lowering): decline
+    patterns = _distinct_regex_patterns(frame, right)
+    if patterns is None:
+        from graphistry.compute.gfql.row.pipeline import _GFQL_STRING_PREDICATE_MAX_PATTERNS
+        raise NotImplementedError(
+            f"=~ over more than {_GFQL_STRING_PREDICATE_MAX_PATTERNS} distinct column patterns is not supported "
+            "on the polars engine; use engine='pandas' for this query (no silent fallback; parity-or-error by design)"
+        )
+    _checked_regex_patterns(patterns)
+    if not patterns:
+        return pl.lit(None, dtype=pl.Boolean)  # every pattern is null
+    first, *rest = patterns
+    matched = pl.when(right == first).then(left.str.contains(_regex_fullmatch_pattern(first)))
+    for pattern in rest:
+        matched = matched.when(right == pattern).then(left.str.contains(_regex_fullmatch_pattern(pattern)))
+    return matched.otherwise(pl.lit(None, dtype=pl.Boolean))
 
 
 def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
@@ -1079,6 +1213,8 @@ def lower_expr(node: ExprNode, columns: Sequence[str]) -> Optional[pl.Expr]:
                 return pl.lit(None)
         return None
     if isinstance(node, BinaryOp):
+        if node.op == "regex":
+            return _lower_regex_match(node, columns)
         if node.op in {"contains", "starts_with", "ends_with"}:
             left = lower_expr(node.left, columns)
             right = lower_expr(node.right, columns)
@@ -1413,7 +1549,11 @@ def lower_single_alias_predicate(
             return _SINGLE_ALIAS_CACHE[key]
         except KeyError:  # concurrent eviction/clear; recompute-safe
             pass
-    lowered = _lower_single_alias_predicate_uncached(expr, alias, schema, columns_nan_free)
+    frame_token = _PATTERN_FRAME.set(None)  # memoized by schema alone: nothing data-dependent may be lowered here
+    try:
+        lowered = _lower_single_alias_predicate_uncached(expr, alias, schema, columns_nan_free)
+    finally:
+        _PATTERN_FRAME.reset(frame_token)
     _SINGLE_ALIAS_CACHE[key] = lowered
     # Eviction races can only DROP an entry (a redundant recompute), never fabricate a hit.
     while len(_SINGLE_ALIAS_CACHE) > _SINGLE_ALIAS_CACHE_MAX:
@@ -1894,11 +2034,13 @@ def _lower_with_schema(table: "pl.DataFrame", fn: Callable[[], _LowerT],
                        g: Optional[Plottable] = None, data_known: bool = True) -> _LowerT:
     """Run a lowering callable with schema, node identity/aliases and projected value columns in context."""
     value_token = _VALUE_COLUMNS.set(_projected_value_columns(g, table, data_known) if g is not None else None)
+    frame_token = _PATTERN_FRAME.set(table if data_known else None)
     try:
         return _lower_with_schema_map(
             dict(table.schema), fn, node_id=node_id, node_aliases=node_aliases, source=table,
         )
     finally:
+        _PATTERN_FRAME.reset(frame_token)
         _VALUE_COLUMNS.reset(value_token)
 
 
