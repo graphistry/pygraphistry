@@ -17,7 +17,7 @@ from graphistry.Plottable import Plottable
 from graphistry.constants import DEFAULT_NODE_ID_COLUMN
 from graphistry.compute.endpoint_utils import drop_null_endpoint_edges
 from graphistry.compute.util import generate_safe_column_name
-from .dtypes import endpoint_ids
+from .dtypes import cast_id_expr, col_dtype, endpoint_ids, id_join_dtype
 from .membership import id_set, is_in_ids
 from .predicates import filter_by_dict_polars
 
@@ -90,25 +90,35 @@ def _build_hop_pairs(
     eager or lazy; select/concat identical on both."""
     import polars as pl
 
-    def _p(s: str, d: str) -> "PolarsT":
-        return frame.select(pl.col(s).cast(node_dtype).alias(FROM),
-                            pl.col(d).cast(node_dtype).alias(TO), pl.col(EID))
+    src_expr = cast_id_expr(src, col_dtype(frame, src), node_dtype)
+    dst_expr = cast_id_expr(dst, col_dtype(frame, dst), node_dtype)
+
+    def _p(from_expr: "pl.Expr", to_expr: "pl.Expr") -> "PolarsT":
+        return frame.select(from_expr.alias(FROM), to_expr.alias(TO), pl.col(EID))
     if direction == "forward":
-        return _p(src, dst)
+        return _p(src_expr, dst_expr)
     if direction == "reverse":
-        return _p(dst, src)
-    return pl.concat([_p(src, dst), _p(dst, src)], how="vertical_relaxed")
+        return _p(dst_expr, src_expr)
+    return pl.concat([_p(src_expr, dst_expr), _p(dst_expr, src_expr)], how="vertical_relaxed")
 
 
 def _ids_an_endpoint_may_resolve_to(
     all_nodes: "pl.DataFrame", target_wave_front: "Optional[pl.DataFrame]", node_col: str,
+    node_dtype: "Optional[pl.DataType]" = None,
 ) -> "pl.Series":
     """The bound node table's ids, widened by any target wavefront (pandas' base_target_nodes)."""
     import polars as pl
 
-    ids = all_nodes.get_column(node_col)
+    id_dtype = all_nodes.schema[node_col] if node_dtype is None else node_dtype
+    ids = all_nodes.select(cast_id_expr(node_col, all_nodes.schema[node_col], id_dtype)).get_column(node_col)
     if target_wave_front is not None and node_col in target_wave_front.columns:
-        ids = pl.concat([ids, target_wave_front.get_column(node_col).cast(ids.dtype)])
+        twf = (
+            target_wave_front
+            .select(cast_id_expr(node_col, target_wave_front.schema[node_col], ids.dtype))
+            .get_column(node_col)
+            .drop_nulls()
+        )
+        ids = pl.concat([ids, twf])
     return ids
 
 
@@ -117,12 +127,10 @@ def _keep_edges_with_both_endpoints_resolvable(
     resolvable_ids: "pl.Series",
 ) -> "PolarsT":
     """Filter both endpoints against the non-null identity universe."""
-    import polars as pl
-
     universe = id_set(resolvable_ids)
 
     def _resolvable(endpoint_col: str) -> "pl.Expr":
-        return pl.col(endpoint_col).cast(node_dtype).is_in(universe)
+        return cast_id_expr(endpoint_col, col_dtype(edges_idx, endpoint_col), node_dtype).is_in(universe)
 
     return edges_idx.filter(_resolvable(src) & _resolvable(dst))
 
@@ -249,7 +257,8 @@ def _min_hops_labeled_node_output(
     if stub_ids.height == 0:
         return full
     stub = stub_ids.with_columns(
-        [pl.lit(None, dtype=all_nodes.schema[c]).alias(c) for c in all_nodes.columns if c != node_col]
+        [cast_id_expr(node_col, stub_ids.schema[node_col], all_nodes.schema[node_col])]
+        + [pl.lit(None, dtype=all_nodes.schema[c]).alias(c) for c in all_nodes.columns if c != node_col]
     ).select(all_nodes.columns)
     return pl.concat([full, stub], how="vertical_relaxed")
 
@@ -365,6 +374,8 @@ def hop_polars(
     # resolved_max_hops comes from the shared resolver above (None == run-to-closure).
     FROM, TO, NID, EID, edges_idx, synth_eid, node_dtype = _hop_setup_columns(
         edges, all_nodes, node_col, g._edge)
+    # Seeds and targets are narrowed to this type: a value outside it matches no node.
+    node_dtype = id_join_dtype(node_dtype, edges.schema[src], edges.schema[dst])
     edges_idx = drop_null_endpoint_edges(edges_idx, src, dst)
 
     serves_single_bounded_hop = (
@@ -374,7 +385,8 @@ def hop_polars(
 
     has_nodes = self._nodes is not None
     if has_nodes and not serves_single_bounded_hop:
-        resolvable_ids = _ids_an_endpoint_may_resolve_to(all_nodes, target_wave_front, node_col)
+        resolvable_ids = _ids_an_endpoint_may_resolve_to(
+            all_nodes, target_wave_front, node_col, node_dtype)
         edges_idx = _keep_edges_with_both_endpoints_resolvable(
             edges_idx, src, dst, node_dtype, resolvable_ids)
 
@@ -390,7 +402,7 @@ def hop_polars(
     pairs = _build_hop_pairs(edges_idx, direction, src, dst, node_dtype, FROM, TO, EID)
 
     def _idframe(df: "pl.DataFrame", col: str) -> "pl.DataFrame":
-        return df.select(pl.col(col).cast(node_dtype).alias(NID)).unique()
+        return df.select(cast_id_expr(col, df.schema[col], node_dtype).alias(NID)).unique()
 
     # Must stay ABOVE the eager gate construction: the id-frame .unique()s stay inside the lazy plan.
     if serves_single_bounded_hop:
@@ -400,7 +412,7 @@ def hop_polars(
             """Key side of a semi-join only — deliberately NOT deduplicated (duplicate keys
             cannot change a semi-join result); callers needing distinct ids apply their own
             `.unique()`."""
-            return lf.select(pl.col(col).cast(node_dtype).alias(NID))
+            return lf.select(cast_id_expr(col, col_dtype(lf, col), node_dtype).alias(NID))
 
         allowed_source_lf = None
         if source_node_match is not None:

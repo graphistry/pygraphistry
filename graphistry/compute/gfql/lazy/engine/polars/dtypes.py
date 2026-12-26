@@ -7,7 +7,7 @@ fixed at one site. Polars imported lazily (optional dependency), per engine conv
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 if TYPE_CHECKING:
     import polars as pl
@@ -129,6 +129,61 @@ def col_dtype(df: "PolarsFrame", col: str) -> "pl.DataType":
     return (df.collect_schema() if is_lazy(df) else df.schema)[col]
 
 
+def id_join_dtype(node_dtype: "pl.DataType", *other_dtypes: "Optional[pl.DataType]") -> "pl.DataType":
+    """Integer dtype that holds the node ids and every other id column losslessly, else ``node_dtype``."""
+    import polars as pl
+
+    dtypes = [node_dtype] + [dt for dt in other_dtypes if dt is not None]
+    if not all(is_int(dt) for dt in dtypes):
+        return node_dtype
+    unsigned = [pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64]
+    signed = [pl.Int8, pl.Int16, pl.Int32, pl.Int64]
+    unsigned_rank = max((unsigned.index(dt) for dt in dtypes if dt in unsigned), default=-1)
+    signed_rank = max((signed.index(dt) for dt in dtypes if dt in signed), default=-1)
+    if signed_rank < 0:
+        return unsigned[unsigned_rank]
+    if unsigned_rank < 0:
+        return signed[signed_rank]
+    if unsigned_rank >= 3:
+        return node_dtype
+    return signed[max(signed_rank, unsigned_rank + 1)]
+
+
+def _int_bounds(dtype: "pl.DataType") -> "Tuple[int, int]":
+    import polars as pl
+
+    widths = ((8, pl.Int8, pl.UInt8), (16, pl.Int16, pl.UInt16), (32, pl.Int32, pl.UInt32), (64, pl.Int64, pl.UInt64))
+    for bits, signed, unsigned in widths:
+        if dtype == signed:
+            return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+        if dtype == unsigned:
+            return 0, 2 ** bits - 1
+    raise ValueError(f"not an integer dtype: {dtype}")
+
+
+def cast_id_expr(col: str, source_dtype: "pl.DataType", target_dtype: "pl.DataType") -> "pl.Expr":
+    """Cast an id column to ``target_dtype``; an integer the target cannot hold becomes null, never a wrapped value."""
+    import polars as pl
+
+    expr = pl.col(col)
+    if source_dtype == target_dtype:
+        return expr
+    if not (is_int(source_dtype) and is_int(target_dtype)):
+        return expr.cast(target_dtype)
+    source_min, source_max = _int_bounds(source_dtype)
+    target_min, target_max = _int_bounds(target_dtype)
+    in_range = None
+    if target_min > source_min:
+        in_range = expr >= target_min
+    if target_max < source_max:
+        below_max = expr <= target_max
+        in_range = below_max if in_range is None else in_range & below_max
+    if in_range is None:
+        return expr.cast(target_dtype)
+    # An explicit range test, not a non-strict cast: GPU execution wraps an out-of-range narrowing cast.
+    return pl.when(in_range).then(expr).otherwise(pl.lit(None, dtype=source_dtype)).cast(target_dtype)
+
+
 def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,
                  dtype: "Optional[pl.DataType]" = None) -> "PolarsT":
     """One-column frame of edge endpoints (src stacked on dst) as ``out_col`` — the engine's
@@ -138,7 +193,7 @@ def endpoint_ids(frame: "PolarsT", src: str, dst: str, out_col: str,
     import polars as pl
 
     def _side(c: str) -> "pl.Expr":
-        e = pl.col(c)
-        return (e.cast(dtype) if dtype is not None else e).alias(out_col)
+        e = cast_id_expr(c, col_dtype(frame, c), dtype) if dtype is not None else pl.col(c)
+        return e.alias(out_col)
     return pl.concat([frame.select(_side(src)), frame.select(_side(dst))],
                      how="vertical_relaxed")
