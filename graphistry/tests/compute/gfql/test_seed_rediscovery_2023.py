@@ -148,13 +148,13 @@ def test_string_ids(engine):
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("id_col", ["id", "s", "d"])
+@pytest.mark.parametrize("id_col", ["id", "s", "d", "index"])
 @pytest.mark.parametrize("edges,seeds,ends", [
     ([(0, 1), (1, 2)], [0], [1, 2]),
     ([(0, 1), (1, 2)], [0, 2], [0, 1, 2]),
     ([(0, 1), (1, 2), (2, 0)], [0], [0, 1, 2]),
 ], ids=["path", "two_seeds", "cycle"])
-def test_node_id_named_like_an_edge_endpoint(engine, id_col, edges, seeds, ends):
+def test_node_id_with_the_name_of_another_column(engine, id_col, edges, seeds, ends):
     ndf, edf = pd.DataFrame({id_col: [0, 1, 2]}), pd.DataFrame(edges, columns=["s", "d"])
     seed_df = pd.DataFrame({id_col: seeds})
     if engine == "polars":
