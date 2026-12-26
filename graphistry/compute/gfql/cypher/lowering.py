@@ -4915,26 +4915,15 @@ def _lower_match_alias_stage(
                     order_projection_items.append((order_alias, order_binding.source_name))
                     order_output_names.add(order_alias)
         order_plan = replace(order_plan, projection_items=order_projection_items)
-    if not plan.whole_row_output_names:
-        projection_fn = with_ if stage.clause.kind == "with" else return_
-        if (
-            stage.clause.kind == "return"
-            and stage.order_by is not None
-            and not stage.clause.distinct
-        ):
-            # Keep pre-existing columns alive for ORDER BY references that are
-            # intentionally not part of the final RETURN projection.
-            row_steps.append(with_(order_projection_items, extend=True))
-            defer_return_projection = True
-        else:
-            row_steps.append(projection_fn(plan.projection_items))
-    elif scope.allowed_match_aliases and plan.projection_items:
-        # Mixed case: whole-row aliases + scalar items on a bindings-row table.
-        # Use extend mode to add scalar columns without dropping the existing
-        # alias-prefixed bindings columns.
-        row_steps.append(with_(plan.projection_items, extend=True))
-    if stage.clause.distinct:
-        row_steps.append(distinct())
+    defer_return_projection = _projection._append_match_alias_projection_steps(
+        row_steps,
+        stage=stage,
+        plan=plan,
+        scope=scope,
+        params=params,
+        order_projection_items=order_projection_items,
+        defer_return_projection=defer_return_projection,
+    )
     if stage.where is not None:
         where_expr = stage.where
         if not plan.whole_row_output_names:

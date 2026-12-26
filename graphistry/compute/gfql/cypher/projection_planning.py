@@ -3,12 +3,21 @@
 # ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+from typing import AbstractSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from graphistry.compute.ast import ASTNode, ASTObject
 from graphistry.compute.gfql.cypher import lowering as _lowering
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import CypherQuery, ProjectionStage, SourceSpan
 from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    FunctionCall,
+    Identifier,
+    ListComprehension,
+    PropertyAccessExpr,
+    QuantifierExpr,
+    iter_expr_children,
+)
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
 globals().update(vars(_lowering))
@@ -766,10 +775,160 @@ def _whole_node_distinct_temporary_names(plan: _ProjectionPlan) -> List[str]:
 
 
 def _whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
-    return (
-        [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
-        + _whole_node_distinct_temporary_names(plan)
+    return list(
+        dict.fromkeys(
+            [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
+            + _whole_node_distinct_temporary_names(plan)
+        )
     )
+
+
+def _uses_whole_node_binding_distinct(
+    plan: _ProjectionPlan,
+    *,
+    alias_targets: Mapping[str, ASTObject],
+    allowed_match_aliases: AbstractSet[str],
+) -> bool:
+    return (
+        bool(plan.whole_row_output_names)
+        and bool(allowed_match_aliases)
+        and all(
+            isinstance(alias_targets.get(alias_name), ASTNode)
+            for alias_name in plan.whole_row_sources.values()
+        )
+    )
+
+
+_ENTITY_FUNCTIONS = frozenset({"id", "elementid", "labels", "keys", "type", "properties", "__node_keys__", "__edge_keys__"})
+
+
+def _names_lost_by_distinct(
+    node: ExprNode,
+    *,
+    projected: Sequence[ExprNode],
+    entities: AbstractSet[str],
+    scalars: AbstractSet[str],
+    in_scope: AbstractSet[str],
+) -> Set[str]:
+    """Names ``node`` reads that are neither projected nor part of a projected expression."""
+    if node in projected:
+        return set()
+    if isinstance(node, Identifier):
+        root = node.name if node.quoted else node.name.split(".", 1)[0]
+        visible = root in entities or (root == node.name and root in scalars)
+        return {root} if root in in_scope and not visible else set()
+    if isinstance(node, (QuantifierExpr, ListComprehension)):
+        inner = [node.predicate] if isinstance(node, QuantifierExpr) else [node.predicate, node.projection]
+        lost = _names_lost_by_distinct(node.source, projected=projected, entities=entities, scalars=scalars, in_scope=in_scope)
+        for child in inner:
+            if child is not None:
+                lost |= _names_lost_by_distinct(
+                    child, projected=projected, entities=entities, scalars=scalars, in_scope=in_scope - {node.var},
+                )
+        return lost
+    reads_entity = isinstance(node, PropertyAccessExpr) or (
+        isinstance(node, FunctionCall) and node.name.lower() in _ENTITY_FUNCTIONS
+    )
+    children = list(iter_expr_children(node))
+    if isinstance(node, FunctionCall) and node.name in {"__node_keys__", "__edge_keys__"}:
+        children = children[:1]
+    lost = set()
+    for child in children:
+        child_scalars = frozenset() if reads_entity and isinstance(child, Identifier) else scalars
+        lost |= _names_lost_by_distinct(
+            child, projected=projected, entities=entities, scalars=child_scalars, in_scope=in_scope,
+        )
+    return lost
+
+
+def _reject_unprojected_names_after_distinct(
+    stage: ProjectionStage,
+    plan: _ProjectionPlan,
+    *,
+    scope: _StageScope,
+    params: Optional[Mapping[str, object]],
+) -> None:
+    """DISTINCT keeps one row per projected value, so a value it does not project is arbitrary afterwards."""
+    refs = [("with.where", stage.where.text, stage.where.span)] if stage.where is not None else []
+    if stage.order_by is not None:
+        refs += [("order_by", item.expression.text, item.span) for item in stage.order_by.items]
+    if not refs:
+        return
+
+    def _parse(field: str, text: str, span: SourceSpan) -> ExprNode:
+        return _parse_row_expr(
+            text, params=params, alias_targets=scope.alias_targets, allow_missing_params=True,
+            field=field, line=span.line, column=span.column,
+        )
+
+    projected = [_parse(stage.clause.kind, item.expression.text, item.span) for item in stage.clause.items]
+    for field, text, span in refs:
+        lost = _names_lost_by_distinct(
+            _parse(field, text, span),
+            projected=projected,
+            entities=set(plan.whole_row_sources) | set(plan.whole_row_sources.values()),
+            scalars={name for name, _ in plan.projection_items},
+            in_scope=set(scope.alias_targets) | set(scope.projected_columns),
+        )
+        if lost:
+            raise _unsupported_at_span(
+                f"Cypher {stage.clause.kind.upper()} DISTINCT does not project {', '.join(sorted(lost))}, "
+                "so its WHERE and ORDER BY cannot use it",
+                field=field, value=text, span=span,
+            )
+
+
+def _stage_whole_node_distinct_keys(plan: _ProjectionPlan) -> List[str]:
+    return list(
+        dict.fromkeys(
+            [plan.whole_row_sources[name] for name in plan.whole_row_output_names]
+            + [name for name, _ in plan.projection_items]
+        )
+    )
+
+
+def _append_match_alias_projection_steps(
+    row_steps: List[ASTObject],
+    *,
+    stage: ProjectionStage,
+    plan: _ProjectionPlan,
+    scope: _StageScope,
+    params: Optional[Mapping[str, object]],
+    order_projection_items: Sequence[Tuple[str, Any]],  # hygiene-ok: explicit-any -- matches projection item runtime values
+    defer_return_projection: bool,
+) -> bool:
+    whole_node_distinct = bool(stage.clause.distinct) and _uses_whole_node_binding_distinct(
+        plan, alias_targets=scope.alias_targets, allowed_match_aliases=scope.allowed_match_aliases,
+    )
+    if whole_node_distinct:
+        _reject_unprojected_names_after_distinct(stage, plan, scope=scope, params=params)
+    distinct_collision = whole_node_distinct and any(
+        name in set(plan.whole_row_sources.values()) for name, _ in plan.projection_items
+    )
+    if not plan.whole_row_output_names:
+        projection_fn = with_ if stage.clause.kind == "with" else return_
+        if stage.clause.kind == "return" and stage.order_by is not None and not stage.clause.distinct:
+            # Keep pre-existing columns alive for ORDER BY references not in RETURN.
+            row_steps.append(with_(order_projection_items, extend=True))
+            defer_return_projection = True
+        else:
+            row_steps.append(projection_fn(plan.projection_items))
+    elif distinct_collision:
+        # Stage colliding scalar names under temporary columns so DISTINCT preserves whole-node keys.
+        row_steps.append(with_(_whole_node_distinct_temporary_items(plan), extend=True))
+    elif scope.allowed_match_aliases and plan.projection_items:
+        # Mixed case: extend whole-row aliases with scalar items without dropping bindings columns.
+        row_steps.append(with_(plan.projection_items, extend=True))
+    if stage.clause.distinct:
+        if distinct_collision:
+            row_steps.append(distinct(subset=_whole_node_distinct_keys(plan)))
+            row_steps.append(drop_cols(_whole_node_distinct_temporary_names(plan)))
+            row_steps.append(with_(plan.projection_items, extend=True))
+        elif whole_node_distinct:
+            row_steps.append(distinct(subset=_stage_whole_node_distinct_keys(plan)))
+        else:
+            row_steps.append(distinct())
+    return defer_return_projection
 
 
 def _plan_with_visible_projected_columns(
