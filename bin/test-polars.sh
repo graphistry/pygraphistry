@@ -390,6 +390,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/test_polars_gpu_lane_gate.py
     # bridge_polars_graph contract and the igraph/cuGraph methods on Polars-bound graphs
     graphistry/tests/test_bridge_polars_graph.py
+    graphistry/tests/plugins/test_cpu_substrate_compact_ids.py
     graphistry/tests/plugins/test_polars_graph_bridge.py
     graphistry/tests/layout/test_polars_layouts.py
     # These modules were added by WS1a and are otherwise collection-skipped when Polars
