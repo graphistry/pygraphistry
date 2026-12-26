@@ -8,7 +8,7 @@ and the boundary lane raises an honest NotImplementedError — never a pandas br
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Sequence
 from graphistry.utils.json import JSONVal
 from graphistry.compute.gfql.index.types import HopDirection
 from graphistry.compute.typing import ArrayLike
@@ -95,9 +95,13 @@ def rows_binding_ops_polars(
         # start-nodes constrain the scan like the pandas prev_node_wavefront does.
         # Normalize to EAGER: an eager.join(LazyFrame) raises and would silently
         # decline the whole wavefront-constrained case (wave-2 W2-3).
-        sn = start_nodes.collect() if isinstance(start_nodes, pl.LazyFrame) else start_nodes
+        if isinstance(start_nodes, pl.LazyFrame):
+            from graphistry.compute.gfql.lazy import collect_cpu
+            sn = collect_cpu(start_nodes)
+        else:
+            sn = start_nodes
         try:
-            nodes = nodes.join(sn.select(node_id), on=node_id, how="semi")  # type: ignore[operator]  # polars op on a DataFrameT-typed seed
+            nodes = nodes.join(sn.select(node_id), on=node_id, how="semi")  # polars op on a DataFrameT-typed seed
         except Exception:
             return None
     try:
@@ -109,24 +113,32 @@ def rows_binding_ops_polars(
     if matched is None:
         return None
     # L4 pushdown twin of pandas' cartesian prefilter: NEVER silently dropped
-    matched = _apply_alias_prefilters_polars(matched, alias, alias_prefilters)  # honoured, never dropped (#1804)
+    matched = _apply_alias_prefilters_polars(
+        matched, alias, alias_prefilters,
+        categorical_columns=base_graph._gfql_search_any_categorical_columns["nodes"],
+    )  # honoured, never dropped (#1804)
     if alias == node_id:
         # pandas' named-op flag column OVERWRITES the id column in this corner —
         # neither engine has sane semantics; decline honestly (wave-1 I1).
         return None
     # Keep the alias-presence marker in the bare alias column. The qualified
     # `alias.alias` slot is user data only when the source graph has that property;
-    # otherwise null it so formatter logic cannot mistake the operation flag for data.
+    # otherwise emit a typed null (pl.Boolean preserves object None across pandas
+    # 2.x/3.x and avoids cudf_polars Null-dtype errors) so formatter logic cannot
+    # mistake the operation flag for data.
     prop_cols = [c for c in matched.columns if c != node_id and c != alias]
     exprs = [
         pl.col(node_id),
         pl.col(node_id).alias(alias),
         pl.col(node_id).alias(f"{alias}.{node_id}"),
-        (pl.col(alias) if alias in matched.columns else pl.lit(None)).alias(f"{alias}.{alias}"),
+        (pl.col(alias) if alias in matched.columns else pl.lit(None, dtype=pl.Boolean)).alias(f"{alias}.{alias}"),
     ]
     exprs.extend(pl.col(c).alias(f"{alias}.{c}") for c in prop_cols)
     lookup = matched.select(exprs)
-    return _rewrap(g, lookup)
+    out = _rewrap(g, lookup)
+    out._gfql_rows_node_aliases = {alias}
+    out._gfql_rows_edge_aliases = set()
+    return out
 
 
 def _nodes_cover_keys(base_graph: Plottable, node_id: str, keys: ArrayLike) -> bool:
@@ -141,7 +153,7 @@ def _nodes_cover_keys(base_graph: Plottable, node_id: str, keys: ArrayLike) -> b
         return False
     try:
         key_frame = pl.DataFrame({node_id: pl.Series(node_id, np.asarray(keys))})
-        node_col = nodes.select(node_id)  # type: ignore[union-attr]  # eager polars frame, guarded above
+        node_col = nodes.select(node_id)  # eager polars frame, guarded above
         if key_frame.get_column(node_id).null_count() > 0 or node_col.get_column(node_id).null_count() > 0:
             return False
         return key_frame.join(node_col, on=node_id, how="anti").height == 0
@@ -289,16 +301,71 @@ def _with_explicit_alias_key(
     return left, join_col
 
 
+def _multi_key_semi_join_polars(
+    g: Plottable, binding_ops: Sequence[Dict[str, JSONVal]], join_aliases: Sequence[str],
+    how: Literal["left", "anti"], marker_col: Optional[str] = None,
+) -> Optional["pl.DataFrame"]:
+    """Correlate the active rows with the inner pattern on SEVERAL aliases.
+
+    The inner bindings table (one row per matched path) comes from the native
+    ``binding_rows_polars`` on the base graph, like the pandas ``_gfql_apply_right_df``.
+    Its distinct key tuples are joined onto the active rows with ``maintain_order="left"``
+    and null-equal keys (pandas merge matches NaN to NaN). ``how="left"`` adds
+    ``marker_col`` (True on a hit); ``how="anti"`` keeps the rows without a hit.
+    Declines (None) when an alias has no shared id column on both sides."""
+    import polars as pl
+    from graphistry.compute.gfql.lazy import collect
+    from .row_pipeline import _collection_join, binding_rows_polars
+    left = _active_table(g)
+    if left is None:
+        return None
+    base_graph = _rows_base_graph(g)
+    node_id = base_graph._node or "id"  # Plottable._node: Optional[str]
+    bindings = binding_rows_polars(base_graph, binding_ops)
+    if bindings is None or bindings._nodes is None:
+        return None
+    right = bindings._nodes
+    join_cols: List[str] = []
+    for alias in join_aliases:
+        col = next(
+            (c for c in (f"{alias}.{node_id}", alias) if c in left.columns and c in right.columns),
+            None,
+        )
+        if col is None:
+            return None
+        if col not in join_cols:
+            join_cols.append(col)
+    keys = right.lazy().select(join_cols).unique()
+    if marker_col is not None:
+        keys = keys.with_columns(pl.lit(True).alias(marker_col))
+    return collect(_collection_join(left.lazy(), keys, join_cols, how))
+
+
 def semi_apply_mark_polars(
     g: Plottable, binding_ops: Sequence[Dict[str, JSONVal]], join_aliases: Sequence[str], out_col: str,
     neq: Optional[Sequence[str]] = None,
 ) -> Optional[Plottable]:
     """Native polars ``semi_apply_mark``: boolean existence marker per active row.
-    v1: exactly ONE join alias (two-alias correlation needs PAIR bindings, which the
-    flag-column route cannot express — declines to honest NIE)."""
+    One join alias reads the chain's flag column; several join aliases need PAIR
+    bindings and join on the key tuples (``neq`` there declines to honest NIE)."""
     import polars as pl
-    if len(join_aliases) != 1 or not isinstance(out_col, str) or not out_col:
+    if not join_aliases or not isinstance(out_col, str) or not out_col:
         return None
+    if len(join_aliases) > 1:
+        if neq:
+            return None
+        left = _active_table(g)
+        if left is None:
+            return None
+        from graphistry.compute.gfql.row.pipeline import RowPipelineMixin
+        marker_col = RowPipelineMixin._gfql_fresh_col_name(left.columns, "__gfql_semi_apply_hit__")
+        joined = _multi_key_semi_join_polars(g, binding_ops, join_aliases, "left", marker_col)
+        if joined is None:
+            return None
+        marked = joined.with_columns(
+            pl.col(marker_col).fill_null(False).alias(out_col)
+        ).drop(marker_col)
+        return _rewrap(g, marked)
     alias = join_aliases[0]
     left = _active_table(g)
     if left is None:
@@ -330,9 +397,14 @@ def anti_semi_apply_polars(
     neq: Optional[Sequence[str]] = None,
 ) -> Optional[Plottable]:
     """Native polars ``anti_semi_apply``: drop active rows whose alias node participates
-    in the pattern (NOT EXISTS / negated pattern predicate). Same v1 bounds as the mark."""
-    if len(join_aliases) != 1:
+    in the pattern (NOT EXISTS / negated pattern predicate). Same bounds as the mark."""
+    if not join_aliases:
         return None
+    if len(join_aliases) > 1:
+        if neq:
+            return None
+        kept_rows = _multi_key_semi_join_polars(g, binding_ops, join_aliases, "anti")
+        return None if kept_rows is None else _rewrap(g, kept_rows)
     alias = join_aliases[0]
     left = _active_table(g)
     if left is None:

@@ -669,7 +669,7 @@ Congratulations! You've covered the basics of GFQL in just 10 minutes. You've le
 - :ref:`gfql-translate`
 - :ref:`gfql-quick`
 - :ref:`10min-pygraphistry`: Utilize PyGraphistry for advanced visualization and analysis.
-- :ref:`Join the Community <community>`: Connect with other users and developers in the GFQL community Slack channel.
+- :ref:`Join the Community <community>`: Connect with other users and developers on the Graphistry community Discord.
 
 GFQL runs graph analysis at scale without a database to manage. It fits the Python ecosystem and moves to a GPU with one keyword.
 

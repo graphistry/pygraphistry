@@ -28,7 +28,6 @@ from ._boolean_expr_text import boolean_expr_to_text
 from .expression_text import render_expr_node as _render_expr_node
 from .shortest_path_aliases import (
     _ShortestPathAliasSpec,
-    _match_pattern_alias_kinds,
     _shortest_path_alias_specs,
 )
 
@@ -124,7 +123,7 @@ def _rewrite_shortest_path_query(query: CypherQuery) -> CypherQuery:
 
     rewritten_matches: List[MatchClause] = []
     for clause in query.matches:
-        pattern_kinds = _match_pattern_alias_kinds(clause)
+        pattern_kinds = clause.resolved_pattern_alias_kinds
         if len(clause.patterns) <= 1 or "shortestPath" not in pattern_kinds:
             rewritten_matches.append(clause)
             continue

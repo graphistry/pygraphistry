@@ -21,6 +21,7 @@ A-4: UNION branches projecting the SAME names in a different order align by name
 a typed decline.
 """
 from __future__ import annotations
+from graphistry.tests.gpu_lanes import CUDF_LANE
 
 import os
 
@@ -41,7 +42,7 @@ except ImportError:
     cudf = None  # type: ignore[assignment]
 
 CUDF_GPU_MARK = pytest.mark.skipif(
-    cudf is None or os.getenv("TEST_CUDF") != "1",
+    cudf is None or not CUDF_LANE,
     reason="cudf installed with GPU execution required (set TEST_CUDF=1)",
 )
 

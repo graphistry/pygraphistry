@@ -26,6 +26,7 @@ oracle, plus the both-sides pins that lock the behavior that already worked:
 * empty-but-BOUND edges kept working throughout -- pinned on both engines so the
   nodes-only fix can never regress it.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os
 
 import pandas as pd
@@ -47,7 +48,7 @@ polars_only = pytest.mark.skipif(not HAS_POLARS, reason="polars not installed")
 ENGINES = ["pandas", pytest.param("polars", marks=polars_only)]
 
 cudf_only = pytest.mark.skipif(
-    os.environ.get("TEST_CUDF", "0") != "1", reason="cudf tests need TEST_CUDF=1 and a GPU")
+    not CUDF_LANE, reason="cudf tests need TEST_CUDF=1 and a GPU")
 
 ENGINES_WITH_CUDF = [*ENGINES, pytest.param("cudf", marks=cudf_only)]
 

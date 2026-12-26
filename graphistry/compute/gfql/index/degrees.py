@@ -14,6 +14,7 @@ from typing import Optional, Tuple
 from graphistry.Engine import Engine
 from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from .engine_arrays import array_namespace, col_to_array
+from .lookup import _align_query
 from .registry import AdjacencyIndex, EDGE_OUT_ADJ, EDGE_IN_ADJ, GfqlIndexRegistry
 from .types import AdjacencyIndexKind, HopDirection
 
@@ -38,15 +39,12 @@ def _degree_for_nodes(adj_index: AdjacencyIndex, node_ids: ArrayLike, xp: ArrayN
     if U == 0:
         return xp.zeros(n, dtype=xp.int64)
     key_deg = (offs[1:] - offs[:-1]).astype(xp.int64)         # degree per unique key
-    # dtype-safe searchsorted (promote, never narrow — mirrors lookup.py)
-    f = node_ids
-    if f.dtype != keys.dtype:
-        common = xp.promote_types(f.dtype, keys.dtype)
-        f = f.astype(common)
-        keys = keys.astype(common)
+    f, keys, in_range = _align_query(node_ids, keys, xp)
     pos = xp.searchsorted(keys, f)
     pos_c = xp.where(pos < U, pos, U - 1)
     hit = keys[pos_c] == f
+    if in_range is not None:
+        hit = hit & in_range
     return xp.where(hit, key_deg[pos_c], xp.zeros(n, dtype=xp.int64))
 
 
@@ -92,17 +90,15 @@ def adjacency_membership_keys(
         oi = _valid_adjacency(registry, EDGE_OUT_ADJ, edges_df, cols, engine)
         if oi is None:
             return None
+        if direction == "forward":
+            return oi.keys_sorted
     if direction in ("reverse", "undirected"):
         ii = _valid_adjacency(registry, EDGE_IN_ADJ, edges_df, cols, engine)
         if ii is None:
             return None
-    if direction == "forward":
-        assert oi is not None
-        return oi.keys_sorted
-    if direction == "reverse":
-        assert ii is not None
-        return ii.keys_sorted
+        if direction == "reverse":
+            return ii.keys_sorted
+    if oi is None or ii is None:  # pragma: no cover - every direction above returned or bound both
+        raise RuntimeError(f"degree keys: unsupported direction {direction!r}")
     xp, _ = array_namespace(engine)
-    assert oi is not None
-    assert ii is not None
     return union1d(oi.keys_sorted, ii.keys_sorted, xp)

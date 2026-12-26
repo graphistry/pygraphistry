@@ -8,6 +8,7 @@ expression evaluator returns now leaves on the table's own index, so each produc
 values, tri-valued masks, list comparison, quantifiers, list comprehensions, range, subscript,
 slice, concatenation -- agrees with the label-aligned builders on any frame.
 """
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import numpy as np
 import os
 import pandas as pd
@@ -128,7 +129,7 @@ def test_on_table_index_leaves_unalignable_values_alone():
     assert list(RowPipelineMixin._gfql_on_table_index(table, full).index) == [0, 2, 7]
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
+@pytest.mark.skipif(not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
 @pytest.mark.parametrize("labels", [[], [0, 2, 7], [7, 0, 2]])
 def test_on_table_index_does_not_convert_a_host_series_for_a_cudf_index(labels):
     cudf = pytest.importorskip("cudf")
@@ -151,7 +152,7 @@ def test_on_table_index_does_not_convert_a_host_series_for_a_cudf_index(labels):
     assert table.index.to_pandas().tolist() == labels
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
+@pytest.mark.skipif(not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
 def test_on_table_index_leaves_a_length_mismatched_host_series_untouched_for_a_cudf_index():
     cudf = pytest.importorskip("cudf")
 
@@ -163,7 +164,7 @@ def test_on_table_index_leaves_a_length_mismatched_host_series_untouched_for_a_c
     assert out is host_series
 
 
-@pytest.mark.skipif(os.environ.get("TEST_CUDF") != "1", reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
+@pytest.mark.skipif(not CUDF_LANE, reason="cuDF lane: set TEST_CUDF=1 (e.g. dgx-spark)")
 @pytest.mark.parametrize("length", [0, 3])
 def test_on_table_index_preserves_cudf_series_for_a_cudf_table(length):
     cudf = pytest.importorskip("cudf")
@@ -218,3 +219,15 @@ def test_the_evaluator_returns_series_on_the_table_index(engine):
         assert ok is True, expr
         index = value.index.to_pandas() if hasattr(value.index, "to_pandas") else value.index
         assert list(index) == [0, 1, 3, 4], expr
+
+
+def test_list_column_equality_uses_native_pandas_merge_path():
+    table = pd.DataFrame({"left": [[1, 2], [3]], "right": [[1, 2], [4]]})
+
+    class _M(RowPipelineMixin):
+        pass
+
+    result = _M()._gfql_eval_list_comparison_op(table, table["left"], table["right"], "=")
+
+    assert result is not None
+    assert result.tolist() == [True, False]

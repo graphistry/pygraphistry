@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from graphistry.tests.gpu_lanes import CUDF_LANE
 import os, pandas as pd, pytest, unittest
 
 from graphistry.compute import ComputeMixin
@@ -58,7 +59,7 @@ class TestComputeMixin(NoAuthTestCase):
 
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_materialize_nodes_cudf(self):
@@ -306,10 +307,34 @@ class TestComputeMixin(NoAuthTestCase):
                 {"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "m"}
             ]
         )
-        #TODO test dict
+
+    def test_keep_nodes_collections(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a", "b"], "d": ["b", "c"]}), "s", "d")
+        for ids in [{"a", "b"}, frozenset(["a", "b"]), ("a", "b"), pd.Index(["a", "b"])]:
+            g2 = g.keep_nodes(ids)
+            assert g2._nodes["id"].tolist() == ["a", "b"]
+            assert g2._edges.to_dict("records") == [{"s": "a", "d": "b"}]
+
+    def test_keep_nodes_unsupported_type(self):
+        g = CGFull().edges(pd.DataFrame({"s": ["a"], "d": ["b"]}), "s", "d")
+        with pytest.raises(ValueError, match="Unexpected nodes type"):
+            g.keep_nodes("a")
+
+    def test_keep_nodes_dict(self):
+        nodes = pd.DataFrame({"id": ["a", "b", "c"], "kept": [True, True, False], "n": [1, 2, 2]})
+        edges = pd.DataFrame({"s": ["a", "a", "b"], "d": ["b", "c", "b"]})
+        g = CGFull().nodes(nodes, "id").edges(edges, "s", "d")
+        for keep, ids, kept_edges in [
+            ({"kept": [True]}, ["a", "b"], [("a", "b"), ("b", "b")]),
+            ({"kept": [True], "n": [2]}, ["b"], [("b", "b")]),
+            ({"id": ["a", "c"], "kept": [True]}, ["a"], []),
+        ]:
+            g2 = g.keep_nodes(keep)
+            assert g2._nodes["id"].tolist() == ids
+            assert list(zip(g2._edges["s"], g2._edges["d"])) == kept_edges
 
     @pytest.mark.skipif(
-        not ("TEST_CUDF" in os.environ and os.environ["TEST_CUDF"] == "1"),
+        not (CUDF_LANE),
         reason="cudf tests need TEST_CUDF=1",
     )
     def test_keep_nodes_cudf(self):
@@ -340,7 +365,9 @@ class TestComputeMixin(NoAuthTestCase):
                 {"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "m"}
             ]
         )
-        #TODO test dict
+        g2 = g.materialize_nodes()
+        g2 = g2.nodes(g2._nodes.assign(kept=g2._nodes["id"].isin(["m", "a"])))
+        assert sorted(g2.keep_nodes({"kept": [True]})._nodes["id"].to_pandas()) == ["a", "m"]
 
 
 if __name__ == "__main__":

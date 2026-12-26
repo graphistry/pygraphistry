@@ -26,7 +26,8 @@ from graphistry.compute.remote_df_io import (
     require_supported_frame_library,
     resolve_csv_reader,
     resolve_remote_engine,
-    validate_csv_import_args)
+    validate_csv_import_args,
+    validate_csv_shape_import_args)
 from graphistry.compute.remote_response import (
     check_subset_result_bindings,
     decode_json_result,
@@ -38,6 +39,7 @@ from graphistry.compute.remote_response import (
 from graphistry.models.compute.chain_remote import DFImportArgs, OutputTypeGraph, FormatType, output_types_graph
 from graphistry.utils.json import JSONVal, find_non_finite
 from graphistry.otel import inject_trace_headers
+from graphistry.utils.requests import explain_connection_error
 
 
 class CompiledProcedureCallLike(Protocol):
@@ -209,6 +211,8 @@ def chain_remote_generic(
             format = "parquet"
 
     validate_csv_import_args(df_import_args, "gfql_remote")
+    if output_type == "shape" and format == "csv":
+        validate_csv_shape_import_args(df_import_args, "gfql_remote")
     frame_lib = require_supported_frame_library(self._nodes, self._edges, "gfql_remote")
 
     # Validate persist compatibility early
@@ -373,14 +377,15 @@ def chain_remote_generic(
     }
     headers = inject_trace_headers(headers)
 
-    response = requests.post(url, headers=headers, json=request_body, verify=self.session.certificate_validation)
+    with explain_connection_error(url):
+        response = requests.post(url, headers=headers, json=request_body, verify=self.session.certificate_validation)
 
     raise_for_remote_error(response, "GFQL remote operation")
 
     # deserialize based on output_type & format
 
-    # Library was resolved pre-request; reuse it so the two cannot drift.
-    if frame_lib == "cudf":
+    # Shape metadata always returns pandas, even for cuDF graphs.
+    if frame_lib == "cudf" and output_type != "shape":
         import cudf
         df_cons = cudf.DataFrame
         read_csv = cudf.read_csv

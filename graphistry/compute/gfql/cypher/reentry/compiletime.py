@@ -476,6 +476,13 @@ def _compile_bounded_reentry_query(
     *,
     params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledCypherQuery:
+    # read before any rewrite: a rewrite can drop an unused name from the WITH
+    seed_only_distinct = (
+        len(query.with_stages) == 1 and len(query.reentry_matches) == 1
+        and not query.unwinds and not query.reentry_unwinds
+        and query.with_stages[0].clause.distinct and len(query.with_stages[0].clause.items) == 1
+        and _is_bare_carry_with_item(query.with_stages[0].clause.items[0]) is not None
+    )
     if query.unwinds:
         rewritten_query = _rewrite_collect_unwind_reentry_query(query)
         if rewritten_query is None:
@@ -610,7 +617,7 @@ def _compile_bounded_reentry_query(
     first_alias = primary_alias_hint
     prefix_projection = prefix_compiled.result_projection
     scalar_only_prefix = prefix_projection is None
-    if scalar_only_prefix:
+    if prefix_projection is None:
         reused_scalar_aliases = sorted(
             {item.alias for item in prefix_stage.clause.items if item.alias is not None}
             & set().union(*(_pattern_node_aliases(pattern) for pattern in reentry_match.patterns))
@@ -633,7 +640,6 @@ def _compile_bounded_reentry_query(
         )
         free_form = False
     else:
-        assert prefix_projection is not None
         reentry_alias, carry_columns, non_source_alias_names = _bounded_reentry_carry_columns(
             prefix_projection,
             projection_items=projection_items,
@@ -737,7 +743,7 @@ def _compile_bounded_reentry_query(
     )
     hidden_columns = tuple(_reentry_hidden_column_name(output_name) for output_name in carry_columns)
 
-    if scalar_only_prefix:
+    if prefix_projection is None:
         current_reentry_plan: ReentryPlan = ReentryPlan(
             reentry_alias_name=reentry_alias,
             aliases=(),
@@ -746,7 +752,6 @@ def _compile_bounded_reentry_query(
             row_token_enabled=False,
         )
     else:
-        assert prefix_projection is not None
         carried_names = tuple(
             name
             for name in dict.fromkeys(non_source_alias_names + demoted_secondary_aliases + tuple(multi_alias_carries))
@@ -777,6 +782,7 @@ def _compile_bounded_reentry_query(
             scalar_only=False,
             free_form=free_form,
             row_token_enabled=row_token_enabled,
+            seed_only_distinct=seed_only_distinct,
         )
 
     def rewrite_expr(expr: ExpressionText, field: str) -> ExpressionText:
@@ -875,9 +881,7 @@ def _compile_bounded_reentry_query(
         if not remaining_reentry_matches:
             reentry_return = _rewrite_reentry_projection_clause(query.return_, rewrite_expr=rewrite_expr)
             if reentry_order_by is not None:
-                rewritten_order_by = _rewrite_order_by_expressions(reentry_order_by, rewrite_expr)
-                assert rewritten_order_by is not None
-                reentry_order_by = rewritten_order_by
+                reentry_order_by = _rewrite_order_by_expressions(reentry_order_by, rewrite_expr)
     if rewritten_reentry_unwinds and rewritten_with_stages and not rewritten_remaining_reentry_matches:
         singleton_rewrite = _rewrite_terminal_singleton_reentry_unwind(
             reentry_unwinds=rewritten_reentry_unwinds,
@@ -905,6 +909,7 @@ def _compile_bounded_reentry_query(
         reentry_matches=rewritten_remaining_reentry_matches,
         reentry_wheres=rewritten_remaining_reentry_wheres,
         reentry_unwinds=(),
+        is_reentry_suffix=True,
     )
     suffix_compiled = compile_cypher_query(suffix_query, params=params)
     if not isinstance(suffix_compiled, CompiledCypherQuery):
@@ -932,6 +937,9 @@ def _compile_bounded_reentry_query(
                     # Clear empty_result_row when optional_reentry is set — the
                     # reentry null-fill handles missing rows instead.
                     empty_result_row=None if is_optional else target.empty_result_row,
+                    empty_result_row_guard=(
+                        None if is_optional else target.post_processing.empty_result_row_guard if target.post_processing is not None else None
+                    ),
                     optional_null_fill=target.optional_null_fill,
                     optional_projection_row_guard=target.optional_projection_row_guard,
                 )

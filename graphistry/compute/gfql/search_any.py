@@ -1,7 +1,7 @@
 """Cross-column search kernel (viz-filter L2, panel-algebra D2): OR-across-columns
 substring/regex match, dtype-gated AS SEMANTICS — string columns always; integer AND
-FLOAT columns iff the term is a numeric literal (inspector gate); date/bool are
-auto-gated OUT. Floats are rendered the way the inspector renders them rather than by
+FLOAT columns iff the term is a numeric literal (inspector gate); date/bool and
+categorical columns are auto-gated OUT. Floats are rendered the way the inspector renders them rather than by
 ``astype(str)`` (see ``wysiwyg.py``): fixed ``precision`` decimals for fractional values,
 ``String(v)`` for whole ones, and nothing at all for NaN or the Int32 sentinel. pandas
 reproduces that exactly; polars/cuDF differ only where the (precision+1)-th decimal is
@@ -25,7 +25,12 @@ def is_numeric_term(term: str) -> bool:
 
 def _is_searchable_string_dtype(dtype: DType) -> bool:
     import pandas.api.types as pat  # cuDF mirrors the pandas dtype API
-    return bool(pat.is_string_dtype(dtype)) or bool(pat.is_object_dtype(dtype))
+    if bool(pat.is_string_dtype(dtype)) or bool(pat.is_object_dtype(dtype)):
+        return True
+    if _is_categorical_dtype(dtype):
+        categories = dtype.categories
+        return categories is not None and bool(pat.is_string_dtype(categories.dtype))
+    return False
 
 
 def _is_int_dtype(dtype: DType) -> bool:
@@ -33,9 +38,13 @@ def _is_int_dtype(dtype: DType) -> bool:
     return bool(pat.is_integer_dtype(dtype))
 
 
+def _is_categorical_dtype(dtype: DType) -> bool:
+    return str(dtype) == "category"  # cuDF's categorical dtype reads as its categories' type to the pandas dtype API
+
+
 def _is_float_dtype(dtype: DType) -> bool:
     import pandas.api.types as pat
-    return bool(pat.is_float_dtype(dtype))
+    return bool(pat.is_float_dtype(dtype)) and not _is_categorical_dtype(dtype)
 
 
 def _is_datetime_dtype(dtype: DType) -> bool:
@@ -78,8 +87,8 @@ def search_candidate_columns(
         dt = df[c].dtype
         if _has_string_content(df, c):
             out.append(c)
-        elif numeric_ok and (_is_int_dtype(dt) or _is_float_dtype(dt)
-                             or _is_datetime_dtype(dt)):
+        elif numeric_ok and not _is_categorical_dtype(dt) and (
+                _is_int_dtype(dt) or _is_float_dtype(dt) or _is_datetime_dtype(dt)):
             out.append(c)
     return out
 
@@ -160,7 +169,7 @@ def search_any_mask(
                         if "cudf" in type(s).__module__
                         else render_float_pandas(s, float_precision))
             m = pred(rendered) & rendered.notna()
-        elif not _is_searchable_string_dtype(s.dtype):
+        elif not _is_searchable_string_dtype(s.dtype) or _is_categorical_dtype(s.dtype):
             # canonical toString for int / explicit columns; pandas astype(str)
             # stringifies nulls ("nan"/"<NA>") so mask them back out — null cells
             # never match on any engine (wave-1 I1)
