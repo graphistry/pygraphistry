@@ -105,6 +105,11 @@ NETWORKIT_SIMPLE_ALGORITHMS = frozenset({
     "spectral_partitioner",
 })
 
+# algorithms whose `k` keyword is the same option as params["k"]
+NETWORKIT_GROUP_SIZE_ALGORITHMS = frozenset({
+    "gedwalk", "group_degree", "group_harmonic_closeness", "group_closeness", "top_closeness", "top_harmonic_closeness",
+})
+
 NETWORKIT_PARAM_ALLOWLISTS = {
     name: set(spec.params)
     for name, spec in NETWORKIT_ALGORITHM_SPECS.items()
