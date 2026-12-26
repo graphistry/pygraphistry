@@ -4915,44 +4915,15 @@ def _lower_match_alias_stage(
                     order_projection_items.append((order_alias, order_binding.source_name))
                     order_output_names.add(order_alias)
         order_plan = replace(order_plan, projection_items=order_projection_items)
-    whole_node_distinct = bool(stage.clause.distinct) and _projection._uses_whole_node_binding_distinct(
-        plan, alias_targets=scope.alias_targets, allowed_match_aliases=scope.allowed_match_aliases,
+    defer_return_projection = _projection._append_match_alias_projection_steps(
+        row_steps,
+        stage=stage,
+        plan=plan,
+        scope=scope,
+        params=params,
+        order_projection_items=order_projection_items,
+        defer_return_projection=defer_return_projection,
     )
-    if whole_node_distinct:
-        _projection._reject_unprojected_names_after_distinct(stage, plan, scope=scope, params=params)
-    distinct_collision = whole_node_distinct and any(
-        name in set(plan.whole_row_sources.values()) for name, _ in plan.projection_items
-    )
-    if not plan.whole_row_output_names:
-        projection_fn = with_ if stage.clause.kind == "with" else return_
-        if (
-            stage.clause.kind == "return"
-            and stage.order_by is not None
-            and not stage.clause.distinct
-        ):
-            # Keep pre-existing columns alive for ORDER BY references that are
-            # intentionally not part of the final RETURN projection.
-            row_steps.append(with_(order_projection_items, extend=True))
-            defer_return_projection = True
-        else:
-            row_steps.append(projection_fn(plan.projection_items))
-    elif distinct_collision:
-        # Stage colliding scalar names under temporary columns so DISTINCT preserves whole-node keys.
-        row_steps.append(with_(_projection._whole_node_distinct_temporary_items(plan), extend=True))
-    elif scope.allowed_match_aliases and plan.projection_items:
-        # Mixed case: whole-row aliases + scalar items on a bindings-row table.
-        # Use extend mode to add scalar columns without dropping the existing
-        # alias-prefixed bindings columns.
-        row_steps.append(with_(plan.projection_items, extend=True))
-    if stage.clause.distinct:
-        if distinct_collision:
-            row_steps.append(distinct(subset=_projection._whole_node_distinct_keys(plan)))
-            row_steps.append(drop_cols(_projection._whole_node_distinct_temporary_names(plan)))
-            row_steps.append(with_(plan.projection_items, extend=True))
-        elif whole_node_distinct:
-            row_steps.append(distinct(subset=_projection._stage_whole_node_distinct_keys(plan)))
-        else:
-            row_steps.append(distinct())
     if stage.where is not None:
         where_expr = stage.where
         if not plan.whole_row_output_names:
@@ -9549,7 +9520,7 @@ def compile_cypher_query(
 
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
-    normalizer = ASTNormalizer()
+    source_query, normalizer = query, ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
     _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
@@ -9590,7 +9561,7 @@ def compile_cypher_query(
             return compile_cypher_query(flattened_optional, params=params)
         from graphistry.compute.gfql.cypher.reentry import compiletime as _reentry_compiletime
 
-        return _attach_graph_context(_reentry_compiletime._compile_bounded_reentry_query(query, params=params))
+        return _attach_graph_context(_reentry_compiletime.compile_bounded_or_refuse(query, source_query, params=params))
     if query.call is not None:
         return _attach_graph_context(_compile_call_query(query, params=params))
     if query.row_sequence:
