@@ -62,6 +62,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/test_polars.py
     graphistry/tests/compute/gfql/cypher/test_polars_edge_call_merge.py
     graphistry/tests/compute/gfql/cypher/test_reentry_cross_row_tail_2904.py
+    graphistry/tests/compute/gfql/cypher/test_reentry_refusals_2904.py
     # #2805 CALL output names are engine-parametrized; Polars params only run in this lane
     graphistry/tests/compute/gfql/cypher/test_call_output_names.py
     # cache-coverage lock: its static scans run everywhere, but the functional pin for the
@@ -252,6 +253,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/test_polars_fast_routes_missing_values.py
     graphistry/tests/compute/gfql/test_polars_seeded_lazy_missing_values.py
     graphistry/tests/compute/gfql/test_polars_node_only_lazy_edges.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass.py
+    graphistry/tests/compute/gfql/lazy/engine/polars/test_hop_single_pass_cases.py
     graphistry/tests/compute/gfql/test_known_cross_engine_divergences.py
     graphistry/tests/compute/gfql/test_searchany_wysiwyg_float.py
     graphistry/tests/compute/gfql/test_searchany_float_categorical_2422.py
@@ -280,6 +283,7 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/lazy/engine/polars/test_chain_duplicate_node_rows_2051.py
     graphistry/tests/compute/gfql/cypher/test_variable_column_collision.py
     graphistry/tests/compute/test_chain_alias_column_collision.py
+    graphistry/tests/compute/test_same_path_explicit_pandas_polars_input_2758.py
     graphistry/tests/plugins/test_networkx_missing_endpoint_ids.py
     graphistry/tests/compute/test_gfql_op_list_hides_internal_columns.py
     graphistry/tests/compute/gfql/routes/test_route_harness.py
