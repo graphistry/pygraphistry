@@ -4411,7 +4411,7 @@ def _lift_search_any_from_row_where(
 
 
 def _append_shortest_path_plain_match_filter(
-    row_steps: List[ASTObject], *, query: CypherQuery, params: Optional[Mapping[str, Any]], binding_rows_active: bool,
+    row_steps: List[ASTObject], *, query: CypherQuery, params: Optional[Mapping[str, Any]], binding_rows_active: bool,  # hygiene-ok: explicit-any -- Cypher params mapping, module-wide idiom
 ) -> None:
     append_shortest_path_plain_match_filter(
         row_steps, query=query, binding_rows_active=binding_rows_active,
