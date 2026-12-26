@@ -1273,17 +1273,19 @@ def _rewrite_alias_properties_to_outputs(
 
     def _rewrite(node_in: ExprNode, shadowed_aliases: AbstractSet[str]) -> ExprNode:
         if isinstance(node_in, PropertyAccessExpr) and isinstance(node_in.value, Identifier):
-            alias_name, prop = _projection._qualified_ref_from_node(
+            qualified_ref = _projection._qualified_ref_from_node(
                 node_in,
                 field=field,
                 value=expr_text,
                 line=line,
                 column=column,
             )
-            if alias_name not in shadowed_aliases and alias_name == source_alias and prop is not None:
-                output_name = property_outputs.get(prop)
-                if output_name is not None:
-                    return Identifier(output_name)
+            if qualified_ref is not None:
+                alias_name, prop = qualified_ref
+                if alias_name not in shadowed_aliases and alias_name == source_alias and prop is not None:
+                    output_name = property_outputs.get(prop)
+                    if output_name is not None:
+                        return Identifier(output_name)
             return PropertyAccessExpr(
                 _rewrite(node_in.value, shadowed_aliases), node_in.property
             )
@@ -2548,15 +2550,17 @@ def _forces_relationship_multiplicity_projection_bindings(
     relationship_count: int,
     items: Sequence[ReturnItem],
     order_by: Optional[OrderByClause],
+    params: Optional[Mapping[str, object]] = None,
     bag_preserving_whole_row_aliases: AbstractSet[str] = frozenset(),
 ) -> bool:
     """Non-aggregate projections over relationship patterns run on binding rows:
     the per-alias node table collapses row multiplicity (bag semantics).
 
-    Scope: every projected/ordered expression must be either alias-free or a
-    bare ``alias.prop`` ref -- whole-row refs and
-    function-wrapped alias refs (``keys(r)``, entity markers) keep the
-    conservative source-table path; variable-length arms are excluded."""
+    Scope: every projected/ordered expression must be alias-free, a bare
+    ``alias.prop`` ref, or a scalar expression reading node properties
+    (``b.k + 1``) -- whole-row refs and function-wrapped alias refs
+    (``keys(r)``, entity markers) keep the conservative source-table path;
+    variable-length arms are excluded."""
     if relationship_count <= 0 or not alias_targets:
         return False
     if any(clause.optional for clause in query.matches) and not _sole_leading_optional_match(query):
@@ -2565,35 +2569,15 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
-    texts = [item.expression.text for item in items]
-    if order_by is not None:
-        texts.extend(order_item.expression.text for order_item in order_by.items)
-    saw_node_prop_ref = False
-    referenced_aliases: Set[str] = set()
-    for text in texts:
-        stripped = text.strip()
-        if stripped in bag_preserving_whole_row_aliases and isinstance(alias_targets.get(stripped), ASTNode):
-            referenced_aliases.add(stripped)
-            saw_node_prop_ref = True
-            continue
-        if stripped == "*" or stripped in alias_targets:
-            return False
-        tokens = {
-            tok for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", stripped)
-            if tok in alias_targets
-        }
-        if not tokens:
-            continue
-        bare = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z_][A-Za-z0-9_]*", stripped)
-        if bare is None or bare.group(1) not in alias_targets:
-            return False
-        if isinstance(alias_targets[bare.group(1)], ASTEdge) and relationship_count < 2:
-            return False
-        referenced_aliases.add(bare.group(1))
-        saw_node_prop_ref = True
-    if not saw_node_prop_ref:
-        return False
-    return True
+    from graphistry.compute.gfql.cypher import projection_planning as _projection
+
+    return _projection._projection_reads_node_properties(
+        items, order_by,
+        alias_targets=alias_targets,
+        relationship_count=relationship_count,
+        params=params,
+        bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
+    )
 
 
 def _is_pure_count_star_shortcircuit(
@@ -4668,6 +4652,7 @@ def _build_initial_row_scope(
             relationship_count=relationship_count,
             items=stage_clause.items,
             order_by=stage_order_by,
+            params=params,
             bag_preserving_whole_row_aliases=(
                 {
                     item.expression.text
@@ -7292,6 +7277,7 @@ def _lower_general_row_projection(
             relationship_count=relationship_count,
             items=query.return_.items,
             order_by=query.order_by,
+            params=params,
         )
     ):
         binding_row_aliases = set(alias_targets.keys())
@@ -7625,10 +7611,8 @@ def _lower_general_row_projection(
         if post_aggregate_items or hidden_group_key_names:
             if bindings_row_path and whole_row_group_aliases:
                 if post_aggregate_items:
-                    row_steps.append(with_([
-                        (plan.output_name, _row_expr_arg(plan.expr, params=params, alias_targets={}, field=query.return_.kind))
-                        for plan in post_aggregate_items
-                    ], extend=True))
+                    post_aggregates = [(plan.output_name, _row_expr_arg(plan.expr, params=params, alias_targets={}, field=query.return_.kind)) for plan in post_aggregate_items]
+                    row_steps.append(with_(post_aggregates, extend=True))
                 row_steps.append(drop_cols(list(hidden_group_key_names)))
                 available_columns = {item.alias or item.expression.text for item in query.return_.items if item.expression.text not in alias_targets}
             else:
@@ -9533,7 +9517,7 @@ def compile_cypher_query(
 
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
 
-    normalizer = ASTNormalizer()
+    source_query, normalizer = query, ASTNormalizer()
     query = normalizer.rewrite_shortest_path(query)
     _reject_named_path_alias_references(query, params=params)
     _reject_with_rebind_onto_live_alias(query)
@@ -9574,7 +9558,7 @@ def compile_cypher_query(
             return compile_cypher_query(flattened_optional, params=params)
         from graphistry.compute.gfql.cypher.reentry import compiletime as _reentry_compiletime
 
-        return _attach_graph_context(_reentry_compiletime._compile_bounded_reentry_query(query, params=params))
+        return _attach_graph_context(_reentry_compiletime.compile_bounded_or_refuse(query, source_query, params=params))
     if query.call is not None:
         return _attach_graph_context(_compile_call_query(query, params=params))
     if query.row_sequence:
@@ -9866,6 +9850,7 @@ def compile_cypher_query(
                         relationship_count=_match_relationship_count(merged_match),
                         items=query.return_.items,
                         order_by=query.order_by,
+                        params=params,
                     ):
                         return _attach_graph_context(_lower_general())
                     raise _multi_alias_exc2
