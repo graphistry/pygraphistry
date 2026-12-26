@@ -91,7 +91,8 @@ def test_only_the_matching_edges_and_their_endpoints_are_read(monkeypatch):
     edges = [(0, 1, "T"), (0, 1, "T"), (2, 3, "S"), (4, 5, "S")]
     out, served = _run(_graph(edges), TOP)
     assert served and out["x"].to_list() == [0, 0]
-    assert read == [(2, 2), (1, 2)], read  # the two T edges' endpoints, then the ids of nodes 0 and 1
+    # the two T edges' endpoints, the ids of nodes 0 and 1, then the rows kept by ORDER BY and LIMIT
+    assert read == [(2, 2), (1, 2), (3, 2)], read
 
 
 @pytest.mark.route_engaged("cypher-fast")
@@ -292,3 +293,53 @@ def test_a_dense_match_is_declined_before_any_edge_or_node_is_read(monkeypatch):
     out, served = _run(_graph(_dense(33)), ALL_TOP)
     assert not served and out.height == 4
     assert read == [], read
+
+
+def _record_collects(monkeypatch):
+    from graphistry.compute.gfql.lazy.engine.polars.chain_specializations import lazy_hop_rows as route
+
+    read, real = [], route._collect
+
+    def record(plan, stream=True):
+        out = real(plan, stream)
+        read.append((out.width, out.height))
+        return out
+
+    monkeypatch.setattr(route, "_collect", record)
+    return read
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_only_the_returnable_rows_are_materialized(monkeypatch):
+    read = _record_collects(monkeypatch)
+    out, served = _run(_graph(_dense(32)), ALL_TOP)
+    assert served and out.height == 4
+    assert read[-1][1] == 4, read  # 32 matches, LIMIT 4
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_distinct_is_applied_before_the_cut():
+    edges = [(0, 1, "T")] * 20 + [(2, 3, "T")]
+    query = "MATCH (a)-[e {edge_type: 'T'}]->(b) RETURN DISTINCT a.id AS x ORDER BY x LIMIT 2"
+    out, served = _run(_graph(edges), query)
+    assert served and out["x"].to_list() == [0, 2]
+
+
+@pytest.mark.route_engaged("cypher-fast")
+@pytest.mark.parametrize("order", ["s", "s DESC"])
+def test_the_cut_keeps_null_and_nan_order(order, monkeypatch):
+    query = f"MATCH (a)-[e {{edge_type: 'T'}}]->(b) RETURN b.score AS s, a.id AS i ORDER BY {order}, i SKIP 1 LIMIT 3"
+    edges = [(i, (i + 1) % 8, "T") for i in range(8)]
+    score = [None, 2.0, NAN, 1.0, None, 3.0, 0.0, -1.0]
+    on, served = _run(_graph(edges, score=score), query)
+    monkeypatch.setenv("GFQL_ROUTES_OFF", "cypher-fast")
+    assert served and on.rows() == _run(_graph(edges, score=score), query)[0].rows()
+
+
+@pytest.mark.route_engaged("cypher-fast")
+def test_a_computed_column_keeps_the_whole_match_table(monkeypatch):
+    read = _record_collects(monkeypatch)
+    query = "MATCH (a)-[e {edge_type: 'T'}]->(b) RETURN a.id + 1 AS x ORDER BY x DESC LIMIT 2"
+    out, served = _run(_graph(_dense(32)), query)
+    assert served and out["x"].to_list() == [8, 8]
+    assert len(read) == 2, read
