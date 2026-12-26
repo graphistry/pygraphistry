@@ -3,7 +3,7 @@
 
 Tracks:
 - `graphistry/compute/gfql/cypher/lowering.py` total line count
-- Dataclass field + `@property` counts for:
+- Dataclass field + `@property` counts (in `cypher/lowering_types.py`) for:
   - `CompiledCypherQuery`
   - `CompiledGraphBinding`
   - `CompiledCypherGraphQuery`
@@ -26,6 +26,7 @@ from typing import Dict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 LOWERING_PATH = REPO_ROOT / "graphistry/compute/gfql/cypher/lowering.py"
+TYPES_PATH = REPO_ROOT / "graphistry/compute/gfql/cypher/lowering_types.py"
 DEFAULT_BASELINE_PATH = REPO_ROOT / "bin/ci/ci_cypher_surface_guard_baseline.json"
 TARGET_CLASSES = (
     "CompiledCypherQuery",
@@ -65,7 +66,7 @@ def _collect_class_surfaces(path: Path) -> Dict[str, ClassSurface]:
 
     missing = [name for name in TARGET_CLASSES if name not in class_nodes]
     if missing:
-        raise GuardError(f"Missing expected classes in lowering.py: {', '.join(missing)}")
+        raise GuardError(f"Missing expected classes in {path.name}: {', '.join(missing)}")
 
     out: Dict[str, ClassSurface] = {}
     for class_name in TARGET_CLASSES:
@@ -84,12 +85,13 @@ def _collect_class_surfaces(path: Path) -> Dict[str, ClassSurface]:
 
 
 def collect_metrics() -> Metrics:
-    if not LOWERING_PATH.exists():
-        raise GuardError(f"Expected lowering file not found: {LOWERING_PATH}")
+    for path in (LOWERING_PATH, TYPES_PATH):
+        if not path.exists():
+            raise GuardError(f"Expected lowering file not found: {path}")
 
     return Metrics(
         lowering_py_lines=_count_lines(LOWERING_PATH),
-        compiled_surfaces=_collect_class_surfaces(LOWERING_PATH),
+        compiled_surfaces=_collect_class_surfaces(TYPES_PATH),
     )
 
 

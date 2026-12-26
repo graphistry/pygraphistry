@@ -1,17 +1,65 @@
 """Projection-planning helpers extracted from ``cypher.lowering``."""
 # mypy: ignore-errors
-# ruff: noqa: F821
 from __future__ import annotations
 
-from typing import Mapping, Tuple
+import pandas as pd
+import re
+from dataclasses import replace
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Set, Tuple, cast
+from typing_extensions import Literal
 
-from graphistry.compute.ast import ASTNode, ASTObject
-from graphistry.compute.gfql.cypher import lowering as _lowering
-from graphistry.compute.gfql.cypher.ast import CypherQuery
-from graphistry.compute.gfql.cypher.lowering import _ProjectionPlan
+from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
+from graphistry.compute.chain import Chain
+from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
+from graphistry.compute.gfql.cypher.ast import (
+    CypherQuery,
+    MatchClause,
+    NodePattern,
+    RelationshipPattern,
+    ReturnClause,
+)
+from graphistry.compute.gfql.cypher.expression_text import render_expr_node as _render_expr_node
+from graphistry.compute.gfql.cypher.lowering_aggregates import (
+    _forces_relationship_multiplicity_projection_bindings,
+    _match_relationship_count,
+)
+from graphistry.compute.gfql.cypher.lowering_common import _unsupported
+from graphistry.compute.gfql.cypher.lowering_expressions import (
+    _expr_match_aliases,
+    _parse_row_expr,
+    _rewrite_expr_to_projected_sources,
+    _row_expr_arg,
+)
+from graphistry.compute.gfql.cypher.lowering_match_stages import _lower_projection_chain
+from graphistry.compute.gfql.cypher.lowering_patterns import (
+    _alias_table,
+    _match_clause_aliases,
+    _match_pattern_elements,
+    _merged_match_clause,
+    _single_node_seed_alias,
+    lower_match_clause,
+)
+from graphistry.compute.gfql.cypher.lowering_types import (
+    LoweredCypherMatch,
+    OptionalNullFillPlan,
+    OptionalProjectionRowGuardPlan,
+    ResultProjectionColumn,
+    ResultProjectionPlan,
+    _ProjectionPlan,
+    _StageColumnBinding,
+)
+from graphistry.compute.gfql.cypher.shortest_path_aliases import (
+    _is_variable_length_relationship_pattern,
+)
+from graphistry.compute.gfql.expr_parser import (
+    ExprNode,
+    FunctionCall,
+    Identifier,
+    IsNullOp,
+    PropertyAccessExpr,
+)
 from graphistry.compute.gfql.identifiers import render_cypher_identifier
 
-globals().update(vars(_lowering))
 
 def _split_qualified_name(expr: str, *, line: int, column: int) -> Tuple[str, Optional[str]]:
     parts = expr.split(".")
@@ -691,9 +739,9 @@ def _whole_node_projection_routing(
     plan: _ProjectionPlan,
     alias_targets: Mapping[str, ASTObject],
 ) -> Tuple[int, bool, bool]:
-    merged_match = _lowering._merged_match_clause(query)
+    merged_match = _merged_match_clause(query)
     relationship_count = (
-        _lowering._match_relationship_count(merged_match) if merged_match is not None else 0
+        _match_relationship_count(merged_match) if merged_match is not None else 0
     )
     final_whole_node_binding_rows = (
         plan.clause_kind == "return"
@@ -709,7 +757,7 @@ def _whole_node_projection_routing(
         )
     )
     force_multiplicity_bindings = plan.all_source_aliases is None and (
-        _lowering._forces_relationship_multiplicity_projection_bindings(
+        _forces_relationship_multiplicity_projection_bindings(
             query,
             alias_targets=alias_targets,
             relationship_count=relationship_count,

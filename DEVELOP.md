@@ -114,7 +114,10 @@ CI runs on every pull request from a branch in this repository and updates it. A
 CI includes `cypher-frontend-surface-guard`, which enforces bounded growth for:
 
 - `graphistry/compute/gfql/cypher/lowering.py` total line count
-- `CompiledCypherQuery`, `CompiledGraphBinding`, `CompiledCypherGraphQuery` dataclass field/property counts
+- `CompiledCypherQuery`, `CompiledGraphBinding`, `CompiledCypherGraphQuery` dataclass field/property counts (defined in `cypher/lowering_types.py`)
+
+`lowering.py` holds the compile entry points and re-exports the `cypher/lowering_*.py` modules; put new lowering
+code in the module for its topic.
 
 Guard implementation + baseline:
 
@@ -221,9 +224,7 @@ return edge_map  # pyright: ignore[reportPossiblyUnboundVariable] -- bound by th
 ```
 
 Do **not** raise a cap with `--update-baseline` to make a new finding go away; lowering caps after
-fixing debt is the intended use. `graphistry/compute/gfql/cypher/projection_planning.py` holds 195 of
-the 273 grandfathered findings because it builds its namespace with `globals().update(vars(...))`; it
-is baselined rather than excluded so that fixing it shows up as slack under `--strict`.
+fixing debt is the intended use.
 
 ### Comment Density Guard
 
