@@ -8,6 +8,7 @@ from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Se
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherLiteral,
     CypherScalar,
     ExpressionText,
@@ -163,7 +164,7 @@ def _parse_row_expr(
     field: str,
     line: int,
     column: int,
-) -> Any:
+) -> ExprNode:
     prepared = _rewrite_param_expr(
         expr_text,
         params=params,
@@ -211,7 +212,7 @@ def _parse_row_expr(
 def _rewrite_param_expr(
     expr_text: str,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[Mapping[str, object]],
     field: str,
     line: int,
     column: int,
@@ -384,7 +385,7 @@ def _expr_match_aliases(
     expr_text: str,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     field: str,
     line: int,
     column: int,
@@ -404,7 +405,7 @@ def _expr_non_aggregate_match_aliases(
     expr_text: str,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     field: str,
     line: int,
     column: int,
@@ -427,7 +428,7 @@ def _validate_row_expr_scope(
     active_match_alias: Optional[str],
     allowed_match_aliases: Optional[AbstractSet[str]] = None,
     unwind_aliases: Iterable[str],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     field: str,
     line: int,
     column: int,
@@ -472,10 +473,10 @@ def _whole_param_name(expr_text: str) -> Optional[str]:
 def _row_expr_arg(
     expr: ExpressionText,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     alias_targets: Optional[Mapping[str, ASTObject]] = None,
     field: str,
-) -> Any:
+) -> Any:  # hygiene-ok: explicit-any -- literal text or a bare parameter value
     param_name = _whole_param_name(expr.text)
     if param_name is not None:
         value = _resolve_literal(
@@ -502,17 +503,12 @@ def _row_expr_arg(
             line=expr.span.line,
             column=expr.span.column,
         )
-    # openCypher integer division truncates when both operands are integer-like.
-    # Runtime row expressions do not carry stable identifier type metadata here,
-    # so this pass currently rewrites literal-only integer divisions.
+    # Integer division truncates; only literal-only divisions are rewritten (no identifier types here).
     rewritten = _rewrite_cypher_integer_division_ast(
         node,
         integer_identifiers=frozenset(),
     )
-    # Plan-time constant folding, so ONE canonical predicate text reaches the row
-    # evaluators and the residual translator whichever equivalent spelling was
-    # written. Runs AFTER the integer-division rewrite (order is load-bearing) and
-    # only where every engine provably agrees — see expr_const_fold, criterion (E).
+    # Fold constants after the integer-division rewrite (order matters), only where every engine agrees.
     folded = fold_constants(rewritten)
     rendered = _render_expr_node(folded)
     if isinstance(folded, ExprLiteral) and not isinstance(folded.value, str):
@@ -538,7 +534,7 @@ def _rewrite_expr_to_projected_sources(
     expr: ExpressionText,
     *,
     projected_columns: Optional[Mapping[str, _StageColumnBinding]],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     alias_targets: Mapping[str, ASTObject],
     field: str,
 ) -> ExpressionText:
@@ -601,9 +597,9 @@ def _rewrite_expr_to_projected_sources(
 def _resolve_literal(
     value: CypherLiteral,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
-) -> Any:
+) -> Any:  # hygiene-ok: explicit-any -- a literal or parameter value of any type
     if isinstance(value, ParameterRef):
         if params is None or value.name not in params:
             raise GFQLValidationError(
@@ -621,9 +617,9 @@ def _resolve_literal(
 
 
 def _resolve_page_value(
-    value: Any,
+    value: Any,  # hygiene-ok: explicit-any -- accepts any literal or parameter reference
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
     line: int,
     column: int,
@@ -662,7 +658,7 @@ def _resolve_page_value(
 def _eval_constant_int_expr(
     expr: ExpressionText,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
     line: int,
     column: int,
@@ -686,7 +682,7 @@ def _eval_constant_int_expr(
             language="cypher",
         )
 
-    def _eval(node: ExprNode) -> Any:
+    def _eval(node: ExprNode) -> Any:  # hygiene-ok: explicit-any -- folds to any literal type
         if isinstance(node, ExprLiteral):
             return node.value
         if isinstance(node, UnaryOp):

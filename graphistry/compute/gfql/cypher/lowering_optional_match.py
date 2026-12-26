@@ -8,6 +8,7 @@ from graphistry.compute.ast import ASTCall, ASTNode, ASTObject, distinct, return
 from graphistry.compute.chain import Chain
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherLiteral,
     CypherQuery,
     ExpressionText,
@@ -121,7 +122,7 @@ def _apply_where_to_ops(
     where: Optional[WhereClause],
     alias_targets: Dict[str, ASTObject],
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[List[WhereComparison], List[ExpressionText], List[ASTCall]]:
     """Apply a WHERE clause's predicates to already-lowered ops.
@@ -145,7 +146,7 @@ def _apply_where_to_ops(
     )
     row_pre_filters.extend(where_pattern_row_filters)
     marker_cols_in_use: Set[str] = {
-        cast(str, op.params.get("out_col"))
+        cast(str, op.params.get("out_col"))  # hygiene-ok: explicit-cast -- marker pre-filters set out_col
         for op in row_pre_filters
         if isinstance(op.params.get("out_col"), str)
     }
@@ -199,8 +200,7 @@ def _apply_where_to_ops(
             _apply_label_where(alias_targets, left=predicate.left)
             continue
         if isinstance(predicate.right, PropertyRef):
-            # Reject cross-clause alias references: both sides must be in
-            # this clause's alias_targets to avoid runtime ValueError.
+            # Both sides must be aliases of this clause, else runtime raises ValueError.
             for ref in (predicate.left, predicate.right):
                 if ref.alias not in alias_targets:
                     raise _unsupported(
@@ -213,21 +213,21 @@ def _apply_where_to_ops(
             where_out.append(
                 compare(
                     col(predicate.left.alias, predicate.left.property),
-                    cast(Any, predicate.op),
+                    cast(Any, predicate.op),  # hygiene-ok: explicit-cast -- only comparison operators reach here
                     col(predicate.right.alias, predicate.right.property),
                 )
             )
             continue
-        if _is_zoned_iso_temporal_comparison(predicate, params=params):
-            zoned_row_expr = _row_where_predicate_text(predicate, params=params)
+        if _is_zoned_iso_temporal_comparison(predicate, params=params):  # type: ignore[arg-type]
+            zoned_row_expr = _row_where_predicate_text(predicate, params=params)  # type: ignore[arg-type]
             if zoned_row_expr is not None:
                 row_expr_filters.append(ExpressionText(text=zoned_row_expr, span=predicate.span))
                 continue
         _apply_literal_where(
             alias_targets,
-            left=cast(PropertyRef, predicate.left),
+            left=predicate.left,
             op=predicate.op,
-            right=cast(Optional[CypherLiteral], predicate.right),
+            right=predicate.right,
             params=params,
         )
     return where_out, row_expr_filters, row_pre_filters
@@ -236,7 +236,7 @@ def _apply_where_to_ops(
 def _compile_connected_optional_match(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
     post_join_row_filter: Optional[ExpressionText] = None,
 ) -> Optional[CompiledCypherQuery]:

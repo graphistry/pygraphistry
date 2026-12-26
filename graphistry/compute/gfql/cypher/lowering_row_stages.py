@@ -25,6 +25,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
 )
 from graphistry.compute.gfql.cypher.aggregate_identity import apply_ungrouped_aggregate_identity
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     ExpressionText,
     ProjectionStage,
@@ -111,7 +112,7 @@ def _lower_row_column_stage(
     stage: ProjectionStage,
     *,
     scope: _StageScope,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Tuple[List[ASTObject], _StageScope]:
     _validate_with_projection_aliasing(stage)
     aggregate_specs: List[_AggregateSpec] = []
@@ -181,10 +182,7 @@ def _lower_row_column_stage(
                 line=item.span.line,
                 column=item.span.column,
             )
-        # On the bindings-row path, alias-prefixed column names (e.g. "tag.name") are literal
-        # DataFrame column names.  _row_expr_arg would try to parse "tag" as an identifier and
-        # fail.  Short-circuit: if the expression matches an allowed alias prefix, use the
-        # expression text directly as a column reference string.
+        # `tag.name` is a literal column on bindings rows; parsing `tag` as an identifier would fail.
         alias_prefixed_shortcircuit = scope.allowed_match_aliases and any(
             item.expression.text.startswith(f"{a}.") for a in scope.allowed_match_aliases
         )
@@ -218,8 +216,7 @@ def _lower_row_column_stage(
             else:
                 distinct_identity_columns.append(entity_id_column(output_name))
         if isinstance(runtime_expr, str) and not alias_prefixed_shortcircuit:
-            # alias-prefixed short-circuit expressions are literal DataFrame column names
-            # that should not be re-resolved via projected_columns in subsequent stages.
+            # These are literal column names; later stages must not re-resolve them via projected_columns.
             next_projected_columns[output_name] = _StageColumnBinding(kind="expr", source_name=runtime_expr)
         _add_output_mapping(
             expr_to_output,
@@ -338,7 +335,7 @@ def _lower_row_column_stage(
 def _lower_row_only_sequence_with_scope(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     initial_row_columns: AbstractSet[str],
     seed_rows: bool,
     procedure_call: Optional[CompiledCypherProcedureCall] = None,
@@ -414,7 +411,7 @@ def _lower_row_only_sequence_with_scope(
 def _lower_row_only_sequence(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> CompiledCypherQuery:
     return _lower_row_only_sequence_with_scope(
         query,
@@ -428,7 +425,7 @@ def _lower_row_column_aggregate_stage(
     stage: ProjectionStage,
     *,
     scope: _StageScope,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     aggregate_specs: Sequence[_AggregateSpec],
     non_aggregate_items: Sequence[ReturnItem],
     post_aggregate_items: Sequence[_PostAggregateExprPlan],

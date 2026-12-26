@@ -9,6 +9,7 @@ from graphistry.compute.ast import ASTNode, ASTObject, where_rows
 from graphistry.compute.chain import Chain
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     BooleanExpr,
     CypherLiteral,
     CypherQuery,
@@ -90,7 +91,7 @@ def _connected_join_alias_identity_expr(
     expr_text: str,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
     line: int,
     column: int,
@@ -122,7 +123,7 @@ def _rewrite_connected_join_return_clause(
     clause: ReturnClause,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> ReturnClause:
     return replace(
         clause,
@@ -150,7 +151,7 @@ def _rewrite_connected_join_order_by_clause(
     clause: Optional[OrderByClause],
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Optional[OrderByClause]:
     if clause is None:
         return None
@@ -180,7 +181,7 @@ def _rewrite_connected_join_expr(
     expr: Optional[ExpressionText],
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
     line: int,
     column: int,
@@ -204,7 +205,7 @@ def _reject_unsupported_connected_join_clause_shapes(
     clause: ReturnClause,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> None:
     for item in clause.items:
         if item.expression.text == "*":
@@ -237,7 +238,7 @@ def _reject_unsupported_connected_join_clause_shapes(
 def _connected_join_alias_targets(
     clause: MatchClause,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Mapping[str, ASTObject]:
     combined_alias_targets: Dict[str, ASTObject] = {}
     for idx, pattern in enumerate(clause.patterns):
@@ -258,7 +259,7 @@ def _clause_has_connected_join_whole_row_alias_passthrough(
     clause: ReturnClause,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> bool:
     for item in clause.items:
         agg_spec = _aggregate_spec(item, params=params, alias_targets=alias_targets)
@@ -270,7 +271,7 @@ def _clause_has_connected_join_whole_row_alias_passthrough(
 def _query_requires_general_lowering_for_connected_join(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> bool:
     if len(query.matches) != 1 or not _is_node_connected_multi_pattern_clause(query.matches[0]):
         return False
@@ -292,7 +293,7 @@ def _query_requires_general_lowering_for_connected_join(
 def _query_has_aggregate_stage(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> bool:
     clauses = [stage.clause for stage in query.with_stages] + [query.return_]
     for clause in clauses:
@@ -308,7 +309,7 @@ def _pattern_alias_lists(pattern: Sequence[PatternElement]) -> Tuple[List[str], 
     node_aliases: List[str] = []
     edge_aliases: List[str] = []
     for element in pattern:
-        alias = getattr(element, "variable", None)
+        alias = element.variable
         if alias is None:
             continue
         if isinstance(element, NodePattern):
@@ -337,8 +338,8 @@ def _connected_join_literal_op(op: str, *, reverse: bool = False) -> Optional[Wh
     if normalized not in {"==", "!=", "<", "<=", ">", ">="}:
         return None
     if not reverse:
-        return cast(WhereOp, normalized)
-    return cast(WhereOp, {
+        return cast(WhereOp, normalized)  # hygiene-ok: explicit-cast -- operator membership was checked above
+    return cast(WhereOp, {  # hygiene-ok: explicit-cast -- operator membership was checked above
         "==": "==",
         "!=": "!=",
         "<": ">",
@@ -365,16 +366,13 @@ def _connected_join_expr_property_ref(
 
 
 def _connected_join_expr_literal_value(node: ExprNode) -> Tuple[bool, Optional[CypherLiteral]]:
-    # `NUMBER` carries an optional sign as a lexer terminal, so a signed literal only
-    # folds when the sign is lexically adjacent (`-1`). With a space or parens
-    # (`- 1`, `-(1)`) the unary survives as a node and must be folded here, or the
-    # comparison silently falls back to a row residual instead of pushing down.
+    # A sign separated from its digits (`- 1`, `-(1)`) stays a unary node: fold it or the predicate is not pushed down.
     if isinstance(node, ExprLiteral):
-        return True, cast(Optional[CypherLiteral], node.value)
+        return True, node.value
     if isinstance(node, UnaryOp) and node.op in {"+", "-"} and isinstance(node.operand, ExprLiteral):
         value = node.operand.value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return True, cast(CypherLiteral, value if node.op == "+" else -value)
+            return True, (value if node.op == "+" else -value)
     return False, None
 
 
@@ -384,7 +382,7 @@ _CONNECTED_JOIN_STRING_OPS = frozenset({"contains", "starts_with", "ends_with", 
 _CONNECTED_JOIN_ORDERING_OPS = frozenset({"!=", "<", "<=", ">", ">="})
 
 
-def _connected_join_dtype_classes(dtype: Any) -> Tuple[bool, bool]:
+def _connected_join_dtype_classes(dtype: DType) -> Tuple[bool, bool]:
     """Classify `dtype` as (numeric, string) using the validator's own helpers, verbatim.
 
     `_node_dtypes_for_pushdown` hands us the dtype the executor will actually filter on, so
@@ -402,7 +400,7 @@ def _connected_join_dtype_classes(dtype: Any) -> Tuple[bool, bool]:
     return bool(_is_numeric_dtype_safe(dtype)), bool(_is_string_dtype_safe(dtype))
 
 
-def _connected_join_dtype_widens(dtype: Any) -> bool:
+def _connected_join_dtype_widens(dtype: DType) -> bool:
     """Whether the join can change `dtype`'s class before the filter runs.
 
     The gate reads the source nodes frame, but the executor filters a joined one, and an
@@ -435,8 +433,7 @@ def _connected_join_dtype_admits(op: WhereOp, value: Optional[Union[str, int, fl
         return False
     is_numeric_col, is_string_col = _connected_join_dtype_classes(dtype)
     if not is_numeric_col and not is_string_col:
-        # Unrecognized dtype: fail closed. Pushing on a guess is how a correct empty
-        # result becomes a type error.
+        # Unrecognized dtype: fail closed, or a correct empty result can become a type error.
         return False
     if op in _CONNECTED_JOIN_STRING_OPS:
         return is_string_col
@@ -456,7 +453,7 @@ def _connected_join_pushable_value(
     op: WhereOp,
     value: Optional[CypherLiteral],
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     column: Optional[str] = None,
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> bool:
@@ -476,23 +473,20 @@ def _connected_join_pushable_value(
     An unresolvable ref stays a residual, which reports the missing parameter itself.
     """
     try:
-        resolved = _resolve_literal(cast(CypherLiteral, value), params=params, field="where") if value is not None else None
+        resolved = _resolve_literal(value, params=params, field="where") if value is not None else None
     except GFQLValidationError:
         return False
     if resolved is None:
         return False
     if isinstance(resolved, (dict, list, tuple, set)):
-        # A dict survives `_filter_dict_to_json` verbatim and `maybe_filter_dict_from_json`
-        # revives it via `predicates_from_json`, so a param like {'type': 'GT', 'val': 26}
-        # would execute as `> 26` instead of an equality against a map.
+        # A dict param must not be pushed: it would revive as a predicate (`{'type': 'GT'}` runs as `>`).
         return False
     if (
         isinstance(resolved, int)
         and not isinstance(resolved, bool)
         and not (_CYPHER_INT64_MIN <= resolved <= _CYPHER_INT64_MAX)
     ):
-        # The 64-bit literal guard lives on the row-expr path, so pushing an out-of-range
-        # int would evade it and reach pandas, which overflows with a raw OverflowError.
+        # Out-of-range ints must stay on the row-expr path, which holds the 64-bit literal guard.
         return False
     if isinstance(resolved, str) and _ZONED_ISO_TEMPORAL_TEXT_RE.match(resolved) is not None:
         # tz-suffixed ISO temporal text string-compares wrongly when pushed; the residual compares instants.
@@ -506,8 +500,7 @@ def _connected_join_pushable_value(
     elif not (isinstance(resolved, (int, float)) and not isinstance(resolved, bool)):
         return False
     if node_dtypes is None:
-        # No schema (e.g. bare `compile_cypher()` with no graph). Keep the value-type
-        # decision; execution always goes through `gfql()`, which supplies dtypes.
+        # No schema: decide on the value type alone; execution always supplies dtypes.
         return True
     if column is None or column not in node_dtypes:
         return False
@@ -534,8 +527,7 @@ def _connected_join_mergeable_filter(target: ASTNode, prop: str, *, op: WhereOp,
     existing = existing_filter[prop]
     if not (isinstance(existing, ASTPredicate) or (isinstance(existing, (int, float)) and not isinstance(existing, bool))):
         return False
-    # `_predicate_value` keeps `==` as a raw value; every other supported op builds a real
-    # predicate, which round-trips on its own tag.
+    # `==` stays a raw value; every other supported op becomes a predicate that round-trips on its tag.
     if op == "==" and not isinstance(resolved, (int, float)):
         return False
     return True
@@ -547,7 +539,7 @@ def _apply_connected_join_node_filter(
     prop_ref: PropertyRef,
     op: WhereOp,
     value: Optional[CypherLiteral],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> bool:
     if not _connected_join_pushable_value(
@@ -556,7 +548,7 @@ def _apply_connected_join_node_filter(
         return False
     try:
         resolved_value = (
-            _resolve_literal(cast(CypherLiteral, value), params=params, field="where")
+            _resolve_literal(value, params=params, field="where")
             if value is not None
             else None
         )
@@ -574,7 +566,7 @@ def _apply_connected_join_node_filter(
         if not isinstance(target, ASTNode):
             continue
         _apply_literal_where(
-            cast(Dict[str, ASTObject], alias_targets),
+            cast(Dict[str, ASTObject], alias_targets),  # hygiene-ok: explicit-cast -- these alias maps are dicts built here
             left=prop_ref,
             op=op,
             right=value,
@@ -589,7 +581,7 @@ def _pushdown_connected_join_atom_filter(
     alias_targets_by_pattern: Sequence[Mapping[str, ASTObject]],
     alias_targets: Mapping[str, ASTObject],
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> bool:
     try:
@@ -640,15 +632,13 @@ def _pushdown_connected_join_where_filters(
     alias_targets_by_pattern: Sequence[Mapping[str, ASTObject]],
     alias_targets: Mapping[str, ASTObject],
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> Optional[List[ExpressionText]]:
     if where is None:
         return []
 
-    # Push structured predicates on the expr_tree parser path. When no expr_tree is
-    # present, the residual loop below treats predicates as an implicit AND list and
-    # applies pushdown exactly once.
+    # Without an expr_tree, the residual loop below is the only pushdown: apply it exactly once.
     if where.expr_tree is not None:
         for predicate in where.predicates:
             if not isinstance(predicate, WherePredicate):
@@ -657,7 +647,7 @@ def _pushdown_connected_join_where_filters(
                 for pattern_targets in alias_targets_by_pattern:
                     target = pattern_targets.get(predicate.left.alias)
                     if isinstance(target, ASTNode):
-                        _apply_label_where(cast(Dict[str, ASTObject], pattern_targets), left=predicate.left)
+                        _apply_label_where(cast(Dict[str, ASTObject], pattern_targets), left=predicate.left)  # hygiene-ok: explicit-cast -- these alias maps are dicts built here
                 continue
             if isinstance(predicate.right, PropertyRef):
                 continue
@@ -667,7 +657,7 @@ def _pushdown_connected_join_where_filters(
                 alias_targets_by_pattern,
                 prop_ref=predicate.left,
                 op=predicate.op,
-                value=cast(Optional[CypherLiteral], predicate.right),
+                value=predicate.right,
                 params=params,
                 node_dtypes=node_dtypes,
             )
@@ -707,14 +697,14 @@ def _pushdown_connected_join_where_filters(
             for pattern_targets in alias_targets_by_pattern:
                 target = pattern_targets.get(predicate.left.alias)
                 if isinstance(target, ASTNode):
-                    _apply_label_where(cast(Dict[str, ASTObject], pattern_targets), left=predicate.left)
+                    _apply_label_where(cast(Dict[str, ASTObject], pattern_targets), left=predicate.left)  # hygiene-ok: explicit-cast -- these alias maps are dicts built here
                     pushed = True
         elif isinstance(predicate.left, PropertyRef) and not isinstance(predicate.right, PropertyRef):
             pushed = _apply_connected_join_node_filter(
                 alias_targets_by_pattern,
                 prop_ref=predicate.left,
                 op=predicate.op,
-                value=cast(Optional[CypherLiteral], predicate.right),
+                value=predicate.right,
                 params=params,
                 node_dtypes=node_dtypes,
             )
@@ -732,7 +722,7 @@ def _connected_join_required_property_aliases(
     *,
     alias_targets: Mapping[str, ASTObject],
     residual_filters: Sequence[ExpressionText],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Optional[Set[str]]:
     if query.with_stages:
         return None
@@ -773,12 +763,7 @@ def _connected_join_required_property_aliases(
             return None
         required.update(alias for alias in non_aggregate_aliases if alias in node_aliases)
         required.update(alias for alias in prop_aliases if alias in node_aliases)
-        # A bare node alias used *inside* an aggregate (e.g. ``count(p)`` /
-        # ``count(DISTINCT p)``) is rewritten by _connected_join_alias_identity_expr to
-        # ``p.__gfql_node_id__``, so its identity column must still be attached even though
-        # it is neither a non-aggregate use nor a property access. Attaching by alias here
-        # is a no-op when the alias is already required via a property access (e.g.
-        # ``count(p.age)``); it only adds the otherwise-missing bare-aggregate case.
+        # `count(p)` is rewritten to the node id column, so a bare alias inside an aggregate needs its identity attached.
         required.update(alias for alias in _aggregate_aliases if alias in node_aliases)
     return required
 
@@ -786,7 +771,7 @@ def _connected_join_required_property_aliases(
 def _compile_connected_match_join(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
     node_dtypes: Optional[NodeDtypes] = None,
 ) -> CompiledCypherQuery:

@@ -9,6 +9,7 @@ from typing_extensions import Literal
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, e_forward, e_reverse, e_undirected
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     ExpressionText,
     MatchClause,
@@ -63,11 +64,11 @@ def _filter_dict_from_entries(
     discriminator_key: Optional[str],
     discriminator_values: Sequence[str],
     properties: Sequence[PropertyEntry],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field_prefix: str,
     line: int,
     column: int,
-) -> Optional[Dict[str, Any]]:
+) -> Optional[Dict[str, object]]:
     out: Dict[str, Any] = {}
     if discriminator_key is not None and len(discriminator_values) == 1:
         out[discriminator_key] = discriminator_values[0]
@@ -100,14 +101,14 @@ def _dynamic_property_entry_constraints(
     clause: MatchClause,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Tuple[List[WhereComparison], List[str]]:
     where_out: List[WhereComparison] = []
     row_predicates: List[str] = []
     force_row_predicates = _cartesian_node_only_patterns(clause) is not None
     for element in _match_pattern_elements(clause):
-        alias = getattr(element, "variable", None)
-        properties = getattr(element, "properties", ())
+        alias = element.variable
+        properties = element.properties
         for entry in properties:
             if not isinstance(entry.value, ExpressionText):
                 continue
@@ -142,7 +143,7 @@ def _dynamic_property_entry_constraints(
     return where_out, row_predicates
 
 
-def _lower_node(node: NodePattern, *, params: Optional[Mapping[str, Any]]) -> ASTNode:
+def _lower_node(node: NodePattern, *, params: Optional[CypherParams]) -> ASTNode:
     filter_dict = _filter_dict_from_entries(
         discriminator_key=None,
         discriminator_values=(),
@@ -162,7 +163,7 @@ def _lower_node(node: NodePattern, *, params: Optional[Mapping[str, Any]]) -> AS
 def _lower_relationship(
     relationship: RelationshipPattern,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     prune_to_endpoints: bool = False,
     hop_column: Optional[str] = None,
     relationship_scope: int = 0,
@@ -178,8 +179,7 @@ def _lower_relationship(
     )
     min_hops = relationship.min_hops
     max_hops = relationship.max_hops
-    # shortestPath(...*...) should admit the valid zero-hop path when the
-    # endpoints are the same node, unlike generic carrier-style varlen refs.
+    # shortestPath admits the zero-hop path when both endpoints are one node; plain varlen refs do not.
     if hop_column is not None and relationship.to_fixed_point and min_hops is None and max_hops is None:
         min_hops = 0
     include_zero_hop_seed = (
@@ -197,9 +197,7 @@ def _lower_relationship(
         else 1
     )
     if relationship.direction == "forward":
-        return cast(
-            ASTObject,
-            e_forward(
+        return e_forward(
                 edge_match=edge_match,
                 hops=hops,
                 min_hops=min_hops,
@@ -210,12 +208,9 @@ def _lower_relationship(
                 prune_to_endpoints=prune_to_endpoints,
                 include_zero_hop_seed=include_zero_hop_seed,
                 relationship_scope=relationship_scope,
-            ),
-        )
+            )
     if relationship.direction == "reverse":
-        return cast(
-            ASTObject,
-            e_reverse(
+        return e_reverse(
                 edge_match=edge_match,
                 hops=hops,
                 min_hops=min_hops,
@@ -226,11 +221,8 @@ def _lower_relationship(
                 prune_to_endpoints=prune_to_endpoints,
                 include_zero_hop_seed=include_zero_hop_seed,
                 relationship_scope=relationship_scope,
-            ),
-        )
-    return cast(
-        ASTObject,
-        e_undirected(
+            )
+    return e_undirected(
             edge_match=edge_match,
             hops=hops,
             min_hops=min_hops,
@@ -241,8 +233,7 @@ def _lower_relationship(
             prune_to_endpoints=prune_to_endpoints,
             include_zero_hop_seed=include_zero_hop_seed,
                 relationship_scope=relationship_scope,
-        ),
-    )
+        )
 
 
 def _pattern_line_column(pattern: Sequence[PatternElement], clause: MatchClause) -> Tuple[int, int]:
@@ -346,24 +337,24 @@ def _stitch_patterns(
         return tuple(right)
     if len(right) == 0:
         return tuple(left)
-    left_start = cast(NodePattern, left[0])
-    left_end = cast(NodePattern, left[-1])
-    right_start = cast(NodePattern, right[0])
-    right_end = cast(NodePattern, right[-1])
+    left_start = cast(NodePattern, left[0])  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
+    left_end = cast(NodePattern, left[-1])  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
+    right_start = cast(NodePattern, right[0])  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
+    right_end = cast(NodePattern, right[-1])  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
 
     if _node_can_join(left_end, right_start):
         merged = _merge_node_patterns(left_end, right_start)
         return tuple(left[:-1]) + (merged,) + tuple(right[1:])
     if _node_can_join(left_end, right_end):
         reversed_right = _reverse_pattern(right)
-        merged = _merge_node_patterns(left_end, cast(NodePattern, reversed_right[0]))
+        merged = _merge_node_patterns(left_end, cast(NodePattern, reversed_right[0]))  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
         return tuple(left[:-1]) + (merged,) + tuple(reversed_right[1:])
     if _node_can_join(left_start, right_end):
         merged = _merge_node_patterns(right_end, left_start)
         return tuple(right[:-1]) + (merged,) + tuple(left[1:])
     if _node_can_join(left_start, right_start):
         reversed_right = _reverse_pattern(right)
-        merged = _merge_node_patterns(cast(NodePattern, reversed_right[-1]), left_start)
+        merged = _merge_node_patterns(cast(NodePattern, reversed_right[-1]), left_start)  # hygiene-ok: explicit-cast -- a normalized pattern starts and ends with a node
         return tuple(reversed_right[:-1]) + (merged,) + tuple(left[1:])
 
     line, column = _pattern_line_column(right, clause)
@@ -399,7 +390,7 @@ def _cartesian_node_only_patterns(clause: MatchClause) -> Optional[Tuple[NodePat
 def _match_pattern_elements(clause: MatchClause) -> Tuple[PatternElement, ...]:
     cartesian_nodes = _cartesian_node_only_patterns(clause)
     if cartesian_nodes is not None:
-        return cast(Tuple[PatternElement, ...], cartesian_nodes)
+        return cartesian_nodes
     return _normalized_match_pattern(clause)
 
 
@@ -413,7 +404,7 @@ def _query_has_shortest_path_patterns(query: CypherQuery) -> bool:
 
 def _pattern_node_aliases(pattern: Sequence[PatternElement]) -> Set[str]:
     return {
-        cast(str, element.variable)
+        element.variable
         for element in pattern
         if isinstance(element, NodePattern) and element.variable is not None
     }
@@ -528,7 +519,7 @@ def _binding_row_aliases_for_row_where(
     row_where: Optional[ExpressionText],
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Set[str]:
     if row_where is None:
         return set()
@@ -572,7 +563,7 @@ def _first_allowed_alias(
 def _lower_match_clause_with_alias_equalities(
     clause: MatchClause,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     scope_boundaries: Sequence[SourceSpan] = (),
 ) -> Tuple[List[ASTObject], List[WhereComparison]]:
     out: List[ASTObject] = []
@@ -581,9 +572,9 @@ def _lower_match_clause_with_alias_equalities(
     seen_alias_ops: Dict[str, ASTObject] = {}
     pattern = list(_match_pattern_elements(clause))
     existing_aliases: Set[str] = {
-        cast(str, element.variable)
+        cast(str, element.variable)  # hygiene-ok: explicit-cast -- None variables are filtered out
         for element in pattern
-        if getattr(element, "variable", None) is not None
+        if element.variable is not None
     }
     shortest_path_hop_columns = _shortest_path_relationship_hop_columns(clause)
 
@@ -800,18 +791,18 @@ def _merged_match_clause(query: CypherQuery) -> Optional[MatchClause]:
 
 def _match_clause_aliases(clause: MatchClause) -> Set[str]:
     return {
-        cast(str, element.variable)
+        cast(str, element.variable)  # hygiene-ok: explicit-cast -- None variables are filtered out
         for element in _match_pattern_elements(clause)
-        if getattr(element, "variable", None) is not None
+        if element.variable is not None
     }
 
 
 def _match_clause_aliases_raw(clause: MatchClause) -> Set[str]:
     return {
-        cast(str, element.variable)
+        cast(str, element.variable)  # hygiene-ok: explicit-cast -- None variables are filtered out
         for pattern in clause.patterns
         for element in pattern
-        if getattr(element, "variable", None) is not None
+        if element.variable is not None
     }
 
 
@@ -827,7 +818,7 @@ def _single_node_seed_alias(clause: MatchClause) -> Optional[str]:
 def _alias_target(ops: Sequence[ASTObject]) -> Dict[str, ASTObject]:
     targets: Dict[str, ASTObject] = {}
     for op in ops:
-        alias = getattr(op, "_name", None)
+        alias = op._name
         if alias is None:
             continue
         if alias in targets:
@@ -843,11 +834,11 @@ def _alias_target(ops: Sequence[ASTObject]) -> Dict[str, ASTObject]:
     return targets
 
 
-def _target_filter_dict(target: ASTObject) -> Optional[Dict[str, Any]]:
+def _target_filter_dict(target: ASTObject) -> Optional[Dict[str, object]]:
     if isinstance(target, ASTNode):
-        return cast(Optional[Dict[str, Any]], target.filter_dict)
+        return target.filter_dict
     if isinstance(target, ASTEdge):
-        return cast(Optional[Dict[str, Any]], target.edge_match)
+        return target.edge_match
     raise _unsupported(
         "Only node and edge aliases are supported in Cypher MATCH lowering",
         field="alias",
@@ -857,7 +848,7 @@ def _target_filter_dict(target: ASTObject) -> Optional[Dict[str, Any]]:
     )
 
 
-def _set_target_filter_dict(target: ASTObject, filter_dict: Dict[str, Any]) -> None:
+def _set_target_filter_dict(target: ASTObject, filter_dict: Dict[str, object]) -> None:
     if isinstance(target, ASTNode):
         target.filter_dict = filter_dict
         return
@@ -873,10 +864,9 @@ def _set_target_filter_dict(target: ASTObject, filter_dict: Dict[str, Any]) -> N
     )
 
 
-def _predicate_value(op: str, value: Any) -> Any:
+def _predicate_value(op: str, value: Any) -> Any:  # hygiene-ok: explicit-any -- literal values of any type
     if isinstance(value, (list, tuple, set, frozenset, dict)):
-        # openCypher (#1905): a scalar property is never EQUAL to a list/map, and a
-        # filter_dict list means membership -- so `= $list` must not push as one.
+        # A scalar never equals a list or map, and a filter_dict list means membership: do not push `= $list`.
         if op == "==":
             return never_match()
         if op == "!=":
@@ -912,8 +902,7 @@ def _predicate_value(op: str, value: Any) -> Any:
             return always_null()
         return endswith(value, na=False, nonstring="null")
     if op == "regex":
-        # openCypher/neo4j `=~`: Java-regex, full-string/anchored match → fullmatch.
-        # Inline flags in the pattern (e.g. `(?i)`) are honored by the regex engine.
+        # `=~` is anchored full-string match (fullmatch); inline flags such as `(?i)` still apply.
         return never_match() if value is None else fullmatch(str(value), na=False)
     raise ValueError(f"Unsupported predicate op: {op}")
 
@@ -932,11 +921,7 @@ def _alias_table(
             return "nodes"
         if semantic_kind == "edge":
             return "edges"
-        # A projection alias can shadow a MATCH alias name (for example,
-        # `RETURN a.id IS NOT NULL AS a`) while the source alias `a` is still a
-        # node/edge target in the current match context. In that case, defer to
-        # the structural AST target below instead of hard-failing on the
-        # projected scalar alias kind.
+        # A projected alias can shadow a MATCH alias; then use the structural AST target below.
     if isinstance(target, ASTNode):
         return "nodes"
     if isinstance(target, ASTEdge):
@@ -953,7 +938,7 @@ def _alias_table(
 def lower_match_clause(
     clause: MatchClause,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> List[ASTObject]:
     out: List[ASTObject] = []
     elements = list(_match_pattern_elements(clause))
@@ -965,9 +950,7 @@ def lower_match_clause(
         if isinstance(element, NodePattern):
             out.append(_lower_node(element, params=params))
         else:
-            # Prune intermediate graph after variable-length hops that are
-            # not the last relationship in a connected pattern, so the next
-            # hop only expands from the wavefront endpoints.
+            # After a non-final variable-length hop, prune so the next hop expands only from wavefront endpoints.
             is_varlen = _is_variable_length_relationship_pattern(element)
             is_nonterminal = i < last_rel_idx
             out.append(_lower_relationship(

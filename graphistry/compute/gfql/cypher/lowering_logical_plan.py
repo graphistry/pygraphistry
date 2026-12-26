@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import AbstractSet, Any, Dict, Mapping, Optional, Sequence, Set, Tuple, cast
+from typing import AbstractSet, Any, Dict, Mapping, Optional, Sequence, Set, Tuple
 from typing_extensions import Literal
 
 from graphistry.compute.ast import ASTObject
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
-from graphistry.compute.gfql.cypher.ast import CypherQuery
+from graphistry.compute.gfql.cypher.ast import CypherParams, CypherQuery
 from graphistry.compute.gfql.cypher.call_procedures import (
     CompiledCypherProcedureCall,
     ProcedureOutputColumn as CompiledProcedureOutputColumn,
@@ -85,9 +85,9 @@ def _verify_selected_logical_plan(logical_plan: LogicalPlan) -> None:
 
 def _merge_bound_params(
     *,
-    params: Optional[Mapping[str, Any]],
-    bound_params: Mapping[str, Any],
-) -> Optional[Mapping[str, Any]]:
+    params: Optional[CypherParams],
+    bound_params: CypherParams,
+) -> Optional[Mapping[str, object]]:
     if not bound_params:
         return params
     # Binder metadata keys are not user runtime params.
@@ -121,7 +121,7 @@ def _bound_entity_kinds(
 def _build_bound_lowering_context(
     *,
     bound_ir: BoundIR,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> _BoundLoweringContext:
     return _BoundLoweringContext(
         params=_merge_bound_params(params=params, bound_params=bound_ir.params),
@@ -216,7 +216,7 @@ def _logical_plan_route_for_query(
     query: CypherQuery,
     *,
     bound_ir: BoundIR,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     allow_unknown_match_aliases: bool = False,
 ) -> Tuple[Optional[LogicalPlan], Optional[str], Optional[str]]:
     ctx = PlanContext()
@@ -230,13 +230,13 @@ def _logical_plan_route_for_query(
             allow_unknown_match_aliases=allow_unknown_match_aliases
         ).plan(bound_ir, ctx)
     except GFQLValidationError as exc:
-        context = getattr(exc, "context", None)
+        context = exc.context
         defer_code = (
             context.get("logical_plan_defer_code")
             if isinstance(context, dict)
             else None
         )
-        return None, str(exc.message), cast(Optional[str], defer_code)
+        return None, str(exc.message), defer_code
     _verify_selected_logical_plan(logical_plan)
     return logical_plan, None, None
 

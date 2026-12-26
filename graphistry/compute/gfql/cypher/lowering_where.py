@@ -32,6 +32,7 @@ from graphistry.compute.ast import (
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     BooleanExpr,
     CypherLiteral,
     CypherQuery,
@@ -122,7 +123,7 @@ _SEARCH_ANY_COLUMNS_RE = re.compile(
 _SEARCH_ANY_COL_ITEM_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 
 
-def _parse_search_any_opts(opts_text: str, *, line: int, column: int) -> Dict[str, Any]:
+def _parse_search_any_opts(opts_text: str, *, line: int, column: int) -> Dict[str, Any]:  # hygiene-ok: explicit-any -- keyword arguments for search_any
     """Parse searchAny's option map literal — strict: unknown keys error listing the
     valid ones (persona pass: predictable options beat silent typo-tolerance)."""
     out: Dict[str, Any] = {}
@@ -216,9 +217,7 @@ def _lift_search_any_from_row_where(
         if m is None:
             break
         if masked[m.start()] != expr.text[m.start()]:
-            # starts inside a string literal / comment: data, not a call — resume
-            # just past the START (not the end: an in-literal pseudo-match can span
-            # across quotes and swallow a real call inside its span; wave-2 S1)
+            # Inside a literal or comment: resume just past the START, so a real call inside the span is not swallowed.
             pos = m.start() + 1
             continue
         parts.append(expr.text[last:m.start()])
@@ -227,9 +226,7 @@ def _lift_search_any_from_row_where(
         pos = m.end()
     parts.append(expr.text[last:])
     new_text = "".join(parts)
-    # Anything still spelled searchAny( outside literals is a form the lift can't
-    # parse (e.g. a $param term — the persona-pass signature is literal-only): fail
-    # loudly here instead of leaking an unknown function downstream (wave-1 I5).
+    # A searchAny( the lift cannot parse (e.g. a $param term) must fail here, not as an unknown function downstream.
     masked_new = _mask_quoted_backticked_and_commented_for_scan(new_text)
     if re.search(r"\bsearchAny\s*\(", masked_new, re.IGNORECASE):
         raise _unsupported(
@@ -279,7 +276,7 @@ def _append_match_row_where(
     alias_targets: Mapping[str, ASTObject],
     active_alias: Optional[str],
     allowed_match_aliases: Optional[AbstractSet[str]],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> None:
     if lowered.row_pre_filters:
         row_steps.extend(lowered.row_pre_filters)
@@ -317,7 +314,7 @@ def _apply_literal_where(
     left: PropertyRef,
     op: str,
     right: Optional[CypherLiteral],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     ) -> None:
     if left.alias not in targets:
         raise GFQLValidationError(
@@ -352,7 +349,7 @@ def _apply_literal_where(
     _set_target_filter_dict(target, filter_dict)
 
 
-def _as_ast_predicate(value: Any) -> Any:
+def _as_ast_predicate(value: Any) -> Any:  # hygiene-ok: explicit-any -- literals and predicates of any type
     if isinstance(value, ASTPredicate):
         return value
     if value is None:
@@ -360,7 +357,7 @@ def _as_ast_predicate(value: Any) -> Any:
     return eq(value)
 
 
-def _merge_filter_predicates(existing: Any, new: Any, *, field: str, line: int, column: int) -> Any:
+def _merge_filter_predicates(existing: Any, new: Any, *, field: str, line: int, column: int) -> Any:  # hygiene-ok: explicit-any -- literals and predicates of any type
     existing_predicate = _as_ast_predicate(existing)
     new_predicate = _as_ast_predicate(new)
     if existing_predicate is None or new_predicate is None:
@@ -414,7 +411,7 @@ def _where_clause_expr_text(where: WhereClause) -> Optional[ExpressionText]:
     """Synthesize an ``ExpressionText`` from ``where.expr_tree`` for callers
     that historically read ``where.expr``.
 
-    Used by the #1213 sub-PR C reader migration so that ExpressionText-shaped
+    Used so that ExpressionText-shaped
     consumers (rewrite helpers, error reporters, downstream filter pipelines)
     can continue to receive an ``ExpressionText`` while the source-of-truth
     moves to ``WhereClause.expr_tree``.  Uses ``where.span`` (which equals
@@ -425,9 +422,7 @@ def _where_clause_expr_text(where: WhereClause) -> Optional[ExpressionText]:
     if where.expr_tree is not None:
         return ExpressionText(text=boolean_expr_to_text(where.expr_tree), span=where.span)
 
-    # Structured-predicate WHERE clauses can still require downstream rewrite
-    # (for example, multi-alias re-entry secondary carry demotion).  Synthesize
-    # equivalent row-expression text when all predicates are row-renderable.
+    # Later rewrites need row-expression text, so synthesize it when every predicate renders.
     if where.predicates:
         predicate_texts: List[str] = []
         for predicate in where.predicates:
@@ -448,17 +443,14 @@ def _rewrite_where_clause_and_resync(
     field: str = "where",
 ) -> WhereClause:
     """Rewrite the WHERE expression and resynchronize ``expr_tree`` to match
-    the rewritten text via single-atom synthesis (#1213 sub-PR C, Option B).
+    the rewritten text via single-atom synthesis.
 
     Caveat: collapses any boolean structure in ``expr_tree`` to a single atom
     carrying the rewritten text.  Acceptable for current consumers (the
     binder's ``boolean_expr_to_text`` round-trips a single-atom tree to its
     ``atom_text``, identical to the legacy text path).
 
-    Fixes the latent staleness bug present on master post-#1214: the prior
-    pattern ``replace(where, expr=rewrite(where.expr, field))`` left
-    ``expr_tree`` pointing at the pre-rewrite text.  Sub-PR D+E dropped the
-    ``expr`` field; only ``expr_tree`` survives.
+    Keeps ``expr_tree`` in step with the rewrite, so it never points at the pre-rewrite text.
     """
     synthesized = _where_clause_expr_text(where)
     if synthesized is None:
@@ -480,7 +472,7 @@ def _extract_relationship_type_where(
     expr: ExpressionText,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Optional[Tuple[PropertyRef, Literal["==", "!="], CypherLiteral]]:
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
@@ -510,7 +502,7 @@ def _extract_relationship_type_where(
 
     left_alias = _relationship_alias(node.left)
     right_alias = _relationship_alias(node.right)
-    op = cast(Literal["==", "!="], "==" if node.op == "=" else "!=")
+    op = cast(Literal["==", "!="], "==" if node.op == "=" else "!=")  # hygiene-ok: explicit-cast -- only = and <> reach this line
     if left_alias is not None and isinstance(node.right, ExprLiteral) and isinstance(node.right.value, str):
         return PropertyRef(alias=left_alias, property="type", span=expr.span), op, node.right.value
     if right_alias is not None and isinstance(node.left, ExprLiteral) and isinstance(node.left.value, str):
@@ -536,10 +528,10 @@ def _predicate_pattern_aliases(predicate: WherePatternPredicate) -> List[str]:
     aliases: List[str] = []
     seen: Set[str] = set()
     for element in predicate.pattern:
-        alias = getattr(element, "variable", None)
+        alias = element.variable
         if alias is None:
             continue
-        alias_name = cast(str, alias)
+        alias_name = alias
         if alias_name in seen:
             continue
         seen.add(alias_name)
@@ -576,7 +568,7 @@ def _lower_pattern_predicate_to_row_marker(
     predicate: WherePatternPredicate,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     out_col: str,
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
@@ -601,9 +593,7 @@ def _lower_pattern_predicate_to_row_marker(
 
     introduced_aliases = sorted(alias for alias in predicate_aliases if alias not in alias_targets)
     if introduced_aliases and predicate.pattern_origin != "exists":
-        # EXISTS { } subquery aliases are EXISTENTIALLY quantified (locals) — the
-        # bindings table projects them away; bare pattern predicates keep the
-        # conservative guard (viz-filter L1).
+        # EXISTS { } aliases are existential locals that bindings rows drop; bare pattern predicates stay guarded.
         raise _unsupported(
             "Cypher WHERE pattern predicates cannot introduce new aliases in this phase",
             field="where",
@@ -643,7 +633,7 @@ def _rewrite_where_expr_patterns_to_markers(
     *,
     where: WhereClause,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[Optional[ExpressionText], List[ASTCall]]:
     if where.expr_tree is None:
@@ -695,12 +685,12 @@ def _rewrite_where_expr_patterns_to_markers(
         if expr.op in {"atom"}:
             return expr
         if expr.op == "not":
-            return replace(expr, left=_rewrite(cast(BooleanExpr, expr.left)))
+            return replace(expr, left=_rewrite(cast(BooleanExpr, expr.left)))  # hygiene-ok: explicit-cast -- boolean operator nodes carry operands
         if expr.op in {"and", "or", "xor"}:
             return replace(
                 expr,
-                left=_rewrite(cast(BooleanExpr, expr.left)),
-                right=_rewrite(cast(BooleanExpr, expr.right)),
+                left=_rewrite(cast(BooleanExpr, expr.left)),  # hygiene-ok: explicit-cast -- boolean operator nodes carry operands
+                right=_rewrite(cast(BooleanExpr, expr.right)),  # hygiene-ok: explicit-cast -- boolean operator nodes carry operands
             )
         return expr
 
@@ -724,7 +714,7 @@ def _lower_negated_pattern_predicate_to_row_filter(
     predicate: WherePatternPredicate,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     requested_property_columns: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> ASTCall:
     if len(predicate.pattern) < 3:
@@ -748,9 +738,7 @@ def _lower_negated_pattern_predicate_to_row_filter(
 
     introduced_aliases = sorted(alias for alias in predicate_aliases if alias not in alias_targets)
     if introduced_aliases and predicate.pattern_origin != "exists":
-        # EXISTS { } subquery aliases are EXISTENTIALLY quantified (locals) — the
-        # bindings table projects them away; bare pattern predicates keep the
-        # conservative guard (viz-filter L1).
+        # EXISTS { } aliases are existential locals that bindings rows drop; bare pattern predicates stay guarded.
         raise _unsupported(
             "Cypher WHERE pattern predicates cannot introduce new aliases in this phase",
             field="where",
@@ -788,7 +776,7 @@ def _lower_negated_pattern_predicate_to_row_filter(
 def lower_match_query(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     allow_cross_relationship_row_where: bool = True,
 ) -> LoweredCypherMatch:
     reject_shortest_path_alias_references_after_follow_on_match(query, params=params)
@@ -856,7 +844,7 @@ def lower_match_query(
         )
         row_pre_filters.extend(where_pattern_row_filters)
         marker_cols_in_use: Set[str] = {
-            cast(str, op.params.get("out_col"))
+            cast(str, op.params.get("out_col"))  # hygiene-ok: explicit-cast -- marker pre-filters set out_col
             for op in row_pre_filters
             if isinstance(op.params.get("out_col"), str)
         }
@@ -934,22 +922,22 @@ def lower_match_query(
                     )
                 where_out.append(
                     compare(
-                        col(cast(PropertyRef, predicate.left).alias, cast(PropertyRef, predicate.left).property),
-                        cast(Any, predicate.op),
+                        col(predicate.left.alias, predicate.left.property),
+                        predicate.op,
                         col(predicate.right.alias, predicate.right.property),
                     )
                 )
                 continue
-            if _is_zoned_iso_temporal_comparison(predicate, params=params):
-                zoned_row_expr = _row_where_predicate_text(predicate, params=params)
+            if _is_zoned_iso_temporal_comparison(predicate, params=params):  # type: ignore[arg-type]
+                zoned_row_expr = _row_where_predicate_text(predicate, params=params)  # type: ignore[arg-type]
                 if zoned_row_expr is not None:
                     row_where_predicates.append(zoned_row_expr)
                     continue
             _apply_literal_where(
                 alias_targets,
-                left=cast(PropertyRef, predicate.left),
+                left=predicate.left,
                 op=predicate.op,
-                right=cast(Optional[CypherLiteral], predicate.right),
+                right=predicate.right,
                 params=params,
             )
     if row_where_predicates:
@@ -960,9 +948,7 @@ def lower_match_query(
         )
 
     if row_where is not None:
-        # viz-filter L2-b: lift searchAny(...) calls into search_any pre-filters +
-        # marker columns HERE (assembly level, like the pattern-predicate markers),
-        # so every LoweredCypherMatch consumer sees the lifted form.
+        # Lift searchAny() here so every LoweredCypherMatch consumer sees the lifted form.
         lifted_text, search_calls = _lift_search_any_from_row_where(
             row_where, alias_targets=alias_targets, existing_cols=frozenset())
         if search_calls:

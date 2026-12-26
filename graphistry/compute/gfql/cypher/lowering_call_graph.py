@@ -7,6 +7,7 @@ from typing_extensions import Literal
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.chain import Chain
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     GraphBinding,
     GraphConstructor,
@@ -57,7 +58,7 @@ def _cypher_return_output_names(clause: ReturnClause) -> Tuple[str, ...]:
 def _compile_call_query(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> CompiledCypherQuery:
     if query.call is None:
         raise ValueError("Expected query.call for Cypher CALL compilation")
@@ -110,13 +111,12 @@ def _compile_call_query(
     )
 
 
-# Current strict path: accept only residuals that filter one node/edge table.
-# Row-shaped cases need an explicit eager boundary, not hidden materialization.
+# Accept only residuals that filter one node or edge table; never materialize rows implicitly.
 def _compile_graph_residual_filters(
     lowered: LoweredCypherMatch,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     line: int,
     column: int,
 ) -> Tuple[CompiledGraphResidualFilter, ...]:
@@ -143,7 +143,7 @@ def _compile_graph_residual_filters(
         column=expr.span.column,
     )
     pre_filter_aliases = {
-        cast(str, op.params.get("alias"))
+        cast(str, op.params.get("alias"))  # hygiene-ok: explicit-cast -- row pre-filters set alias
         for op in lowered.row_pre_filters
         if isinstance(op.params.get("alias"), str)
     }
@@ -208,7 +208,7 @@ def _compile_graph_residual_filters(
 def _compile_graph_constructor(
     constructor: GraphConstructor,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> CompiledCypherQuery:
     """Compile a GRAPH { ... } constructor body into a CompiledCypherQuery.
 
@@ -304,7 +304,7 @@ def _compile_graph_constructor(
 def _compile_graph_bindings(
     bindings: Tuple[GraphBinding, ...],
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> Tuple[CompiledGraphBinding, ...]:
     """Compile a sequence of GRAPH g = GRAPH { ... } bindings."""
     compiled: List[CompiledGraphBinding] = []

@@ -17,6 +17,7 @@ from typing import (
     cast,
 )
 
+from graphistry.compute.typing import DataFrameT
 from graphistry.Engine import ShortestPathBackend
 from graphistry.compute.ast import ASTCall, ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
@@ -73,7 +74,7 @@ from graphistry.compute.gfql.expr_parser import (
 def _aggregate_spec(
     item: ReturnItem,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     alias_targets: Optional[Mapping[str, ASTObject]] = None,
 ) -> Optional[_AggregateSpec]:
     if item.expression.text == "*":
@@ -244,7 +245,7 @@ def _aggregate_spec_from_function_call(
 def _post_aggregate_expr_plan(
     item: ReturnItem,
     *,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     alias_targets: Optional[Mapping[str, ASTObject]] = None,
     reserved_temp_names: Optional[Set[str]] = None,
 ) -> Optional[Tuple[List[_AggregateSpec], _PostAggregateExprPlan]]:
@@ -313,7 +314,7 @@ def _empty_aggregate_row(aggregate_specs: Sequence[_AggregateSpec], *, query: Cy
 
 
 class _SyntheticRowGraph:
-    def __init__(self, table_df: Any) -> None:
+    def __init__(self, table_df: DataFrameT) -> None:
         self._nodes = table_df
         self._edges = table_df.iloc[0:0].copy()
         self._node = None
@@ -321,8 +322,7 @@ class _SyntheticRowGraph:
         self._destination = None
         self._edge = None
         self._g = self
-        # Full GFQL execution context (see Plottable): this stand-in flows through
-        # the same row pipeline, so every field must exist or typed access breaks.
+        # The stand-in runs through the row pipeline, so it needs every GFQL execution-context field.
         self._gfql_start_nodes = None
         self._gfql_rows_base_graph = None
         self._gfql_rows_edge_aliases = self._gfql_rows_node_aliases = None
@@ -336,13 +336,13 @@ class _SyntheticRowGraph:
 
 
 def _evaluate_empty_projection_row(
-    row: Mapping[str, Any],
+    row: Mapping[str, object],
     *,
-    projection_items: Sequence[Tuple[str, Any]],
-) -> Optional[Dict[str, Any]]:
+    projection_items: Sequence[Tuple[str, object]],
+) -> Optional[Dict[str, object]]:
     from graphistry.compute.gfql.row.pipeline import _RowPipelineAdapter
 
-    adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(pd.DataFrame([dict(row)]))))
+    adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(pd.DataFrame([dict(row)]))))  # hygiene-ok: explicit-cast -- the row adapter reads only the frames
     projection = adapter.select(items=list(projection_items))
     if projection._nodes is None or len(projection._nodes) == 0:
         return None
@@ -356,7 +356,7 @@ def _active_match_alias_for_stage(
     order_by_clause: Optional[OrderByClause],
     alias_targets: Mapping[str, ASTObject],
     allowed_match_aliases: Optional[AbstractSet[str]] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> Optional[str]:
     if not alias_targets:
         return None
@@ -463,7 +463,7 @@ def _clause_has_mixed_aggregate_item(
     query: CypherQuery,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> bool:
     """True if any RETURN / ORDER BY item mixes a non-aggregate alias reference with
     an aggregate in ONE expression (e.g. ``me.age + count(you.age)``). Such compound
@@ -489,11 +489,7 @@ def _clause_has_mixed_aggregate_item(
             )
         except GFQLValidationError:
             return True  # can't analyze -> conservative (treat as mixed / fail-fast)
-        # An aggregate nested inside a larger expression (arithmetic / function /
-        # comparison) — e.g. ``me.age + count(you.age)`` or ``age + count(...)`` in
-        # ORDER BY — is a compound cross-source item with ambiguous multiplicity.
-        # A bare top-level aggregate call (``avg(p.age)``) or a pure group scalar
-        # (``c.city``) is clean and does NOT trip this.
+        # An aggregate nested inside a larger expression has ambiguous multiplicity; bare calls and group scalars are clean.
         if _expr_has_aggregate(node) and not _is_pure_aggregate_call(node):
             return True
     return False
@@ -507,13 +503,13 @@ def _expr_has_aggregate(node: ExprNode) -> bool:
     """True if the expression contains an aggregate function call anywhere."""
     if isinstance(node, FunctionCall) and node.name.lower() in _CYPHER_AGGREGATES:
         return True
-    for child in getattr(node, "__dict__", {}).values():
+    for child in getattr(node, "__dict__", {}).values():  # hygiene-ok: dynamic-attr -- walks every dataclass field
         if is_expr_node(child):
-            if _expr_has_aggregate(cast(ExprNode, child)):
+            if _expr_has_aggregate(child):
                 return True
         elif isinstance(child, (list, tuple)):
             for c in child:
-                if is_expr_node(c) and _expr_has_aggregate(cast(ExprNode, c)):
+                if is_expr_node(c) and _expr_has_aggregate(c):
                     return True
     return False
 
@@ -522,7 +518,7 @@ def _binding_prop_alias_set(
     query: CypherQuery,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> Optional[List[str]]:
     """Projection-pushdown: node aliases whose PROPERTIES are referenced by
     the RETURN/ORDER BY, so the binding builders can skip property joins for the
@@ -551,9 +547,7 @@ def _binding_prop_alias_set(
     if return_clause is None:
         return None
 
-    # A repeated node alias (e.g. `MATCH (n)-[:LOOP]->(n)`) enforces n==n via hidden
-    # bound-identity columns (`n.__gfql_node_id__`) that a RETURN-text walk can't see —
-    # skipping n's property join would drop them. Bail on any repeat.
+    # A repeated node alias enforces n==n through hidden id columns this walk cannot see: bail.
     try:
         node_vars = [
             el.variable
@@ -564,7 +558,7 @@ def _binding_prop_alias_set(
         return None
     if len(node_vars) != len(set(node_vars)):
         return None
-    # `collect(...)` triggers the carry/reentry machinery (hidden columns) — bail (#1413).
+    # `collect(...)` triggers the carry/reentry machinery (hidden columns) — bail.
     try:
         agg_specs = _collect_aggregate_specs_for_clause(
             return_clause, params=params, alias_targets=alias_targets
@@ -599,10 +593,7 @@ def _binding_prop_alias_set(
                 line=line,
                 column=column,
             )
-            # Property accesses INSIDE aggregates need their columns too — e.g.
-            # ``avg(p.age)`` requires ``p``'s property join even though ``p`` is only
-            # referenced within the aggregate (#1273). ``non_aggregate_aliases`` alone
-            # (which excludes aggregate context) would drop it -> a missing column.
+            # Aliases read only inside aggregates (`avg(p.age)`) still need their property join.
             prop_aliases = _expr_property_access_node_aliases(
                 text, parse_row_expr=_parse_row_expr, alias_targets=alias_targets,
                 params=params, field="return", line=line, column=column,
@@ -619,7 +610,7 @@ def _is_multi_source_match_alias_boundary_error(
     *,
     alias_targets: Mapping[str, ASTObject],
 ) -> bool:
-    """Detect the #1273 one-source boundary using structured error data."""
+    """Detect the one-source alias boundary using structured error data."""
     if exc.code != ErrorCode.E108:
         return False
     if exc.context.get("field") != "return":
@@ -640,7 +631,7 @@ def _validate_aggregate_expr_scope(
     active_match_alias: Optional[str],
     allowed_match_aliases: Optional[AbstractSet[str]] = None,
     unwind_aliases: Iterable[str],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     field: str,
 ) -> None:
     if agg_spec.expr_text is None:
@@ -661,7 +652,7 @@ def _validate_aggregate_expr_scope(
 def _collect_aggregate_specs_for_clause(
     clause: ReturnClause,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     alias_targets: Mapping[str, ASTObject],
 ) -> List[_AggregateSpec]:
     aggregate_specs: List[_AggregateSpec] = []
@@ -696,7 +687,7 @@ def _binds_one_route_per_pair_undirected(clause: MatchClause) -> bool:
             continue
         for element in pattern:
             if isinstance(element, RelationshipPattern) and (
-                getattr(element, "to_fixed_point", False)
+                element.to_fixed_point
                 and element.direction == "undirected"
             ):
                 return True
@@ -782,7 +773,7 @@ def _forces_relationship_multiplicity_projection_bindings(
 def _is_pure_count_star_shortcircuit(
     *,
     aggregate_specs: Sequence[_AggregateSpec],
-    pre_items: Sequence[Tuple[str, Any]],
+    pre_items: Sequence[Tuple[str, object]],
     row_steps: Sequence[ASTObject],
     query: CypherQuery,
     binding_row_aliases: AbstractSet[str],
@@ -813,8 +804,7 @@ def _is_pure_count_star_shortcircuit(
         return False
     if pre_items or binding_row_aliases or query.unwinds:
         return False
-    # Exactly the initial rows() step: any row-level WHERE or UNWIND would have
-    # appended further steps, so len == 1 proves the count is over the raw scan.
+    # len == 1 (only the initial rows() step) proves the count is over the raw scan.
     if len(row_steps) != 1:
         return False
     base = row_steps[0]
@@ -842,7 +832,7 @@ def _reject_unsound_relationship_multiplicity_aggregates_common(
     active_match_alias: Optional[str],
     relationship_count: int,
     field: str,
-    value: Any,
+    value: Any,  # hygiene-ok: explicit-any -- error payloads are arbitrary values
     line: int,
     column: int,
 ) -> None:
@@ -889,7 +879,7 @@ def _return_references_optional_only_alias(
     query: CypherQuery,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
     bound_nullable_aliases: Optional[AbstractSet[str]] = None,
 ) -> bool:
     if not any(clause.optional for clause in query.matches) or not any(not clause.optional for clause in query.matches):
@@ -1001,7 +991,7 @@ def _active_match_alias(
     *,
     alias_targets: Mapping[str, ASTObject],
     allowed_match_aliases: Optional[AbstractSet[str]] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> Optional[str]:
     return _active_match_alias_for_stage(
         unwinds=query.unwinds,

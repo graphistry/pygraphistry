@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, cast
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from typing_extensions import Literal
 from typing import TYPE_CHECKING
 
@@ -27,6 +27,7 @@ from graphistry.compute.gfql.cypher.aggregate_bindings import (
     requires_aggregate_bindings as _requires_aggregate_bindings,
 )
 from graphistry.compute.gfql.cypher.ast import (
+    CypherParams,
     CypherQuery,
     ExpressionText,
     OrderByClause,
@@ -97,7 +98,7 @@ def _lower_projection_chain(
     query: CypherQuery,
     lowered: LoweredCypherMatch,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     plan: Optional[_ProjectionPlan] = None,
     bound_visible_aliases: AbstractSet[str] = frozenset(),
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
@@ -213,7 +214,7 @@ def _build_initial_row_scope(
     *,
     stage_clause: ReturnClause,
     stage_order_by: Optional[OrderByClause],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     bound_visible_aliases: AbstractSet[str] = frozenset(),
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
 ) -> Tuple[List[ASTObject], _StageScope]:
@@ -234,9 +235,7 @@ def _build_initial_row_scope(
         params=params,
         alias_targets=alias_targets,
     )
-    # Admit first-stage multi-alias non-aggregate WITH projections (shape A)
-    # by routing through the bindings-row path when multiple MATCH node aliases are
-    # referenced together in scalar expressions.
+    # A first-stage WITH reading several MATCH aliases in scalar expressions needs bindings rows.
     stage_has_aggregates = bool(stage_aggregate_specs)
     if (
         not stage_has_aggregates
@@ -247,8 +246,7 @@ def _build_initial_row_scope(
             expr_text = item.expression.text
             if expr_text == "*":
                 continue
-            # Keep whole-row alias pipelines on the existing conservative path.
-            # This admission is scoped to multi-alias scalar/property projections.
+            # Whole-row alias pipelines are not admitted here, only scalar and property projections.
             if expr_text in alias_targets:
                 continue
             stage_non_aggregate_refs.update(
@@ -266,8 +264,7 @@ def _build_initial_row_scope(
             for alias in stage_non_aggregate_refs
         ):
             binding_row_aliases.update(stage_non_aggregate_refs)
-    # For connected non-cartesian MATCH, allow first-stage multi-whole-row node
-    # projections to use bindings rows.
+    # Connected non-cartesian MATCH may project several whole-row nodes from bindings rows.
     if not binding_row_aliases:
         binding_row_aliases.update(
             _binding_row_aliases_for_multi_alias_whole_row_node_projection(
@@ -317,8 +314,7 @@ def _build_initial_row_scope(
             params=params,
         )
     )
-    # Hidden reentry property references (for example `c2.__cypher_reentry_bid__`)
-    # must run on bindings rows so carry columns survive trailing WITH narrowing.
+    # Hidden reentry properties need bindings rows so carry columns survive WITH narrowing.
     binding_row_aliases.update(
         _reentry_scope._binding_row_aliases_for_hidden_reentry_refs(
             unwinds=query.unwinds,
@@ -373,16 +369,13 @@ def _build_initial_row_scope(
         row_steps = [binding_rows(lowered.query, query, alias_targets, params)]
         scope_mode = "match_alias"
     else:
-        table = cast(
-            Literal["nodes", "edges"],
-            _alias_table(
+        table = _alias_table(
                 alias_targets[active_match_alias],
                 alias=active_match_alias,
                 line=stage_clause.span.line,
                 column=stage_clause.span.column,
                 semantic_entity_kinds=semantic_entity_kinds,
-            ),
-        )
+            )
         row_steps = [rows(table=table, source=active_match_alias)]
         scope_mode = "match_alias"
     _append_match_row_where(
@@ -450,7 +443,7 @@ def _lower_match_alias_stage(
     stage: ProjectionStage,
     *,
     scope: _StageScope,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     final_stage: bool,
     semantic_entity_kinds: Optional[Mapping[str, Literal["node", "edge", "scalar"]]] = None,
 ) -> Tuple[List[ASTObject], _StageScope, Optional[ResultProjectionPlan]]:
@@ -539,16 +532,13 @@ def _lower_match_alias_stage(
             and stage.order_by is not None
             and not stage.clause.distinct
         ):
-            # Keep pre-existing columns alive for ORDER BY references that are
-            # intentionally not part of the final RETURN projection.
+            # Keep columns that ORDER BY reads but RETURN does not project.
             row_steps.append(with_(order_projection_items, extend=True))
             defer_return_projection = True
         else:
             row_steps.append(projection_fn(plan.projection_items))
     elif scope.allowed_match_aliases and plan.projection_items:
-        # Mixed case: whole-row aliases + scalar items on a bindings-row table.
-        # Use extend mode to add scalar columns without dropping the existing
-        # alias-prefixed bindings columns.
+        # Mixed whole-row and scalar items: extend, so alias-prefixed binding columns survive.
         row_steps.append(with_(plan.projection_items, extend=True))
     if stage.clause.distinct:
         row_steps.append(distinct())
@@ -608,16 +598,12 @@ def _lower_match_alias_stage(
         row_steps.append(return_([(name, name) for name, _ in plan.projection_items]))
 
     if plan.whole_row_output_names:
-        # In extend mode (bindings-row path), scalar columns land in the DataFrame under
-        # their output_name after with_(extend=True).  Using kind="property" would cause the
-        # next stage to form f"{active_alias}.{source_name}" as the runtime expression, which
-        # double-qualifies the column (e.g. "tag.cd" instead of "cd").  Use kind="expr" with
-        # source_name=output_name so the next stage resolves it as a direct DataFrame column.
+        # In extend mode a scalar lands under output_name; kind='property' would double-qualify it (`tag.cd`).
         extend_mode = bool(scope.allowed_match_aliases)
         next_projected_columns = {
             column.output_name: _StageColumnBinding(
-                kind="expr" if extend_mode else cast(Literal["property", "expr"], column.kind),
-                source_name=column.output_name if extend_mode else cast(str, column.source_name),
+                kind="expr" if extend_mode else column.kind,
+                source_name=column.output_name if extend_mode else column.source_name,
             )
             for column in plan.projection_columns
             if column.source_name is not None and column.kind in {"property", "expr"}
@@ -652,7 +638,7 @@ def _lower_match_alias_aggregate_stage(
     stage: ProjectionStage,
     *,
     scope: _StageScope,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
     aggregate_specs: Sequence[_AggregateSpec],
     non_aggregate_items: Sequence[ReturnItem],
     final_stage: bool,
@@ -670,9 +656,7 @@ def _lower_match_alias_aggregate_stage(
         )
 
     projection_fn = with_ if stage.clause.kind == "with" else return_
-    # On the bindings-row path (allowed_match_aliases populated), the row
-    # table preserves per-row multiplicity from the MATCH, so relationship-
-    # count aggregation guards do not apply.
+    # Bindings rows keep MATCH multiplicity, so relationship-count aggregation guards do not apply.
     if not scope.allowed_match_aliases:
         _reject_unsound_relationship_multiplicity_aggregates_common(
             aggregate_specs=aggregate_specs,
@@ -891,13 +875,9 @@ def _lower_match_alias_aggregate_stage(
         output_to_source_property = {}
 
     if hidden_group_key_names:
-        # Drop the temporary group-key columns and the entity blob columns that were only needed
-        # for grouping.  On the bindings-row path we keep alias-prefixed property columns
-        # (e.g. "tag.name") by using drop_cols instead of an explicit select projection so those
-        # columns remain available for subsequent RETURN/WITH stages.
+        # On bindings rows use drop_cols, not select: alias-prefixed columns must stay for later stages.
         if bindings_row_path:
-            # Drop the temp group-key column(s).  Entity blob columns were never created
-            # on this path; alias.* property columns survive as group-by keys.
+            # Entity blob columns do not exist on this path; drop only the temporary group keys.
             cols_to_drop = list(hidden_group_key_names)
             row_steps.append(drop_cols(cols_to_drop))
             agg_output_names = {agg.output_name for agg in aggregate_specs}
@@ -961,8 +941,7 @@ def _lower_match_alias_aggregate_stage(
     )
     return_columns_as_written(row_steps, stage.clause)
 
-    # On the bindings-row path, propagate allowed_match_aliases so the next stage's
-    # _validate_row_expr_scope accepts "tag.name"-style references.
+    # Pass allowed_match_aliases on so the next stage accepts `tag.name` references.
     next_allowed_match_aliases = scope.allowed_match_aliases if bindings_row_path else set()
 
     return row_steps, _StageScope(

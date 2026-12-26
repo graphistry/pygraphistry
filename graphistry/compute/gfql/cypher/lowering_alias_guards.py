@@ -1,12 +1,12 @@
 """Rejections for unsupported alias, path and variable-length references."""
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Mapping, Optional, Set, cast
+from typing import Any, Callable, Dict, Mapping, Optional, Set
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
 from graphistry.compute.gfql.cypher._boolean_expr_text import boolean_expr_to_text
-from graphistry.compute.gfql.cypher.ast import CypherQuery, RelationshipPattern, ReturnClause
+from graphistry.compute.gfql.cypher.ast import CypherParams, CypherQuery, RelationshipPattern, ReturnClause
 from graphistry.compute.gfql.cypher.lowering_common import _unsupported
 from graphistry.compute.gfql.cypher.lowering_expressions import _expr_match_aliases
 from graphistry.compute.gfql.cypher.shortest_path_aliases import (
@@ -119,7 +119,7 @@ def _check_query_projection_exprs(
 def _reject_named_path_alias_references(
     query: CypherQuery,
     *,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> None:
     # Re-entry compilation rejects carried path aliases with a more specific message.
     named_path_aliases = _named_path_aliases(query) - _reentry_carried_aliases(query)
@@ -129,7 +129,7 @@ def _reject_named_path_alias_references(
     bare_carry_allowed = named_path_aliases - _named_path_aliases(query, variable_length_only=True)
 
     alias_targets = {
-        alias: cast(ASTObject, ASTNode(name=alias))
+        alias: ASTNode(name=alias)
         for alias in named_path_aliases
     }
 
@@ -179,7 +179,7 @@ def _pattern_entity_alias_kinds(query: CypherQuery) -> Dict[str, str]:
                 kinds[alias] = "path"
         for pattern in clause.patterns:
             for element in pattern:
-                variable = getattr(element, "variable", None)
+                variable = element.variable
                 if not isinstance(variable, str):
                     continue
                 kinds[variable] = "edge" if isinstance(element, RelationshipPattern) else "node"
@@ -248,7 +248,7 @@ def _reject_variable_length_relationship_alias_path_carriers(
     query: CypherQuery,
     *,
     alias_targets: Mapping[str, ASTObject],
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> None:
     variable_length_aliases = _variable_length_relationship_aliases(alias_targets)
     if not variable_length_aliases:

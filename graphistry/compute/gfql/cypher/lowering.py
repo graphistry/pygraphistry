@@ -486,9 +486,7 @@ def _lower_general_row_projection(
             and all(isinstance(alias_targets.get(alias_name), ASTNode) for alias_name in whole_row_group_alias_refs)
         )
         if whole_row_group_alias_refs and not allow_whole_row_binding_grouping:
-            # Keep whole-row grouping on the existing conservative path.
-            # This preserves the current fail-fast boundary for relationship-
-            # pattern grouped aggregates such as `RETURN a, count(*)`.
+            # Relationship-pattern grouped aggregates such as `RETURN a, count(*)` stay fail-fast.
             can_force_bindings = False
         if allow_whole_row_binding_grouping:
             base_active_alias = next(iter(whole_row_group_alias_refs))
@@ -527,21 +525,7 @@ def _lower_general_row_projection(
                         break
                     continue
                 if len(refs) > 1 or (len(refs) == 1 and base_active_alias not in refs):
-                    # An aggregate over a pattern alias other than the projection's
-                    # active alias. Two sound shapes route to the bindings-row table
-                    # (which materializes every alias, one row per matched path);
-                    # everything else keeps the conservative fail-fast.
-                    #   (a): `count(<bare node alias>)` — "matched paths binding
-                    #       this node per group" (graph-bench q1 top-k in-degree).
-                    #   (b): a CLEAN grouped aggregate `func(<alias>.<prop>)`
-                    #       (avg/sum/min/max/count) grouped by another alias's property
-                    #       (graph-bench q3/q4: `RETURN c.city, avg(p.age)`) — a
-                    #       standard GROUP BY, sound on the per-path bindings rows.
-                    # BOTH require CLEAN agg/non-agg separation: if any RETURN/ORDER BY
-                    # item MIXES a non-aggregate ref with an aggregate in one
-                    # expression (`me.age + count(you.age)`), the cross-source
-                    # multiplicity is ambiguous — keep the fail-fast (the
-                    # rejects-unsound-multi-source-overlap contract tests).
+                    # Other-alias aggregate: bindings rows only if no item mixes agg and non-agg refs, else fail fast.
                     agg_arg = (agg_spec.expr_text or "").strip()
                     prop_ref = _projection_ref_from_expr_safe(agg_arg, alias_targets)
                     prop_alias = prop_ref[0] if prop_ref is not None else None
@@ -860,19 +844,13 @@ def _lower_general_row_projection(
             active_match_alias=active_match_alias,
             alias_targets=alias_targets,
         ):
-            # Fast path: count_table reads the scanned table's height (or the
-            # source-alias mask sum) with one reduction — no full-frame
-            # materialize + constant-key group_by. It replaces the sole rows()
-            # step and produces the same ``count(*)`` column the group_by would,
-            # so the trailing identity projection (elif not key_names, below) is
-            # unchanged. empty_result_row is belt-and-suspenders here (count_table
-            # always emits a 1-row result), kept for parity with the group_by path.
-            base_rows = cast(ASTCall, row_steps[0])
+            # count_table replaces the sole rows() step; its `count(*)` column must match what group_by would produce.
+            base_rows = cast(ASTCall, row_steps[0])  # hygiene-ok: explicit-cast -- the first row step is the rows() call
             count_alias = aggregate_specs[0].output_name
             row_steps = [
                 count_table(
-                    table=cast(str, base_rows.params.get("table", "nodes")),
-                    source=cast(Optional[str], base_rows.params.get("source")),
+                    table=base_rows.params.get("table", "nodes"),
+                    source=base_rows.params.get("source"),
                     alias=count_alias,
                 )
             ]
@@ -893,7 +871,7 @@ def _lower_general_row_projection(
             projection_alias = whole_row_group_aliases[0]
             result_projection = ResultProjectionPlan(
                 alias=projection_alias,
-                table=cast(
+                table=cast(  # hygiene-ok: explicit-cast -- whole-row aliases name nodes or edges
                     Literal["nodes", "edges"],
                     _alias_table(
                         alias_targets[projection_alias],
@@ -1051,7 +1029,7 @@ def _lower_general_row_projection(
             alias_targets=alias_targets,
             required_aliases=required_match_aliases(query, _match_clause_aliases) | set(bound_visible_aliases),
         )
-        adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(seed_df)))
+        adapter = _RowPipelineAdapter(cast(Any, _SyntheticRowGraph(seed_df)))  # hygiene-ok: explicit-cast -- the row adapter reads only the frames
         with placeholder_row_scope():
             empty_projection = adapter.select(items=projection_items)
         empty_result_row = (

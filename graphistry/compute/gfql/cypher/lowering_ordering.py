@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, cast
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject, limit, order_by, skip
 from graphistry.compute.exceptions import ErrorCode, GFQLValidationError
-from graphistry.compute.gfql.cypher.ast import CypherQuery, OrderByClause, ProjectionStage
+from graphistry.compute.gfql.cypher.ast import CypherParams, LimitClause, SkipClause, CypherQuery, OrderByClause, ProjectionStage
 from graphistry.compute.gfql.cypher.lowering_common import _unsupported
 from graphistry.compute.gfql.cypher.lowering_expr_validation import (
     _contains_aggregate_call,
@@ -51,7 +51,7 @@ def _reject_order_by_aggregate(
     """openCypher (and Neo4j) reject an aggregate INTRODUCED by ORDER BY: the sort
     runs after aggregation, so there is nothing left to aggregate over. Raised at
     compile time as GFQLValidationError [unsupported-cypher-query] on BOTH engines
-    (#1909 item 4). Callers pass the expression AFTER rewriting projected outputs,
+   . Callers pass the expression AFTER rewriting projected outputs,
     so `ORDER BY count(*)` / `ORDER BY age + count(*)` alongside `count(*) AS cnt`
     still resolve to the projected column and are unaffected."""
     try:
@@ -80,7 +80,7 @@ def _lower_order_by_clause(
     *,
     plan: _ProjectionPlan,
     alias_targets: Optional[Mapping[str, ASTObject]] = None,
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> ASTObject:
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
@@ -132,7 +132,7 @@ def _lower_order_by_clause(
                 ):
                     order_key = render_cypher_identifier(order_key)
             else:
-                property_name = cast(str, prop)
+                property_name = prop
                 source_alias = (
                     plan.whole_row_sources.get(alias_name, plan.source_alias)
                     if alias_name in plan.whole_row_output_names
@@ -186,15 +186,12 @@ def _lower_order_by_clause(
                     language="cypher",
                 )
             order_key = (
-                cast(
-                    str,
-                    _row_expr_arg(
+                _row_expr_arg(
                         item.expression,
                         params=params,
                         alias_targets=alias_targets,
                         field="order_by",
-                    ),
-                )
+                    )
                 if plan.whole_row_output_names
                 else _rewrite_alias_properties_to_outputs(
                     item.expression.text,
@@ -236,7 +233,7 @@ def _lower_order_by_outputs(
     *,
     available_columns: Set[str],
     expr_to_output: Mapping[str, str],
-    params: Optional[Mapping[str, Any]] = None,
+    params: Optional[CypherParams] = None,
 ) -> ASTObject:
     keys: List[Tuple[str, str]] = []
     for item in clause.items:
@@ -284,9 +281,9 @@ def _lower_order_by_outputs(
 def _append_page_ops_values(
     row_steps: List[ASTObject],
     *,
-    skip_clause: Optional[Any],
-    limit_clause: Optional[Any],
-    params: Optional[Mapping[str, Any]],
+    skip_clause: Optional[SkipClause],
+    limit_clause: Optional[LimitClause],
+    params: Optional[CypherParams],
 ) -> None:
     if skip_clause is not None:
         row_steps.append(
@@ -335,7 +332,7 @@ def _append_page_ops(
     row_steps: List[ASTObject],
     *,
     query: CypherQuery,
-    params: Optional[Mapping[str, Any]],
+    params: Optional[CypherParams],
 ) -> None:
     _append_page_ops_values(
         row_steps,

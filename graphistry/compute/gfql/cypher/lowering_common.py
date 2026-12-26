@@ -41,7 +41,7 @@ _CYPHER_CHAINED_COMPARISON_RE = re.compile(
 _CYPHER_BARE_WHERE_GROUPED_ALIAS_RE = re.compile(r"^\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)$")
 
 
-def _unsupported(message: str, *, field: str, value: Any, line: int, column: int) -> GFQLValidationError:
+def _unsupported(message: str, *, field: str, value: Any, line: int, column: int) -> GFQLValidationError:  # hygiene-ok: explicit-any -- error payloads are arbitrary values
     return GFQLValidationError(
         ErrorCode.E108,
         message,
@@ -54,7 +54,7 @@ def _unsupported(message: str, *, field: str, value: Any, line: int, column: int
     )
 
 
-def _unsupported_at_span(message: str, *, field: str, value: Any, span: SourceSpan) -> GFQLValidationError:
+def _unsupported_at_span(message: str, *, field: str, value: Any, span: SourceSpan) -> GFQLValidationError:  # hygiene-ok: explicit-any -- error payloads are arbitrary values
     return _unsupported(
         message,
         field=field,

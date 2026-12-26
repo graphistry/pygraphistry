@@ -80,7 +80,7 @@ class CompiledCypherQuery:
         return None if self.post_processing is None else self.post_processing.result_projection
 
     @property
-    def empty_result_row(self) -> Optional[Dict[str, Any]]:
+    def empty_result_row(self) -> Optional[Dict[str, Any]]:  # hygiene-ok: explicit-any -- result row values are of any type
         return None if self.post_processing is None else self.post_processing.empty_result_row
 
     @property
