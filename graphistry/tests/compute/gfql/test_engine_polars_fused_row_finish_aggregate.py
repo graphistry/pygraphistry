@@ -298,6 +298,38 @@ def test_gpu_declined_fused_collect_retries_per_operator(monkeypatch):
     assert any(step.get("seam") == SEAM and step.get("served") is False for step in steps)
 
 
+@pytest.mark.parametrize("gpu_target", [True, False])
+def test_only_gpu_refusal_records_a_fused_plan_decline(monkeypatch, gpu_target):
+    """Exercise the refusal decision on CPU, including the outer planner's retry."""
+    from graphistry.compute.gfql import lazy
+    from graphistry.compute.gfql.index.api import index_trace
+
+    collect = lazy.collect
+    target = lazy.active_target
+    refused = []
+
+    def decline_once(plan, *args, **kwargs):
+        if kwargs.get("site") is lazy.CpuCollectSite.ROW_FINISH and not refused:
+            refused.append(True)
+            if gpu_target:
+                # Only the refusal handler sees a GPU target. Real collects stay on CPU.
+                def gpu_once():
+                    monkeypatch.setattr(lazy, "active_target", target)
+                    return lazy.ExecutionTarget.GPU
+
+                monkeypatch.setattr(lazy, "active_target", gpu_once)
+            raise NotImplementedError("declined fused count")
+        return collect(plan, *args, **kwargs)
+
+    monkeypatch.setattr(lazy, "collect", decline_once)
+    with index_trace() as steps:
+        actual = _rows_for("polars", Q1)
+    assert refused and actual == _rows_for("pandas", Q1)
+    declined = any(step.get("seam") == SEAM and step.get("served") is False
+                   and step.get("reason") == "the engine declined the fused plan" for step in steps)
+    assert declined is gpu_target
+
+
 def _fused_calls(agg=("n", "count"), projection=(("month", "month"), ("n", "n")),
                  order=(("month", "asc"),), with_items=(("month", "r1.Month"),),
                  second_agg=False, drop_order=False, key_prefixes=None):
