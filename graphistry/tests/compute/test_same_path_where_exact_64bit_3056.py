@@ -9,7 +9,9 @@ import graphistry
 from graphistry.Engine import Engine, df_to_engine
 from graphistry.compute import e_forward, n
 from graphistry.compute.engine_coercion import ensure_pandas
+from graphistry.compute.filter_by_dict import _pandas_eq_scalar
 from graphistry.compute.gfql.same_path_types import col, compare
+from graphistry.compute.predicates.comparison import EQ, GE, GT, LE, LT, NE, exact_integer_scalar_comparison
 from graphistry.tests.gpu_lanes import CUDF_LANE
 
 BIG = 2**53
@@ -238,3 +240,65 @@ def test_df_to_engine_and_ensure_pandas_preserve_polars_wide_nullable_ints(value
         assert out.columns.tolist() == ["self", "class"]
         assert out["self"].dtype == expected_dtype
         assert [None if pd.isna(value) else int(value) for value in out["self"]] == values
+
+
+@pytest.mark.parametrize("dtype,values,scalar", [
+    ("int64", [BIG, BIG + 1, 2**63 - 1], 2**63 + 1),
+    ("int64", [-(2**63), -BIG - 1, BIG], -(2**63) - 1),
+    ("Int64", [BIG, None, 2**63 - 1], 2**63 + 1),
+    ("Int64", [-(2**63), None, BIG], -(2**63) - 1),
+    ("uint64", [0, BIG + 1, 2**63 + 1], -1),
+    ("uint64", [0, BIG + 1, 2**64 - 1], 2**64),
+    ("UInt64", [0, None, 2**63 + 1], -1),
+    ("UInt64", [0, None, 2**64 - 1], 2**64),
+])
+@pytest.mark.parametrize("op,pred_cls,dunder", [
+    ("==", EQ, "__eq__"),
+    ("!=", NE, "__ne__"),
+    ("<", LT, "__lt__"),
+    ("<=", LE, "__le__"),
+    (">", GT, "__gt__"),
+    (">=", GE, "__ge__"),
+])
+def test_out_of_range_integer_scalar_short_circuits_pandas_compare(
+    monkeypatch, dtype, values, scalar, op, pred_cls, dunder
+) -> None:
+    # Fail if pandas scalar comparison is invoked (pandas 1.x / NumPy 1.x promote to float64).
+    def _forbid_compare(self, other):
+        raise AssertionError(f"unexpected pd.Series.{dunder} call with {other!r}")
+
+    series = pd.Series(values, dtype=dtype, index=[10 + i for i in range(len(values))], name="score")
+    monkeypatch.setattr(pd.Series, dunder, _forbid_compare)
+
+    result = pred_cls(scalar)(series)
+    assert result.index.tolist() == series.index.tolist()
+    assert result.name == "score"
+    expected_3vl = [
+        None if value is None else OPS[op](value, scalar)
+        for value in values
+    ]
+    if op == "!=":
+        assert result.tolist() == [False if v is None else v for v in expected_3vl]
+    else:
+        assert [None if pd.isna(v) else bool(v) for v in result] == expected_3vl
+
+    if op == "==":
+        eq_result = _pandas_eq_scalar(series, scalar)
+        assert eq_result.index.tolist() == series.index.tolist()
+        assert eq_result.name == "score"
+        assert [None if pd.isna(v) else bool(v) for v in eq_result] == expected_3vl
+
+
+def test_exact_integer_scalar_comparison_mixed_signedness_and_bool_guard() -> None:
+    import numpy as np
+
+    signed = pd.Series([BIG, BIG + 1, 2**63 - 1], dtype="int64")
+    assert exact_integer_scalar_comparison(signed, operator.eq, np.uint64(BIG + 1)).tolist() == [False, True, False]
+    assert exact_integer_scalar_comparison(signed, operator.lt, np.uint64(2**63 + 1)).tolist() == [True, True, True]
+    assert exact_integer_scalar_comparison(signed, operator.eq, True) is None
+    assert exact_integer_scalar_comparison(signed, operator.eq, 2**63 - 1) is None
+
+    unsigned = pd.Series([0, BIG + 1, 2**63 + 1], dtype="uint64")
+    assert exact_integer_scalar_comparison(unsigned, operator.eq, np.int64(BIG + 1)).tolist() == [False, True, False]
+    assert exact_integer_scalar_comparison(unsigned, operator.gt, np.int64(-1)).tolist() == [True, True, True]
+    assert exact_integer_scalar_comparison(unsigned, operator.eq, np.bool_(True)) is None

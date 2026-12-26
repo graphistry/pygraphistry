@@ -1,4 +1,4 @@
-from typing import Any, Callable, ClassVar, Dict, Tuple, TYPE_CHECKING, Union, cast
+from typing import Any, Callable, ClassVar, Dict, Optional, Tuple, TYPE_CHECKING, Union, cast
 from datetime import date, time
 import operator
 import numpy as np
@@ -15,6 +15,80 @@ from .ASTPredicate import ASTPredicate
 if TYPE_CHECKING:
     # Note: pd.Series[T] syntax not supported in Python 3.8
     pass
+
+try:
+    from pandas import ArrowDtype as _ArrowDtype
+    _ARROW_DTYPES: Tuple[type, ...] = (_ArrowDtype,)
+except ImportError:
+    _ARROW_DTYPES = ()
+
+
+def exact_integer_scalar_comparison(
+    s: SeriesT,
+    op: Callable[[pd.Series, int], pd.Series],
+    value: Union[int, float, np.number, TemporalValue, str],
+) -> Optional[pd.Series]:
+    """Compare a pandas integer Series to an int scalar without float64 promotion.
+
+    Older pandas/NumPy builds (e.g. Python 3.8 with pandas 1.x / NumPy 1.x) promote
+    ``int64``/``Int64`` compared against out-of-range Python ints (such as ``2**63 + 1``)
+    or mixed-signedness NumPy integer scalars to ``float64``, aliasing values above ``2**53``.
+    Returns ``None`` when native comparison should proceed.
+    """
+    if (
+        not isinstance(s, pd.Series)
+        or isinstance(value, bool)
+        or not isinstance(value, (int, np.integer))
+    ):
+        return None
+    dtype = s.dtype
+    if (
+        not pd.api.types.is_integer_dtype(dtype)
+        or str(dtype) == "category"
+        or isinstance(dtype, pd.SparseDtype)
+    ):
+        return None
+    if isinstance(dtype, np.dtype):
+        numpy_dtype = dtype
+    elif isinstance(
+        dtype,
+        (
+            pd.Int8Dtype,
+            pd.Int16Dtype,
+            pd.Int32Dtype,
+            pd.Int64Dtype,
+            pd.UInt8Dtype,
+            pd.UInt16Dtype,
+            pd.UInt32Dtype,
+            pd.UInt64Dtype,
+        ),
+    ):
+        numpy_dtype = dtype.numpy_dtype
+    elif _ARROW_DTYPES and isinstance(dtype, _ARROW_DTYPES):
+        numpy_dtype = dtype.numpy_dtype
+    else:
+        return None
+    bounds = np.iinfo(numpy_dtype)
+    val_int = int(value)
+    if bounds.min <= val_int <= bounds.max:
+        if isinstance(value, np.integer) and value.dtype.kind != numpy_dtype.kind:
+            return op(s, val_int)
+        return None
+    if op is operator.eq:
+        result_bool = False
+    elif op is operator.ne:
+        result_bool = True
+    elif op in (operator.lt, operator.le):
+        result_bool = val_int > bounds.max
+    elif op in (operator.gt, operator.ge):
+        result_bool = val_int < bounds.min
+    else:
+        return None
+    data = np.full(len(s), result_bool, dtype=bool)
+    if isinstance(dtype, np.dtype):
+        return pd.Series(data, index=s.index, name=s.name)
+    na_mask = s.isna().to_numpy(dtype=bool, na_value=True)
+    return pd.Series(pd.arrays.BooleanArray(data, mask=na_mask), index=s.index, name=s.name)
 
 
 class ComparisonPredicate(ASTPredicate):
@@ -274,6 +348,9 @@ class _ScalarTemporalComparison(_StringAllowingComparisonMixin, ComparisonPredic
                 # A bare numeric bound is never implicitly an instant (no default unit
                 # to guess); explicit epoch instants are typed DateTimeValue values.
                 self._raise_numeric_datetime_mismatch(s)
+            exact = exact_integer_scalar_comparison(s, type(self).op, self.val)
+            if exact is not None:
+                return exact
             return (
                 self._safe_scalar_compare(s, type(self).op)
                 if self.safe_scalar_compare

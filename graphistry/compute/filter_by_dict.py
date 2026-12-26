@@ -1,6 +1,7 @@
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Type, Union, cast
 from importlib import import_module
 from functools import lru_cache
+import operator
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,7 @@ from graphistry.util import setup_logger
 from graphistry.Plottable import Plottable
 from graphistry.compute.gfql.node_dtypes_memo import memo_get, memo_put
 from .predicates.ASTPredicate import ASTPredicate
+from .predicates.comparison import exact_integer_scalar_comparison
 from .predicates.is_in import integer_column_isin_options
 from .typing import DataFrameT, DType, FilterDict, FilterValue, NodeDtypes, SeriesT
 
@@ -90,6 +92,8 @@ def _exact_mixed_numeric_eq(series: SeriesT, value: Any) -> Optional[SeriesT]:  
         if math.isfinite(float(value)) and float(value).is_integer() and bounds.min <= int(value) <= bounds.max:
             return series == int(value)
         return series == float("nan")
+    if pd.api.types.is_integer_dtype(dtype) and isinstance(value, (int, np.integer)):
+        return exact_integer_scalar_comparison(series, operator.eq, value)
     if pd.api.types.is_float_dtype(dtype) and isinstance(value, Integral):
         try:
             as_float = float(value)
