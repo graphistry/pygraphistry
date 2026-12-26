@@ -71,13 +71,14 @@ def test_networkit_communities_read_weights_from_params(monkeypatch: Any, alg: s
 def test_networkit_k_keyword_is_the_group_size(alg: str) -> None:
     pytest.importorskip("networkit")
 
-    by_keyword = values(graph().compute_networkit(alg, directed=False, k=2), alg)
-    by_params = values(graph().compute_networkit(alg, directed=False, params={"k": 2}), alg)
+    def size(**options: Any) -> int:
+        # group size only: NetworKit breaks ties between equally good groups differently from run to run
+        return int(values(graph().compute_networkit(alg, directed=False, **options), alg).sum())
 
-    np.testing.assert_allclose(by_keyword, by_params)
+    assert size(k=2) == size(params={"k": 2}) == 2
+    assert size(k=3) == 3
     # params wins when both are given
-    both = values(graph().compute_networkit(alg, directed=False, k=3, params={"k": 2}), alg)
-    np.testing.assert_allclose(both, by_params)
+    assert size(k=3, params={"k": 2}) == 2
 
 
 @pytest.mark.parametrize("frames", ["pandas", "polars", "polars-lazy"])
