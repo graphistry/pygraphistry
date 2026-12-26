@@ -345,7 +345,7 @@ def append_shortest_path_where_step(
     *,
     expr: ExpressionText,
     optional_sp_hop_columns: Tuple[str, ...],
-    render_expr: Callable[[ExpressionText], Any],
+    render_expr: Callable[[ExpressionText], object],
     with_fn: Callable[..., ASTObject],
     where_rows_fn: Callable[..., ASTObject],
 ) -> None:
@@ -379,7 +379,7 @@ def append_shortest_path_plain_match_filter(
     binding_rows_active: bool,
     has_shortest_path: Callable[[CypherQuery], bool],
     shortest_path_specs: Callable[[CypherQuery], Dict[str, _ShortestPathAliasSpec]],
-    render_expr: Callable[[ExpressionText], Any],
+    render_expr: Callable[[ExpressionText], object],
     where_rows_fn: Callable[..., ASTObject],
 ) -> None:
     """openCypher: a PLAIN-MATCH shortestPath with no path drops the row; only
