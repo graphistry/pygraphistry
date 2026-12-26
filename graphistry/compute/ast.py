@@ -1644,6 +1644,7 @@ def rows(
     alias_prefilters: Optional[AliasPrefilters] = None,
     attach_prop_aliases: Optional[List[str]] = None,
     attach_prop_columns: Optional[Dict[str, List[str]]] = None,
+    identity_aliases: Optional[List[str]] = None,
 ) -> ASTCall:
     """Create a row-source operation for GFQL row pipelines.
 
@@ -1676,6 +1677,9 @@ def rows(
         params["attach_prop_columns"] = {
             alias: list(columns) for alias, columns in attach_prop_columns.items()
         }
+    if identity_aliases is not None:
+        # relationship aliases whose identity the bindings table must hold; absent means all of them
+        params["identity_aliases"] = list(identity_aliases)
     return ASTCall("rows", params)
 
 

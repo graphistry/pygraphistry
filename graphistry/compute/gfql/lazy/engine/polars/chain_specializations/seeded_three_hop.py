@@ -112,7 +112,9 @@ def try_execute_seeded_three_hop(
         rows_params.get("table") != "nodes"
         or rows_params.get("source") is not None
         or rows_params.get("alias_endpoints") is not None
-        or set(rows_params) - {"table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns"}
+        or set(rows_params) - {
+            "table", "binding_ops", "alias_prefilters", "attach_prop_aliases", "attach_prop_columns", "identity_aliases",
+        }
     ):
         return None
     from graphistry.compute.ast import from_json

@@ -15,6 +15,7 @@ from graphistry.compute.gfql.expr_parser import (
     Identifier,
     Literal,
     PropertyAccessExpr,
+    FunctionCall,
     SubscriptExpr,
     walk_expr_nodes,
 )
@@ -162,3 +163,33 @@ def where_pattern_property_columns(
     for alias, column in accessed:
         by_alias.setdefault(alias, set()).add(column)
     return {alias: sorted(columns) for alias, columns in by_alias.items()}
+
+
+def expr_whole_alias_uses(
+    expr_text: str,
+    *,
+    parse_row_expr: RowExprParser,
+    alias_targets: Mapping[str, ASTObject],
+    params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- heterogeneous Cypher bound parameters
+    field: str,
+    line: int,
+    column: int,
+) -> Set[str]:
+    """Aliases an expression uses as a whole entity, not only through a property or key read."""
+    node = parse_row_expr(
+        expr_text, params=params, alias_targets=alias_targets, allow_missing_params=True,
+        field=field, line=line, column=column,
+    )
+    bases: Set[int] = set()
+    used: Set[str] = set()
+
+    def _visit(current: ExprNode) -> None:
+        if isinstance(current, (PropertyAccessExpr, SubscriptExpr)):
+            bases.add(id(current.value))
+        elif isinstance(current, FunctionCall) and current.name.lower() == "count" and not current.distinct:
+            bases.update(id(arg) for arg in current.args)  # count(x) needs only whether x is null
+        elif isinstance(current, Identifier) and id(current) not in bases and current.name in alias_targets:
+            used.add(current.name)
+
+    walk_expr_nodes(node, enter=_visit)
+    return used

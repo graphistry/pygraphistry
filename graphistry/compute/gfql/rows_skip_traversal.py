@@ -70,6 +70,11 @@ def bindings_rows_call(middle: List[ASTObject], suffix: List[ASTObject]) -> Opti
     return call if consumed else None
 
 
+def middle_identity_aliases(call: ASTCall) -> Optional[List[str]]:
+    """``identity_aliases`` for ``call``: a native ``rows()`` that names no ``binding_ops`` needs none."""
+    return call.params.get("identity_aliases", [] if call.params.get("binding_ops") is None else None)
+
+
 def named_middle_rows_rewrite_applies(middle: List[ASTObject], suffix: List[ASTObject]) -> bool:
     """Whether the boundary installs ``binding_ops=middle`` on the caller's ``rows()`` call."""
     call = bindings_rows_call(middle, suffix)

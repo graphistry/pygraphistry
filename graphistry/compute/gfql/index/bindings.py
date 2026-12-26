@@ -18,6 +18,7 @@ from graphistry.compute.typing import ArrayLike, ArrayNamespace, DataFrameT
 from graphistry.compute.util import generate_safe_column_name_from
 from graphistry.compute.gfql.identifiers import WALK_CURRENT_COL
 from graphistry.compute.gfql.edge_alias_endpoints import edge_alias_endpoint_plan
+from graphistry.compute.gfql.same_path_types import EDGE_IDENTITY_COLUMN, carries_edge_identity
 
 from .api import (
     _record_indexed_traversal,
@@ -491,6 +492,7 @@ def _try_indexed_connected_bindings_state(
     alias_prefilters: Optional[Any] = None,
     candidate_edge_rows: Optional[ArrayLike] = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    identity_aliases: Optional[Sequence[str]] = None,
     decline_reasons: Optional[List[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Return an exact indexed fixed-hop path bag, or safely decline with ``None``."""
@@ -764,6 +766,10 @@ def _try_indexed_connected_bindings_state(
             rows = rows[xp.isin(rows, candidate_edge_rows)]
         gathered = take_rows(edges, rows, engine)
         gathered = _frame_with_positions(gathered, rows, engine)
+        if (isinstance(edge_op._name, str) and EDGE_IDENTITY_COLUMN not in gathered.columns
+                and carries_edge_identity(identity_aliases, edge_op._name, base_graph._edge)):
+            # same row positions the walk numbers relationships by
+            gathered = _with_positions(gathered, EDGE_IDENTITY_COLUMN, rows, engine)
         gathered = _filter_frame(gathered, edge_op.edge_match, engine)
         oriented = _orient_edges(
             gathered,
@@ -891,6 +897,7 @@ def try_indexed_connected_bindings_state(
     start_nodes: Optional[DataFrameT] = None,
     alias_prefilters: Optional[Any] = None,
     attach_prop_columns: Optional[Mapping[str, Sequence[str]]] = None,
+    identity_aliases: Optional[Sequence[str]] = None,
 ) -> Optional[IndexedBindingsState]:
     """Attempt the indexed path; only explicit safe declines fall through."""
     from graphistry.compute.ast import ASTNode
@@ -915,6 +922,7 @@ def try_indexed_connected_bindings_state(
         alias_prefilters=alias_prefilters,
         decline_reasons=decline_reasons,
         attach_prop_columns=attach_prop_columns,
+        identity_aliases=identity_aliases,
     )
     if result is None:
         reason = "not_traced"

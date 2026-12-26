@@ -22,6 +22,7 @@ SHAPES = [
     ("rows-limit", [n(), call("rows", {"table": "nodes"}), call("limit", {"value": 2})], {}),
     ("call-only", [call("get_degrees")], {}),
     ("named-rows", NAMED + [call("rows")], {}),
+    ("edge-rows-distinct", NAMED + [call("rows", {"table": "edges", "source": "r"}), call("distinct")], {}),
     ("named-rows-where", NAMED + [call("rows"), call("where_rows", {"expr": "a.p > 1"})], {}),
     ("cypher-match", "MATCH (a)-[r]->(b) RETURN a.id AS a, b.id AS b", {}),
     ("cypher-count", "MATCH (a)-[r]->(b) RETURN count(*) AS c", {}),

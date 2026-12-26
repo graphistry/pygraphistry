@@ -47,6 +47,11 @@ EDGE_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
     "gfql_polars_edge_aliases", default=frozenset()
 )
 
+#: Edge bindings whose internal identity column we added, so a read of that name is not a user property.
+ADDED_IDENTITY_ALIASES: "contextvars.ContextVar[FrozenSet[str]]" = contextvars.ContextVar(
+    "gfql_polars_added_identity_aliases", default=frozenset()
+)
+
 #: How a dotted property read of a projected value column lowers: the pandas type error, null, or a decline.
 ValueColumnRead = Literal["type_error", "null", "decline"]
 

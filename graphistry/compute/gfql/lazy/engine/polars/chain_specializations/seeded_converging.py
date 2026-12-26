@@ -242,7 +242,7 @@ def try_execute_seeded_converging_two_hop(
         or e1_op._name == e2_op._name
         or rows_op.params.get("table") != "nodes"
         or not {"table", "binding_ops"} <= set(rows_op.params)
-        or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_columns"}
+        or not set(rows_op.params) <= {"table", "binding_ops", "attach_prop_columns", "identity_aliases"}
     ):
         return None
 

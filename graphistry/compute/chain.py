@@ -809,7 +809,7 @@ def _plan_indexed_middle(
     if prefix or start_nodes is not None or policy:
         return None
     # Alias prefilters are not index-servable.
-    from .gfql.rows_skip_traversal import bindings_rows_call
+    from .gfql.rows_skip_traversal import bindings_rows_call, middle_identity_aliases
     call = bindings_rows_call(middle, suffix)
     if call is None or call.params.get("alias_prefilters"):
         return None
@@ -820,14 +820,15 @@ def _plan_indexed_middle(
         return None
 
     from .gfql.limit_bindings import record_binding_limit, try_limited_bindings_state
-    limited_state = try_limited_bindings_state(g, middle, suffix, engine_concrete)
+    limited_state = try_limited_bindings_state(g, middle, suffix, engine_concrete, middle_identity_aliases(call))
     if limited_state is not None:
         record_binding_limit(engine_concrete)
         return IndexedBindingsHandoff(binding_ops=plan, state=limited_state)
 
     from .gfql.index.bindings import try_indexed_connected_bindings_state
 
-    state = try_indexed_connected_bindings_state(g, middle, engine=engine_concrete)
+    state = try_indexed_connected_bindings_state(
+        g, middle, engine=engine_concrete, identity_aliases=middle_identity_aliases(call))
     return IndexedBindingsHandoff(
         binding_ops=plan,
         state=state,
@@ -894,6 +895,7 @@ def _handle_boundary_calls(
     from .gfql.exec_context import attach_row_exec_context, clear_row_exec_context
     from .gfql.rows_skip_traversal import (
         may_skip_unread_middle_traversal, named_middle_rows_rewrite_applies, run_without_traversal,
+        middle_identity_aliases,
     )
 
     g_temp = self
@@ -967,6 +969,7 @@ def _handle_boundary_calls(
                     alias_prefilters=prev_params.get("alias_prefilters"),
                     attach_prop_aliases=prev_params.get("attach_prop_aliases"),
                     attach_prop_columns=attach_prop_columns,
+                    identity_aliases=middle_identity_aliases(rows_call),
                 )] + list(suffix[1:])
             g_temp = _chain_impl(
                 g_temp,
