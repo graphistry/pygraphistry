@@ -395,7 +395,9 @@ triangles and connected components require ``directed=False``. Degree
 centrality follows edge direction by default and uses out-degree unless
 ``outDeg=False``. PageRank and Louvain weights represent
 edge strength, so parallel weights are summed. Betweenness weights represent
-distance; parallel weighted edges remain separate paths. Triangle counts
+distance; parallel weighted edges remain separate paths. Without weights,
+Dijkstra, closeness, and harmonic closeness count each step as 1 however often
+an edge is repeated. Triangle counts
 reject weights and ignore self-loops and parallel edges. Invalid PageRank
 weights raise ``ValueError``.
 
