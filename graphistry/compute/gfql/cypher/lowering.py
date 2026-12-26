@@ -2569,6 +2569,9 @@ def _forces_relationship_multiplicity_projection_bindings(
         return False
     if any(_binds_one_route_per_pair_undirected(clause) for clause in query.matches):
         return False
+    has_varlen = any(_clause_has_variable_length_relationship(clause) for clause in query.matches)
+    if has_varlen and _variable_length_relationship_aliases(alias_targets):
+        return False
     from graphistry.compute.gfql.cypher import projection_planning as _projection
 
     return _projection._projection_reads_node_properties(
@@ -2577,6 +2580,7 @@ def _forces_relationship_multiplicity_projection_bindings(
         relationship_count=relationship_count,
         params=params,
         bag_preserving_whole_row_aliases=bag_preserving_whole_row_aliases,
+        allow_shadowed_order_by_aliases=has_varlen,
     )
 
 
