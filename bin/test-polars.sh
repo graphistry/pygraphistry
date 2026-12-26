@@ -154,6 +154,8 @@ POLARS_TEST_FILES=(
     graphistry/tests/compute/gfql/cypher/test_entity_metadata_multi_alias_2333.py
     # #2445 edge props/keys are engine-parametrized; pandas runs in core, Polars declines run here
     graphistry/tests/compute/gfql/cypher/test_optional_match_edge_properties_2445.py
+    # count(r) after OPTIONAL MATCH is engine-parametrized; polars params only run here
+    graphistry/tests/compute/gfql/cypher/test_optional_count_relationship_null_property_2944.py
     # grouped whole-entity identity is engine-parametrized; pandas runs in core,
     # while Polars only has this explicit lane
     graphistry/tests/compute/gfql/cypher/test_issue_2261_grouped_identity.py

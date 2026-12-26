@@ -251,6 +251,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - **Exact mixed numeric ID equality in GFQL scans and indexes** (#2797): with int64 node IDs `[9007199254740995, 9007199254740996, 9007199254740997]`, `g.gfql([n({"id": 9007199254740996.0})])` now returns only the middle node on pandas and Polars, with or without `gfql_index_all()`; previously the scan returned all three and the node-id index returned the first. Float predicates are matched against integer columns only when finite, integral, and in range, and integer predicates against float columns only when exactly representable, so list filters and one-hop traversals keep exact equality instead of widening IDs through float64.
 
+- **GFQL Cypher `count(r)` after OPTIONAL MATCH** (#2944): a matched relationship whose property is null was skipped by `count(r)` (and reported by `r IS NULL`), because the bare relationship-alias column mirrored that property instead of an identity/endpoint column. It now mirrors the edge identity or endpoint column, so `MATCH (a) OPTIONAL MATCH (a)-[r]->(b) RETURN count(r)` counts every matched relationship on pandas and Polars; `count(r.w)` still skips null properties.
+
 ### Performance
 
 - **GFQL bounded Parquet hop** (#2453, thanks @vikingps): on Polars 2.1.0+, a call such as `g.hop(seeds, hops=2, limits=HopLimits())` can skip row groups between the source IDs of a frontier of up to 16 nodes.

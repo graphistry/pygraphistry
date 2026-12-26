@@ -495,8 +495,15 @@ def _null_extend_full_arm_binding_schema(
 def _synthesize_bare_alias_from_prefixed_column(
     joined: DataFrameT,
     opt_only_aliases: Sequence[str],
+    preferred_suffixes: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> DataFrameT:
-    """Bare ``alias`` column mirrored from that alias's first ``alias.`` prefixed column."""
+    """Bare ``alias`` column mirrored from an ``alias.`` prefixed column.
+
+    The bare column marks whether the alias matched (``count(r)``, ``r IS
+    NULL``), so it must mirror an identity/endpoint column, which is non-null
+    exactly on matched rows -- mirroring a property column would report a
+    matched relationship whose property is null as absent.
+    """
     polars = is_polars_df(joined)
     if polars:
         import polars as pl
@@ -506,7 +513,16 @@ def _synthesize_bare_alias_from_prefixed_column(
         if alias in joined.columns:
             continue
         prefix = f"{alias}."
-        marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
+        marker_col = next(
+            (
+                f"{prefix}{suffix}"
+                for suffix in (preferred_suffixes or {}).get(alias, ())
+                if f"{prefix}{suffix}" in joined.columns
+            ),
+            None,
+        )
+        if marker_col is None:
+            marker_col = next((c for c in joined.columns if c.startswith(prefix)), None)
         if marker_col is None:
             continue
         if polars:
@@ -786,7 +802,20 @@ def _apply_connected_optional_match(
         else:
             joined = _null_extend_full_arm_binding_schema(joined, opt_rows_df, arm.opt_only_aliases)
 
-        joined = _synthesize_bare_alias_from_prefixed_column(joined, arm.opt_only_aliases)
+        preferred_suffixes: Dict[str, Tuple[str, ...]] = {}
+        for op in opt_binding_chain:
+            if isinstance(op, ASTEdge) and isinstance(op._name, str):
+                preferred_suffixes[op._name] = (
+                    EDGE_IDENTITY_COLUMN,
+                    str(base_graph._source),
+                    str(base_graph._destination),
+                    op._name,
+                )
+            elif isinstance(op, ASTNode) and isinstance(op._name, str):
+                preferred_suffixes[op._name] = (NODE_IDENTITY_COLUMN, node_col)
+        joined = _synthesize_bare_alias_from_prefixed_column(
+            joined, arm.opt_only_aliases, preferred_suffixes
+        )
 
     # Delegate RETURN / ORDER BY / SKIP / LIMIT to the standard row pipeline.
     joined_plottable = attach_row_exec_context(base_graph, rows_base_graph=base_graph)
