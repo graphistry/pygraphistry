@@ -529,7 +529,14 @@ def df_to_engine(df, engine: Engine, *, validate: Optional[ValidationParam] = No
                     warn=warn,
                     raise_arrow_error=False,
                 )
-                return _pl_nan_to_null(collected)
+            if engine == Engine.POLARS_GPU or validate is not None:
+                collected = _coerce_polars_object_columns_for_engine(
+                    collected,
+                    validate=pl_validate,
+                    warn=warn,
+                    raise_arrow_error=False,
+                )
+            return _pl_nan_to_null(collected)
         if isinstance(df, pa.Table):
             # ``pl.from_arrow`` is declared ``DataFrame | Series`` because polars cannot
             # overload it on the pyarrow input type (see polars/convert/general.py); a
@@ -611,20 +618,26 @@ def _parquet_paths_from_scan_dict(scan_dict: Mapping[str, _JsonVal]) -> List[str
     ):
         return []
     sources = scan_dict.get("sources")
-    raw_paths = sources.get("Paths") if isinstance(sources, Mapping) else None
+    raw_paths = (
+        sources.get("Paths")
+        if isinstance(sources, Mapping)
+        else scan_dict.get("paths")
+    )
     if not isinstance(raw_paths, list):
         return []
     usa = scan_dict.get("unified_scan_args")
     expand_globs = not (isinstance(usa, Mapping) and usa.get("glob") is False)
     resolved: List[str] = []
     for item in raw_paths:
-        p_str = (
-            item
-            if isinstance(item, str)
-            else str(item["inner"])
-            if isinstance(item, Mapping) and isinstance(item.get("inner"), str)
-            else ""
-        )
+        p_str = ""
+        if isinstance(item, str):
+            p_str = item
+        elif isinstance(item, Mapping):
+            for key in ("inner", "Local", "path"):
+                val = item.get(key)
+                if isinstance(val, str):
+                    p_str = val
+                    break
         if not p_str:
             continue
         if expand_globs and _glob.has_magic(p_str):

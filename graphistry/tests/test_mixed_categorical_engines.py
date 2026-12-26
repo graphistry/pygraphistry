@@ -421,14 +421,20 @@ def test_polars_object_columns_and_memoization_edge_cases() -> None:
     )
     preserved = df_to_engine(mixed_df, Engine.POLARS)
     assert preserved.schema["mixed_obj"] == pl.Object
+    preserved_lazy = df_to_engine(mixed_df.lazy(), Engine.POLARS)
+    assert preserved_lazy.schema["mixed_obj"] == pl.Object
 
     with pytest.raises(NotImplementedError, match="mixed_obj"):
         df_to_engine(mixed_df, Engine.POLARS, validate="strict")
+    with pytest.raises(NotImplementedError, match="mixed_obj"):
+        df_to_engine(mixed_df.lazy(), Engine.POLARS, validate="strict")
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         quiet = df_to_engine(mixed_df, Engine.POLARS, validate=False)
+        quiet_lazy = df_to_engine(mixed_df.lazy(), Engine.POLARS, validate=False)
     assert quiet["mixed_obj"].to_list() == ["1", "x"]
+    assert quiet_lazy["mixed_obj"].to_list() == ["1", "x"]
 
     # Polars _table_to_arrow memoization hit/miss
     plotter = graphistry.bind()
@@ -482,8 +488,14 @@ def test_lazy_parquet_scan_plan_helpers_and_options(tmp_path: Path) -> None:
     assert _parquet_paths_from_scan_dict(
         {
             "scan_type": "Parquet",
-            "sources": {"Paths": [{"inner": str(paths[0])}]},
+            "sources": {"Paths": [{"inner": str(paths[0])}, {"Local": str(paths[1])}]},
             "unified_scan_args": {"glob": False},
+        }
+    ) == [str(paths[0]), str(paths[1])]
+    assert _parquet_paths_from_scan_dict(
+        {
+            "scan_type": "Parquet",
+            "paths": [str(paths[0])],
         }
     ) == [str(paths[0])]
 
