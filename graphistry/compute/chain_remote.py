@@ -111,8 +111,22 @@ def _step_to_json(
     return val
 
 
-def _reject_unsent_match_plans(compiled: CompiledQueryLike) -> None:
-    """Decline a query whose MATCH work is planned outside ``chain``, the only part that is sent."""
+def _returns_unsent_column(compiled: CompiledCypherQuery) -> bool:
+    """True if a column returned beside a whole entity is only computed or named after ``chain`` runs."""
+    projection = compiled.result_projection
+    if projection is None:
+        return False
+    for column in projection.columns:
+        if column.kind == "whole_row" or column.output_name == column.source_name:
+            continue
+        if column.kind == "property" and column.output_name == f"{projection.alias}.{column.source_name}":
+            continue
+        return True
+    return False
+
+
+def _reject_unsent_plans(compiled: CompiledQueryLike) -> None:
+    """Decline a query with work planned outside ``chain``, the only part that is sent."""
     if not isinstance(compiled, CompiledCypherQuery):
         return
     extras = compiled.execution_extras
@@ -126,6 +140,10 @@ def _reject_unsent_match_plans(compiled: CompiledQueryLike) -> None:
         field, clause = "match", "this comma-separated MATCH pattern"
     elif compiled.start_nodes_query is not None:
         field, clause = "with", "MATCH after WITH"
+    elif compiled.seed_rows:
+        field, clause = "match", "a query that returns rows without MATCH"
+    elif _returns_unsent_column(compiled):
+        field, clause = "return", "a renamed or computed column next to a whole node or edge"
     else:
         return
     raise GFQLValidationError(
@@ -261,7 +279,7 @@ def chain_remote_generic(
             )
         if not _is_compiled_query_shape(compiled):
             raise TypeError(f"Unexpected compiled Cypher type: {type(compiled)}")
-        _reject_unsent_match_plans(compiled)
+        _reject_unsent_plans(compiled)
         if compiled.graph_bindings or compiled.use_ref:
             chain_json = _compiled_to_let_json(compiled)
             is_let = True

@@ -55,9 +55,13 @@ The following programs were identified as unsupported in remote mode:
 Cypher procedures (``CALL``), residual ``GRAPH`` predicates such as property
 ``OR`` expressions, cross-alias ``WHERE`` inside ``GRAPH``/``Let`` bindings,
 ``OPTIONAL MATCH`` after a ``MATCH``, comma-separated ``MATCH`` patterns that need
-a join (such as three relationships from one node), and ``MATCH`` after ``WITH``.
+a join (such as three relationships from one node), ``MATCH`` after ``WITH``,
+queries that return rows without a ``MATCH`` (``RETURN 1 AS x``), and renamed or
+computed columns next to a whole node or edge (``RETURN n, n.score + 1 AS next``).
 They now raise ``GFQLValidationError`` before upload or HTTP because the
 existing wire/executor contract cannot preserve their semantics.
+When nothing matches, a remote aggregate or a leading ``OPTIONAL MATCH`` can return
+no rows, where ``g.gfql()`` returns one row such as ``0`` or null.
 Execute supported local forms with ``g.gfql()``;
 supported per-alias ``GRAPH`` filters and flat-chain cross-alias ``WHERE``
 remain available remotely. Native safelisted GFQL calls are unchanged.
