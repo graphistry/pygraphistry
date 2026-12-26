@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from graphistry.tests.gpu_lanes import CUDF_LANE
-import os, pandas as pd, pytest, unittest
+import os, pandas as pd, pytest, sys, types, unittest
+import graphistry
 
 from graphistry.compute import ComputeMixin
 from graphistry.plotter import PlotterBase
@@ -372,3 +373,77 @@ class TestComputeMixin(NoAuthTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _HostPullSeries(pd.Series):
+    """Stand-in cuDF Series: copying it to the host fails the test."""
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):
+        return _HostPullSeries
+
+    @property
+    def _constructor_expanddim(self):
+        return _HostPullFrame
+
+    def to_numpy(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+    def to_pandas(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+
+class _HostPullFrame(pd.DataFrame):
+    __module__ = "cudf"
+
+    @property
+    def _constructor(self):
+        return _HostPullFrame
+
+    @property
+    def _constructor_sliced(self):
+        return _HostPullSeries
+
+
+class _HostPullIds:
+    """A cuDF id selection; unlike the stand-in above it is not a pandas Series, as a real one is not."""
+    __module__ = "cudf"
+
+    def __init__(self, values):
+        self.values_list = values
+
+    def __iter__(self):
+        return iter(self.values_list)
+
+    def __len__(self):
+        return len(self.values_list)
+
+    def to_numpy(self, *args, **kwargs):
+        raise AssertionError("cuDF column copied to the host")
+
+
+@pytest.mark.parametrize("selection", ["list", "series", "dict"])
+def test_keep_nodes_never_copies_cudf_columns_to_the_host(selection, monkeypatch):
+    cudf = types.ModuleType("cudf")
+    cudf.DataFrame, cudf.Series = _HostPullFrame, _HostPullSeries
+    cudf.Index = _HostPullIds
+    monkeypatch.setitem(sys.modules, "cudf", cudf)
+    nodes = _HostPullFrame({"id": [1, 2, 3, 4], "kind": ["x", "y", "x", "x"]})
+    edges = _HostPullFrame({"s": [1, 2, 3, 1], "d": [2, 3, 4, 3]})
+    wanted = {
+        "list": [1, 3, 4],
+        "series": _HostPullIds([1, 3, 4]),
+        "dict": {"id": _HostPullSeries([1, 2, 3, 4]), "kind": ["x"]},
+    }[selection]
+
+    out = graphistry.nodes(nodes, "id").edges(edges, "s", "d").keep_nodes(wanted)
+
+    assert list(out._nodes["id"]) == [1, 3, 4]
+    assert list(zip(out._edges["s"], out._edges["d"])) == [(3, 4), (1, 3)]
+
+
+def test_keep_nodes_rejects_an_empty_column_mapping():
+    edges = pd.DataFrame({"s": [1], "d": [2]})
+    with pytest.raises(ValueError, match="at least one column"):
+        graphistry.edges(edges, "s", "d").keep_nodes({})
