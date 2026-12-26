@@ -284,7 +284,11 @@ class ComputeMixin(Plottable):
             return g.nodes(empty_nodes_df, node_id)
 
         concat_fn = df_concat(engine_concrete)
-        concat_df = concat_fn([edges[g._source], edges[g._destination]])
+        endpoints = [edges[g._source], edges[g._destination]]
+        if engine_concrete == Engine.PANDAS:
+            # distinct ids per column first: the concat then holds ids, not two rows per edge
+            endpoints = [ids.drop_duplicates() for ids in endpoints]
+        concat_df = concat_fn(endpoints)
         if engine_concrete in POLARS_ENGINES:
             # polars Series has no row index and uses .unique() (== pandas drop_duplicates
             # keep-first with maintain_order) + .to_frame(); .drop_duplicates()/.reset_index
@@ -302,7 +306,8 @@ class ComputeMixin(Plottable):
         node_id = g_nodes._node
         assert node_id is not None  # materialize_nodes raises otherwise
 
-        if _safe_len(g._edges) == 0:
+        edge_count = _safe_len(g._edges)
+        if edge_count == 0:
             if col in g_nodes._nodes.columns:
                 return g.nodes(g_nodes._nodes.copy(), node_id)
             nodes_df = g_nodes._nodes.assign(**{col: 0}).astype({col: "int32"})
@@ -311,7 +316,7 @@ class ComputeMixin(Plottable):
         agg = _degree_agg(g._edges, key_col, col, node_id)
         nodes_subset = g_nodes._nodes[[c for c in g_nodes._nodes.columns if c != col]]
         nodes_df = safe_merge(nodes_subset, agg, on=node_id, how='left')
-        nodes_df = nodes_df.assign(**{col: nodes_df[col].fillna(0).astype("int32")})
+        nodes_df = nodes_df.assign(**{col: nodes_df[col].fillna(0).astype(_degree_output_dtype(edge_count))})
         return g.nodes(nodes_df, node_id)
 
     def get_indegrees(self, col: str = "degree_in"):
